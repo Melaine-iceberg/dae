@@ -405,7 +405,7 @@ FocusScope {
     function saveFonts() {
         const ui = uiFontInput.text.trim()
         const mono = monoFontInput.text.trim()
-        const installed = Theme.installedFamilies
+        const installed = Theme.installedFontFamilies()
         if (ui !== "" && installed.indexOf(ui) < 0) {
             root.fontError = qsTr("未找到界面字体“%1”").arg(ui)
             return

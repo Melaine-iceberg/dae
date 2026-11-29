@@ -95,7 +95,7 @@ Menu {
           label: qsTr("按内容自动选择布局") }
     ]
 
-    rows: root.normalized()
+    rows: root.everOpened ? root.normalized() : []
 
     function openAbove(x, y) {
         root.openX = x

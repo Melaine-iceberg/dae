@@ -73,15 +73,26 @@ function canonicalKey(key) {
     }
 }
 
+var _parseCache = ({})
+var _displayCache = ({})
+var _qtSeqCache = ({})
+
 function parse(binding) {
     if (!binding)
         return null
-    var pieces = String(binding).split("+")
-    if (pieces.length === 0)
+    var raw = String(binding)
+    if (Object.prototype.hasOwnProperty.call(_parseCache, raw))
+        return _parseCache[raw]
+    var pieces = raw.split("+")
+    if (pieces.length === 0) {
+        _parseCache[raw] = null
         return null
+    }
     var key = canonicalKey(pieces.pop().trim())
-    if (key === "")
+    if (key === "") {
+        _parseCache[raw] = null
         return null
+    }
 
     var result = { key: key, mod: false, ctrl: false, shift: false, alt: false, meta: false }
     for (var i = 0; i < pieces.length; ++i) {
@@ -96,9 +107,12 @@ function parse(binding) {
             result.alt = true
         else if (piece === "meta")
             result.meta = true
-        else
+        else {
+            _parseCache[raw] = null
             return null
+        }
     }
+    _parseCache[raw] = result
     return result
 }
 
@@ -158,9 +172,14 @@ function record(event, isMac) {
 function display(binding, isMac) {
     if (!binding)
         return ""
+    var cacheKey = (isMac ? "1:" : "0:") + String(binding)
+    if (Object.prototype.hasOwnProperty.call(_displayCache, cacheKey))
+        return _displayCache[cacheKey]
     var parsed = parse(binding)
-    if (!parsed)
+    if (!parsed) {
+        _displayCache[cacheKey] = binding
         return binding
+    }
 
     var pieces = []
     if (parsed.mod)
@@ -197,15 +216,24 @@ function display(binding, isMac) {
         else
             pieces.push(parsed.key.length === 1 ? parsed.key.toUpperCase() : parsed.key)
     }
-    return pieces.join("+")
+    var formatted = pieces.join("+")
+    _displayCache[cacheKey] = formatted
+    return formatted
 }
 
 // `Shortcut.sequence` wants Qt's key spelling, not the canonical one. An empty
 // binding yields "" so the Shortcut stays disabled.
 function qtSequence(binding, isMac) {
-    var parsed = parse(binding)
-    if (!parsed)
+    if (!binding)
         return ""
+    var cacheKey = (isMac ? "1:" : "0:") + String(binding)
+    if (Object.prototype.hasOwnProperty.call(_qtSeqCache, cacheKey))
+        return _qtSeqCache[cacheKey]
+    var parsed = parse(binding)
+    if (!parsed) {
+        _qtSeqCache[cacheKey] = ""
+        return ""
+    }
 
     var pieces = []
     if (parsed.mod)
@@ -243,7 +271,9 @@ function qtSequence(binding, isMac) {
         else
             pieces.push(parsed.key)
     }
-    return pieces.join("+")
+    var seq = pieces.join("+")
+    _qtSeqCache[cacheKey] = seq
+    return seq
 }
 
 function bindingsEqual(first, second) {

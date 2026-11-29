@@ -51,7 +51,7 @@ Menu {
         { kind: "radio", group: "sizeFilter", value: "large", label: qsTr("大（> 100 MB）") }
     ]
 
-    rows: root.normalized()
+    rows: root.everOpened ? root.normalized() : []
 
     function openAbove(x, y) {
         root.openX = x

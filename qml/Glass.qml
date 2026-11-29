@@ -46,7 +46,7 @@ Item {
 
     anchors.fill: parent
     clip: true
-    visible: plate !== null
+    visible: plate !== null && plate.visible
 
     readonly property real dpr: Screen.devicePixelRatio
     readonly property real margin: Math.ceil(blurMax / Math.max(1, dpr)) + 2
@@ -80,6 +80,7 @@ Item {
     }
 
     readonly property bool blurActive: Theme.glassEnabled && scene !== null && !recursive
+        && root.visible && (plate === null || plate.visible)
 
     /// The plate's footprint in scene coordinates, expanded by the blur margin.
     /// Mapped from the plate's parent so the plate's own arrival scale does not

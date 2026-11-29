@@ -113,6 +113,33 @@ pub(crate) fn source_for(path: &str, is_dir: bool, version: &str) -> String {
     }
 }
 
+/// Fast-path version of [`source_for`] that avoids materializing `full_path` or
+/// `version` for ordinary typed files, which key solely on their extension.
+pub(crate) fn source_for_lazy(
+    name: &str,
+    is_dir: bool,
+    full_path: impl FnOnce() -> String,
+    version: impl FnOnce() -> String,
+) -> String {
+    if !is_dir {
+        let extension = extension_of(name);
+        if !PER_FILE_EXTENSIONS.contains(&extension.as_str()) {
+            return format!(
+                "image://fileicon/type/{}?size={DEFAULT_EDGE}",
+                encode(&extension)
+            );
+        }
+    }
+    let path = full_path();
+    let version = version();
+    format!(
+        "image://fileicon/path/{}?dir={}&size={DEFAULT_EDGE}&v={}",
+        encode(&path),
+        u8::from(is_dir),
+        encode(&version)
+    )
+}
+
 /// The `image://fileicon/name/...` URL for a launcher's icon name.
 pub(crate) fn named_source(names: &str) -> String {
     format!("image://fileicon/name/{}?size={DEFAULT_EDGE}", encode(names))

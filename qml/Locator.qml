@@ -333,7 +333,21 @@ Item {
         return true
     }
 
+    property bool rebuildQueued: false
+
+    function scheduleRebuild() {
+        if (!bar.breadcrumb || bar.width <= 0 || trail.width <= 0)
+            return
+        if (bar.rebuildQueued)
+            return
+        bar.rebuildQueued = true
+        Qt.callLater(bar.rebuild)
+    }
+
     function rebuild() {
+        bar.rebuildQueued = false
+        if (!bar.breadcrumb || bar.width <= 0 || trail.width <= 0)
+            return
         const count = Math.min(bar.names.length, bar.paths.length)
         const all = []
         for (let index = 0; index < count; index += 1) {
@@ -358,12 +372,13 @@ Item {
         bar.crumbs = placed
     }
 
-            onNamesChanged: Qt.callLater(bar.rebuild)
-    onPathsChanged: Qt.callLater(bar.rebuild)
-    onWidthChanged: bar.rebuild()
-    onInteractiveChanged: Qt.callLater(bar.rebuild)
-    onTrailingReserveChanged: Qt.callLater(bar.rebuild)
-    Component.onCompleted: bar.rebuild()
+    onNamesChanged: bar.scheduleRebuild()
+    onPathsChanged: bar.scheduleRebuild()
+    onWidthChanged: bar.scheduleRebuild()
+    onInteractiveChanged: bar.scheduleRebuild()
+    onTrailingReserveChanged: bar.scheduleRebuild()
+    onBreadcrumbChanged: if (breadcrumb) bar.scheduleRebuild()
+    Component.onCompleted: bar.scheduleRebuild()
 
     Item {
         id: trail
@@ -373,7 +388,7 @@ Item {
         height: bar.height
         visible: bar.breadcrumb
         clip: true
-        onWidthChanged: Qt.callLater(bar.rebuild)
+        onWidthChanged: bar.scheduleRebuild()
 
         MouseArea {
             Accessible.ignored: true

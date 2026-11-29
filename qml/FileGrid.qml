@@ -536,17 +536,18 @@ Item {
                 }
             }
 
-            ToolTip {
-                text: cell.fileName + (cell.isDir || cell.sizeText === ""
-                    ? "" : " · " + cell.sizeText)
-            }
-
             MouseArea {
                 id: hover
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: Qt.ArrowCursor
+
+                onEntered: {
+                    tileToolTip.scheduleFor(cell, cell.fileName + (cell.isDir || cell.sizeText === ""
+                        ? "" : " · " + cell.sizeText))
+                }
+                onExited: tileToolTip.hide()
 
                 property bool dragArmed: false
                 property bool dragStarted: false
@@ -722,6 +723,11 @@ Item {
             border.color: Theme.accent
             radius: Theme.radiusSm
         }
+    }
+
+    ToolTip {
+        id: tileToolTip
+        target: null
     }
 
     /// The grid's bar. It is declared after the marquee so a press on the bar

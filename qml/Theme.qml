@@ -482,47 +482,31 @@ QtObject {
     readonly property int weightStrong: Font.Medium
     readonly property int weightEmphasis: Font.DemiBold
 
-    /// The families Qt actually has.
-    readonly property var installedFamilies: Qt.fontFamilies()
+    /// Populated lazily so cold startup skips enumerating the full OS font
+    /// database unless custom font validation or the settings font picker asks.
+    property var _installedFamiliesCache: null
 
-    function bundledFace(names, prefix) {
-        for (let index = 0; index < names.length; index += 1) {
-            if (theme.installedFamilies.indexOf(names[index]) >= 0)
-                return names[index]
-        }
-        for (let index = 0; index < theme.installedFamilies.length; index += 1) {
-            const family = String(theme.installedFamilies[index])
-            if (family.indexOf(prefix) === 0)
-                return family
-        }
-        return ""
+    function installedFontFamilies() {
+        if (theme._installedFamiliesCache === null)
+            theme._installedFamiliesCache = Qt.fontFamilies()
+        return theme._installedFamiliesCache
     }
 
     /// The UI face: bundled Google Sans Flex, one variable file covering every
     /// weight, width and optical size the type scale uses.
     readonly property string uiFamily: {
         const custom = String(Appearance.appliedUiFont || "").trim()
-        if (custom !== "" && theme.installedFamilies.indexOf(custom) >= 0)
+        if (custom !== "" && theme.installedFontFamilies().indexOf(custom) >= 0)
             return custom
-        const bundled = theme.bundledFace(["Google Sans Flex"], "Google Sans Flex")
-        if (bundled !== "")
-            return bundled
-        return Qt.platform.os === "osx" ? "Helvetica Neue"
-            : Qt.platform.os === "windows" ? "Segoe UI"
-            : "Noto Sans"
+        return "Google Sans Flex"
     }
 
     /// Fixed-pitch for terminals, diffs, sizes and rates.
     readonly property string monoFamily: {
         const custom = String(Appearance.monoFontFamily || "").trim()
-        if (custom !== "" && theme.installedFamilies.indexOf(custom) >= 0)
+        if (custom !== "" && theme.installedFontFamilies().indexOf(custom) >= 0)
             return custom
-        const bundled = theme.bundledFace(["Google Sans Code"], "Google Sans Code")
-        if (bundled !== "")
-            return bundled
-        return Qt.platform.os === "osx" ? "SF Mono"
-            : Qt.platform.os === "windows" ? "Consolas"
-            : "DejaVu Sans Mono"
+        return "Google Sans Code"
     }
 
     // ── Leading ─────────────────────────────────────────────────────────────

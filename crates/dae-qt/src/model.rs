@@ -1803,23 +1803,34 @@ mod rows {
                     // directory (a bare name is not a local path), so leave the
                     // URL empty and let the delegate paint its fallback square
                     // instead of asking the provider for an icon it cannot make.
-                    if self.remote && row.kind == EntryKind::Directory {
+                    let is_dir = row.kind == EntryKind::Directory;
+                    if self.remote && is_dir {
                         return QVariant::from(&QString::default());
                     }
-                    let path = if self.remote {
-                        row.name.clone()
-                    } else {
-                        row.full_path(&self.base)
-                    };
-                    let version = icon_version(row);
-                    QVariant::from(&QString::from(
-                        crate::icons::source_for(&path, row.kind == EntryKind::Directory, &version)
-                            .as_str(),
-                    ))
+                    let url = crate::icons::source_for_lazy(
+                        &row.name,
+                        is_dir,
+                        || {
+                            if self.remote {
+                                row.name.clone()
+                            } else {
+                                row.full_path(&self.base)
+                            }
+                        },
+                        || icon_version(row),
+                    );
+                    QVariant::from(&QString::from(url.as_str()))
                 }
                 ROLE_CATEGORY => QVariant::from(&QString::from(category_of(row.kind, &row.name))),
                 ROLE_EXTENSION => QVariant::from(&QString::from(extension_of(&row.name))),
                 ROLE_THUMBNAIL => {
+                    if row.kind != EntryKind::File
+                        || extension_of(&row.name).is_empty()
+                        || !(dae_core::fs::preview::is_thumbnail_path(&row.name)
+                            || (!self.remote && dae_core::fs::thumbnails::is_supported_path(&row.name)))
+                    {
+                        return QVariant::from(&QString::default());
+                    }
                     let path = row.full_path(&self.base);
                     QVariant::from(&QString::from(thumbnail_url(
                         self.remote,
@@ -1834,19 +1845,34 @@ mod rows {
                     self.git_directory_untracked,
                     &row.name,
                 ))),
-                ROLE_CREATED => QVariant::from(&QString::from(
-                    if row.created_at.is_some() {
-                        crate::format::timestamp(row.created_at.unwrap_or(0))
+                ROLE_CREATED => {
+                    if let Some(ts) = row.created_at {
+                        QVariant::from(&QString::from(crate::format::timestamp(ts).as_str()))
                     } else {
-                        "—".to_owned()
+                        QVariant::from(&QString::from("—"))
                     }
-                    .as_str(),
-                )),
+                }
                 ROLE_CREATED_FALLBACK => QVariant::from(&row.created_fallback),
-                ROLE_TAGS => QVariant::from(&QString::from(self.tag_names(&row.tag_ids).as_str())),
-                ROLE_TAG_IDS => QVariant::from(&QString::from(row.tag_ids.join(",").as_str())),
+                ROLE_TAGS => {
+                    if row.tag_ids.is_empty() {
+                        QVariant::from(&QString::default())
+                    } else {
+                        QVariant::from(&QString::from(self.tag_names(&row.tag_ids).as_str()))
+                    }
+                }
+                ROLE_TAG_IDS => {
+                    if row.tag_ids.is_empty() {
+                        QVariant::from(&QString::default())
+                    } else {
+                        QVariant::from(&QString::from(row.tag_ids.join(",").as_str()))
+                    }
+                }
                 ROLE_TAG_COLORS => {
-                    QVariant::from(&QString::from(self.tag_colors(&row.tag_ids).as_str()))
+                    if row.tag_ids.is_empty() {
+                        QVariant::from(&QString::default())
+                    } else {
+                        QVariant::from(&QString::from(self.tag_colors(&row.tag_ids).as_str()))
+                    }
                 }
                 ROLE_GROUP => QVariant::from(&QString::from(row.group_label.as_str())),
                 ROLE_TYPE_NAME => QVariant::from(&QString::from(type_label(row.kind, &row.name))),
@@ -3233,6 +3259,9 @@ mod rows {
         /// The visible names of `ids`, in definition order. Unknown ids are
         /// dropped: a definition the user deleted must not keep painting.
         fn tag_names(&self, ids: &[String]) -> String {
+            if ids.is_empty() {
+                return String::new();
+            }
             self.tag_definitions
                 .iter()
                 .filter(|definition| ids.contains(&definition.id))
@@ -3242,6 +3271,9 @@ mod rows {
         }
 
         fn tag_colors(&self, ids: &[String]) -> String {
+            if ids.is_empty() {
+                return String::new();
+            }
             self.tag_definitions
                 .iter()
                 .filter(|definition| ids.contains(&definition.id))
@@ -4487,6 +4519,9 @@ fn git_badge(
 ) -> &'static str {
     if directory_untracked {
         return "untracked";
+    }
+    if entries.is_empty() {
+        return "";
     }
     let kind = entries
         .get(name)

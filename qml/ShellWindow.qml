@@ -218,6 +218,19 @@ Window {
     readonly property bool contentSearchActive: searchActive && searchMode === "content"
     readonly property bool splitActive: ExplorerPrefs.splitEnabled
         && folderActive && !searchActive
+    /// Built on first use so single-pane windows pay no second FileList/Locator.
+    property bool splitLoaded: splitActive
+    onSplitActiveChanged: if (splitActive) splitLoaded = true
+    readonly property var splitList: splitPaneLoader.item !== null
+        // qmllint disable missing-property
+        ? splitPaneLoader.item.list
+        // qmllint enable missing-property
+        : null
+    readonly property var splitLocator: splitPaneLoader.item !== null
+        // qmllint disable missing-property
+        ? splitPaneLoader.item.locator
+        // qmllint enable missing-property
+        : null
     /// §11.4: F5/F6 only mean "send to the other pane" while both panes show a
     /// folder and no editor or dialog owns the keyboard. While they do, the
     /// configured refresh key stands down if it is one of those two keys.
@@ -226,7 +239,8 @@ Window {
     /// The listing the footer's action bar acts on: the focused pane when
     /// split view is on, the primary one otherwise — the same rule a
     /// window-level shortcut follows.
-    readonly property var actionList: (splitActive && splitFocused) ? splitList : fileList
+    readonly property var actionList: (splitActive && splitFocused && splitList !== null)
+        ? splitList : fileList
     readonly property int actionCount: actionList !== null ? actionList.selectionCount : 0
     /// A selection turns the 28 dp status strip into the 36 dp action bar in
     /// place (proposal §7.3.3). The eight extra dp come out of the listing
@@ -534,7 +548,7 @@ Window {
         || commandPalette.shown
         || passwordDialog.shown || settingsPanel.shown || confirmDialog.shown
         || connectDialog.shown || cloudDialog.shown || openWithDialog.shown
-        || updateDialog.shown || transferConflict.visible || transferQueue.visible
+        || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
@@ -1377,7 +1391,10 @@ Window {
         // one that owns the query.
         if (root.splitActive && root.splitFocused && root.splitTab !== null) {
             root.splitPathEditing = true
-            Qt.callLater(splitLocator.focusAddress)
+            Qt.callLater(function () {
+                if (root.splitLocator !== null)
+                    root.splitLocator.focusAddress()
+            })
             return
         }
         root.pathEditing = true
@@ -1393,7 +1410,10 @@ Window {
             return
         root.splitTab.navigate(path)
         Workspace.recordRecent(path, true, false)
-        Qt.callLater(splitList.takeFocus)
+        Qt.callLater(function () {
+            if (root.splitList !== null)
+                root.splitList.takeFocus()
+        })
     }
 
     function goUpSplit() {
@@ -1405,6 +1425,7 @@ Window {
     }
 
     function ensureSplitTab() {
+        root.splitLoaded = true
         if (root.splitTabs.length === 0) {
             const tab = root.createTab(root.activePath)
             if (tab === null)
@@ -1431,7 +1452,10 @@ Window {
         root.splitTabs = next
         root.splitActiveIndex = next.length - 1
         root.splitFocused = true
-        Qt.callLater(splitList.takeFocus)
+        Qt.callLater(function () {
+            if (root.splitList !== null)
+                root.splitList.takeFocus()
+        })
     }
 
     function splitSelectTab(index) {
@@ -1440,7 +1464,10 @@ Window {
         root.splitActiveIndex = index
         root.splitPathEditing = false
         root.splitFocused = true
-        Qt.callLater(splitList.takeFocus)
+        Qt.callLater(function () {
+            if (root.splitList !== null)
+                root.splitList.takeFocus()
+        })
     }
 
     function splitCloseTab(index) {
@@ -1508,7 +1535,7 @@ Window {
     function transferToOtherPane(mode) {
         if (!root.splitActive || root.splitTab === null)
             return
-        const source = root.splitFocused ? splitList : fileList
+        const source = root.splitFocused && root.splitList !== null ? root.splitList : fileList
         const destinationTab = root.splitFocused ? root.activeTab : root.splitTab
         const destination = destinationTab !== null ? destinationTab.listing.path : ""
         const paths = source.selectedPathList()
@@ -2270,7 +2297,8 @@ Window {
     /// `currentSelection()`: that one may still point at the row whose context
     /// menu was open, and a shortcut must never act on a stale menu target.
     function shortcutSelection() {
-        const list = root.splitActive && root.splitFocused ? splitList : fileList
+        const list = root.splitActive && root.splitFocused && root.splitList !== null
+            ? root.splitList : fileList
         return list.selectedPathList()
     }
 
@@ -2616,7 +2644,8 @@ Window {
         } else if (id === "new-file") {
             root.promptCreateIn(root.activePath, false)
         } else if (id === "rename") {
-            const list = root.splitActive && root.splitFocused ? splitList : fileList
+            const list = root.splitActive && root.splitFocused && root.splitList !== null
+                ? root.splitList : fileList
             const path = list.currentPath()
             if (path !== "")
                 root.renameInList(list, path)
@@ -2888,7 +2917,7 @@ Window {
     }
 
     function showSplitRowMenu(path, isDir, x, y) {
-        root.openRowMenu(root.splitTab, splitList, path, isDir, x, y)
+        root.openRowMenu(root.splitTab, root.splitList, path, isDir, x, y)
     }
 
     function openRowMenu(paneTab, paneList, path, isDir, x, y) {
@@ -3251,7 +3280,7 @@ Window {
                 return "sidebar"
             if (node === fileList)
                 return "list"
-            if (node === splitList)
+            if (root.splitList !== null && node === root.splitList)
                 return "split"
             if (node === inspector)
                 return "inspector"
@@ -3266,13 +3295,14 @@ Window {
         if (name === "sidebar") {
             sidebar.takeFocus()
         } else if (name === "list") {
-            if (root.splitActive && root.splitFocused)
-                splitList.takeFocus()
+            if (root.splitActive && root.splitFocused && root.splitList !== null)
+                root.splitList.takeFocus()
             else
                 fileList.takeFocus()
         } else if (name === "split") {
             root.splitFocused = true
-            splitList.takeFocus()
+            if (root.splitList !== null)
+                root.splitList.takeFocus()
         } else if (name === "inspector") {
             inspector.takeFocus()
         } else if (name === "terminal") {
@@ -3443,7 +3473,7 @@ Window {
     }
 
     function showSplitEmptyMenu(x, y) {
-        root.openEmptyMenu(root.splitTab, splitList, x, y)
+        root.openEmptyMenu(root.splitTab, root.splitList, x, y)
     }
 
     function openEmptyMenu(paneTab, paneList, x, y) {
@@ -3667,7 +3697,8 @@ Window {
             return
         const model = list.selectionModel(paths)
         const index = list.selectionIndex(model, paths[0])
-        root.contextTab = list === splitList ? root.splitTab : root.activeTab
+        root.contextTab = root.splitList !== null && list === root.splitList
+            ? root.splitTab : root.activeTab
         root.contextList = list
         root.contextPath = paths[0]
         root.contextIsDir = model !== null && model !== undefined
@@ -4044,8 +4075,8 @@ Window {
                 overviewView.takeFocus()
             else if (root.trashActive)
                 trashView.takeFocus()
-            else if (root.splitActive && root.splitFocused)
-                splitList.takeFocus()
+            else if (root.splitActive && root.splitFocused && root.splitList !== null)
+                root.splitList.takeFocus()
             else
                 fileList.takeFocus()
         })
@@ -5255,17 +5286,23 @@ Window {
                         }
                     }
 
-                    /// The second pane. Its tab is independent down to the
-                    /// listing and the selection; the only shared state is the
-                    /// display preferences, which a file manager should not
-                    /// ask twice.
-                    Item {
-                        id: splitPane
+                    /// The second pane. Built on first use (`root.splitLoaded`)
+                    /// so single-pane windows pay no second FileList/Locator.
+                    Loader {
+                        id: splitPaneLoader
                         anchors.left: splitDivider.right
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         visible: root.splitActive
+                        active: root.splitLoaded
+
+                        sourceComponent: Component {
+                    Item {
+                        id: splitPane
+                        anchors.fill: parent
+                        readonly property alias list: splitListItem
+                        readonly property alias locator: splitLocatorItem
 
                         /// §11.4: the pane's own tab strip. It is one row and
                         /// scrolls horizontally like the primary one; the
@@ -5554,7 +5591,7 @@ Window {
                             /// segment drop targets, all against the pane's
                             /// path instead of the primary tab's (§11.4).
                             Locator {
-                                id: splitLocator
+                                id: splitLocatorItem
                                 anchors.left: parent.left
                                 anchors.leftMargin: 8
                                 anchors.right: splitClose.left
@@ -5612,7 +5649,7 @@ Window {
                         }
 
                         FileList {
-                            id: splitList
+                            id: splitListItem
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: splitPathBar.bottom
@@ -5643,8 +5680,8 @@ Window {
                             onSelectionChanged: {
                                 if (!root.inspectorVisible)
                                     return
-                                const paths = splitList.selectedPathList()
-                                root.syncInspector(paths, splitList.selectionModel(paths))
+                                const paths = splitListItem.selectedPathList()
+                                root.syncInspector(paths, splitListItem.selectionModel(paths))
                             }
                             onRemoteDeleteRequested: function (paths) {
                                 root.requestRemoteDelete(paths)
@@ -5667,6 +5704,8 @@ Window {
                                 acceptedButtons: Qt.LeftButton
                                 onTapped: root.splitFocused = true
                             }
+                        }
+                    }
                         }
                     }
 
@@ -5721,13 +5760,19 @@ Window {
                     // read as a second selection. `paneFocused` on each Locator
                     // carries the state.
 
-                    ContentResults {
+                    LazySurface {
                         anchors.fill: parent
                         visible: root.folderActive && root.contentSearchActive
-                        model: root.activeTab !== null ? root.activeTab.contentSearch : null
+                        loadWhenShown: visible
+                        surface: Component {
+                            ContentResults {
+                                anchors.fill: parent
+                                model: root.activeTab !== null ? root.activeTab.contentSearch : null
 
-                        onPreviewRequested: function (path) {
-                            inspector.showPaths([path])
+                                onPreviewRequested: function (path) {
+                                    inspector.showPaths([path])
+                                }
+                            }
                         }
                     }
 
@@ -6883,7 +6928,8 @@ Window {
         enabled: !root.modalOpen && !root.pathEditing && !root.trashActive
                   && sequence !== ""
         onActivated: {
-            const list = root.splitActive && root.splitFocused ? splitList : fileList
+            const list = root.splitActive && root.splitFocused && root.splitList !== null
+                ? root.splitList : fileList
             const path = list.currentPath()
             if (path !== "" && !Workspace.showNativeProperties(path))
                 propertiesDialog.open(path)
@@ -7344,13 +7390,21 @@ Window {
     // Both are bound to `Workspace` rather than opened by a function: the
     // pending batch and the queue live in the command surface, so a dialog that
     // also kept its own open flag could disagree with them.
-    TransferConflictDialog {
+    LazySurface {
         id: transferConflict
         anchors.fill: parent
-        dark: root.dark
-        accent: root.accent
+        z: 1003
+        visible: Workspace.conflictIndex > 0
+        loadWhenShown: visible
+        surface: Component {
+            TransferConflictDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
 
-        onModalClosed: root.modalClosed()
+                onModalClosed: root.modalClosed()
+            }
+        }
     }
 
     QuickPreview {
@@ -7388,15 +7442,30 @@ Window {
         }
     }
 
-    TransferQueue {
+    LazySurface {
         id: transferQueue
         anchors.fill: parent
-        dark: root.dark
-        accent: root.accent
+        z: 1002
+        surface: Component {
+            TransferQueue {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
 
-        onVisibleChanged: {
-            if (!visible)
-                root.modalClosed()
+                onVisibleChanged: {
+                    if (!visible)
+                        root.modalClosed()
+                }
+            }
+        }
+
+        function openAbove(x, y) {
+            instantiate().openAbove(x, y)
+        }
+
+        function close() {
+            if (content !== null)
+                content.close()
         }
     }
 
@@ -7689,7 +7758,7 @@ Window {
             else if (passwordDialog.shown) {
                 passwordDialog.close()
                 root.resetArchiveState()
-            } else if (transferConflict.visible)
+            } else if (transferConflict.shown)
                 Workspace.cancelConflict(Workspace.conflictJobId)
             else if (cloudDialog.shown)
                 cloudDialog.dismiss()
@@ -7703,7 +7772,7 @@ Window {
                 root.confirmTrashIds = []
             } else if (statusCenter.shown)
                 statusCenter.close()
-            else if (transferQueue.visible)
+            else if (transferQueue.shown)
                 transferQueue.close()
             else if (menu.visible)
                 menu.close()
@@ -7816,7 +7885,8 @@ Window {
         if (ShellState.count() <= 1)
             Session.markClean()
         root.disposeTabs()
-        Qt.callLater(root.destroy)
+        if (!root.firstWindow)
+            Qt.callLater(root.destroy)
     }
 
     Connections {

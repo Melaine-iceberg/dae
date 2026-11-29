@@ -64,25 +64,27 @@ Item {
     focus: visible
     z: 1000
 
-    /// §7.5: menu rows are 28 dp; the panel's own 4 dp top and bottom padding
-    /// sit outside that. Both bands add their own height, which the Loader
-    /// mirrors from the item it built.
-    readonly property int footerHeight: footerLoader.implicitHeight
-    readonly property int headerHeight: headerLoader.implicitHeight
+    /// Set on first open so closed menus pay no Shadow/Glass/MenuList/Repeater cost.
+    property bool everOpened: false
 
-    readonly property var entries: root.rows.length > 0
-        ? root.rows : root.normalized(root.actions)
+    readonly property var entries: (root.everOpened || root.visible)
+        ? (root.rows.length > 0 ? root.rows : root.normalized(root.actions))
+        : []
 
     function show() {
+        root.everOpened = true
         root.closeSubmenu()
-        list.currentIndex = -1
-        list.resetScroll()
+        if (contentLoader.item !== null) {
+            // qmllint disable missing-property
+            contentLoader.item.resetScroll()
+            // qmllint enable missing-property
+        }
         root.visible = true
         // Deferred: the click that opened the menu is still being delivered to
         // the view underneath, and that view asks for focus on its way out.
         // Taking it now would be undone a moment later, leaving a menu that
         // answers the pointer but not the keyboard.
-        Qt.callLater(list.takeFocus)
+        Qt.callLater(root.focusRows)
     }
 
     function openAt(x, y, items) {
@@ -109,7 +111,11 @@ Item {
     /// Hands the keyboard to the rows, the way `show()` does. The header band
     /// calls it to give the arrow keys back to the menu.
     function focusRows() {
-        list.takeFocus()
+        if (contentLoader.item !== null) {
+            // qmllint disable missing-property
+            contentLoader.item.takeFocus()
+            // qmllint enable missing-property
+        }
     }
 
     /// Swaps the rows without moving the panel: the installed apps' commands
@@ -128,7 +134,7 @@ Item {
         root.submenuIndex = -1
         root.submenuActions = []
         if (root.visible)
-            list.takeFocus()
+            root.focusRows()
     }
 
     /// Normalizes a caller's entries — `{ id, label, glyph, icon, checked,
@@ -168,14 +174,20 @@ Item {
             root.closeSubmenu()
             return
         }
-        const row = list.rowItemAt(index)
+        if (contentLoader.item === null)
+            return
+        // qmllint disable missing-property
+        const row = contentLoader.item.rowItemAt(index)
+        // qmllint enable missing-property
         if (row === null)
             return
         const point = row.mapToItem(root, 0, 0)
         const right = point.x + row.width
         // Measured before the submenu exists, so the flip decision does not
         // depend on a panel that has not been laid out yet.
-        const submenuWidth = list.widthFor(root.normalized(entry.submenu))
+        // qmllint disable missing-property
+        const submenuWidth = contentLoader.item.widthFor(root.normalized(entry.submenu))
+        // qmllint enable missing-property
         const flip = right + submenuWidth > root.width - 8
         root.submenuX = flip ? point.x - submenuWidth + 4 : right - 4
         root.submenuY = point.y - 5
@@ -215,155 +227,201 @@ Item {
     /// → hands the keyboard to an open submenu, ← (or Escape there) hands it
     /// back. Without this, a submenu would be reachable by pointer only.
     Keys.onRightPressed: {
-        if (root.submenuActions.length > 0)
-            submenuList.takeFocus()
+        if (root.submenuActions.length > 0 && contentLoader.item !== null) {
+            // qmllint disable missing-property
+            contentLoader.item.takeSubmenuFocus()
+            // qmllint enable missing-property
+        }
     }
 
-    MouseArea {
-        Accessible.ignored: true
+    onVisibleChanged: {
+        if (visible)
+            root.everOpened = true
+    }
+
+    Loader {
+        id: contentLoader
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        onClicked: root.close()
-        onWheel: root.close()
+        active: root.everOpened
+        sourceComponent: menuContentComponent
     }
 
-    Shadow {
-        target: panel
-        // The shadow reads `target.y`, so the plate's own arrival lift below
-        // moves both together without a second animation.
-    }
+    Component {
+        id: menuContentComponent
 
-    Rectangle {
-        id: panel
-
-        width: list.naturalWidth
-        // Never taller than a menu: the rows scroll inside a panel that tops
-        // out at 560 dp (or the window, on a short one). A menu that ran the
-        // full window height stopped reading as a menu and started reading as
-        // a page — the display menu has fifty entries and did exactly that.
-        height: Math.min(list.contentHeight + 8 + root.footerHeight + root.headerHeight,
-                         Math.min(560, root.height - 16))
-        x: Math.max(8, Math.min(root.openX, root.width - width - 8))
-        /// §6.6: the panel lifts the last 2 dp as it arrives, and hiding is
-        /// instant, so the offset is only visible on the way in. It rides the
-        /// panel's own `y` instead of a `Translate`: the shadow follows
-        /// `target.y` for free, and a `YAnimator` can run it on the render
-        /// thread. A `Translate` has no animator type.
-        y: (root.above
-            ? Math.max(8, Math.min(root.openY - height - 6,
-                                   root.height - height - 8))
-            : Math.max(8, Math.min(root.openY, root.height - height - 8)))
-            + (root.visible ? 0 : 2)
-        Behavior on y {
-            /// The anchor position is settled while the menu is still hidden,
-            /// so only the 2 dp arrival lift animates; a reopen elsewhere jumps
-            /// rather than flying in from the last spot.
-            enabled: Theme.motion && root.visible
-            YAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
-        }
-        radius: Theme.radiusLg
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.overlayLine
-
-        /// A desktop menu appears: the fade and the 2 dp lift above are the
-        /// whole arrival. It does not grow from the anchor on a spring — that
-        /// gesture belongs to a touch target under a finger.
-        Glass { radius: Theme.radiusLg }
-
-        // The panel itself is not an input item, so a press on its padding or
-        // on a non-selectable row (a separator, a group label) would otherwise
-        // reach the window-wide scrim behind it and read as a click outside:
-        // the menu closed on release, and a drag that started there closed it
-        // too. Swallow presses and wheel here; the rows above still get theirs.
-        MouseArea {
-            Accessible.ignored: true
+        Item {
+            id: menuContent
             anchors.fill: parent
-            onWheel: {}
-        }
 
-        Loader {
-            id: headerLoader
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            sourceComponent: root.header
-        }
+            readonly property int footerHeight: footerLoader.implicitHeight
+            readonly property int headerHeight: headerLoader.implicitHeight
 
-        MenuList {
-            id: list
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 4 + root.headerHeight
-            // The footer band keeps its place at the bottom; the rows scroll
-            // above it rather than sliding under it.
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 4 + root.footerHeight
-            maxHeight: height
-            items: root.entries
-
-            onTriggered: function (index) { root.triggerIndex(index) }
-            onMoved: function (index) { root.submenuFor(index) }
-            onEscapeRequested: {
-                if (root.submenuActions.length > 0)
-                    root.closeSubmenu()
-                else
-                    root.close()
+            function resetScroll() {
+                list.currentIndex = -1
+                list.resetScroll()
             }
-        }
+            function takeFocus() {
+                list.takeFocus()
+            }
+            function takeSubmenuFocus() {
+                if (submenuLoader.item !== null) {
+                    // qmllint disable missing-property
+                    submenuLoader.item.takeFocus()
+                    // qmllint enable missing-property
+                }
+            }
+            function rowItemAt(index) {
+                return list.rowItemAt(index)
+            }
+            function widthFor(items) {
+                return list.widthFor(items)
+            }
 
-        Loader {
-            id: footerLoader
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            sourceComponent: root.footer
-        }
-    }
+            MouseArea {
+                Accessible.ignored: true
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                onClicked: root.close()
+                onWheel: root.close()
+            }
 
-    Shadow {
-        target: submenuPanel
-    }
+            Shadow {
+                target: panel
+            }
 
-    Rectangle {
-        id: submenuPanel
-        visible: root.submenuActions.length > 0
-        width: submenuList.naturalWidth
-        height: Math.min(submenuList.contentHeight + 8, root.height - 16)
-        x: Math.max(8, Math.min(root.submenuX, root.width - width - 8))
-        y: Math.max(8, Math.min(root.submenuY, root.height - height - 8))
-        radius: Theme.radiusLg
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.overlayLine
+            Rectangle {
+                id: panel
 
-        Glass { radius: Theme.radiusLg }
+                width: list.naturalWidth
+                height: Math.min(list.contentHeight + 8 + menuContent.footerHeight + menuContent.headerHeight,
+                                 Math.min(560, root.height - 16))
+                x: Math.max(8, Math.min(root.openX, root.width - width - 8))
+                y: (root.above
+                    ? Math.max(8, Math.min(root.openY - height - 6,
+                                           root.height - height - 8))
+                    : Math.max(8, Math.min(root.openY, root.height - height - 8)))
+                    + (root.visible ? 0 : 2)
+                Behavior on y {
+                    enabled: Theme.motion && root.visible
+                    YAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+                }
+                radius: Theme.radiusLg
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.overlayLine
 
-        // The panel itself is not an input item, so a press on its padding or
-        // on a non-selectable row (a separator, a group label) would otherwise
-        // reach the window-wide scrim behind it and read as a click outside:
-        // the menu closed on release, and a drag that started there closed it
-        // too. Swallow presses and wheel here; the rows above still get theirs.
-        MouseArea {
-            Accessible.ignored: true
-            anchors.fill: parent
-            onWheel: {}
-        }
+                Loader {
+                    anchors.fill: parent
+                    active: root.visible
+                    sourceComponent: Glass { plate: panel; radius: Theme.radiusLg }
+                }
 
-        MenuList {
-            id: submenuList
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 4
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 4
-            maxHeight: height
-            items: root.normalized(root.submenuActions)
+                MouseArea {
+                    Accessible.ignored: true
+                    anchors.fill: parent
+                    onWheel: {}
+                }
 
-            onTriggered: function (index) { root.triggerSubmenuIndex(index) }
-            onEscapeRequested: root.closeSubmenu()
+                Loader {
+                    id: headerLoader
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    sourceComponent: root.header
+                }
+
+                MenuList {
+                    id: list
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: 4 + menuContent.headerHeight
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 4 + menuContent.footerHeight
+                    maxHeight: height
+                    items: root.entries
+
+                    onTriggered: function (index) { root.triggerIndex(index) }
+                    onMoved: function (index) { root.submenuFor(index) }
+                    onEscapeRequested: {
+                        if (root.submenuActions.length > 0)
+                            root.closeSubmenu()
+                        else
+                            root.close()
+                    }
+                }
+
+                Loader {
+                    id: footerLoader
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    sourceComponent: root.footer
+                }
+            }
+
+            Loader {
+                id: submenuLoader
+                anchors.fill: parent
+                active: root.submenuActions.length > 0
+                sourceComponent: submenuComponent
+            }
+
+            Component {
+                id: submenuComponent
+
+                Item {
+                    anchors.fill: parent
+
+                    function takeFocus() {
+                        submenuList.takeFocus()
+                    }
+
+                    Shadow {
+                        target: submenuPanel
+                    }
+
+                    Rectangle {
+                        id: submenuPanel
+                        visible: root.submenuActions.length > 0
+                        width: submenuList.naturalWidth
+                        height: Math.min(submenuList.contentHeight + 8, root.height - 16)
+                        x: Math.max(8, Math.min(root.submenuX, root.width - width - 8))
+                        y: Math.max(8, Math.min(root.submenuY, root.height - height - 8))
+                        radius: Theme.radiusLg
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.overlayLine
+
+                        Loader {
+                            anchors.fill: parent
+                            active: submenuPanel.visible
+                            sourceComponent: Glass { plate: submenuPanel; radius: Theme.radiusLg }
+                        }
+
+                        MouseArea {
+                            Accessible.ignored: true
+                            anchors.fill: parent
+                            onWheel: {}
+                        }
+
+                        MenuList {
+                            id: submenuList
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: 4
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 4
+                            maxHeight: height
+                            items: root.normalized(root.submenuActions)
+
+                            onTriggered: function (index) { root.triggerSubmenuIndex(index) }
+                            onEscapeRequested: root.closeSubmenu()
+                        }
+                    }
+                }
+            }
         }
     }
 }

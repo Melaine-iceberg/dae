@@ -108,10 +108,19 @@ Item {
         }
         return list
     }
-    function columnWidthAt(index) {
+    readonly property var parsedColumnWidths: {
         const parts = (ExplorerPrefs.columnWidths || "").split(",")
-        const width = parseInt(parts[index])
-        return isNaN(width) ? 100 : width
+        const widths = []
+        for (let i = 0; i < root.columnIds.length; i += 1) {
+            const parsed = parseInt(parts[i])
+            widths.push(isNaN(parsed) ? 100 : parsed)
+        }
+        return widths
+    }
+    function columnWidthAt(index) {
+        if (index < 0 || index >= root.parsedColumnWidths.length)
+            return 100
+        return root.parsedColumnWidths[index]
     }
     function columnWidth(id) {
         return root.columnWidthAt(root.columnIds.indexOf(id))
@@ -127,6 +136,16 @@ Item {
     function columnVisible(id) {
         return root.shownColumns.indexOf(id) >= 0
     }
+    readonly property bool showSizeCol: shownColumns.indexOf("size") >= 0
+    readonly property bool showTypeCol: shownColumns.indexOf("type") >= 0
+    readonly property bool showModifiedCol: shownColumns.indexOf("modified") >= 0
+    readonly property bool showCreatedCol: shownColumns.indexOf("created") >= 0
+    readonly property bool showTagsCol: shownColumns.indexOf("tags") >= 0
+    readonly property int sizeColWidth: effectiveColumnWidth("size")
+    readonly property int typeColWidth: effectiveColumnWidth("type")
+    readonly property int modifiedColWidth: effectiveColumnWidth("modified")
+    readonly property int createdColWidth: effectiveColumnWidth("created")
+    readonly property int tagsColWidth: effectiveColumnWidth("tags")
     function setColumnWidth(id, width, live) {
         const index = root.columnIds.indexOf(id)
         if (index < 0)
@@ -200,6 +219,8 @@ Item {
         return root.searchQuery.trim().replace(/tag:[^\s]+/g, "").trim()
     }
 
+    readonly property real dpr: Screen.devicePixelRatio
+
     function escapeMarkup(text) {
         return String(text)
             .replace(/&/g, "&amp;")
@@ -207,11 +228,14 @@ Item {
             .replace(/>/g, "&gt;")
     }
 
-    function accentWashCss() {
+    readonly property string accentWashCssValue: {
         const color = Theme.accentSoft
         return "rgba(" + Math.round(color.r * 255) + ","
             + Math.round(color.g * 255) + ","
             + Math.round(color.b * 255) + "," + color.a.toFixed(3) + ")"
+    }
+    function accentWashCss() {
+        return root.accentWashCssValue
     }
 
     /// `text` with every case-insensitive occurrence of the query wrapped in a
@@ -332,6 +356,12 @@ Item {
             return r.tagNames
         return ""
     }
+    property double cachedDayStartMs: {
+        const now = new Date()
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    }
+    readonly property var cachedLocale: Qt.locale()
+
     /// The relative stamp the modified and created columns print (§7.1.4):
     /// today's time, "yesterday", a weekday inside seven days, then the
     /// localised short date. Computed from the raw epoch stamp in the user's
@@ -340,20 +370,23 @@ Item {
     function relativeTime(milliseconds) {
         if (!milliseconds || milliseconds <= 0)
             return "—"
+        const nowMs = Date.now()
+        if (nowMs - root.cachedDayStartMs >= 86400000 || nowMs < root.cachedDayStartMs) {
+            const now = new Date(nowMs)
+            root.cachedDayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        }
         const then = new Date(milliseconds)
-        const now = new Date()
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
         const startOfThen = new Date(then.getFullYear(), then.getMonth(), then.getDate()).getTime()
-        const days = Math.round((startOfToday - startOfThen) / 86400000)
+        const days = Math.round((root.cachedDayStartMs - startOfThen) / 86400000)
         if (days > 0 && days < 7) {
             const time = Qt.formatTime(then, "HH:mm")
             if (days === 1)
                 return qsTr("昨天 %1").arg(time)
-            return then.toLocaleDateString(Qt.locale(), "ddd") + " " + time
+            return then.toLocaleDateString(root.cachedLocale, "ddd") + " " + time
         }
         if (days === 0)
             return Qt.formatTime(then, "HH:mm")
-        return then.toLocaleDateString(Qt.locale())
+        return then.toLocaleDateString(root.cachedLocale)
     }
     /// The tooltip: the full local stamp, which is what a relative label hides.
     function fullTimestamp(milliseconds) {
@@ -1971,7 +2004,7 @@ Item {
             /// parked viewport above brings the position back on return.
             model: root.viewMode === "list" ? root.model : null
             reuseItems: true
-            cacheBuffer: 2600
+            cacheBuffer: 800
             clip: true
             focus: true
             /// Tab reaches the listing from the sidebar and leaves it for the
@@ -2035,6 +2068,7 @@ Item {
             }
 
             onContentYChanged: {
+                cellToolTip.hide()
                 tagTimer.restart()
                 root.updateStickyGroup()
                 if (root.viewMode === "list" && !root.restoringParked)
@@ -2090,7 +2124,6 @@ Item {
                 required property string filePath
                 required property string relativePath
                 required property string sizeText
-                required property string modifiedText
                 required property bool isDir
                 required property bool hidden
                 /// The read-only attribute, the one permission fact the
@@ -2103,10 +2136,8 @@ Item {
                 /// `added`, `modified`, `untracked`, or empty when the file is
                 /// clean. The search model answers empty for every row.
                 required property string gitStatus
-                required property string createdText
                 required property bool createdFallback
                 required property string tagNames
-                required property string tagIds
                 required property string tagColors
                 required property string groupLabel
                 /// §7.1.6: the type label Rust already resolved.
@@ -2162,7 +2193,8 @@ Item {
                     ? qsTr("链接已失效")
                     : (row.readOnly ? qsTr("只读，无写入权限") : "")
                 readonly property bool transferring: root.transferSet[row.filePath] === true
-                readonly property bool cloudPath: /^(cloud|webdav|webdavs|sftp|ftp|smb):\/\//i.test(row.filePath)
+                readonly property bool cloudPath: row.transferring
+                    && /^(cloud|webdav|webdavs|sftp|ftp|smb):\/\//i.test(row.filePath)
                 /// §6.3.2: at most one 8 dp status mark on the glyph, in the
                 /// order that matters most. The full explanation is in the row
                 /// suffix, so the mark only has to be a second channel.
@@ -2199,9 +2231,10 @@ Item {
                     ? "." + row.extension : ""
                 readonly property real nameBudget: Math.max(0,
                     nameCell.width - row.tagDotsWidth - (row.hasPath ? 104 : 0))
-                readonly property real nameIntrinsic: stemMetrics.advanceWidth
-                    + (row.separateExtension ? 1 + extensionMetrics.advanceWidth : 0)
-                readonly property bool truncated: row.nameIntrinsic > row.nameBudget
+                readonly property real nameIntrinsic: row.separateExtension
+                    ? (stemMetrics.advanceWidth + 1 + extensionMetrics.advanceWidth) : 0
+                readonly property bool truncated: row.separateExtension
+                    && row.nameIntrinsic > row.nameBudget
                 /// A stem below the rule's 14 characters elides as one string
                 /// rather than keeping a two-character fragment of it.
                 readonly property bool singleString: row.truncated
@@ -2220,7 +2253,7 @@ Item {
 
                 TextMetrics {
                     id: stemMetrics
-                    text: row.stemText
+                    text: row.separateExtension ? row.stemText : ""
                     font.family: Theme.uiFamily
                     font.pixelSize: Theme.typeRow
                     font.weight: 450
@@ -2228,7 +2261,7 @@ Item {
 
                 TextMetrics {
                     id: extensionMetrics
-                    text: row.extensionText
+                    text: row.separateExtension ? row.extensionText : ""
                     font.family: Theme.uiFamily
                     font.pixelSize: Theme.typeCaption
                 }
@@ -2333,8 +2366,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     source: row.showThumbnail || ExplorerPrefs.iconStyle !== "system"
                         ? "" : row.iconSource
-                    sourceSize.width: Math.round(18 * Screen.devicePixelRatio)
-                    sourceSize.height: Math.round(18 * Screen.devicePixelRatio)
+                    sourceSize.width: Math.round(18 * root.dpr)
+                    sourceSize.height: Math.round(18 * root.dpr)
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     smooth: true
@@ -2350,8 +2383,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: row.showThumbnail
                     source: row.showThumbnail ? row.thumbnailSource : ""
-                    sourceSize.width: Math.round(36 * Screen.devicePixelRatio)
-                    sourceSize.height: Math.round(36 * Screen.devicePixelRatio)
+                    sourceSize.width: Math.round(36 * root.dpr)
+                    sourceSize.height: Math.round(36 * root.dpr)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
@@ -2364,6 +2397,7 @@ Item {
                 FileIcon {
                     x: 16
                     edge: 18
+                    dpr: root.dpr
                     anchors.verticalCenter: parent.verticalCenter
                     visible: !row.showThumbnail
                         && (ExplorerPrefs.iconStyle !== "system"
@@ -2377,83 +2411,88 @@ Item {
                     Accessible.ignored: true
                 }
 
-                /// §6.3.2's status mark: one 8 dp mark in the glyph's
-                /// bottom-right corner. No Canvas here — the lock is two
-                /// rectangles and the cloud is a Solar mark.
-                Item {
+                /// §6.3.2's status mark: loaded only on rows that actually have a
+                /// broken-link, lock, cloud or transfer status (~99% stay unloaded).
+                Loader {
                     x: 16 + 18 - 8
                     y: rowIcon.y + rowIcon.height - 9
                     width: 9
                     height: 9
-                    visible: row.statusMark !== ""
+                    active: row.statusMark !== ""
+                    visible: active
                     Accessible.ignored: true
 
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: row.statusMark === "broken"
-                        kind: "external"
-                        implicitWidth: 9
-                        implicitHeight: 9
-                        tint: Theme.danger
-                    }
+                    sourceComponent: Item {
+                        anchors.fill: parent
 
-                    Item {
-                        anchors.centerIn: parent
-                        visible: row.statusMark === "locked"
-                        width: 7
-                        height: 8
+                        Glyph {
+                            anchors.centerIn: parent
+                            visible: row.statusMark === "broken"
+                            kind: "external"
+                            implicitWidth: 9
+                            implicitHeight: 9
+                            tint: Theme.danger
+                        }
 
-                        Rectangle {
-                            x: 2
-                            y: 0
-                            width: 3
-                            height: 4
-                            radius: 1.5
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Theme.warning
+                        Item {
+                            anchors.centerIn: parent
+                            visible: row.statusMark === "locked"
+                            width: 7
+                            height: 8
+
+                            Rectangle {
+                                x: 2
+                                y: 0
+                                width: 3
+                                height: 4
+                                radius: 1.5
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Theme.warning
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                width: parent.width
+                                height: 5
+                                radius: 1
+                                color: Theme.warning
+                            }
+                        }
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            visible: row.statusMark === "cloud"
+                            kind: "cloud"
+                            implicitWidth: 9
+                            implicitHeight: 9
+                            tint: Theme.accent
                         }
 
                         Rectangle {
-                            anchors.bottom: parent.bottom
-                            width: parent.width
-                            height: 5
-                            radius: 1
-                            color: Theme.warning
+                            anchors.centerIn: parent
+                            visible: row.statusMark === "busy"
+                            width: 6
+                            height: 6
+                            radius: 3
+                            color: Theme.accent
                         }
-                    }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: row.statusMark === "cloud"
-                        kind: "cloud"
-                        implicitWidth: 9
-                        implicitHeight: 9
-                        tint: Theme.accent
-                    }
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        visible: row.statusMark === "busy"
-                        width: 6
-                        height: 6
-                        radius: 3
-                        color: Theme.accent
                     }
                 }
 
                 /// Measuring a directory's size is a background operation;
                 /// the row that started it shows a 12 dp ring (§7.1.7).
-                Item {
+                Loader {
                     id: measuringRing
                     x: Math.max(0, detailsRow.x - 20)
                     width: 12
                     height: 12
                     anchors.verticalCenter: parent.verticalCenter
+                    active: row.measuring
                     visible: row.measuring
                     Accessible.ignored: true
 
-                    Shape {
+                    sourceComponent: Shape {
                         anchors.fill: parent
                         ShapePath {
                             strokeColor: Theme.accent
@@ -2474,7 +2513,7 @@ Item {
                             to: 360
                             duration: 900
                             loops: Animation.Infinite
-                            running: row.measuring
+                            running: true
                         }
                     }
                 }
@@ -2539,17 +2578,29 @@ Item {
                         leftPadding: 8
                         spacing: 3
 
-                        Repeater {
-                            model: row.tagDots
-
-                            Rectangle {
-                                required property string modelData
-                                width: 6
-                                height: 6
-                                radius: 3
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: Theme.tagColorFor(modelData)
-                            }
+                        Rectangle {
+                            visible: row.tagDots.length > 0
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: row.tagDots.length > 0 ? Theme.tagColorFor(row.tagDots[0]) : "transparent"
+                        }
+                        Rectangle {
+                            visible: row.tagDots.length > 1
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: row.tagDots.length > 1 ? Theme.tagColorFor(row.tagDots[1]) : "transparent"
+                        }
+                        Rectangle {
+                            visible: row.tagDots.length > 2
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: row.tagDots.length > 2 ? Theme.tagColorFor(row.tagDots[2]) : "transparent"
                         }
                     }
 
@@ -2598,24 +2649,29 @@ Item {
                     }
                 }
 
-                /// A symbolic link is marked at the end of the row (§6.1.6).
-                /// The marker sits in the row's right padding, so it never
-                /// shifts the columns beside it. A broken link uses `danger`.
-                Glyph {
-                    visible: row.category === "link"
+                /// A symbolic link is marked at the end of the row (§6.1.6),
+                /// loaded only for symlink rows so ordinary rows allocate zero Glyphs.
+                Loader {
                     x: root.tableWidth - 16
                     width: 12
                     height: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    kind: "external"
-                    tint: row.brokenLink ? Theme.danger : Theme.inkTertiary
+                    active: row.category === "link"
+                    visible: active
                     Accessible.ignored: true
+
+                    sourceComponent: Glyph {
+                        anchors.fill: parent
+                        kind: "external"
+                        tint: row.brokenLink ? Theme.danger : Theme.inkTertiary
+                        Accessible.ignored: true
+                    }
                 }
 
                 /// The details columns, right-anchored in the order the
-                /// header paints them. A column the pane cannot afford is
-                /// dropped by `shownColumns`, and the name cell grows into
-                /// the space.
+                /// header paints them (`size`, `type`, `modified`, `created`,
+                /// `tags`). Fixed column items avoid per-row Repeater + 16
+                /// Loaders while keeping identical layout and accessibility.
                 Row {
                     id: detailsRow
                     x: root.detailsLeft
@@ -2623,193 +2679,240 @@ Item {
                     height: parent.height
                     spacing: 0
 
-                    Repeater {
-                        model: root.shownColumns
+                    /// §7.1.4: size — right-aligned, tabular.
+                    Text {
+                        id: sizeCell
+                        visible: root.showSizeCol
+                        width: root.sizeColWidth
+                        height: detailsRow.height
+                        rightPadding: root.columnGutter
+                        horizontalAlignment: Text.AlignRight
+                        verticalAlignment: Text.AlignVCenter
+                        text: root.showSizeCol ? row.sizeText : ""
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.features: { "tnum": 1 }
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
 
-                        Item {
-                            id: cell
+                    /// Type + git status letter (§7.1.6).
+                    Item {
+                        id: typeCell
+                        visible: root.showTypeCol
+                        width: root.typeColWidth
+                        height: detailsRow.height
 
-                            required property string modelData
-                            width: root.effectiveColumnWidth(modelData)
-                            height: detailsRow.height
+                        Row {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.rightMargin: root.columnGutter
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
 
-                            /// One column kind per cell. The four layouts used
-                            /// to be instantiated together and switched with
-                            /// `visible`, so every cell paid for all of them —
-                            /// including the time column's tooltip — on every
-                            /// row. A Loader builds only the kind this column
-                            /// actually is.
-
-                            /// Type: the human label at inkSecondary, then the
-                            /// git status as one letter hugging its right edge
-                            /// (§7.1.6) — not a badge.
-                            Loader {
-                                anchors.fill: parent
-                                active: cell.modelData === "type"
-                                sourceComponent: Row {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: root.columnGutter
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 6
-
-                                    Text {
-                                        /// Natural width, capped by the cell:
-                                        /// a fixed cell-wide run pushed the git
-                                        /// letter to the column's right edge,
-                                        /// where it read as a separate mark
-                                        /// rather than as part of the type.
-                                        width: Math.min(implicitWidth,
-                                            Math.max(0, cell.width - root.columnGutter
-                                                - (row.hasGitStatus ? 18 : 0)))
-                                        text: Localize.typeName(row.typeName)
-                                        color: Theme.inkSecondary
-                                        font.pixelSize: Theme.typeCaption
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                        Accessible.ignored: true
-                                    }
-
-                                    Text {
-                                        visible: row.hasGitStatus
-                                        text: row.gitLetter
-                                        color: row.gitBadgeColor
-                                        font.family: Theme.monoFamily
-                                        font.pixelSize: Theme.typeMicro
-                                        font.weight: Font.Medium
-                                        textFormat: Text.PlainText
-                                        Accessible.ignored: true
-                                    }
-                                }
+                            Text {
+                                width: Math.min(implicitWidth,
+                                    Math.max(0, typeCell.width - root.columnGutter
+                                        - (row.hasGitStatus ? 18 : 0)))
+                                text: root.showTypeCol ? Localize.typeName(row.typeName) : ""
+                                color: Theme.inkSecondary
+                                font.pixelSize: Theme.typeCaption
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                Accessible.ignored: true
                             }
 
-                            /// §7.1.4: the size is one right-aligned, tabular
-                            /// run. The number/unit split it used to be put the
-                            /// unit in a 30 dp track, which left the figure
-                            /// floating 34 dp off the column's right rule — the
-                            /// rule the heading above it is set on.
-                            Loader {
-                                anchors.fill: parent
-                                active: cell.modelData === "size"
-                                sourceComponent: Text {
-                                    anchors.fill: parent
-                                    anchors.rightMargin: root.columnGutter
-                                    horizontalAlignment: Text.AlignRight
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: row.sizeText
-                                    color: Theme.inkSecondary
-                                    font.pixelSize: Theme.typeCaption
-                                    font.features: { "tnum": 1 }
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    Accessible.ignored: true
-                                }
-                            }
-
-                            /// Modified and created: a relative label, right
-                            /// aligned, tabular (§7.1.4). The full local stamp
-                            /// stays available to a screen reader.
-                            Loader {
-                                anchors.fill: parent
-                                active: cell.modelData === "modified"
-                                    || cell.modelData === "created"
-                                sourceComponent: Text {
-                                    anchors.fill: parent
-                                    anchors.rightMargin: root.columnGutter
-                                    horizontalAlignment: Text.AlignRight
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: root.cellText(row, cell.modelData)
-                                    color: cell.modelData === "created" && row.createdFallback
-                                        ? Theme.inkTertiary : Theme.inkSecondary
-                                    font.pixelSize: Theme.typeCaption
-                                    font.features: { "tnum": 1 }
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    Accessible.description: cell.modelData === "modified"
-                                        ? root.fullTimestamp(row.modifiedAt)
-                                        : root.fullTimestamp(row.createdAt)
-
-                                    /// §7.1.4: the column prints a relative
-                                    /// label; the absolute stamp is one hover away.
-                                    ToolTip {
-                                        text: cell.modelData === "modified"
-                                            ? root.fullTimestamp(row.modifiedAt)
-                                            : root.fullTimestamp(row.createdAt)
-                                    }
-                                }
-                            }
-
-                            Loader {
-                                anchors.fill: parent
-                                active: cell.modelData === "tags"
-                                sourceComponent: Row {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 4
-                                    anchors.rightMargin: root.columnGutter
-                                    spacing: 4
-
-                                    /// §7.1.2: at most two outline capsules and a
-                                    /// remainder count. No coloured fill (§6.1.7),
-                                    /// only the 5 dp dot and the name.
-                                    Repeater {
-                                        model: row.tagNamesList.slice(0, 2)
-
-                                        Rectangle {
-                                            id: tagCapsule
-                                            required property string modelData
-                                            required property int index
-
-                                            width: Math.min(48, tagPill.implicitWidth + 12)
-                                            height: 16
-                                            radius: Theme.radiusFull
-                                            color: "transparent"
-                                            border.width: 1
-                                            border.color: Theme.outlineVariant
-
-                                            Row {
-                                                id: tagPill
-                                                anchors.centerIn: parent
-                                                spacing: 3
-
-                                                Rectangle {
-                                                    width: 5
-                                                    height: 5
-                                                    radius: 2.5
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    color: Theme.tagColorFor(
-                                                        row.tagColorsList[tagCapsule.index] || "")
-                                                }
-
-                                                Text {
-                                                    width: Math.min(30, implicitWidth)
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: tagCapsule.modelData
-                                                    color: Theme.inkSecondary
-                                                    font.pixelSize: Theme.typeMicro
-                                                    textFormat: Text.PlainText
-                                                    elide: Text.ElideRight
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        visible: row.tagNamesList.length > 2
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "+" + (row.tagNamesList.length - 2)
-                                        color: Theme.inkTertiary
-                                        font.pixelSize: Theme.typeMicro
-                                        font.features: { "tnum": 1 }
-                                        textFormat: Text.PlainText
-                                    }
-
-                                    ToolTip {
-                                        text: row.tagNames
-                                    }
-                                }
+                            Text {
+                                visible: row.hasGitStatus
+                                text: row.gitLetter
+                                color: row.gitBadgeColor
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.typeMicro
+                                font.weight: Font.Medium
+                                textFormat: Text.PlainText
+                                Accessible.ignored: true
                             }
                         }
                     }
+
+                    /// Modified: relative label, right-aligned, tabular (§7.1.4).
+                    Text {
+                        id: modifiedCell
+                        visible: root.showModifiedCol
+                        width: root.modifiedColWidth
+                        height: detailsRow.height
+                        rightPadding: root.columnGutter
+                        horizontalAlignment: Text.AlignRight
+                        verticalAlignment: Text.AlignVCenter
+                        text: root.showModifiedCol ? root.relativeTime(row.modifiedAt) : ""
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.features: { "tnum": 1 }
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        Accessible.description: root.showModifiedCol
+                            ? root.fullTimestamp(row.modifiedAt) : ""
+                    }
+
+                    /// Created: relative label, right-aligned, tabular (§7.1.4).
+                    Text {
+                        id: createdCell
+                        visible: root.showCreatedCol
+                        width: root.createdColWidth
+                        height: detailsRow.height
+                        rightPadding: root.columnGutter
+                        horizontalAlignment: Text.AlignRight
+                        verticalAlignment: Text.AlignVCenter
+                        text: root.showCreatedCol
+                            ? (row.createdAt ? root.relativeTime(row.createdAt) : "—") : ""
+                        color: row.createdFallback ? Theme.inkTertiary : Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.features: { "tnum": 1 }
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        Accessible.description: root.showCreatedCol
+                            ? root.fullTimestamp(row.createdAt) : ""
+                    }
+
+                    /// Tags: at most two outline capsules and a remainder count (§7.1.2).
+                    Item {
+                        id: tagsCell
+                        visible: root.showTagsCol
+                        width: root.tagsColWidth
+                        height: detailsRow.height
+
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 4
+                            anchors.rightMargin: root.columnGutter
+                            spacing: 4
+
+                            Rectangle {
+                                visible: root.showTagsCol && row.tagNamesList.length > 0
+                                width: Math.min(48, tagPill0.implicitWidth + 12)
+                                height: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: Theme.radiusFull
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Theme.outlineVariant
+
+                                Row {
+                                    id: tagPill0
+                                    anchors.centerIn: parent
+                                    spacing: 3
+
+                                    Rectangle {
+                                        width: 5
+                                        height: 5
+                                        radius: 2.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: Theme.tagColorFor(row.tagColorsList[0] || "")
+                                    }
+
+                                    Text {
+                                        width: Math.min(30, implicitWidth)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: row.tagNamesList[0] || ""
+                                        color: Theme.inkSecondary
+                                        font.pixelSize: Theme.typeMicro
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: root.showTagsCol && row.tagNamesList.length > 1
+                                width: Math.min(48, tagPill1.implicitWidth + 12)
+                                height: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: Theme.radiusFull
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Theme.outlineVariant
+
+                                Row {
+                                    id: tagPill1
+                                    anchors.centerIn: parent
+                                    spacing: 3
+
+                                    Rectangle {
+                                        width: 5
+                                        height: 5
+                                        radius: 2.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: Theme.tagColorFor(row.tagColorsList[1] || "")
+                                    }
+
+                                    Text {
+                                        width: Math.min(30, implicitWidth)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: row.tagNamesList[1] || ""
+                                        color: Theme.inkSecondary
+                                        font.pixelSize: Theme.typeMicro
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: root.showTagsCol && row.tagNamesList.length > 2
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "+" + (row.tagNamesList.length - 2)
+                                color: Theme.inkTertiary
+                                font.pixelSize: Theme.typeMicro
+                                font.features: { "tnum": 1 }
+                                textFormat: Text.PlainText
+                            }
+                        }
+                    }
+                }
+
+                function updateCellTooltip(mouseX) {
+                    if (mouseX < detailsRow.x) {
+                        cellToolTip.hide()
+                        return
+                    }
+                    let cursorX = detailsRow.x
+                    if (root.showSizeCol) {
+                        if (mouseX < cursorX + root.sizeColWidth) {
+                            cellToolTip.hide()
+                            return
+                        }
+                        cursorX += root.sizeColWidth
+                    }
+                    if (root.showTypeCol) {
+                        if (mouseX < cursorX + root.typeColWidth) {
+                            cellToolTip.hide()
+                            return
+                        }
+                        cursorX += root.typeColWidth
+                    }
+                    if (root.showModifiedCol) {
+                        if (mouseX < cursorX + root.modifiedColWidth) {
+                            cellToolTip.scheduleFor(modifiedCell, root.fullTimestamp(row.modifiedAt))
+                            return
+                        }
+                        cursorX += root.modifiedColWidth
+                    }
+                    if (root.showCreatedCol) {
+                        if (mouseX < cursorX + root.createdColWidth) {
+                            cellToolTip.scheduleFor(createdCell, root.fullTimestamp(row.createdAt))
+                            return
+                        }
+                        cursorX += root.createdColWidth
+                    }
+                    if (root.showTagsCol && mouseX < cursorX + root.tagsColWidth) {
+                        if (row.tagNames !== "")
+                            cellToolTip.scheduleFor(tagsCell, row.tagNames)
+                        else
+                            cellToolTip.hide()
+                        return
+                    }
+                    cellToolTip.hide()
                 }
 
                 MouseArea {
@@ -2821,13 +2924,17 @@ Item {
                     /// it belongs to the text cursor, not to selection.
                     enabled: !row.editing
                     onPressed: function (mouse) {
+                        cellToolTip.hide()
                         root.keyboardCursor = false
                         if (mouse.button === Qt.LeftButton)
                             root.prepareDrag(row.index, row.selected, mouse)
                     }
                     onPositionChanged: function (mouse) {
                         root.continueDrag(mouse)
+                        if (!root.dragStarted)
+                            row.updateCellTooltip(mouse.x)
                     }
+                    onExited: cellToolTip.hide()
                     onReleased: root.dragArmed = false
                     onCanceled: root.dragArmed = false
                     onClicked: function (mouse) {
@@ -2944,6 +3051,11 @@ Item {
                     width: Math.min(implicitWidth, Math.max(0, detailsRow.x - 12))
                 }
             }
+        }
+
+        ToolTip {
+            id: cellToolTip
+            target: null
         }
 
         /// The list's own bar; the grid and the column view each mount one on

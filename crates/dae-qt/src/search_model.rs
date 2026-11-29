@@ -266,11 +266,18 @@ mod search_rows {
                 SEARCH_CATEGORY => QVariant::from(&QString::from(category_of(row.kind, &row.name))),
                 SEARCH_EXTENSION => QVariant::from(&QString::from(extension_of(&row.name))),
                 SEARCH_THUMBNAIL => {
+                    if row.kind != EntryKind::File || extension_of(&row.name).is_empty() {
+                        return QVariant::from(&QString::default());
+                    }
+                    let is_thumb_ext = dae_core::fs::preview::is_thumbnail_path(&row.name);
+                    if !is_thumb_ext && !dae_core::fs::thumbnails::is_supported_path(&row.name) {
+                        return QVariant::from(&QString::default());
+                    }
                     // A result two levels below the root is still a local file, so
                     // the thumbnail provider can answer for it exactly as it does
                     // for a listing row.
                     let remote = !vfs::is_local_path(&row.path);
-                    if remote {
+                    if remote && !is_thumb_ext {
                         QVariant::from(&QString::default())
                     } else {
                         let version = icon_version_of(row.modified_at, row.size);
@@ -280,29 +287,23 @@ mod search_rows {
                     }
                 }
                 SEARCH_ICON => {
-                    let version =
-                        format!("{}-{}", row.modified_at.unwrap_or(0), row.size.unwrap_or(0));
-                    // Network rows only carry a usable extension in their name;
-                    // passing the full remote path to the OS icon lookup would
-                    // never match anything. Directories have no fallback icon name
-                    // that the provider can resolve, so they stay URL-less.
-                    let remote = !vfs::is_local_path(&row.path);
-                    if remote && row.kind == EntryKind::Directory {
+                    let is_dir = row.kind == EntryKind::Directory;
+                    if is_dir && !vfs::is_local_path(&row.path) {
                         return QVariant::from(&QString::default());
                     }
-                    let icon_path = if remote {
-                        row.name.as_str()
-                    } else {
-                        row.path.as_str()
-                    };
-                    QVariant::from(&QString::from(
-                        crate::icons::source_for(
-                            icon_path,
-                            row.kind == EntryKind::Directory,
-                            &version,
-                        )
-                        .as_str(),
-                    ))
+                    let url = crate::icons::source_for_lazy(
+                        &row.name,
+                        is_dir,
+                        || {
+                            if !vfs::is_local_path(&row.path) {
+                                row.name.clone()
+                            } else {
+                                row.path.clone()
+                            }
+                        },
+                        || icon_version_of(row.modified_at, row.size),
+                    );
+                    QVariant::from(&QString::from(url.as_str()))
                 }
                 SEARCH_CREATED => QVariant::from(&QString::default()),
                 SEARCH_CREATED_FALLBACK => QVariant::from(&false),

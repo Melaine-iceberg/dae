@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import dae
@@ -23,13 +24,14 @@ Item {
     /// The row's icon edge in dp. The provider is asked for a square raster at
     /// `edge * devicePixelRatio` so it stays sharp on fractional scaling.
     property int edge: 18
+    property real dpr: Screen.devicePixelRatio
     /// Folders carry `inkSecondary`, files `inkTertiary`: the outline is a
     /// supporting shape, not a second line of text.
     property color outline: Theme.inkTertiary
     /// The family mark. Defaults to `Theme.fileColor(category)`.
     property color tint: Theme.fileColor(category)
 
-    readonly property int pixelEdge: Math.max(12, Math.round(edge * Screen.devicePixelRatio))
+    readonly property int pixelEdge: Math.max(12, Math.round(edge * dpr))
 
     /// The sidebar mark for one of the seven well-known directories. Below
     /// 24 dp the folder is too small to hold a second shape (§6.3.2).
@@ -73,16 +75,21 @@ Item {
         asynchronous: false
     }
 
-    /// The known-folder mark sits inside the paper. `Glyph` is the same
-    /// `image://glyph` cache the sidebar uses, so the two never diverge.
-    Glyph {
+    /// The known-folder mark sits inside the paper. Loaded only when needed
+    /// so ordinary files and <24 dp rows never instantiate a child Glyph.
+    Loader {
         anchors.centerIn: parent
         width: Math.round(glyph.edge * 0.45)
         height: width
-        visible: glyph.knownFolder !== ""
-        kind: glyph.knownFolder
-        tint: glyph.tint
-        wash: 0
+        active: glyph.knownFolder !== ""
+        Accessible.ignored: true
+        sourceComponent: Glyph {
+            anchors.fill: parent
+            kind: glyph.knownFolder
+            tint: glyph.tint
+            wash: 0
+            Accessible.ignored: true
+        }
     }
 
     /// The provider takes colours without the leading `#`, which keeps the URL
