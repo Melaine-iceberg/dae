@@ -1,8 +1,8 @@
 # Linux 平台专属性能优化机会清单
 
-> **日期：2026-11-30 · 状态：审计完成，未实施（待立项与实测）**
+> **日期：2026-11-30 · 状态：第 1–10 项已实施并实测；清单已清空**
 > 本文是基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查整理的 **Linux 平台专属**性能优化机会清单。
-> 与 [`completion-io.md`](completion-io.md)、[`windows-directory-enumeration.md`](windows-directory-enumeration.md)、[`listing-shell-costs.md`](listing-shell-costs.md) 及 [`pgo-bolt.md`](../pgo-bolt.md) 互补：所有「已落地」或「已实测否决」的项不再重复建议，以下每一项均为**结构性识别**（待在 Linux 真机上按各节门槛补 A/B 实测后再逐项实施）。
+> 与 [`completion-io.md`](completion-io.md)、[`windows-directory-enumeration.md`](windows-directory-enumeration.md)、[`listing-shell-costs.md`](listing-shell-costs.md) 及 [`pgo-bolt.md`](../pgo-bolt.md) 互补：所有「已落地」或「已实测否决」的项不再重复建议，以下每一项均为**结构性识别**（待在 Linux 真机上按各节门槛补 A/B 实测后再逐项实施）。第 1 项的实测收益低于文档预期，第 2–10 项的实测与结论分别记录在 [`linux-directory-enumeration.md`](linux-directory-enumeration.md)、[`linux-icon-pipeline.md`](linux-icon-pipeline.md)、[`linux-file-index-watch.md`](linux-file-index-watch.md)、[`linux-thumbnail-pipeline.md`](linux-thumbnail-pipeline.md) 与 [`linux-system-events.md`](linux-system-events.md) 与 [`linux-trash-listing.md`](linux-trash-listing.md) 与 [`linux-tag-index-shards.md`](linux-tag-index-shards.md) 与 [`linux-occupancy-search-index.md`](linux-occupancy-search-index.md) 与 [`linux-reflink-page-cache.md`](linux-reflink-page-cache.md) 与 [`linux-qt-startup.md`](linux-qt-startup.md)。
 
 ## 0. 结论先行
 
@@ -11,30 +11,50 @@
 - **已落地**：
   - 全局分配器 `mimalloc`（`apps/dae/src/main.rs`）；
   - 流式分批列举（首批 512、倍增至 8192）与 Worker 线程排序/补丁（`crates/dae-core/src/fs/listing.rs`、`crates/dae-qt/src/model.rs`）；
+  - Linux 目录列举走 `getdents64`（128 KiB 窗口）+ `statx(dirfd, ...)`，并在同一次 walk 里复用 dirfd 判断悬空符号链接（`crates/dae-core/src/fs/local/linux_directory.rs`）；与 `std` walk 的逐字段一致性由 `the_two_linux_walks_build_the_same_rows` 固定。实测出货流式路径收益约 1.9%（35,923 条目），详见 [`linux-directory-enumeration.md`](linux-directory-enumeration.md)；
+  - Linux freedesktop 图标查找：主题目录内存索引、SVG 直接交原始 RGBA 给 `QImage`、共享/路径分离的 LRU 缓存（`crates/dae-core/src/fs/icons/linux.rs`、`crates/dae-qt/src/icons.rs`、`crates/dae-qt/cpp/icon_image.h`）。实测 miss 搜索 0.675 → 0.040 ms，`pdf` 命中 1.940 → 1.129 ms（原始像素 0.864 ms），详见 [`linux-icon-pipeline.md`](linux-icon-pipeline.md)；
+  - Linux 文件索引监听改为忽略感知的 inotify 树：每个未被 `ALWAYS_IGNORED` 覆盖的目录一个 watch，运行期增量挂载/卸载（`crates/dae-core/src/fs/file_index/feeder.rs`）。合成 fixture 926 → 121 个 watch（−87%），本仓库 15,130 → 136（−99.1%），详见 [`linux-file-index-watch.md`](linux-file-index-watch.md)；
+  - Linux 缩略图管线：`.thumbnailer` / `ffmpeg` 程序解析缓存、`pidfd_open` + `poll` 等待子进程、缓存命中与发布后直接交文件路径给 `QImageReader`（`crates/dae-core/src/fs/thumbnails/linux.rs`、`crates/dae-qt/cpp/image_provider.cpp`）。程序解析 9.7 → 0.6 µs，5 ms 子进程等待 20.15 → 6.52 ms，32 KiB 缓存命中读取 4.5 → 0.8 µs；同时修正 provider 剥掉绝对路径前导 `/` 导致本地缩略图全 miss 的问题，详见 [`linux-thumbnail-pipeline.md`](linux-thumbnail-pipeline.md)；
+  - Linux 系统状态与挂载卷：挂载变更改为 `poll(/proc/self/mountinfo)`，强调色改为 `zbus` 长连接订阅 portal `SettingChanged`（`crates/dae-qt/src/system_watch.rs`、`crates/dae-qt/src/platform.rs`）。空闲 6 s 实测 0 次重复 `/proc/mounts` / `/dev/disk/by-label` 扫描与 0 次重复 D-Bus 建连，挂载唤醒即到，portal 信号端到端约 0.7 ms，详见 [`linux-system-events.md`](linux-system-events.md)；
+  - Linux 回收站列表直读 `.trashinfo`：每条只做一次 `symlink_metadata` 判定目录/文件，不再逐条 `trash::os_limited::metadata()`（目录会被 `read_dir` 计数后丢弃）。合成 1,100 条（含 100 个各 100 子项的目录）15.39 → 10.41 ms（debug），字段与 `trash` crate 逐项一致，详见 [`linux-trash-listing.md`](linux-trash-listing.md)；
+  - Linux 标签索引按挂载点分片、xattr 单次读取：`volume_key` 取最长挂载点前缀（根文件系统仍是 `"/"`，旧分片自动拆分），`sys::read` 先在 512 字节栈缓冲一次 `getxattr` 并在回调中解码。小型载荷 2 → 1 次系统调用（10,001 次读取 10,001 次调用），16,000 条单分片解析 38.75 ms vs 4,000 条分片 8.85 ms（debug），详见 [`linux-tag-index-shards.md`](linux-tag-index-shards.md)；
+  - Linux 占用进程探测与桌面索引：`/proc` 扫描改为 `openat`/`getdents64`/`readlinkat` + rayon 并发 + 目标 `HashSet`，约 5 → 1.3 ms（单目标）、约 60 → 3.2 ms（256 目标，debug）；dae 文件索引覆盖全部搜索根时不再启动 `tracker3` / `baloosearch`。详见 [`linux-occupancy-search-index.md`](linux-occupancy-search-index.md)；
+  - Linux 大文件拷贝：无速限、≥16 MiB 时先试 `ioctl(FICLONE)`，成功即 CoW 克隆且不启动进度轮询线程；限速路径的源句柄设 `POSIX_FADV_SEQUENTIAL`，普通/限速大文件成功后对源和目标 `POSIX_FADV_DONTNEED`。256 MiB btrfs 实测 `fs::copy` 40.45 ms、FICLONE 6.30 ms、带进度 51.71 ms（debug），详见 [`linux-reflink-page-cache.md`](linux-reflink-page-cache.md)；
   - QML AOT 预编译（`apps/dae/build.rs`）；
   - 本地无速限拷贝走 `std::fs::copy`（Linux 上 Rust std 已调用 `copy_file_range`）；
-  - Linux PGO + LLVM BOLT 构建管线（`scripts/opt/`、`docs/pgo-bolt.md`）。
+  - Linux PGO + LLVM BOLT 构建管线（`scripts/opt/`、`docs/pgo-bolt.md`）；
+  - Linux Qt 启动层：Alpha 缓冲只在平台可能合成背景时开启（X11 与无
+    `ext-background-effect-v1` 的 Wayland 不再分配 ARGB 表面）；字体预热经 A/B 实测在
+    Linux 上无收益，保持不做；PGO 训练语料改为自然序大目录并驱动滚动/搜索/视图切换，
+    Linux 的 C++ 桥由脚本自动用与 rustc 同 LLVM 的 `clang++` 编译进同一份 profile。
+    详见 [`linux-qt-startup.md`](linux-qt-startup.md)。
 - **已实测否决**：
   - 将普通文件 I/O 机制整体替换为 `io_uring`（见 `completion-io.md`：在资源管理器的短队列/小文件/枚举主路径上，派发机制本身不是瓶颈，关键在于**减少系统调用次数、消除子进程启动和跨边界重复编解码**）。
 
 ### 0.2 Linux 专属待优化项总览
 
+第 1–10 项均已完成，见 §1–§10 与各自的专用文档；下表不再保留待办项。
+
 | 优先级 | 模块 / 路径 | 现状瓶颈 | 优化方向 |
 |---:|---|---|---|
-| 1 | `fs/local/directory.rs` | `std::fs::read_dir` + 逐条按完整路径 `metadata()` | `getdents64` 大缓冲 + `statx(dirfd, ...)` / `fstatat` |
-| 2 | `fs/icons/linux.rs`、`dae-qt/src/icons.rs` | 每次 miss 数十次路径 `stat`/`open`；SVG 先编码 PNG 再给 `QImage` 解码；512 项 FIFO 缓存 | 主题图标内存索引 / `icon-theme.cache`；直接传像素或 Qt 侧渲染；LRU 缓存 |
-| 3 | `fs/file_index/feeder.rs` | 索引监听直接 `RecursiveMode::Recursive`（Linux 为每子目录建 `inotify` watch，且未过滤 `ALWAYS_IGNORED`） | 监听树跳过忽略目录；条件允许时用 `fanotify` 整文件系统监听 |
-| 4 | `fs/thumbnails/linux.rs` | 每次未命中 `.thumbnailer` 都 `which("ffmpeg")` 扫 `$PATH`；缓存命中仍全量 `fs::read` 跨 FFI；20 ms sleep 轮询子进程 | `OnceLock` 缓存路径；缓存命中交由 `QImageReader` 直读；`pidfd_open` + `poll` |
-| 5 | `dae-qt/src/system_watch.rs`、`platform.rs`、`fs/sidebar.rs` | 非 Windows 每 2 s 全量扫 `/proc/mounts` + `/dev/disk/by-label`，每 2 s 新建 D-Bus 连接读强调色 | `poll(/proc/self/mountinfo)` 或 netlink uevent；`zbus` 订阅 `SettingChanged` 信号 |
-| 6 | `fs/trash_view.rs` | 逐条目调 `trash::os_limited::metadata(item)`，对目录项结果直接丢弃为 `None` | 参照 `recycle_bin.rs` 直读 `.trashinfo` + 单次 `symlink_metadata` |
-| 7 | `fs/tags.rs` | Linux `volume_key` 硬编码 `"/"` 导致全系统共用单分片与 xattr 探测缓存；`getxattr` 每次发 2 次 syscall | 按 `st_dev` / 挂载点分片；`sys::get` 用栈缓冲单次 `getxattr` |
-| 8 | `fs/occupancy.rs`、`fs/search_index.rs` | 占用探测串行全扫 `/proc/<pid>/fd`；系统索引每次 spawn `tracker3` / `baloosearch` 子进程 | `/proc/<pid>` 先按 UID 过滤并发扫 + `getdents64`/`readlinkat`；直连 D-Bus/SQLite 或优先本地索引 |
-| 9 | `fs/local/operations.rs` | 大文件固定起 50 ms 轮询线程走 `fs::copy`；跨设备/限速大拷贝可能污染 page cache | 优先 `ioctl(FICLONE)`；大拷贝配合 `posix_fadvise` |
-| 10 | `dae-qt/cpp/window.h`、`apps/dae/src/main.rs`、`docs/pgo-bolt.md` | 无条件 `setDefaultAlphaBuffer(true)`；Linux 未做字体预热；PGO 训练未覆盖自然序且默认 GCC 跳过 C++ 桥接 | 按需开 Alpha；评估 Fontconfig/RHI 启动；`CXX=clang++` 联合 PGO + 真实训练负载 |
+| — | — | 清单已清空 | — |
 
 ---
 
 ## 1. 目录列举：`getdents64` + `statx(dirfd, ...)`
+
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-directory-enumeration.md`](linux-directory-enumeration.md)。实测修正了本节立项时的
+> 两个前提：
+>
+> 1. 现代 Rust 在 Linux/glibc 上，`DirEntry::metadata()` **已经**调用
+>    `statx(dirfd, name, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT,
+>    STATX_BASIC_STATS | STATX_BTIME)`，不存在「按完整路径重新遍历」这一项可省；
+> 2. 既有流水线已经对 ≥128 条的批次用 rayon 并行读元数据，`statx` 延迟已被并行掩盖。
+>
+> 因此实际去掉的是 `std` 的每条目分配（`Arc<InnerReadDir>` 克隆 + 名字 `CString`）与
+> glibc `readdir` 的 32 KiB 缓冲；出货流式路径 10.60 ms → 10.40 ms（35,923 条目、7 次中位，
+> 约 −1.9%，接近噪声）。下面的「现状 / 优化方案」保留立项时的文本，作为记录。
 
 ### 现状
 
@@ -60,6 +80,12 @@ Unix/Linux 端（`crates/dae-core/src/fs/local/directory.rs`）仍使用 `std::f
 
 ## 2. freedesktop 图标查找与 SVG 光栅化
 
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-icon-pipeline.md`](linux-icon-pipeline.md)。主题索引采用「每个目录一次懒加载
+> `read_dir`」而不是解析 GTK 的二进制 `icon-theme.cache`；SVG 走原始 RGBA；缓存拆成
+> 512 条共享 LRU + 128 条 path LRU。miss 搜索 0.675 → 0.040 ms，`pdf` 命中
+> 1.940 → 1.129 ms，原始像素 0.864 ms。下面的「现状 / 优化方案」保留立项时的文本。
+
 ### 现状
 
 - **高频 miss 放大系统调用**：`crates/dae-core/src/fs/icons/linux.rs` 的 `lookup()` 按 `names × theme_chain × data_roots × theme.directories_for(...) × ["svg", "png"]` 拼接路径并逐一尝试读取。遇到主题未覆盖的 MIME 类型（如 `.rs`、`mime_guess` 猜出的小众类型），每次都会触发数十至上百次失败的 `stat`/`open`；
@@ -75,6 +101,14 @@ Unix/Linux 端（`crates/dae-core/src/fs/local/directory.rs`）仍使用 `std::f
 ---
 
 ## 3. 全盘文件索引的 `inotify` 递归监听开销
+
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-file-index-watch.md`](linux-file-index-watch.md)。Linux 上监听改为
+> `NonRecursive` + 自维护目录树，挂载时复用 `crawl_overrides()` 的 `ALWAYS_IGNORED` 规则，
+> 新目录按同样规则增量挂载。合成 fixture 926 → 121 个 inotify watch（−87%），本仓库
+> 15,130 → 136 个（−99.1%）。fanotify **未实装**：`FAN_MARK_MOUNT` /
+> `FAN_MARK_FILESYSTEM` 需要 `CAP_SYS_ADMIN`，非特权进程无法用它替代整棵挂载的监听。
+> 下面的「现状 / 优化方案」保留立项时的文本。
 
 ### 现状
 
@@ -94,6 +128,14 @@ Unix/Linux 端（`crates/dae-core/src/fs/local/directory.rs`）仍使用 `std::f
 
 ## 4. Linux 缩略图管线（`.thumbnailer` / `ffmpeg`）
 
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-thumbnail-pipeline.md`](linux-thumbnail-pipeline.md)。`.thumbnailer` 与
+> `ffmpeg` 的程序解析结果随列表缓存；等待改为 `pidfd_open` + `poll`（旧内核/seccomp
+> 回退 20 ms 轮询）；缓存命中与发布后的帧以文件路径穿过 FFI，Qt 直接
+> `QImageReader(cached_path)`。实测程序解析 9.7 → 0.6 µs，5 ms 子进程等待
+> 20.15 → 6.52 ms，32 KiB 缓存命中读取 4.5 → 0.8 µs。未额外加子进程信号量：渲染池的
+> 三个线程已经限制了并发。下面的「现状 / 优化方案」保留立项时的文本。
+
 ### 现状
 
 `crates/dae-core/src/fs/thumbnails/linux.rs` 存在三处纯 Linux 侧可消减开销：
@@ -111,6 +153,14 @@ Unix/Linux 端（`crates/dae-core/src/fs/local/directory.rs`）仍使用 `std::f
 ---
 
 ## 5. 替换系统状态与挂载卷的 2 秒轮询
+
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-system-events.md`](linux-system-events.md)。Linux 上挂载变更改为
+> `poll(/proc/self/mountinfo)`（每次唤醒后重开句柄），强调色改为 `zbus` 长连接订阅
+> `org.freedesktop.portal.Settings::SettingChanged`；macOS 保留 2 秒轮询，Windows 继续用
+> 注册表通知与 `WM_DEVICECHANGE`。空闲 6 s 实测 0 次重复 `/proc/mounts` /
+> `/dev/disk/by-label` 扫描与 0 次重复 D-Bus 建连，单轮旧轮询成本（debug）约 0.4 + 0.8 ms，
+> 挂载唤醒即到，portal 信号端到端约 0.7 ms。下面的「现状 / 优化方案」保留立项时的文本。
 
 ### 现状
 
@@ -130,6 +180,15 @@ Unix/Linux 端（`crates/dae-core/src/fs/local/directory.rs`）仍使用 `std::f
 
 ## 6. 回收站列表直读
 
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-trash-listing.md`](linux-trash-listing.md)。Linux 直接扫描
+> `$XDG_DATA_HOME/Trash` 与各挂载点的 `.Trash-$UID` / `.Trash/$UID`：
+> 解析 `.trashinfo` 的 `Path` / `DeletionDate` 后，只对 `files/<name>` 做一次
+> `symlink_metadata`，不再调用逐条 `trash::os_limited::metadata()`。合成 1,100 条
+> （含 100 个各 100 子项的目录）15.39 → 10.41 ms（debug），id 与全部展示字段和
+> `trash` crate 列表逐项一致；恢复/彻底删除/清空仍走 `trash` crate。其他 freedesktop
+> 系统、macOS 与 Windows 不变。下面的「现状 / 优化方案」保留立项时的文本。
+
 ### 现状
 
 Windows 端在 `crates/dae-core/src/fs/trash_view/recycle_bin.rs` 绕过外壳直接解析 `$Recycle.Bin` 的 `$I` 头，将 17,945 条回收站扫描从 32 s 降到 0.84 s。
@@ -143,6 +202,14 @@ Windows 端在 `crates/dae-core/src/fs/trash_view/recycle_bin.rs` 绕过外壳�
 ---
 
 ## 7. 标签索引分片与 xattr 系统调用
+
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-tag-index-shards.md`](linux-tag-index-shards.md)。Linux 上 `volume_key`
+> 改为最长挂载点前缀（根文件系统仍为 `"/"`，首次启动自动把旧单分片按卷拆开），
+> `STREAM_SUPPORT` 使用同一个键；xattr 读取先走 512 字节栈缓冲区并直接解码，
+> 仅 `ERANGE` 时查长度并堆读。小型标签载荷 2 → 1 次 `getxattr`，16,000 条单分片
+> 解析 38.75 ms vs 4,000 条卷分片 8.85 ms（debug）。Windows/macOS 分片策略不变。
+> 下面的「现状 / 优化方案」保留立项时的文本。
 
 ### 现状
 
@@ -162,6 +229,15 @@ Windows 端在 `crates/dae-core/src/fs/trash_view/recycle_bin.rs` 绕过外壳�
 
 ## 8. 占用进程探测（`/proc`）与桌面搜索索引
 
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-occupancy-search-index.md`](linux-occupancy-search-index.md)。Linux 的
+> `/proc/<pid>/fd` 扫描改为 `openat`/`getdents64`/`readlinkat` + rayon 并发，
+> 目标路径用 `HashSet` 比较（1 个目标约 5 → 1.3 ms，256 个目标约 60 → 3.2 ms，
+> debug）；dae 文件索引覆盖所有搜索根时跳过 `tracker3` / `baloosearch`，任一未覆盖
+> 的根仍保留平台索引补足。直接 D-Bus/SQLite 查询未实装：稳定状态下已不再 spawn，
+> 未覆盖的根只在冷启动时拉起一次。Windows/macOS 的占用探测不变。下面的
+> 「现状 / 优化方案」保留立项时的文本。
+
 ### 现状
 
 - **占用进程探测**（`crates/dae-core/src/fs/occupancy.rs`）：删除遇 `PermissionDenied` 或用户查看占用时，单线程串行遍历 `/proc` 下所有数字 PID 的 `/proc/<pid>/fd/*`，逐个 `readlink`。在多进程/重型浏览器与 IDE 共存的 Linux 桌面上，容易在大量无权限访问的系统/其他用户进程上产生大量无效 `EACCES` 系统调用；
@@ -176,6 +252,15 @@ Windows 端在 `crates/dae-core/src/fs/trash_view/recycle_bin.rs` 绕过外壳�
 
 ## 9. 大文件传输与页缓存行为
 
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-reflink-page-cache.md`](linux-reflink-page-cache.md)。无速限、≥16 MiB 的
+> 文件先尝试 `ioctl(FICLONE)`，成功即 CoW 克隆并按长度一次报告进度，不建立 50 ms
+> 轮询线程；失败回退原 `fs::copy`。限速路径在源 fd 上设
+> `POSIX_FADV_SEQUENTIAL`，普通/限速大文件成功后在源和目标上
+> `POSIX_FADV_DONTNEED`。256 MiB btrfs 实测 `fs::copy` 40.45 ms、FICLONE
+> 6.30 ms、`copy_file_with_progress` 51.71 ms（debug）。下面的「现状 / 优化方案」
+> 保留立项时的文本。
+
 ### 现状
 
 `crates/dae-core/src/fs/local/operations.rs` 在无速限时走 `std::fs::copy`（在 Linux 上调用 `copy_file_range`），对 ≥16 MiB 文件统一用 `copy_file_with_progress` 起一个 50 ms 轮询线程监控目标大小；有限速或跨设备场景则走 256 KiB 用户态读写循环。
@@ -188,6 +273,29 @@ Windows 端在 `crates/dae-core/src/fs/trash_view/recycle_bin.rs` 绕过外壳�
 ---
 
 ## 10. Qt Quick 显示层与 PGO / BOLT 工具链
+
+> **实施状态（2026-11-30）：已落地并实测。** 实现与完整测量见
+> [`linux-qt-startup.md`](linux-qt-startup.md)。三条结论：
+>
+> 1. **Alpha 按能力开启**：`dae_qt_enable_alpha(bool)` 接收 Rust 侧
+>    `alpha_buffer_needed()` 的结果——Linux 为 `blur_supported()`（Wayland 且合成器
+>    提供 `ext-background-effect-v1` + `BLUR`），X11 与无协议 Wayland 不再创建 ARGB
+>    表面；Windows/macOS 保持开启（DWM / NSVisualEffectView 总能合成，设置面板的
+>    运行期切换也不能落空）。`WAYLAND_DEBUG` 中 `DAE_ALPHA_BUFFER=0` 会出现
+>    `wl_surface.set_opaque_region`，默认与 `=1` 不出现；启动时间线在噪声内
+>    （X11 默认 410.9 ms vs 强制 alpha 424.8 ms，7 次中位），收益是整段会话的合成/带宽。
+>    这里按「能力」而不是「当前设置」关闭，是因为 alpha 只在窗口创建时读取一次，
+>    按设置关闭会让用户在设置面板打开模糊后必须重启；
+> 2. **Linux 字体预热经实测否决**：Fontconfig 扫描约 5 ms，Qt 的字形/引擎缓存按线程
+>    隔离，工作线程的 CJK 采样不会进入 GUI 线程。`first-frame` 369.9 ms（预热）vs
+>    371.8 ms（不预热）。代码保持 Windows-only 预热，RHI 保持 Qt 默认 OpenGL
+>    （Vulkan 首帧 431.8 ms vs OpenGL 380.0 ms）；
+> 3. **PGO 覆盖完成重排与交互**：训练语料改为 2,600 条非定宽名
+>    （`IMG_1.png` … `IMG_2600.png`，> `WORKER_SORT_MIN_ROWS`），QML 在
+>    `DAE_PERF_TRAIN_QUIT_MS` 存在时驱动滚动、搜索与视图切换；Linux 上
+>    `scripts/opt/lib.mjs::profiledCxxEnv` 自动选与 rustc 同 LLVM 主版本的
+>    `clang++`，`pgo.mjs flags` 把 `CXX`/`CC` 写进 `$GITHUB_ENV`，C++ 桥与 Rust
+>    共用一份 profile。下面的「现状 / 优化方案」保留立项时的文本。
 
 ### 现状
 
