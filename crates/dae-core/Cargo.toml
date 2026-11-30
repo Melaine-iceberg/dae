@@ -150,6 +150,9 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The direct trash listing parses the spec's local `DeletionDate`; `trash`
+# already links chrono for the same conversion.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # The icon theme's SVG answers are rasterized out of process-free gdk-pixbuf
 # (no display, no main-thread hop). The windowing toolkit itself stays out of
 # this crate.

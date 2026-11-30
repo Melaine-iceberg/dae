@@ -947,6 +947,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chardetng",
+ "chrono",
  "core-foundation",
  "dirs",
  "dunce",

@@ -10,12 +10,15 @@
 //! Listing is a deliberate scan, so it runs on blocking threads; the long
 //! restore/purge operations stream progress.
 //!
-//! Freedesktop systems list through the `trash` crate, whose `os_limited` API
-//! only compiles on Windows and freedesktop-compliant Unix: macOS keeps the
-//! Trash as a private Finder domain and the crate supports only `delete` there.
-//! On macOS the four commands run directly against `~/.Trash` plus the Finder
-//! put-back records in `~/.Trash/.DS_Store` — see `macos_trash.rs` — so the
-//! whole trash view works there too.
+//! Linux lists by reading the freedesktop `.trashinfo` files directly — see
+//! `freedesktop` — because the `trash` crate's per-entry metadata call counts
+//! a deleted directory's children only for the view to discard the count.
+//! Other freedesktop systems list through the `trash` crate, whose
+//! `os_limited` API only compiles on Windows and freedesktop-compliant Unix.
+//! macOS keeps the Trash as a private Finder domain and the crate supports only
+//! `delete` there. On macOS the four commands run directly against `~/.Trash`
+//! plus the Finder put-back records in `~/.Trash/.DS_Store` — see
+//! `macos_trash.rs` — so the whole trash view works there too.
 
 use serde::Serialize;
 
@@ -23,7 +26,8 @@ use serde::Serialize;
     unix,
     not(target_os = "macos"),
     not(target_os = "ios"),
-    not(target_os = "android")
+    not(target_os = "android"),
+    not(target_os = "linux")
 ))]
 use super::types::path_to_string;
 
@@ -51,15 +55,17 @@ pub struct TrashEntry {
 #[cfg(target_os = "macos")]
 const TRASH_RESTORE_NO_ORIGIN: &str = "fs.trash_restore_no_origin";
 
-/// Freedesktop systems list the trash through the `trash` crate, which reads
-/// the `.trashinfo` file stored beside every entry. Windows parses the recycle
-/// bin directly instead (see [`recycle_bin`]); macOS keeps its Trash as a
-/// private Finder domain (see [`macos_view`]).
+/// Linux parses the `.trashinfo` file stored beside every entry (see
+/// [`freedesktop`]); the other freedesktop systems list through the `trash`
+/// crate. Windows parses the recycle bin directly instead (see
+/// [`recycle_bin`]); macOS keeps its Trash as a private Finder domain (see
+/// [`macos_view`]).
 #[cfg(all(
     unix,
     not(target_os = "macos"),
     not(target_os = "ios"),
-    not(target_os = "android")
+    not(target_os = "android"),
+    not(target_os = "linux")
 ))]
 impl TrashEntry {
     fn from_item(item: &trash::TrashItem) -> Self {
@@ -90,8 +96,14 @@ impl TrashEntry {
 #[cfg(target_os = "windows")]
 mod recycle_bin;
 
+/// Linux reads the freedesktop `.trashinfo` files directly and takes one
+/// `symlink_metadata` per payload instead of counting deleted directories.
+#[cfg(target_os = "linux")]
+mod freedesktop;
+
 /// The shell-backed implementation: restore, purge, and empty on every
-/// platform the `trash` crate supports, plus listing on freedesktop systems.
+/// platform the `trash` crate supports, plus the crate-backed listing on
+/// freedesktop systems other than Linux.
 #[cfg(any(
     target_os = "windows",
     all(
@@ -128,7 +140,19 @@ mod browse {
     }
 
     /// Every entry in the system trash, in no particular order.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    fn collect_entries() -> Result<Vec<TrashEntry>, FileSystemError> {
+        super::freedesktop::scan()
+    }
+
+    /// Every entry in the system trash, in no particular order.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android"),
+        not(target_os = "linux")
+    ))]
     fn collect_entries() -> Result<Vec<TrashEntry>, FileSystemError> {
         let items = trash::os_limited::list().map_err(trash_error)?;
         Ok(items.iter().map(TrashEntry::from_item).collect())
