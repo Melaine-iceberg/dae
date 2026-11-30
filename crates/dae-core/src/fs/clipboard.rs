@@ -29,11 +29,16 @@ pub struct SystemClipboardFiles {
     pub effect: ClipboardEffect,
 }
 
-// Plain `DROPEFFECT_*` values so the mapping tests run on every host.
+// Plain `DROPEFFECT_*` values so the mapping tests run on every host. The
+// Windows module is the only non-test caller; other hosts compile the map out.
+#[cfg(any(windows, test))]
 const DROPEFFECT_COPY_VALUE: u32 = 1;
+#[cfg(any(windows, test))]
 const DROPEFFECT_MOVE_VALUE: u32 = 2;
+#[cfg(any(windows, test))]
 const DROPEFFECT_LINK_VALUE: u32 = 4;
 
+#[cfg(any(windows, test))]
 fn effect_from_drop_effect(value: u32) -> ClipboardEffect {
     match value {
         DROPEFFECT_MOVE_VALUE => ClipboardEffect::Move,
@@ -42,6 +47,7 @@ fn effect_from_drop_effect(value: u32) -> ClipboardEffect {
     }
 }
 
+#[cfg(any(windows, test))]
 fn drop_effect_value(effect: ClipboardEffect) -> u32 {
     match effect {
         ClipboardEffect::Copy => DROPEFFECT_COPY_VALUE,
