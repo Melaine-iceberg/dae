@@ -85,7 +85,8 @@ QString character(quint32 codepoint)
 {
     if (codepoint <= 0xffff)
         return QString(QChar(ushort(codepoint)));
-    return QString::fromUcs4(&codepoint, 1);
+    const char32_t scalar = static_cast<char32_t>(codepoint);
+    return QString::fromUcs4(&scalar, 1);
 }
 
 bool wordCharacter(quint32 codepoint)
