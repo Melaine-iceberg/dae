@@ -41,6 +41,18 @@ const PINNED_LIMIT: usize = 6;
 const FREQUENT_LIMIT: usize = 4;
 const REFRESH_QUIET: Duration = Duration::from_millis(600);
 
+const USER_HICOLOR_ICONS: &[(&str, &[u8])] = &[
+    (
+        "48x48",
+        include_bytes!("../../../Assets/AppList.targetsize-48.png"),
+    ),
+    ("128x128", include_bytes!("../../../packaging/icons/128x128.png")),
+    (
+        "256x256",
+        include_bytes!("../../../packaging/icons/128x128@2x.png"),
+    ),
+];
+
 static REFRESH_REQUESTS: OnceLock<SyncSender<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +72,8 @@ pub(crate) fn ensure_registered() {
         return;
     }
 
+    ensure_icons_installed();
+
     let Some(exe) = std::env::current_exe().ok() else {
         log::warn!(target: "dae::linux", "could not resolve the executable for scheme registration");
         return;
@@ -67,6 +81,52 @@ pub(crate) fn ensure_registered() {
 
     if write_entry(&exe, true) {
         set_default_handler();
+    }
+}
+
+/// Ensures the user's hicolor icon theme contains `dae.png` when running
+/// unpackaged (portable zip or development build), so `Icon=dae` in a desktop
+/// entry resolves without a system package.
+pub(crate) fn ensure_icons_installed() {
+    let Some(data_home) = data_home_dir() else {
+        return;
+    };
+    install_icons_in(&data_home);
+}
+
+fn install_icons_in(data_home: &Path) {
+    let hicolor = data_home.join("icons").join("hicolor");
+    let mut updated = false;
+    for &(size, bytes) in USER_HICOLOR_ICONS {
+        let apps_dir = hicolor.join(size).join("apps");
+        let target = apps_dir.join("dae.png");
+        let matches = std::fs::read(&target)
+            .map(|existing| existing == bytes)
+            .unwrap_or(false);
+        if matches {
+            continue;
+        }
+        if let Err(error) = std::fs::create_dir_all(&apps_dir)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                dae_core::fs::atomic::write_atomic(&target, bytes)
+                    .map_err(|error| error.to_string())
+            })
+        {
+            log::warn!(
+                target: "dae::linux",
+                "could not write {}: {error}",
+                target.display()
+            );
+            continue;
+        }
+        updated = true;
+    }
+    if updated && hicolor.join("icon-theme.cache").is_file() {
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t"])
+            .arg(&hicolor)
+            .status();
     }
 }
 
@@ -186,17 +246,19 @@ fn set_default_handler() {
     }
 }
 
-fn applications_dir() -> Option<PathBuf> {
+fn data_home_dir() -> Option<PathBuf> {
     if let Ok(data_home) = std::env::var("XDG_DATA_HOME")
         && !data_home.is_empty()
     {
-        let path = PathBuf::from(data_home).join("applications");
-        std::fs::create_dir_all(&path).ok()?;
-        return Some(path);
+        return Some(PathBuf::from(data_home));
     }
 
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    let path = PathBuf::from(home).join(".local/share/applications");
+    Some(PathBuf::from(home).join(".local/share"))
+}
+
+fn applications_dir() -> Option<PathBuf> {
+    let path = data_home_dir()?.join("applications");
     std::fs::create_dir_all(&path).ok()?;
     Some(path)
 }
@@ -621,5 +683,36 @@ mod tests {
     fn ignores_empty_entries_in_the_search_path() {
         let dirs = "/nonexistent/dir::/also/missing";
         assert!(installed_entry_in(dirs).is_none());
+    }
+
+    #[test]
+    fn installs_user_hicolor_icons_idempotently() {
+        let root = std::env::temp_dir().join(format!("dae-hicolor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        install_icons_in(&root);
+        for &(size, expected) in USER_HICOLOR_ICONS {
+            let icon = root
+                .join("icons")
+                .join("hicolor")
+                .join(size)
+                .join("apps")
+                .join("dae.png");
+            assert_eq!(std::fs::read(&icon).unwrap(), expected);
+        }
+
+        // Running again leaves the installed files intact.
+        install_icons_in(&root);
+        for &(size, expected) in USER_HICOLOR_ICONS {
+            let icon = root
+                .join("icons")
+                .join("hicolor")
+                .join(size)
+                .join("apps")
+                .join("dae.png");
+            assert_eq!(std::fs::read(&icon).unwrap(), expected);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

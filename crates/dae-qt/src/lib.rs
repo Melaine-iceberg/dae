@@ -125,6 +125,7 @@ pub fn init() {
     // instance lock, and this call is then a no-op.
     logging::init();
     window::enable_diagnostics();
+    window::apply_app_identity();
     window::enable_alpha();
     window::startup_mark("alpha");
     // The application font is the fallback for every Text item that does not

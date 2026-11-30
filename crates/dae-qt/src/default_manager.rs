@@ -408,6 +408,7 @@ mod linux {
         let Ok(exe) = current_exe() else {
             return;
         };
+        crate::linux_desktop::ensure_icons_installed();
         let icon = crate::linux_desktop::icon_value(&exe);
         let desired = desktop::contents(&exe.to_string_lossy(), &icon);
         if existing == desired {
@@ -436,6 +437,7 @@ mod linux {
             INSTALLED_DESKTOP_ID
         } else {
             let exe = current_exe()?;
+            crate::linux_desktop::ensure_icons_installed();
             let icon = crate::linux_desktop::icon_value(&exe);
             fs::create_dir_all(&dir).map_err(|error| {
                 FileSystemError::Internal(format!("default_manager.set_failed: {error}"))

@@ -53,6 +53,9 @@ pub mod ffi {
         fn dae_qt_caption_icon_family_rs() -> String;
 
         #[namespace = "dae_qt"]
+        fn dae_qt_apply_app_identity();
+
+        #[namespace = "dae_qt"]
         fn dae_qt_enable_alpha(translucent: bool);
 
         /// True when this platform can blur a window behind it: Wayland with
@@ -459,6 +462,10 @@ mod windows_taskbar {
             true
         })
     }
+}
+
+pub fn apply_app_identity() {
+    ffi::dae_qt_apply_app_identity();
 }
 
 pub fn enable_alpha() {

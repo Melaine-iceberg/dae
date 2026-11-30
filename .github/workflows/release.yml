@@ -792,6 +792,7 @@ jobs:
           rm -rf "$PWD/dist/qt-deb"
           mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/lib/dae" \
                    "$pkg/usr/share/applications" \
+                   "$pkg/usr/share/icons/hicolor/48x48/apps" \
                    "$pkg/usr/share/icons/hicolor/128x128/apps" \
                    "$pkg/usr/share/icons/hicolor/256x256/apps"
           cp -a "$staging/." "$pkg/usr/lib/dae/"
@@ -807,6 +808,8 @@ jobs:
           install -D -m 0755 packaging/qt/dae-launcher "$pkg/usr/bin/dae"
           install -m 0644 packaging/qt/dae-installed.desktop \
             "$pkg/usr/share/applications/dae.desktop"
+          install -m 0644 Assets/AppList.targetsize-48.png \
+            "$pkg/usr/share/icons/hicolor/48x48/apps/dae.png"
           install -m 0644 packaging/icons/128x128.png \
             "$pkg/usr/share/icons/hicolor/128x128/apps/dae.png"
           install -m 0644 packaging/icons/128x128@2x.png \
@@ -974,6 +977,8 @@ jobs:
           grep -q '^exec /usr/lib/dae/dae' %{buildroot}/usr/bin/dae
           install -D -m 0644 $PWD/packaging/qt/dae-installed.desktop \
             %{buildroot}/usr/share/applications/dae.desktop
+          install -D -m 0644 $PWD/Assets/AppList.targetsize-48.png \
+            %{buildroot}/usr/share/icons/hicolor/48x48/apps/dae.png
           install -D -m 0644 $PWD/packaging/icons/128x128.png \
             %{buildroot}/usr/share/icons/hicolor/128x128/apps/dae.png
           install -D -m 0644 $PWD/packaging/icons/128x128@2x.png \
@@ -983,6 +988,7 @@ jobs:
           /usr/bin/dae
           /usr/lib/dae
           /usr/share/applications/dae.desktop
+          /usr/share/icons/hicolor/48x48/apps/dae.png
           /usr/share/icons/hicolor/128x128/apps/dae.png
           /usr/share/icons/hicolor/256x256/apps/dae.png
 

@@ -56,11 +56,14 @@
 #include <cstddef>
 #include <memory>
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QLocale>
 #include <QPalette>
 #include <QQmlApplicationEngine>
@@ -1225,6 +1228,8 @@ inline bool dae_qt_attach(const QString& token)
     if (!window)
         return false;
     window->winId();
+    if (window->icon().isNull() && !QGuiApplication::windowIcon().isNull())
+        window->setIcon(QGuiApplication::windowIcon());
     return true;
 }
 
@@ -1260,6 +1265,47 @@ inline double dae_qt_native_handle(const QString&)
 }
 
 #endif // Q_OS_WIN
+
+/// Sets the process-wide application identity and window icon before any
+/// window is created.
+///
+/// Linux relies on this in two places: X11 reads `_NET_WM_ICON` from the
+/// window icon (`QGuiApplication::windowIcon()`), and Wayland matches the
+/// running window to `dae.desktop` via `xdg_toplevel::set_app_id`
+/// (`QGuiApplication::desktopFileName()`). Without it, Linux panels, docks,
+/// Alt+Tab and Wayland overview switchers show a blank or generic icon.
+inline void dae_qt_apply_app_identity()
+{
+    if (!QGuiApplication::instance())
+        return;
+
+    QCoreApplication::setApplicationName(QStringLiteral("dae"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("dae"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("dae"));
+
+    struct IconAsset {
+        const char* path;
+        int size;
+    };
+    static const IconAsset kAssets[] = {
+        { ":/qt/qml/dae/qml/assets/dae-icon-16.png", 16 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-24.png", 24 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-32.png", 32 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-48.png", 48 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-64.png", 64 },
+        { ":/qt/qml/dae/qml/assets/dae-icon.png", 128 },
+        { ":/qt/qml/dae/qml/assets/dae-icon@2x.png", 256 },
+    };
+
+    QIcon icon;
+    for (const IconAsset& asset : kAssets) {
+        const QString path = QString::fromLatin1(asset.path);
+        if (QFile::exists(path))
+            icon.addFile(path, QSize(asset.size, asset.size));
+    }
+    if (!icon.isNull())
+        QGuiApplication::setWindowIcon(icon);
+}
 
 /// A translucent QQuickWindow needs its default alpha buffer switched on
 /// before the first window is created. Called from `main` before the engine

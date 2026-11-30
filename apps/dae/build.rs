@@ -53,9 +53,16 @@ const QML_FILES: &[(&str, &str)] = &[
     // The nine-patch shadow, one texture per theme (proposal §6.5).
     ("../../Assets/shadow-light.png", "qml/assets/shadow-light.png"),
     ("../../Assets/shadow-dark.png", "qml/assets/shadow-dark.png"),
-    // The open-with list names dae's own launcher; a development build has no
-    // hicolor `dae` icon, so the provider's fallback needs the artwork here.
+    // The open-with list and Linux window/shell identity need the app icon
+    // embedded in QRC: development builds have no hicolor `dae` icon, and
+    // Linux/Wayland/X11 windows draw from `QGuiApplication::windowIcon()`.
+    ("../../Assets/AppList.targetsize-16.png", "qml/assets/dae-icon-16.png"),
+    ("../../Assets/AppList.targetsize-24.png", "qml/assets/dae-icon-24.png"),
+    ("../../Assets/AppList.targetsize-32.png", "qml/assets/dae-icon-32.png"),
+    ("../../Assets/AppList.targetsize-48.png", "qml/assets/dae-icon-48.png"),
+    ("../../Assets/AppList.targetsize-64.png", "qml/assets/dae-icon-64.png"),
     ("../../packaging/icons/128x128.png", "qml/assets/dae-icon.png"),
+    ("../../packaging/icons/128x128@2x.png", "qml/assets/dae-icon@2x.png"),
     ("../../qml/DisplayMenu.qml", "qml/DisplayMenu.qml"),
     ("../../qml/FilterMenu.qml", "qml/FilterMenu.qml"),
     ("../../qml/ContentResults.qml", "qml/ContentResults.qml"),
