@@ -114,15 +114,20 @@ pub struct DirectoryListing {
 /// Windows reads through [`windows_directory::WindowsDirectoryEntries`] rather
 /// than `std::fs::ReadDir`, which is the same enumeration with
 /// `FIND_FIRST_EX_LARGE_FETCH` set and the row built from the find data instead
-/// of through a `DirEntry` — see that module for the measurements. Both are
-/// `Send`, because the reader thread that streams the remaining batches owns the
-/// iterator. Entries whose metadata cannot be read are skipped rather than
-/// failing the whole listing — WSL's `/proc` and `/run` over the `\\wsl$` 9P
-/// share behave that way.
+/// of through a `DirEntry` — see that module for the measurements. Linux reads
+/// through [`linux_directory::LinuxDirectoryEntries`], `getdents64` with a
+/// larger buffer and the row built from `statx(dirfd, ...)` — see that module
+/// for why those are the same system calls `std` makes and which per-entry work
+/// it removes. Every iterator is `Send`, because the reader thread that streams
+/// the remaining batches owns it. Entries whose metadata cannot be read are
+/// skipped rather than failing the whole listing — WSL's `/proc` and `/run`
+/// over the `\\wsl$` 9P share behave that way.
 pub struct DirectoryListingCursor {
     #[cfg(windows)]
     iterator: super::windows_directory::WindowsDirectoryEntries,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    iterator: super::linux_directory::LinuxDirectoryEntries,
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     iterator: fs::ReadDir,
     /// What a child path is made of: the directory's display spelling plus the
     /// separator `PathBuf::push` would have added. The iterator builds the same
@@ -154,16 +159,16 @@ impl DirectoryListingCursor {
         (rows, exhausted)
     }
 
-    /// [`Self::take_rows`] without the ordering, which is where the two platforms
+    /// [`Self::take_rows`] without the ordering, which is where the platforms
     /// differ: the `std` walk hands back `DirEntry`s that `collect_rows` turns
-    /// into rows, while the Windows walk already has the rows and skips that step
-    /// entirely.
-    #[cfg(windows)]
+    /// into rows, while the Windows and Linux walks already have the rows and
+    /// skip that step entirely.
+    #[cfg(any(windows, target_os = "linux"))]
     fn take_rows_unsorted(&mut self, count: usize) -> (Vec<ListingRow>, bool) {
         self.iterator.take_rows(count)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     fn take_rows_unsorted(&mut self, count: usize) -> (Vec<ListingRow>, bool) {
         // `count` may be `usize::MAX` when a caller wants everything at once;
         // never reserve that much up front.
@@ -189,7 +194,7 @@ impl DirectoryListingCursor {
 
 /// Ceiling for the pre-allocation above, so a huge `count` cannot ask the
 /// allocator for gigabytes before a single entry has been read.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 const MAX_BATCH_RESERVE: usize = 8192;
 
 /// Batches at least this large get their metadata reads split across threads.
@@ -209,7 +214,7 @@ const PARALLEL_ENTRY_THRESHOLD: Option<usize> = Some(128);
 const PARALLEL_ENTRY_THRESHOLD: Option<usize> = None;
 
 /// Whether a batch of `len` raw entries is worth splitting across threads.
-fn batch_is_worth_splitting(len: usize) -> bool {
+pub(super) fn batch_is_worth_splitting(len: usize) -> bool {
     PARALLEL_ENTRY_THRESHOLD.is_some_and(|threshold| len >= threshold)
 }
 
@@ -229,11 +234,13 @@ fn sort_rows(rows: &mut [ListingRow]) {
 /// The order entries arrive in does not affect the result: the caller sorts them
 /// by a total order (see [`sort_rows`]).
 ///
-/// On Windows this is the definition of the rows rather than the producer of
-/// them — `windows_directory` builds the same rows from the find data, and only
-/// `the_two_walks_build_the_same_rows` below reaches this one — which is exactly
-/// why it is kept here rather than compiled away.
-#[cfg_attr(windows, allow(dead_code))]
+/// On Windows and Linux this is the definition of the rows rather than the
+/// producer of them — `windows_directory` and `linux_directory` build the same
+/// rows from their own enumeration data, and only
+/// `the_two_walks_build_the_same_rows` / `the_two_linux_walks_build_the_same_rows`
+/// below reach this one — which is exactly why it is kept here rather than
+/// compiled away.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 fn collect_rows(raw_entries: Vec<fs::DirEntry>) -> Vec<ListingRow> {
     if batch_is_worth_splitting(raw_entries.len()) {
         raw_entries
@@ -265,7 +272,9 @@ pub fn open_canonical_listing(
     let mut cursor = DirectoryListingCursor {
         #[cfg(windows)]
         iterator: crate::fs::local::windows_directory::WindowsDirectoryEntries::open(&path)?,
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        iterator: crate::fs::local::linux_directory::LinuxDirectoryEntries::open(&path)?,
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         iterator: fs::read_dir(&path)?,
         base: entry_codec::base_of(&display),
     };
@@ -309,9 +318,10 @@ pub fn read_directory_sync(requested_path: PathBuf) -> Result<DirectoryView, Fil
 /// No path: the row is a child of the directory being listed, so the base says
 /// where it lives and `DirEntry::path()` never has to be called.
 ///
-/// On Windows this is reached only by the parity test: the walk there builds
-/// rows from the find data itself, without materialising a `DirEntry`.
-#[cfg_attr(windows, allow(dead_code))]
+/// On Windows and Linux this is reached only by the parity tests: the walks
+/// there build rows from their own enumeration data, without materialising a
+/// `DirEntry`.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 fn listing_row(entry: fs::DirEntry) -> Option<ListingRow> {
     let metadata = entry.metadata().ok()?;
     Some(row_from(
@@ -337,6 +347,10 @@ fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
         size,
         hidden,
         read_only,
+        // The path is not in hand here, and only the Linux walk keeps the
+        // directory descriptor that makes the check cheap. The model checks
+        // rows that leave it unset.
+        broken_link: None,
     }
 }
 
@@ -792,7 +806,7 @@ mod tests {
     ///
     /// ```bash
     /// cd crates/dae-core
-    /// DAE_LISTING_BENCH=K:/dae-listing-bench/big \
+    /// DAE_LISTING_BENCH=<directory> \
     ///   cargo test --lib --release -- --ignored --nocapture reports_where_a_large_listing_spends_its_time
     /// ```
     ///
@@ -801,22 +815,25 @@ mod tests {
     /// the sizes the notes here and in
     /// `docs/decisions/windows-directory-enumeration.md` are written against).
     ///
-    /// Four rows. `std walk` and `std rows` are the reference the metadata
+    /// The rows. `std walk` and `std rows` are the reference the metadata
     /// question is answered with: `fs::read_dir` with nothing built, then with each
     /// entry's row built from it (its metadata, its name, the row). On Windows a
     /// metadata read there is **not** a system call per entry —
     /// `DirEntry::metadata()` is served from the `WIN32_FIND_DATA` the enumeration
     /// already returned — which is why that row is a small share of the walk and
-    /// why [`PARALLEL_ENTRY_THRESHOLD`] is `None` on Windows (`Some(128)` on Unix,
-    /// where the same row is where a per-entry `lstat` lands, and where the app
-    /// spreads such a batch over rayon — so this serial `rows` row overstates that
-    /// arm). `streamed` is the pipeline the explorer actually calls on Windows:
-    /// the `windows_directory` walk, one `FIRST_BATCH_SIZE` head and then batches
-    /// doubling to `MAX_BATCH_SIZE` (`open_streamed_listing` plus
-    /// `read_remaining_batches`). `listing` is `read_directory_sync`, the same walk
-    /// read in one shot — it answers with `DirectoryEntry`s rather than packed
-    /// rows, so it also carries a path per row and is the heavier of the two by
-    /// design.
+    /// why [`PARALLEL_ENTRY_THRESHOLD`] is `None` on Windows. On Linux
+    /// `DirEntry::metadata()` is already `statx(dirfd, ...)` (the same request
+    /// `linux_directory` makes), so `linux rows` isolates what that walk removes:
+    /// the per-entry `DirEntry` allocations and the larger `getdents64` window.
+    /// This `std rows` body is serial while `linux rows` splits wide batches over
+    /// rayon, exactly like the shipped cursor does; compare `std streamed` against
+    /// `streamed` for the shape the explorer actually calls. `std streamed` is that
+    /// same shape through `fs::read_dir` (the pre-`linux_directory` path), and
+    /// `streamed` is the `open_streamed_listing` plus `read_remaining_batches`
+    /// shape: one `FIRST_BATCH_SIZE` head and then batches doubling to
+    /// `MAX_BATCH_SIZE`. `listing` is `read_directory_sync`, the same walk read in
+    /// one shot — it answers with `DirectoryEntry`s rather than packed rows, so it
+    /// also carries a path per row and is the heavier of the two by design.
     ///
     /// Numbers from here and numbers from `bench/listing-pipeline` are not
     /// directly comparable: a `cargo test --lib` binary has no `main.rs`, so it
@@ -853,6 +870,18 @@ mod tests {
             }
             std::hint::black_box(built);
         };
+        // The walk this build ships on Linux: one `getdents64` window at a time,
+        // rows built by `statx` relative to the directory descriptor. Its batches
+        // are split across threads once they are wide enough, unlike the serial
+        // `std rows` body above.
+        #[cfg(target_os = "linux")]
+        let linux_rows = || {
+            let built = super::super::linux_directory::LinuxDirectoryEntries::open(&path)
+                .expect("open the dataset")
+                .take_rows(usize::MAX)
+                .0;
+            std::hint::black_box(built);
+        };
         let listing = || {
             std::hint::black_box(read_directory_sync(path.clone()).expect("list the dataset"));
         };
@@ -876,11 +905,44 @@ mod tests {
                 batch_size = (batch_size * 2).min(MAX_BATCH_SIZE);
             }
         };
+        // The same shape through the `std` walk, which is what `drain` did
+        // before the Linux walker landed — including the per-batch ordering
+        // `DirectoryListingCursor::take_rows` applies. Kept side by side so the
+        // two shipped shapes can be compared in one run rather than across
+        // builds.
+        let drain_std = || -> usize {
+            let mut iterator = fs::read_dir(&path).expect("read the dataset");
+            let raw: Vec<_> = iterator
+                .by_ref()
+                .take(FIRST_BATCH_SIZE)
+                .filter_map(Result::ok)
+                .collect();
+            let mut first_batch = collect_rows(raw);
+            sort_rows(&mut first_batch);
+            let mut rows = first_batch.len();
+            let mut batch_size = FIRST_BATCH_SIZE;
+
+            loop {
+                let raw: Vec<_> = iterator
+                    .by_ref()
+                    .take(batch_size)
+                    .filter_map(Result::ok)
+                    .collect();
+                if raw.is_empty() {
+                    return rows;
+                }
+                let mut batch = collect_rows(raw);
+                sort_rows(&mut batch);
+                rows += batch.len();
+                batch_size = (batch_size * 2).min(MAX_BATCH_SIZE);
+            }
+        };
 
         // Two warm passes, and every timed pass checked: a listing that dropped
         // rows would time faster for the wrong reason.
         for _ in 0..2 {
             assert_eq!(drain(), entries as usize);
+            assert_eq!(drain_std(), entries as usize);
         }
 
         let median_ns = |body: &dyn Fn()| -> u128 {
@@ -896,9 +958,14 @@ mod tests {
 
         let walk_ns = median_ns(&walk);
         let rows_ns = median_ns(&rows);
+        #[cfg(target_os = "linux")]
+        let linux_rows_ns = median_ns(&linux_rows);
         let listing_ns = median_ns(&listing);
         let streamed_ns = median_ns(&|| {
             assert_eq!(drain(), entries as usize);
+        });
+        let std_streamed_ns = median_ns(&|| {
+            assert_eq!(drain_std(), entries as usize);
         });
 
         // Signed, because an ordering that costs nothing (the comparator, which
@@ -909,6 +976,7 @@ mod tests {
         let rows_ms = ms(rows_ns);
         let listing_ms = ms(listing_ns);
         let streamed_ms = ms(streamed_ns);
+        let std_streamed_ms = ms(std_streamed_ns);
 
         println!();
         println!("{entries} entries in {}", path.display());
@@ -917,6 +985,16 @@ mod tests {
             "  std rows        {rows_ms:>8.2} ms (+{:.2} ms: metadata + name + row through std, {:.3} us/entry)",
             rows_ms - walk_ms,
             (rows_ms - walk_ms) * 1_000.0 / entries as f64
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "  linux rows      {:>8.2} ms ({:.3} us/entry: getdents64 + statx(dirfd), rows built in the walk)",
+            ms(linux_rows_ns),
+            ms(linux_rows_ns) * 1_000.0 / entries as f64
+        );
+        println!(
+            "  std streamed    {std_streamed_ms:>8.2} ms ({:.0} entries/s: the same shape through fs::read_dir)",
+            entries as f64 / (std_streamed_ms / 1e3)
         );
         println!(
             "  streamed        {streamed_ms:>8.2} ms ({:.0} entries/s: the shipped shape, {FIRST_BATCH_SIZE} head then doubling batches)",
@@ -1067,6 +1145,172 @@ mod tests {
         permissions.set_readonly(false);
         fs::set_permissions(&read_only, permissions).expect("restore the file's permissions");
         fs::remove_dir_all(&directory).expect("remove the fixture");
+    }
+
+    /// The Linux walk builds its rows from `getdents64` records and `statx`
+    /// instead of from a `DirEntry`, so this is the only thing that would
+    /// notice the two spellings drifting apart: same kind (symlinks included),
+    /// size, all three timestamps and the fallback flag, the two attribute
+    /// flags, and the name.
+    ///
+    /// The two walks cannot agree on `broken_link`: `std` did not keep the
+    /// directory descriptor, so the Linux answer is asserted separately below
+    /// and blanked before the rows are compared.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)] // temp fixture, deleted right after
+    fn the_two_linux_walks_build_the_same_rows() {
+        use std::os::unix::fs::symlink;
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-linux-walk-parity-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(directory.join("folder")).expect("create a nested folder");
+        fs::write(directory.join("plain.txt"), "content").expect("write a file");
+        fs::write(directory.join("报告 2024.txt"), "内容").expect("write a non-ASCII file");
+        fs::write(directory.join("empty"), "").expect("write an empty file");
+        symlink("plain.txt", directory.join("link-to-file")).expect("link to a file");
+        symlink("folder", directory.join("link-to-folder")).expect("link to a folder");
+        symlink("missing-target", directory.join("broken")).expect("link to nothing");
+
+        let read_only = directory.join("locked.txt");
+        fs::write(&read_only, "locked").expect("write a read-only file");
+        let mut permissions = fs::metadata(&read_only)
+            .expect("read file metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&read_only, permissions).expect("mark the file read-only");
+
+        fs::write(directory.join(".hidden.txt"), "hidden").expect("write a hidden file");
+
+        // Bulk, so the comparison covers ordering as well as fields: mixed case,
+        // digits and a repeated prefix, which is what makes the two orderings
+        // comparable over more than one pair.
+        for index in 0..300 {
+            let name = match index % 4 {
+                0 => format!("entry-{index:03}.txt"),
+                1 => format!("Entry-{index:03}.TXT"),
+                2 => format!("ENTRY_{index:03}.log"),
+                _ => format!("entry.{index:03}.json"),
+            };
+            fs::write(directory.join(name), "").expect("write a bulk file");
+        }
+
+        let canonical = canonical_path(&directory).expect("canonicalize the fixture");
+
+        let mut std_rows = collect_rows(
+            fs::read_dir(&canonical)
+                .expect("read the fixture")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect the fixture entries"),
+        );
+        sort_rows(&mut std_rows);
+
+        let mut linux_rows = super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+            .expect("open the fixture")
+            .take_rows(usize::MAX)
+            .0;
+        sort_rows(&mut linux_rows);
+
+        // A fixture where the walk answered nothing would pass a comparison
+        // against an empty listing for the wrong reason.
+        assert_eq!(std_rows.len(), 309, "the fixture holds 309 entries");
+        assert!(
+            std_rows.iter().any(|row| row.kind == EntryKind::Symlink),
+            "the fixture keeps symlinks for the kind rule to disagree about"
+        );
+        assert!(
+            std_rows.iter().any(|row| row.read_only),
+            "and a read-only flag"
+        );
+
+        fn by_name<'a>(rows: &'a [ListingRow], name: &str) -> &'a ListingRow {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} is missing from the listing"))
+        }
+        assert_eq!(
+            by_name(&linux_rows, "link-to-file").broken_link,
+            Some(false),
+            "a link to an existing file resolves"
+        );
+        assert_eq!(
+            by_name(&linux_rows, "link-to-folder").broken_link,
+            Some(false),
+            "a link to an existing folder resolves"
+        );
+        assert_eq!(
+            by_name(&linux_rows, "broken").broken_link,
+            Some(true),
+            "a link to nothing is broken"
+        );
+        assert!(
+            linux_rows
+                .iter()
+                .filter(|row| row.kind != EntryKind::Symlink)
+                .all(|row| row.broken_link.is_none()),
+            "the link question is only answered where it applies"
+        );
+
+        for row in &mut linux_rows {
+            row.broken_link = None;
+        }
+        assert_eq!(std_rows, linux_rows);
+
+        // Restore writability so cleanup succeeds.
+        let mut permissions = fs::metadata(&read_only)
+            .expect("read file metadata")
+            .permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&read_only, permissions).expect("restore the file's permissions");
+        fs::remove_dir_all(&directory).expect("remove the fixture");
+    }
+
+    /// `getdents64` may return a short window, and the next call continues where
+    /// the last one stopped. A fixture large enough to cross the production
+    /// 128 KiB window would mean tens of thousands of files, so the walk is
+    /// given a 512-byte window instead: the refill, record parsing across
+    /// windows, and the tiny-batch exhaustion contract are the same code.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_small_window_enumerates_every_entry_across_refills() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-linux-window-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture");
+        for index in 0..300 {
+            fs::write(directory.join(format!("entry-{index:03}.txt")), "")
+                .expect("write a fixture file");
+        }
+
+        let canonical = canonical_path(&directory).expect("canonicalize the fixture");
+        let (mut expected, _) =
+            super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+                .expect("open the fixture")
+                .take_rows(usize::MAX);
+        sort_rows(&mut expected);
+
+        let mut walker =
+            super::super::linux_directory::LinuxDirectoryEntries::open_with_buffer_bytes(
+                &canonical, 512,
+            )
+            .expect("open the fixture with a small window");
+        let mut rows = Vec::new();
+        loop {
+            // Deliberately smaller than one window's record count, so batching
+            // and refilling interleave rather than each being tested alone.
+            let (batch, exhausted) = walker.take_rows(7);
+            rows.extend(batch);
+            if exhausted {
+                break;
+            }
+        }
+        sort_rows(&mut rows);
+
+        assert_eq!(rows.len(), 300, "every entry survives the refills");
+        assert_eq!(rows, expected);
+
+        fs::remove_dir_all(directory).expect("remove the fixture");
     }
 
     /// The window the verbatim spelling in `windows_directory::search_pattern`

@@ -209,7 +209,7 @@ impl Layout {
 /// batch over without a `PathBuf` and a `String` per entry. A row that arrived
 /// from somewhere else carries its whole spelling, and the packer stores it
 /// relative to the base where it fits and verbatim where it does not.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingRow {
     pub name: String,
     pub path: Option<String>,
@@ -220,6 +220,19 @@ pub struct ListingRow {
     pub size: Option<u64>,
     pub hidden: bool,
     pub read_only: bool,
+    /// Whether the row's symlink target fails to resolve, when the walk that
+    /// produced the row could tell.
+    ///
+    /// `None` is "not checked": every producer that does not hold the directory
+    /// descriptor — the `std` walk, the Windows walk, a row converted back from
+    /// a `DirectoryEntry` — leaves it so, and the model keeps its own check. The
+    /// Linux walk sets it because it already has the descriptor a follow-up
+    /// `statx` needs, which saves the model from re-spelling the path.
+    ///
+    /// The packet format does not carry this column: it packs `DirectoryEntry`,
+    /// which has no broken-link field. Only the direct row handoff to the Qt
+    /// model reads it.
+    pub broken_link: Option<bool>,
 }
 
 impl ListingRow {
@@ -259,6 +272,7 @@ impl From<&DirectoryEntry> for ListingRow {
             size: entry.size,
             hidden: entry.hidden,
             read_only: entry.read_only,
+            broken_link: None,
         }
     }
 }

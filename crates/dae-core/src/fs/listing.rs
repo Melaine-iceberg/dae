@@ -333,6 +333,7 @@ mod tests {
             size: Some(2),
             hidden: false,
             read_only: false,
+            broken_link: None,
         };
 
         let target = EventsTarget::new(host);

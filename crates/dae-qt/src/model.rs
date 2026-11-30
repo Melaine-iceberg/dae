@@ -285,12 +285,18 @@ impl StoredRow {
     }
 
     fn from_listing(row: ListingRow, base: &str) -> Self {
-        let broken_link = matches!(row.kind, EntryKind::Symlink)
-            && row
-                .path
-                .as_deref()
-                .map(|path| link_is_broken(row.kind, path))
-                .unwrap_or_else(|| link_is_broken(row.kind, &format!("{base}{}", row.name)));
+        // The Linux walk already followed the link relative to the directory
+        // descriptor it enumerated with; only a row that does not carry an
+        // answer (every other platform, and rows that came back from a
+        // `DirectoryEntry`) pays for re-spelling the path and stating it.
+        let broken_link = row.broken_link.unwrap_or_else(|| {
+            matches!(row.kind, EntryKind::Symlink)
+                && row
+                    .path
+                    .as_deref()
+                    .map(|path| link_is_broken(row.kind, path))
+                    .unwrap_or_else(|| link_is_broken(row.kind, &format!("{base}{}", row.name)))
+        });
         Self {
             name: row.name,
             path: row.path,

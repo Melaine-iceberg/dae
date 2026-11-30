@@ -10,6 +10,8 @@ mod operations;
 pub(crate) mod properties;
 pub(crate) mod search;
 
+#[cfg(target_os = "linux")]
+mod linux_directory;
 #[cfg(windows)]
 mod windows_directory;
 
@@ -18,11 +20,11 @@ pub use directory::{
     DirectoryListing, DirectoryListingCursor, build_breadcrumbs, create_directory_watcher,
     open_canonical_listing, read_directory_sync, stat_named_children,
 };
+pub(crate) use ignores::ALWAYS_IGNORED;
 pub use operations::{
     copy_entries_with_progress, delete_entries_with_progress, move_entries_with_progress,
     rename_entry_sync,
 };
-pub(crate) use ignores::ALWAYS_IGNORED;
 pub(crate) use operations::{copy_entry_unreported, validate_entry_name};
 
 use crate::fs::error::FileSystemError;
@@ -88,7 +90,11 @@ impl FileSystemBackend for LocalBackend {
         Ok(Box::new(std::fs::File::create(PathBuf::from(path))?))
     }
 
-    fn open_write_at(&self, path: &str, offset: u64) -> Result<Box<dyn Write + Send>, FileSystemError> {
+    fn open_write_at(
+        &self,
+        path: &str,
+        offset: u64,
+    ) -> Result<Box<dyn Write + Send>, FileSystemError> {
         use std::io::Seek;
 
         let mut file = std::fs::OpenOptions::new()
