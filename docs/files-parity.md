@@ -258,7 +258,7 @@ EntryTags     { path, tag_ids: Vec<String>, source: Xattr | Ads | Index }
 | 动作 | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | 弹出 | `DeviceIoControl(IOCTL_STORAGE_EJECT_MEDIA)`；失败回退 `CM_Request_Device_Eject` | `udisksctl unmount -b <dev>` 后 `eject <dev>` 或 `gio mount -e` | `diskutil eject <disk>` |
-| 卸载/挂载 | 系统自动，隐藏 | `udisksctl unmount/mount -b <dev>` | `diskutil unmount/mount` |
+| 卸载/挂载 | 系统自动，隐藏 | 已挂载卷的设备来自 `/proc/self/mounts`，未挂载卷来自 `lsblk`；`udisksctl unmount/mount -b <dev>` | `diskutil unmount/mount` |
 | 格式化 | `SHFormatDrive` 系统对话框 | 打开 `gnome-disks`；不内置 | 打开「磁盘工具」；不内置 |
 | 清理 | 打开 `ms-settings:storagesense` | 隐藏 | 隐藏 |
 
@@ -601,6 +601,10 @@ P1 的十二项按里程碑 M3–M5 推进，取舍记在 `docs/decisions/p1-int
   `FSCTL_DISMOUNT_VOLUME`，失败不阻断），格式化走 `SHFormatDrive`，清理打开
   `ms-settings:storagesense`；Linux 用 `udisksctl` + `eject`/`gio`，格式化打开
   `gnome-disks`；macOS 用 `diskutil`，格式化打开「磁盘工具」。
+- Linux 侧栏还列出未挂载块设备（双系统 Windows 分区、未自动挂载的 U 盘）：
+  `lsblk` 提供设备/标签/文件系统，点击行经 `udisksctl mount` 挂载后打开；
+  `system_watch` 监听 `/dev/disk` 的热插拔，见
+  `docs/decisions/linux-unmounted-volumes.md`。
 - 加密状态只读：Windows `manage-bde -summary` 取三行，macOS `fdesetup status`，
   Linux `cryptsetup status <dev>` 取 `type:`。上一版本只打开系统入口。
 - 侧栏驱动器行新增 `removable` 角色；右键菜单按 `Workspace.driveCapabilities`

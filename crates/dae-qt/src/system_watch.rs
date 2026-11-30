@@ -64,6 +64,7 @@ pub(crate) fn start(thread: QThreadHandle<Workspace>) {
         {
             start_accent_signal();
             start_mount_watch();
+            start_device_watch();
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -348,10 +349,79 @@ fn start_mount_watch() {
     }
 }
 
+/// Reports devices appearing and disappearing, mounted or not.
+///
+/// The mount table only moves when a device is mounted, so an unmounted USB
+/// stick or a Windows partition on a dual-boot disk never wakes the mount
+/// watcher above. udev writes one symlink per filesystem and per partition
+/// table entry under `/dev/disk`; watching that tree catches the insertion
+/// and the removal. One insertion produces a burst of links, so the events
+/// are coalesced before the sidebar is asked to re-list once.
+/// Whether a `/dev/disk` event describes the device set changing.
+///
+/// `notify` subscribes to `IN_OPEN`, and listing volumes opens
+/// `/dev/disk/by-*` (`lsblk` and the label lookup). Forwarding those would
+/// make every refresh trigger the next one, which the sidebar shows as a tree
+/// that keeps reloading.
+#[cfg(target_os = "linux")]
+fn is_volume_change(event: &notify::Event) -> bool {
+    !event.kind.is_access()
+}
+
+#[cfg(target_os = "linux")]
+fn start_device_watch() {
+    use notify::Watcher;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let Some(thread) = WORKSPACE_THREAD.get().cloned() else {
+        return;
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("dae-device-watch".to_owned())
+        .spawn(move || {
+            let (sender, receiver) = mpsc::channel();
+            let mut watcher = match notify::recommended_watcher(
+                move |event: notify::Result<notify::Event>| {
+                    let Ok(event) = event else {
+                        return;
+                    };
+                    if !is_volume_change(&event) {
+                        return;
+                    }
+                    let _ = sender.send(());
+                },
+            ) {
+                Ok(watcher) => watcher,
+                Err(error) => {
+                    log::warn!(target: "dae::watch", "device watcher unavailable: {error}");
+                    return;
+                }
+            };
+            if let Err(error) = watcher.watch(
+                std::path::Path::new("/dev/disk"),
+                notify::RecursiveMode::Recursive,
+            ) {
+                log::warn!(target: "dae::watch", "cannot watch /dev/disk: {error}");
+                return;
+            }
+            loop {
+                if receiver.recv().is_err() {
+                    return;
+                }
+                while receiver.recv_timeout(Duration::from_millis(250)).is_ok() {}
+                thread.invoke_mut(|workspace| workspace.notify_volumes_changed());
+            }
+        })
+    {
+        log::warn!(target: "dae::watch", "failed to start device watcher: {error}");
+    }
+}
+
 #[cfg(windows)]
 mod windows_backend {
-    use std::sync::{Arc, OnceLock};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
 
     use qtbridge::QThreadHandle;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -757,6 +827,8 @@ mod tests {
     use zbus::blocking::Connection;
     use zbus::zvariant::Value;
 
+    use super::is_volume_change;
+
     /// A private session bus, so the test never reads or writes the user's
     /// desktop accent. The minimal configuration carries no `<servicedir>`,
     /// so the bus cannot activate the real portal behind the mock's back.
@@ -902,6 +974,17 @@ mod tests {
         assert_eq!(accent.as_deref(), Some("#3a944a"));
 
         drop(bus);
+    }
+
+    #[test]
+    fn reading_dev_disk_is_not_a_volume_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, EventKind};
+
+        let opened = notify::Event::new(EventKind::Access(AccessKind::Open(AccessMode::Read)));
+        let created = notify::Event::new(EventKind::Create(CreateKind::File));
+
+        assert!(!is_volume_change(&opened));
+        assert!(is_volume_change(&created));
     }
 
     /// What one turn of the retired two-second loops cost on this machine:

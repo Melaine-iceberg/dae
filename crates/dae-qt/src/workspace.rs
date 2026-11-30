@@ -730,8 +730,20 @@ mod workspace_impl {
 
         #[qslot]
 
-        fn mount_drive(&mut self, path: String) {
-            self.run_drive_action("drive", drives::mount(&path.to_string()), "Mounted");
+        fn mount_drive(&mut self, target: String) {
+            match drives::mount(&target) {
+                Ok(mount_point) => {
+                    self.begin_operation("Mounted");
+                    // The Qt side navigates to this path when `focus` is not
+                    // empty, which is how an unmounted sidebar row opens after
+                    // it is mounted.
+                    self.finish_operation("drive", &mount_point, None);
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.finish_operation("drive", "", Some(message));
+                }
+            }
         }
 
         #[qslot]

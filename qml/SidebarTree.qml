@@ -32,8 +32,11 @@ Item {
     /// count rather than from the delegates it currently holds. Measuring the
     /// `Repeater` made the tree collapse to zero for one frame when the model
     /// reset on expand, which the sidebar showed as a flicker: every row below
-    /// the volume jumped up and back down.
-    implicitHeight: treeModel.count * Theme.controlMd + notice.height
+    /// the volume jumped up and back down. This must stay equal to the delegate
+    /// height below; a shorter figure here lets the last row paint under the
+    /// next section's header.
+    readonly property int rowHeight: 32
+    implicitHeight: treeModel.count * root.rowHeight + notice.height
 
     function pathEquals(left, right) {
         if (left === "" || right === "")
@@ -102,7 +105,7 @@ Item {
                 required property bool loaded
 
                 width: content.width
-                height: 32
+                height: root.rowHeight
 
                 readonly property bool current: root.pathEquals(node.treePath, root.activePath)
                 readonly property int indent: 16 + node.depth * 13

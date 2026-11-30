@@ -39,7 +39,11 @@ Item {
     signal savedSearchRemoveRequested(string id)
     signal addRequested(string kind)
     signal restorePlacesRequested()
-    signal contextRequested(string kind, string path, bool removable, real x, real y)
+    /// An unmounted volume row was clicked: mount its device, then the shell
+    /// opens the mount point the workspace reports.
+    signal mountRequested(string device)
+    signal contextRequested(string kind, string path, string device, bool mounted,
+                            bool removable, real x, real y)
     /// A discovered server was clicked. The shell pre-fills the connect dialog
     /// with protocol, host and port; credentials stay the user's to type.
     signal discoveredActivated(string protocol, string host, string port)
@@ -125,6 +129,18 @@ Item {
             b = b.toLowerCase()
         }
         return a === b
+    }
+
+    /// A mounted volume's name is its label, or the mount's own name when the
+    /// model had to fall back; an unmounted one has no mount point, so its
+    /// capacity is the only handle it has — the same "476 GB Volume" GNOME
+    /// Files shows.
+    function volumeTitle(row) {
+        if (!row.isVolume || row.name !== "")
+            return row.name
+        if (row.detail !== "")
+            return qsTr("%1 卷").arg(row.detail)
+        return qsTr("未挂载的卷")
     }
 
     function volumeExpanded(path) {
@@ -495,6 +511,10 @@ Item {
             required property string detail
             required property string icon
             required property bool isDir
+            /// The block device an unmounted volume row can mount.
+            required property string device
+            /// False for a device that is present but has no mount point yet.
+            required property bool mounted
             /// NTFS, APFS, ext4… Empty for everything that is not a volume.
             required property string fileSystem
             /// 0..1 for a volume, 0 for everything else.
@@ -509,7 +529,8 @@ Item {
             readonly property bool folded: root.isFolded(row.section)
 
             readonly property bool isVolume: row.kind === "volume"
-            readonly property bool treeOpen: row.isVolume && root.volumeExpanded(row.path)
+            readonly property bool treeOpen: row.isVolume && row.mounted
+                && root.volumeExpanded(row.path)
             readonly property bool current: !root.trashActive
                 && root.pathEquals(row.path, root.activePath)
             readonly property bool isAction: row.kind === "addConnection"
@@ -548,10 +569,11 @@ Item {
             Accessible.role: row.isAction ? Accessible.Button : Accessible.ListItem
             /// Built-in places travel as their model names ("Home", "Desktop",
             /// …); `rowLabel` is the one table that localizes them.
-            Accessible.name: row.builtInName ? root.rowLabel(row.name) : row.name
+            Accessible.name: row.builtInName ? root.rowLabel(row.name) : root.volumeTitle(row)
             Accessible.description: row.isVolume
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
-                  + qsTr("%1 可用").arg(row.detail)
+                  + (row.mounted
+                     ? qsTr("%1 可用").arg(row.detail) : qsTr("未挂载"))
                 : row.detail
             Accessible.selectable: !row.isAction
             Accessible.selected: row.focused
@@ -574,6 +596,11 @@ Item {
                 }
                 if (row.kind === "favoriteHint")
                     return
+                if (row.isVolume && !row.mounted) {
+                    if (row.device !== "")
+                        root.mountRequested(row.device)
+                    return
+                }
                 root.navigateRequested(row.path)
             }
 
@@ -629,7 +656,7 @@ Item {
                 Item {
                     id: chevron
 
-                    visible: row.isVolume
+                    visible: row.isVolume && row.mounted
                     x: 8
                     y: 6
                     width: 16
@@ -683,7 +710,7 @@ Item {
                         ? freeText.x
                         : detailText.x) - x - 6)
                     verticalAlignment: Text.AlignVCenter
-                    text: row.builtInName ? root.rowLabel(row.name) : row.name
+                    text: row.builtInName ? root.rowLabel(row.name) : root.volumeTitle(row)
                     color: row.kind === "favoriteHint" && root.favoriteDropActive
                         ? Theme.accent
                         : row.focused && !row.armed ? Theme.selectionInk
@@ -707,20 +734,21 @@ Item {
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
-                    text: qsTr("%1 可用").arg(row.detail)
+                    text: row.mounted ? qsTr("%1 可用").arg(row.detail) : qsTr("未挂载")
                     color: row.focused && !row.armed ? Theme.selectionInk
-                        : row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
+                        : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }
                     elide: Text.ElideRight
                 }
 
                 /// One continuous bar over `hairline`, not a segmented gauge:
-                /// the only question a volume row answers is "how full".
+                /// the only question a volume row answers is "how full". An
+                /// unmounted volume has no free-space figure to draw.
                 Rectangle {
                     id: capacity
 
-                    visible: row.isVolume
+                    visible: row.isVolume && row.mounted
                     x: 44
                     y: rowBody.height + 2
                     width: Math.max(0, rowBody.width - 44 - 16)
@@ -827,7 +855,8 @@ Item {
                             const point = row.mapToItem(null, event.x, event.y)
                             root.contextRequested(
                                 row.kind === "place" ? "place:" + row.icon : row.kind,
-                                row.path, row.removable === true, point.x, point.y)
+                                row.path, row.device, row.mounted,
+                                row.removable === true, point.x, point.y)
                             return
                         }
                         row.activate()
@@ -863,7 +892,7 @@ Item {
                             root.navigateRequested(path)
                         }
                         onContextRequested: function (path, x, y) {
-                            root.contextRequested("tree", path, false, x, y)
+                            root.contextRequested("tree", path, "", true, false, x, y)
                         }
                         onErrorRequested: function (message) {
                             root.errorRequested(message)

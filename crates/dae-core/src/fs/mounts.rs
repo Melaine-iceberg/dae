@@ -15,6 +15,29 @@ pub(crate) fn points() -> std::io::Result<Vec<PathBuf>> {
     Ok(parse(&bytes))
 }
 
+/// The mount point currently backing `device`, or `None` when unmounted.
+///
+/// The device field is unescaped like the mount point: a loop device or a
+/// network path can arrive with `\040` in place of a space.
+pub(crate) fn mount_point_for_device(device: &str) -> Option<PathBuf> {
+    let bytes = fs::read("/proc/self/mounts")
+        .or_else(|_| fs::read("/etc/mtab"))
+        .ok()?;
+    parse_device_mount(&bytes, device.as_bytes())
+}
+
+fn parse_device_mount(bytes: &[u8], device: &[u8]) -> Option<PathBuf> {
+    bytes.split(|byte| *byte == b'\n').find_map(|line| {
+        let mut fields = line
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
+        let source = fields.next()?;
+        let mount = fields.next()?;
+        (unescape_mount_point(source).as_slice() == device)
+            .then(|| PathBuf::from(OsString::from_vec(unescape_mount_point(mount))))
+    })
+}
+
 /// The mount point is the second whitespace-separated field of every line.
 fn parse(bytes: &[u8]) -> Vec<PathBuf> {
     bytes
@@ -75,5 +98,17 @@ mod tests {
     #[test]
     fn skips_lines_without_a_mount_field() {
         assert!(parse(b"\n/dev/sda1\n").is_empty());
+    }
+
+    #[test]
+    fn finds_the_mount_point_of_a_device() {
+        let mounts = b"/dev/sda1 /mnt/with\\040space ext4 rw 0 0\n\
+                       /dev/sdb1 /mnt/plain ext4 rw 0 0\n";
+
+        assert_eq!(
+            parse_device_mount(mounts, b"/dev/sda1"),
+            Some(PathBuf::from("/mnt/with space"))
+        );
+        assert_eq!(parse_device_mount(mounts, b"/dev/sdz1"), None);
     }
 }

@@ -152,6 +152,9 @@ Window {
     /// The template a "template" prompt will instantiate into `promptPath`.
     property string promptTemplate: ""
     property string contextPath: ""
+    /// The block device an unmounted volume menu acts on; empty for menus that
+    /// address a mount point instead.
+    property string contextDevice: ""
     /// The current folder's display name, captured with the bar menu so
     /// "copy name" copies what the crumb showed, not a re-derived basename.
     property string contextName: ""
@@ -3600,37 +3603,45 @@ Window {
         }
     }
 
-    function showSidebarMenu(kind, path, removable, x, y) {
+    function showSidebarMenu(kind, path, device, mounted, removable, x, y) {
         if (kind === "volume") {
             const caps = root.driveCapabilities
-            const items = [
-                { id: "open", glyph: "drive", label: qsTr("打开") },
-                { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") },
-                { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") },
-                { separator: true }
-            ]
-            if (caps.eject)
+            const items = []
+            if (mounted) {
+                items.push({ id: "open", glyph: "drive", label: qsTr("打开") })
+                items.push({ id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") })
+                items.push({ id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") })
+            } else {
+                // An unmounted row has no path to open; mounting it is the
+                // action, and the shell navigates once the mount point is known.
+                items.push({ id: "mountDrive", glyph: "drive",
+                             label: qsTr("挂载并打开") })
+            }
+            if (mounted)
+                items.push({ separator: true })
+            if (mounted && caps.eject)
                 items.push({ id: "ejectDrive", glyph: "drive", label: qsTr("弹出"),
                              enabled: removable === true })
-            if (caps.unmount)
+            if (mounted && caps.unmount)
                 items.push({ id: "unmountDrive", glyph: "drive", label: qsTr("卸载"),
                              enabled: removable === true })
-            if (caps.mount)
-                items.push({ id: "mountDrive", glyph: "drive", label: qsTr("挂载") })
-            if (caps.format)
+            if (mounted && caps.format)
                 items.push({ id: "formatDrive", glyph: "archive", label: qsTr("格式化…"),
                              enabled: removable === true, danger: true })
             if (caps.cleanup)
                 items.push({ id: "cleanupDrive", glyph: "refresh", label: qsTr("存储清理…") })
-            if (caps.encryption)
+            if (mounted && caps.encryption)
                 items.push({ id: "encryptionDrive", glyph: "info", label: qsTr("磁盘加密状态") })
-            if (caps.previousVersions)
+            if (mounted && caps.previousVersions)
                 items.push({ id: "previousVersionsDrive", glyph: "clock",
                              label: qsTr("以前的版本…") })
-            items.push({ separator: true })
-            items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
+            if (path !== "") {
+                items.push({ separator: true })
+                items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
+            }
             menu.openAt(x, y, items)
             root.contextPath = path
+            root.contextDevice = device !== undefined ? device : ""
             root.contextIsDir = true
             root.contextKind = "sidebar"
             root.contextTab = null
@@ -3641,6 +3652,7 @@ Window {
         root.contextTab = null
         root.contextList = null
         root.contextPath = path
+        root.contextDevice = ""
         root.contextIsDir = true
         if (kind === "connection" || kind === "cloud") {
             menu.openAt(x, y, [
@@ -3690,6 +3702,7 @@ Window {
         root.contextList = null
         root.contextKind = ""
         root.contextName = ""
+        root.contextDevice = ""
         root.expandedCrumbPath = ""
     }
 
@@ -4017,7 +4030,7 @@ Window {
             Workspace.unmountDrive(path)
             break
         case "mountDrive":
-            Workspace.mountDrive(path)
+            Workspace.mountDrive(root.contextDevice !== "" ? root.contextDevice : path)
             break
         case "formatDrive":
             Workspace.formatDrive(path)
@@ -4216,6 +4229,10 @@ Window {
             overviewModelInstance.refresh()
         }
 
+        function onVolumesChanged() {
+            overviewModelInstance.refresh()
+        }
+
         function onOperationFinished(kind, focus) {
             if (kind === "openWith" && openWithDialog.shown) {
                 openWithDialog.close()
@@ -4227,6 +4244,13 @@ Window {
                     passwordDialog.close()
                     root.modalClosed()
                 }
+            }
+            // A mount reports the mount point as `focus`; the row that asked
+            // for it has no path to navigate to until this moment.
+            if (kind === "drive" && focus !== "") {
+                root.navigate(focus)
+                toast.show(qsTr("已挂载"), false)
+                return
             }
             root.reloadAfterOperation(kind, focus)
             // The completion message replaces whatever the action announced
@@ -5266,8 +5290,11 @@ Window {
                         root.openConnectDialog()
                 }
                 onRestorePlacesRequested: Workspace.showAllPlaces()
-                onContextRequested: function (kind, path, removable, x, y) {
-                    root.showSidebarMenu(kind, path, removable, x, y)
+                onMountRequested: function (device) {
+                    Workspace.mountDrive(device)
+                }
+                onContextRequested: function (kind, path, device, mounted, removable, x, y) {
+                    root.showSidebarMenu(kind, path, device, mounted, removable, x, y)
                 }
                 onDiscoveredActivated: function (protocol, host, port) {
                     connectDialog.openWith(protocol, host, port)

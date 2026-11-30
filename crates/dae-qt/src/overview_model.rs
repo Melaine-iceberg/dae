@@ -161,7 +161,11 @@ mod rows {
     impl OverviewModel {
         qproperty!("count", Member = count, Notify = count_changed);
         qproperty!("loaded", Member = loaded, Notify = loaded_changed);
-        qproperty!("projectBusy", Member = project_busy, Notify = project_busy_changed);
+        qproperty!(
+            "projectBusy",
+            Member = project_busy,
+            Notify = project_busy_changed
+        );
         qproperty!("status", Member = status, Notify = status_changed);
 
         #[qsignal]
@@ -481,9 +485,12 @@ fn tag_rows(
 }
 
 /// The overview's drive widget, formatted like the sidebar's volume rows.
+/// Only mounted volumes: the widget answers "how much room is there", and a
+/// device with no mount point and no free-space figure has no answer.
 fn drive_rows(volumes: Vec<sidebar::DiskVolume>) -> Vec<OverviewRow> {
     volumes
         .into_iter()
+        .filter(|volume| volume.is_mounted)
         .take(MAX_DRIVES)
         .map(|volume| {
             let free = format::size(volume.available_bytes);
@@ -777,6 +784,8 @@ mod tests {
             total_bytes: 500 * 1024 * 1024 * 1024,
             available_bytes: 200 * 1024 * 1024 * 1024,
             is_removable: false,
+            device: "C:\\".to_owned(),
+            is_mounted: true,
         }]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].section, SECTION_DRIVES);
@@ -797,7 +806,24 @@ mod tests {
             total_bytes: 1024,
             available_bytes: 512,
             is_removable: true,
+            device: "E:\\".to_owned(),
+            is_mounted: true,
         }]);
         assert_eq!(rows[0].name, "E:\\");
+    }
+
+    #[test]
+    fn the_drive_widget_skips_unmounted_volumes() {
+        let rows = drive_rows(vec![sidebar::DiskVolume {
+            mount_point: String::new(),
+            name: String::new(),
+            file_system: "ntfs".to_owned(),
+            total_bytes: 500 * 1024 * 1024 * 1024,
+            available_bytes: 0,
+            is_removable: false,
+            device: "/dev/nvme0n1p3".to_owned(),
+            is_mounted: false,
+        }]);
+        assert!(rows.is_empty());
     }
 }

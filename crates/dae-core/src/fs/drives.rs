@@ -86,9 +86,11 @@ pub fn unmount(mount_point: &str) -> Result<(), FileSystemError> {
     unmount_native(mount_point)
 }
 
-/// Mounts a volume that is present but not mounted.
-pub fn mount(mount_point: &str) -> Result<(), FileSystemError> {
-    mount_native(mount_point)
+/// Mounts a volume that is present but not mounted, taking either its device
+/// node (`/dev/sda1`) or its existing mount point, and returns the mount point
+/// the volume is reachable at.
+pub fn mount(target: &str) -> Result<String, FileSystemError> {
+    mount_native(target)
 }
 
 /// Starts the platform's own format dialog. The drive letter is only
@@ -218,7 +220,7 @@ fn unmount_native(_mount_point: &str) -> Result<(), FileSystemError> {
 }
 
 #[cfg(windows)]
-fn mount_native(_mount_point: &str) -> Result<(), FileSystemError> {
+fn mount_native(_target: &str) -> Result<String, FileSystemError> {
     Err(unsupported("Mounting"))
 }
 
@@ -375,18 +377,57 @@ fn unmount_native(mount_point: &str) -> Result<(), FileSystemError> {
 }
 
 #[cfg(target_os = "linux")]
-fn mount_native(mount_point: &str) -> Result<(), FileSystemError> {
-    let device = mount_device(mount_point).ok_or_else(|| {
-        FileSystemError::InvalidInput(format!("Could not find the device behind {mount_point}"))
-    })?;
+fn mount_native(target: &str) -> Result<String, FileSystemError> {
+    // An unmounted volume row carries its device node; a mount point comes
+    // from the fstab-style callers and is resolved back to the device.
+    let device = if target.starts_with("/dev/") {
+        target.to_owned()
+    } else {
+        mount_device(target).unwrap_or_else(|| target.to_owned())
+    };
+
     if which("udisksctl").is_some() {
-        return run("udisksctl", &["mount", "-b", &device])
-            .map(|_| ())
-            .map_err(|error| tool_error("udisksctl mount", error));
+        let output = run("udisksctl", &["mount", "-b", &device])
+            .map_err(|error| tool_error("udisksctl mount", error))?;
+        // `udisksctl` prints "Mounted /dev/sda1 at /run/media/…."; the mount
+        // table is the fallback for a translated or changed message. If both
+        // fail, a device target reports no path rather than a device node the
+        // shell would try to open as a folder.
+        let mount_point = udisks_mount_point(&output).or_else(|| {
+            super::mounts::mount_point_for_device(&device)
+                .map(|path| path.to_string_lossy().into_owned())
+        });
+        return Ok(mount_point.unwrap_or_else(|| {
+            if target.starts_with("/dev/") {
+                String::new()
+            } else {
+                target.to_owned()
+            }
+        }));
     }
-    run("mount", &[mount_point])
-        .map(|_| ())
-        .map_err(|error| tool_error("mount", error))
+
+    if target.starts_with("/dev/") {
+        return Err(FileSystemError::Unsupported(
+            "udisksctl is not installed, so the volume cannot be mounted without root".to_owned(),
+        ));
+    }
+    run("mount", &[target]).map_err(|error| tool_error("mount", error))?;
+    Ok(target.to_owned())
+}
+
+/// Reads the mount path out of `udisksctl mount`'s reply line.
+#[cfg(target_os = "linux")]
+fn udisks_mount_point(output: &str) -> Option<String> {
+    output.lines().rev().find_map(|line| {
+        // The device path has no spaces, so the first " at " is the separator
+        // even when the mount point itself contains that word.
+        let (_, mount) = line.split_once(" at ")?;
+        let mount = mount.trim();
+        // The reply ends in one period; strip that terminator so the path can
+        // be opened. A dot inside the mount point is untouched.
+        let mount = mount.strip_suffix('.').unwrap_or(mount);
+        (!mount.is_empty()).then(|| mount.to_owned())
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -454,10 +495,14 @@ fn unmount_native(mount_point: &str) -> Result<(), FileSystemError> {
 }
 
 #[cfg(target_os = "macos")]
-fn mount_native(mount_point: &str) -> Result<(), FileSystemError> {
-    let device = mount_device(mount_point).unwrap_or_else(|| mount_point.to_owned());
+fn mount_native(target: &str) -> Result<String, FileSystemError> {
+    let device = if target.starts_with("/dev/") {
+        target.to_owned()
+    } else {
+        mount_device(target).unwrap_or_else(|| target.to_owned())
+    };
     run("diskutil", &["mount", &device])
-        .map(|_| ())
+        .map(|_| target.to_owned())
         .map_err(|error| tool_error("diskutil mount", error))
 }
 
@@ -513,7 +558,7 @@ fn unmount_native(_mount_point: &str) -> Result<(), FileSystemError> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn mount_native(_mount_point: &str) -> Result<(), FileSystemError> {
+fn mount_native(_target: &str) -> Result<String, FileSystemError> {
     Err(unsupported("Mount"))
 }
 
@@ -561,6 +606,17 @@ mod tests {
     fn a_non_drive_path_is_rejected_before_starting_a_process() {
         let error = eject("C:/Users").expect_err("not a volume");
         assert!(matches!(error, FileSystemError::InvalidInput(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_the_mount_point_from_udisks_output() {
+        assert_eq!(
+            udisks_mount_point("Mounted /dev/sda1 at /run/media/me/TUF C: 2026/9/26."),
+            Some("/run/media/me/TUF C: 2026/9/26".to_owned())
+        );
+        assert_eq!(udisks_mount_point("not a mount reply"), None);
+        assert_eq!(udisks_mount_point("Mounted /dev/sda1 at .\n"), None);
     }
 
     #[test]

@@ -14,7 +14,7 @@ P1 的十二项里，真正需要判断的不是界面，而是四件事：**破
 | 动作 | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | 弹出 | `DeviceIoControl(IOCTL_STORAGE_EJECT_MEDIA)`（先锁卷、dismount，失败不阻断） | `udisksctl unmount` 后 `eject`/`gio mount -e` | `diskutil eject` |
-| 卸载 / 挂载 | 不做：Windows 自己管 | `udisksctl unmount/mount -b <dev>`，设备来自 `/proc/self/mounts` | `diskutil unmount/mount <dev>`，设备来自 `df -P` |
+| 卸载 / 挂载 | 不做：Windows 自己管 | `udisksctl unmount/mount -b <dev>`，已挂载卷设备来自 `/proc/self/mounts`，未挂载卷来自 `lsblk` | `diskutil unmount/mount <dev>`，设备来自 `df -P` |
 | 格式化 | `SHFormatDrive` 系统对话框 | 打开 `gnome-disks` | 打开「磁盘工具」 |
 | 清理 | `ms-settings:storagesense` | 隐藏 | 隐藏 |
 

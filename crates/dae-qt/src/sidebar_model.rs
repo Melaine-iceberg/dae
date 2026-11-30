@@ -41,6 +41,8 @@ const ROLE_DETAIL: i32 = 0x0204;
 const ROLE_ICON: i32 = 0x0205;
 const ROLE_IS_DIR: i32 = 0x0206;
 const ROLE_FILE_SYSTEM: i32 = 0x0207;
+const ROLE_DEVICE: i32 = 0x0208;
+const ROLE_MOUNTED: i32 = 0x0209;
 const ROLE_FILL: i32 = 0x0106;
 /// A removable volume: the drive menu's eject/unmount/format rows are gated
 /// on it, so a fixed disk never gets an "Eject" row.
@@ -55,6 +57,11 @@ struct SidebarRow {
     detail: String,
     icon: String,
     is_dir: bool,
+    /// The block device a volume row can mount. Empty for every other row.
+    device: String,
+    /// Whether a volume row has a mount point. False rows are mounted on
+    /// activation instead of navigated to.
+    mounted: bool,
     /// How full a volume is, 0..1. Zero for everything that is not a volume:
     /// the bar is drawn only when there is a number behind it.
     fill: f64,
@@ -114,6 +121,8 @@ mod rows {
                 ROLE_ICON => QVariant::from(&QString::from(row.icon.as_str())),
                 ROLE_IS_DIR => QVariant::from(&row.is_dir),
                 ROLE_FILE_SYSTEM => QVariant::from(&QString::from(row.file_system.as_str())),
+                ROLE_DEVICE => QVariant::from(&QString::from(row.device.as_str())),
+                ROLE_MOUNTED => QVariant::from(&row.mounted),
                 ROLE_FILL => QVariant::from(&row.fill),
                 ROLE_REMOVABLE => QVariant::from(&row.removable),
                 _ => QVariant::default(),
@@ -130,6 +139,8 @@ mod rows {
             roles.insert(ROLE_ICON, QByteArray::from("icon"));
             roles.insert(ROLE_IS_DIR, QByteArray::from("isDir"));
             roles.insert(ROLE_FILE_SYSTEM, QByteArray::from("fileSystem"));
+            roles.insert(ROLE_DEVICE, QByteArray::from("device"));
+            roles.insert(ROLE_MOUNTED, QByteArray::from("mounted"));
             roles.insert(ROLE_FILL, QByteArray::from("fill"));
             roles.insert(ROLE_REMOVABLE, QByteArray::from("removable"));
             roles
@@ -187,21 +198,35 @@ mod rows {
                 let distros = sidebar::list_wsl_distros().await.unwrap_or_default();
 
                 for volume in volumes {
-                    let name = volume_name(&volume.name, &volume.mount_point);
-                    // The row answers "how much can I still write here" (§7.3.2);
-                    // the 2 dp bar beside it is the same fill the old used/total
-                    // pair was drawn from, but the text no longer competes with
-                    // the name for the line.
+                    // Unmounted volumes have no mount point to fall back to;
+                    // the row stays nameless and the delegate names it by its
+                    // capacity, as GNOME Files does.
+                    let name = if volume.name.trim().is_empty() && !volume.is_mounted {
+                        String::new()
+                    } else {
+                        volume_name(&volume.name, &volume.mount_point)
+                    };
+                    // The row answers "how much can I still write here" (§7.3.2)
+                    // while mounted, and names the size of a volume that has no
+                    // free-space figure yet; the 2 dp bar beside it is the same
+                    // fill the old used/total pair was drawn from, but the text
+                    // no longer competes with the name for the line.
                     let used_bytes = volume.total_bytes.saturating_sub(volume.available_bytes);
                     rows.push(SidebarRow {
                         section: SECTION_VOLUMES.to_owned(),
                         name,
                         path: volume.mount_point,
                         kind: "volume".to_owned(),
-                        detail: format::size(volume.available_bytes),
+                        detail: format::size(if volume.is_mounted {
+                            volume.available_bytes
+                        } else {
+                            volume.total_bytes
+                        }),
                         icon: "disk".to_owned(),
-                        is_dir: true,
-                        fill: if volume.total_bytes == 0 {
+                        is_dir: volume.is_mounted,
+                        device: volume.device,
+                        mounted: volume.is_mounted,
+                        fill: if !volume.is_mounted || volume.total_bytes == 0 {
                             0.0
                         } else {
                             (used_bytes as f64 / volume.total_bytes as f64).clamp(0.0, 1.0)
@@ -281,6 +306,8 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             detail: format!("{} hidden", hidden.len()),
             icon: "eye".to_owned(),
             is_dir: false,
+            device: String::new(),
+            mounted: false,
             fill: 0.0,
             file_system: String::new(),
             removable: false,
@@ -299,6 +326,8 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             detail: String::new(),
             icon: "star".to_owned(),
             is_dir: false,
+            device: String::new(),
+            mounted: false,
             fill: 0.0,
             file_system: String::new(),
             removable: false,
@@ -313,6 +342,8 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
                 detail: String::new(),
                 icon: "star".to_owned(),
                 is_dir: true,
+                device: String::new(),
+                mounted: false,
                 fill: 0.0,
                 file_system: String::new(),
                 removable: false,
@@ -375,6 +406,8 @@ fn place_row(kind: PlaceKind, path: &str) -> SidebarRow {
         detail: String::new(),
         icon: icon.to_owned(),
         is_dir: true,
+        device: String::new(),
+        mounted: false,
         fill: 0.0,
         file_system: String::new(),
         removable: false,
@@ -408,6 +441,8 @@ fn distro_row(distro: WslDistro) -> SidebarRow {
         detail: String::new(),
         icon: "wsl".to_owned(),
         is_dir: true,
+        device: String::new(),
+        mounted: false,
         fill: 0.0,
         file_system: String::new(),
         removable: false,
@@ -428,6 +463,8 @@ fn connection_row(connection: StoredConnection) -> SidebarRow {
         detail,
         icon: "server".to_owned(),
         is_dir: true,
+        device: String::new(),
+        mounted: false,
         fill: 0.0,
         file_system: String::new(),
         removable: false,
@@ -443,6 +480,8 @@ fn cloud_row(account: StoredCloudAccount) -> SidebarRow {
         detail: cloud_provider_label(account.provider).to_owned(),
         icon: "cloud".to_owned(),
         is_dir: true,
+        device: String::new(),
+        mounted: false,
         fill: 0.0,
         file_system: String::new(),
         removable: false,
@@ -458,6 +497,8 @@ fn action_row(section: &str, name: &str, kind: &str) -> SidebarRow {
         detail: String::new(),
         icon: "add".to_owned(),
         is_dir: true,
+        device: String::new(),
+        mounted: false,
         fill: 0.0,
         file_system: String::new(),
         removable: false,

@@ -1018,6 +1018,7 @@ dependencies = [
  "dae-core",
  "libc",
  "log",
+ "notify",
  "percent-encoding",
  "pulldown-cmark",
  "qtbridge",

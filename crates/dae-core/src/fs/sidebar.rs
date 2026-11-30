@@ -51,6 +51,12 @@ pub struct DiskVolume {
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub is_removable: bool,
+    /// The block-device node (`/dev/nvme0n1p3`). Empty where the platform
+    /// names volumes rather than devices.
+    pub device: String,
+    /// `false` for a device that is present but not mounted: `mount_point` is
+    /// empty and the sidebar offers to mount it.
+    pub is_mounted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +106,7 @@ fn collect_system_places(candidates: [(PlaceKind, Option<PathBuf>); 7]) -> Vec<S
 pub fn volume_roots() -> Vec<String> {
     list_disks_sync()
         .into_iter()
+        .filter(|volume| volume.is_mounted && !volume.mount_point.is_empty())
         .map(|volume| volume.mount_point)
         .collect()
 }
@@ -186,9 +193,16 @@ pub fn save_hidden_places(places: Vec<PlaceKind>) -> Result<(), FileSystemError>
     write_atomic(&path, contents.as_bytes())
 }
 
-/// The mounted volumes, synchronously. The overview's drive widget and the
-/// sidebar both need this on a thread that already owns the work; callers that
-/// cannot block use [`list_disks`].
+/// The volumes the sidebar shows, synchronously. The overview's drive widget
+/// and the sidebar both need this on a thread that already owns the work;
+/// callers that cannot block use [`list_disks`].
+///
+/// Linux also lists block devices that are present but not mounted. `sysinfo`
+/// reads `/proc/mounts`, so a Windows partition on a dual-boot machine and a
+/// freshly inserted USB stick are invisible until something mounts them —
+/// which is exactly the gap GNOME's file manager does not have, because it
+/// asks the device database rather than the mount table. The extra rows carry
+/// an empty `mount_point` and the sidebar mounts them on demand.
 pub fn list_disks_sync() -> Vec<DiskVolume> {
     let mut volumes: Vec<DiskVolume> = Disks::new_with_refreshed_list()
         .iter()
@@ -203,6 +217,14 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
             total_bytes: disk.total_space(),
             available_bytes: disk.available_space(),
             is_removable: disk.is_removable(),
+            // Only Linux exposes the `fs_spec` device through `Disk::name()`;
+            // the other platforms hand `sysinfo` a volume rather than a node.
+            device: if cfg!(target_os = "linux") {
+                disk.name().to_string_lossy().into_owned()
+            } else {
+                String::new()
+            },
+            is_mounted: true,
         })
         .collect();
 
@@ -213,25 +235,32 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
     #[cfg(target_os = "linux")]
     replace_devices_with_labels(&mut volumes);
 
+    #[cfg(target_os = "linux")]
+    volumes.extend(unmounted_volumes());
+
     volumes.sort_by(|a, b| {
-        is_system_volume(b).cmp(&is_system_volume(a)).then_with(|| {
-            a.mount_point
-                .to_lowercase()
-                .cmp(&b.mount_point.to_lowercase())
-        })
+        is_system_volume(b)
+            .cmp(&is_system_volume(a))
+            .then_with(|| b.is_mounted.cmp(&a.is_mounted))
+            .then_with(|| {
+                a.mount_point
+                    .to_lowercase()
+                    .cmp(&b.mount_point.to_lowercase())
+            })
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
     volumes
 }
 
-/// A comparable key for the mounted-volume set.
+/// A comparable key for the volume set the sidebar shows.
 ///
 /// The sidebar's macOS watcher asks this every couple of seconds, and the Linux
 /// watcher after every mount-table event: it must change when a device is
-/// mounted, unmounted or renamed, but must stay put when free space moves after
-/// an ordinary write. Mount point, display name, filesystem and total size
-/// answer those questions without pulling in a platform event loop just to
-/// compare two lists.
+/// mounted, unmounted, plugged in or renamed, but must stay put when free space
+/// moves after an ordinary write. Mount point, display name, filesystem and
+/// total size answer those questions without pulling in a platform event loop
+/// just to compare two lists.
 pub fn disk_signature() -> Vec<(String, String, String, u64)> {
     let mut signature: Vec<_> = list_disks_sync()
         .into_iter()
@@ -246,6 +275,155 @@ pub fn disk_signature() -> Vec<(String, String, String, u64)> {
         .collect();
     signature.sort();
     signature
+}
+
+/// A block device that is present but not mounted, read from `lsblk`.
+///
+/// `lsblk` is util-linux's view of the same udev database GNOME's file manager
+/// gets through udisks, and it already carries the label and filesystem type,
+/// so no second probe is needed. The command runs only when the sidebar lists
+/// volumes — at startup and after a device or mount event — never on a timer.
+#[cfg(target_os = "linux")]
+fn unmounted_volumes() -> Vec<DiskVolume> {
+    let output = match std::process::Command::new("lsblk")
+        .args([
+            "--json",
+            "--bytes",
+            "--output",
+            "NAME,PATH,TYPE,FSTYPE,LABEL,SIZE,RM,MOUNTPOINT,PARTTYPE",
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            log::debug!(
+                target: "dae::volumes",
+                "lsblk exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return Vec::new();
+        }
+        Err(error) => {
+            log::debug!(target: "dae::volumes", "lsblk unavailable: {error}");
+            return Vec::new();
+        }
+    };
+
+    unmounted_from_lsblk(&output.stdout)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+struct LsblkOutput {
+    blockdevices: Vec<LsblkNode>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+struct LsblkNode {
+    #[serde(default)]
+    path: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    fstype: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default, rename = "rm")]
+    removable: bool,
+    #[serde(default)]
+    mountpoint: Option<String>,
+    #[serde(default)]
+    parttype: Option<String>,
+    #[serde(default)]
+    children: Vec<LsblkNode>,
+}
+
+#[cfg(target_os = "linux")]
+fn unmounted_from_lsblk(json: &[u8]) -> Vec<DiskVolume> {
+    let Ok(output) = serde_json::from_slice::<LsblkOutput>(json) else {
+        return Vec::new();
+    };
+
+    let mut volumes = Vec::new();
+    for node in &output.blockdevices {
+        collect_unmounted(node, &mut volumes);
+    }
+    volumes
+}
+
+#[cfg(target_os = "linux")]
+fn collect_unmounted(node: &LsblkNode, volumes: &mut Vec<DiskVolume>) {
+    let file_system = node.fstype.as_deref().unwrap_or_default().trim();
+    let mounted = node
+        .mountpoint
+        .as_deref()
+        .is_some_and(|point| !point.is_empty());
+
+    if !mounted && is_unmounted_volume(node, file_system) {
+        volumes.push(DiskVolume {
+            mount_point: String::new(),
+            name: node.label.clone().unwrap_or_default(),
+            file_system: file_system.to_owned(),
+            total_bytes: node.size.unwrap_or(0),
+            available_bytes: 0,
+            is_removable: node.removable,
+            device: node.path.clone(),
+            is_mounted: false,
+        });
+    }
+
+    // A whole disk has no filesystem of its own; its partitions do.
+    for child in &node.children {
+        collect_unmounted(child, volumes);
+    }
+}
+
+/// Whether an unmounted node is a volume a file manager should offer.
+///
+/// A partition with no filesystem has nothing to open. Container formats
+/// (LUKS, LVM, mdraid) are reached through their opened mapping, and the
+/// EFI/recovery partitions are firmware and installer storage rather than
+/// user volumes.
+#[cfg(target_os = "linux")]
+fn is_unmounted_volume(node: &LsblkNode, file_system: &str) -> bool {
+    if file_system.is_empty() || node.kind == "loop" || !is_visible_file_system(file_system) {
+        return false;
+    }
+
+    const CONTAINERS: &[&str] = &[
+        "swap",
+        "crypto_luks",
+        "crypto_plain",
+        "lvm2_member",
+        "linux_raid_member",
+        "isw_raid_member",
+        "ddf_raid_member",
+        "zfs_member",
+        "bcache",
+        "drbd",
+    ];
+    if CONTAINERS
+        .iter()
+        .any(|container| file_system.eq_ignore_ascii_case(container))
+    {
+        return false;
+    }
+
+    const SYSTEM_PARTITIONS: &[&str] = &[
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", // EFI System
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac", // Windows recovery
+        "21686148-6449-6e6f-744e-656564454649", // BIOS boot
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae", // Microsoft reserved
+    ];
+    !node.parttype.as_deref().is_some_and(|parttype| {
+        SYSTEM_PARTITIONS
+            .iter()
+            .any(|system| parttype.eq_ignore_ascii_case(system))
+    })
 }
 
 /// Keeps one sidebar entry per underlying filesystem.
@@ -544,6 +722,8 @@ mod tests {
             total_bytes,
             available_bytes: total_bytes / 2,
             is_removable: false,
+            device: String::new(),
+            is_mounted: true,
         }
     }
 
@@ -575,6 +755,64 @@ mod tests {
         collapse_duplicate_mounts(&mut volumes);
 
         assert_eq!(volumes.len(), 2);
+    }
+
+    /// The dual-boot disk of the machine this was reported on: an EFI System
+    /// partition, Microsoft reserved space, the Windows volume and its recovery
+    /// partition, with nothing mounted. Only the Windows volume is user storage.
+    /// A USB stick formatted without a partition table and a LUKS container
+    /// round out the tree.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lists_unmounted_user_volumes_and_skips_system_partitions() {
+        let json = br#"{
+          "blockdevices": [
+            {"path":"/dev/zram0","type":"disk","fstype":"swap","label":"zram0",
+             "size":1000,"rm":false,"mountpoint":"[SWAP]","parttype":null},
+            {"path":"/dev/nvme0n1","type":"disk","fstype":null,"label":null,
+             "size":1000,"rm":false,"mountpoint":null,"parttype":null,"children":[
+              {"path":"/dev/nvme0n1p1","type":"part","fstype":"vfat","label":null,
+               "size":200,"rm":false,"mountpoint":null,
+               "parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b"},
+              {"path":"/dev/nvme0n1p2","type":"part","fstype":null,"label":null,
+               "size":16,"rm":false,"mountpoint":null,
+               "parttype":"e3c9e316-0b5c-4db8-817d-f92df00215ae"},
+              {"path":"/dev/nvme0n1p3","type":"part","fstype":"ntfs","label":null,
+               "size":510000,"rm":false,"mountpoint":null,
+               "parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"},
+              {"path":"/dev/nvme0n1p4","type":"part","fstype":"ntfs","label":"Recovery",
+               "size":1000,"rm":false,"mountpoint":null,
+               "parttype":"de94bba4-06d1-4d40-a16a-bfd50179d6ac"}
+            ]},
+            {"path":"/dev/sda","type":"disk","fstype":"exfat","label":"TUF C:",
+             "size":32000,"rm":true,"mountpoint":null,"parttype":null},
+            {"path":"/dev/sdb1","type":"part","fstype":"crypto_LUKS","label":null,
+             "size":9000,"rm":false,"mountpoint":null,"parttype":null},
+            {"path":"/dev/sdc1","type":"part","fstype":"ext4","label":"Data",
+             "size":4000,"rm":false,"mountpoint":"/mnt/data","parttype":null},
+            {"path":"/dev/loop0","type":"loop","fstype":"squashfs","label":null,
+             "size":100,"rm":false,"mountpoint":null,"parttype":null}
+          ]
+        }"#;
+
+        let volumes = unmounted_from_lsblk(json);
+
+        assert_eq!(volumes.len(), 2);
+        assert_eq!(volumes[0].device, "/dev/nvme0n1p3");
+        assert_eq!(volumes[0].file_system, "ntfs");
+        assert_eq!(volumes[0].total_bytes, 510_000);
+        assert!(!volumes[0].is_mounted);
+        assert!(volumes[0].mount_point.is_empty());
+        assert_eq!(volumes[1].device, "/dev/sda");
+        assert_eq!(volumes[1].name, "TUF C:");
+        assert!(volumes[1].is_removable);
+        assert_eq!(volumes[1].available_bytes, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn malformed_lsblk_output_lists_no_volumes() {
+        assert!(unmounted_from_lsblk(b"not json").is_empty());
     }
 
     /// A BitLocker volume labelled `TUF C: 2026/9/26` reaches udev's directory
