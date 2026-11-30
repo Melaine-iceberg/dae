@@ -34,6 +34,7 @@ pub mod usn;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{LazyLock, Mutex};
 
@@ -93,6 +94,7 @@ static STARTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(H
 /// Whether the USN sweep already claimed this process. A plain atomic claim:
 /// the losers fall through to the feeder immediately, and a lost claim on an
 /// uncovered root still gets that root indexed.
+#[cfg(windows)]
 static USN_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the index can answer queries under `root` right now.

@@ -20,10 +20,16 @@ use crate::fs::local::ALWAYS_IGNORED;
 use crate::types::{display_name_from_path, path_to_string};
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::{WalkBuilder, WalkState};
+#[cfg(target_os = "linux")]
+use notify::event::CreateKind;
 use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{Event, RecursiveMode, Watcher};
+#[cfg(target_os = "linux")]
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::TryRecvError;
@@ -151,8 +157,8 @@ fn crawl_overrides(root: &Path) -> Option<Override> {
     }
 }
 
-/// Arms the recursive watcher on an already-canonicalized `root` and applies
-/// its events until the process ends.
+/// Arms the watcher on an already-canonicalized `root` and applies its events
+/// until the process ends.
 fn watch(store: &Store, root: &str) {
     let root_path = match dunce::canonicalize(root) {
         Ok(path) => path,
@@ -164,7 +170,7 @@ fn watch(store: &Store, root: &str) {
     let root = path_to_string(&root_path);
 
     let (sender, receiver) = std::sync::mpsc::channel();
-    let mut watcher = match notify::recommended_watcher(move |result| {
+    let watcher = match notify::recommended_watcher(move |result| {
         // The send fails only when the reading end is gone, which cannot
         // happen while this watcher is alive; a dropped report is cheaper
         // than a panicking watcher thread.
@@ -176,24 +182,26 @@ fn watch(store: &Store, root: &str) {
             return;
         }
     };
-    if let Err(error) = watcher.watch(&root_path, RecursiveMode::Recursive) {
-        log::warn!("Unable to watch {root} for index updates: {error}");
-        return;
-    }
+    let mut backend = match WatchBackend::arm(watcher, &root_path) {
+        Ok(backend) => backend,
+        Err(error) => {
+            log::warn!("Unable to watch {root} for index updates: {error}");
+            return;
+        }
+    };
 
-    // `watcher` owns the sending end of `receiver`, so it stays armed for
-    // exactly as long as this loop — its last use is above, but its drop
-    // runs at the end of scope.
+    // `backend` owns the sending end of `receiver`, so it stays armed for
+    // exactly as long as this loop.
     let mut rename_from = None;
     for result in &receiver {
-        handle_result(store, &root, result, &mut rename_from);
+        backend.handle(store, &root, result, &mut rename_from);
 
         // Coalesce: drain whatever queued while the previous events were
         // applied, in arrival order — an upsert deferred past a removal of
         // the same path would resurrect a deleted row.
         for _ in 0..COALESCE_LIMIT {
             match receiver.try_recv() {
-                Ok(result) => handle_result(store, &root, result, &mut rename_from),
+                Ok(result) => backend.handle(store, &root, result, &mut rename_from),
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
@@ -205,17 +213,212 @@ fn watch(store: &Store, root: &str) {
     }
 }
 
-/// One watcher report: an event, or a watcher error to log and outlive.
-fn handle_result(
-    store: &Store,
-    root: &str,
-    result: Result<Event, notify::Error>,
-    rename_from: &mut Option<String>,
-) {
-    match result {
-        Ok(event) => apply_event(store, root, event, rename_from),
-        Err(error) => log::warn!("The watcher on {root} reported: {error}"),
+/// The live watcher plus whatever it needs to keep the index's event feed
+/// complete.
+struct WatchBackend {
+    /// Dropping this disarms the feed. Only the Linux arm reads it again, to
+    /// mount a directory that arrived after the initial walk.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    watcher: notify::RecommendedWatcher,
+    /// On Linux `RecursiveMode::Recursive` would mount an `inotify` watch on
+    /// every directory including the crawl's ignored trees; the tree below
+    /// mounts them itself, so the watcher stays non-recursive.
+    #[cfg(target_os = "linux")]
+    tree: LinuxWatchTree,
+}
+
+impl WatchBackend {
+    fn arm(watcher: notify::RecommendedWatcher, root: &Path) -> notify::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut watcher = watcher;
+            let mut tree = LinuxWatchTree {
+                watched: HashSet::new(),
+                overrides: crawl_overrides(root),
+            };
+            tree.mount(&mut watcher, root)?;
+            Ok(Self { watcher, tree })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut watcher = watcher;
+            watcher.watch(root, RecursiveMode::Recursive)?;
+            Ok(Self { watcher })
+        }
     }
+
+    /// One watcher report: an event, or a watcher error to log and outlive.
+    fn handle(
+        &mut self,
+        store: &Store,
+        root: &str,
+        result: Result<Event, notify::Error>,
+        rename_from: &mut Option<String>,
+    ) {
+        match result {
+            Ok(event) => {
+                #[cfg(target_os = "linux")]
+                self.tree.follow(&mut self.watcher, &event);
+                apply_event(store, root, event, rename_from);
+            }
+            Err(error) => log::warn!("The watcher on {root} reported: {error}"),
+        }
+    }
+}
+
+/// The directory tree the Linux watcher keeps mounted, one non-recursive
+/// `inotify` watch per non-ignored directory.
+///
+/// The set also keeps us from re-walking a directory whose watch is already
+/// installed when notify re-delivers the two halves of a rename.
+#[cfg(target_os = "linux")]
+struct LinuxWatchTree {
+    watched: HashSet<PathBuf>,
+    overrides: Option<Override>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxWatchTree {
+    /// Watches `target` and every non-ignored directory under it. A failure
+    /// above the watch limit stops the walk: the rest of the tree would fail
+    /// the same way, and one warning is more useful than thousands.
+    fn mount(
+        &mut self,
+        watcher: &mut notify::RecommendedWatcher,
+        target: &Path,
+    ) -> notify::Result<()> {
+        if self.watched.contains(target) {
+            return Ok(());
+        }
+
+        for directory in directories_to_watch(target, self.overrides.as_ref()) {
+            if !self.watched.insert(directory.clone()) {
+                continue;
+            }
+            if let Err(error) = watcher.watch(&directory, RecursiveMode::NonRecursive) {
+                self.watched.remove(&directory);
+                log::warn!(
+                    "Unable to watch {} for index updates: {error}",
+                    directory.display()
+                );
+                if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                    return Err(error);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Keeps the watch set aligned with a change that can add or remove a
+    /// directory subtree. Runs before the event reaches the store, so a
+    /// directory that arrived is watched before its next change is reported.
+    fn follow(&mut self, watcher: &mut notify::RecommendedWatcher, event: &Event) {
+        match &event.kind {
+            EventKind::Create(CreateKind::Folder) => {
+                for path in &event.paths {
+                    self.mount_if_directory(watcher, path);
+                }
+            }
+            EventKind::Remove(_) => {
+                for path in &event.paths {
+                    self.forget_subtree(path);
+                }
+            }
+            EventKind::Modify(ModifyKind::Name(mode)) => match mode {
+                RenameMode::From => {
+                    for path in &event.paths {
+                        self.forget_subtree(path);
+                    }
+                }
+                RenameMode::To => {
+                    for path in &event.paths {
+                        self.mount_if_directory(watcher, path);
+                    }
+                }
+                RenameMode::Both => {
+                    if let Some(from) = event.paths.first() {
+                        self.forget_subtree(from);
+                    }
+                    if let Some(to) = event.paths.get(1) {
+                        self.mount_if_directory(watcher, to);
+                    }
+                }
+                // No platform that reaches this module emits these for a
+                // rename, but a path is still a path: mount it if it is a
+                // directory now, forget a subtree that is gone.
+                RenameMode::Any | RenameMode::Other => {
+                    for path in &event.paths {
+                        match fs::symlink_metadata(path) {
+                            Ok(metadata) if metadata.is_dir() => {
+                                self.mount_if_directory(watcher, path);
+                            }
+                            Ok(_) => {}
+                            Err(_) => self.forget_subtree(path),
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn mount_if_directory(&mut self, watcher: &mut notify::RecommendedWatcher, path: &Path) {
+        if self.is_ignored(path) {
+            return;
+        }
+        let is_directory = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
+        if !is_directory {
+            return;
+        }
+        if let Err(error) = self.mount(watcher, path) {
+            log::warn!(
+                "Unable to watch the new directory {} for index updates: {error}",
+                path.display()
+            );
+        }
+    }
+
+    fn forget_subtree(&mut self, path: &Path) {
+        self.watched.retain(|watched| !watched.starts_with(path));
+    }
+
+    fn is_ignored(&self, path: &Path) -> bool {
+        self.overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.matched(path, true).is_ignore())
+    }
+}
+
+/// The directories to mount for `target`: `target` itself and every directory
+/// under it the crawl would have visited. The overrides are the same
+/// [`ALWAYS_IGNORED`] rules the crawl uses, so a `.git` or `node_modules`
+/// subtree costs no `inotify` watches at all.
+#[cfg(target_os = "linux")]
+fn directories_to_watch(target: &Path, overrides: Option<&Override>) -> Vec<PathBuf> {
+    let mut builder = WalkBuilder::new(target);
+    builder.standard_filters(false).follow_links(false);
+    if let Some(overrides) = overrides {
+        builder.overrides(overrides.clone());
+    }
+
+    let mut directories = Vec::new();
+    for entry in builder.build() {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            directories.push(entry.into_path());
+        }
+    }
+
+    // `ignore` may filter the walk's root through an override; watching it is
+    // what makes the first level's events arrive, so it is always in.
+    if !directories.iter().any(|directory| directory == target) {
+        directories.insert(0, target.to_owned());
+    }
+
+    directories
 }
 
 /// Applies one event to the index.
@@ -538,5 +741,266 @@ mod tests {
         flush_rename(&store, &root, &mut rename_from);
         assert!(store.query("file", &[root.clone()], 10).is_empty());
         assert!(store.query("renamed", &[root.clone()], 10).is_empty());
+    }
+
+    /// A directory created after the watcher armed must be mounted, or every
+    /// later change inside it would be invisible until the next crawl. The
+    /// file write is the proof: it can only arrive through the new watch.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watch_tree_mounts_a_new_directory_and_its_events() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+
+        let store = super::Store::open(db.path()).expect("open the store");
+        crawl(&store, &root);
+
+        let (sender, receiver) = mpsc::channel();
+        let watcher = notify::recommended_watcher(move |result| {
+            let _ = sender.send(result);
+        })
+        .expect("create a watcher");
+        let mut backend = super::WatchBackend::arm(watcher, &root_path).expect("arm the watcher");
+        let mut rename_from = None;
+
+        let new_dir = root_path.join("fresh");
+        fs::create_dir(&new_dir).expect("create a directory after arming");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !backend.tree.watched.contains(&new_dir) {
+            let result = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a watcher report for the new directory");
+            backend.handle(&store, &root, result, &mut rename_from);
+        }
+        assert_eq!(
+            store.query("fresh", &[root.clone()], 10),
+            vec![path_to_string(&new_dir)]
+        );
+
+        let file = new_dir.join("inside.txt");
+        fs::write(&file, b"").expect("write inside the new directory");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.query("inside", &[root.clone()], 10).is_empty() {
+            let result = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a watcher report from the new directory's watch");
+            backend.handle(&store, &root, result, &mut rename_from);
+        }
+        assert_eq!(
+            store.query("inside", &[root.clone()], 10),
+            vec![path_to_string(&file)]
+        );
+
+        // A rename makes notify drop the old subtree's watches; the new path
+        // must be mounted again, or the moved directory goes stale.
+        let renamed = root_path.join("renamed");
+        fs::rename(&new_dir, &renamed).expect("rename the watched directory");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !backend.tree.watched.contains(&renamed) {
+            let result = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a watcher report for the rename");
+            backend.handle(&store, &root, result, &mut rename_from);
+        }
+        assert_eq!(
+            store.query("inside", &[root.clone()], 10),
+            vec![path_to_string(&renamed.join("inside.txt"))],
+            "the store re-paths the subtree the rename moved"
+        );
+
+        let after_rename = renamed.join("after-rename.txt");
+        fs::write(&after_rename, b"").expect("write after the rename");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.query("after-rename", &[root.clone()], 10).is_empty() {
+            let result = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a watcher report from the re-mounted directory");
+            backend.handle(&store, &root, result, &mut rename_from);
+        }
+    }
+
+    /// The point of the Linux watch tree: ignored subtrees get no `inotify`
+    /// watch. The fixture gives each ignored name a nested tree and asserts
+    /// the planned set is exactly the root plus the normal directories.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watch_tree_skips_the_crawl_ignores() {
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+
+        for directory in ["keep", "keep/nested"] {
+            fs::create_dir_all(root_path.join(directory)).expect("create a kept directory");
+        }
+        for ignored in [".git/objects", "node_modules/deep/dep", "target/debug"] {
+            fs::create_dir_all(root_path.join(ignored)).expect("create an ignored directory");
+        }
+
+        let overrides = super::crawl_overrides(&root_path);
+        let watched = super::directories_to_watch(&root_path, overrides.as_ref());
+
+        assert_eq!(
+            watched.len(),
+            3,
+            "the root and the two kept directories are the only watches: {watched:?}"
+        );
+        assert!(watched.contains(&root_path));
+        assert!(watched.contains(&root_path.join("keep")));
+        assert!(watched.contains(&root_path.join("keep/nested")));
+        for ignored in [".git", "node_modules", "target"] {
+            assert!(
+                !watched
+                    .iter()
+                    .any(|path| path.starts_with(root_path.join(ignored))),
+                "{ignored} must not be watched"
+            );
+        }
+    }
+
+    /// A path component boundary matters: forgetting `/root/a` must not take
+    /// `/root/ab` with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forgetting_a_removed_subtree_keeps_its_siblings() {
+        let root = std::path::PathBuf::from("/watch");
+        let mut tree = super::LinuxWatchTree {
+            watched: std::collections::HashSet::from([
+                root.clone(),
+                root.join("a"),
+                root.join("a/b"),
+                root.join("ab"),
+            ]),
+            overrides: None,
+        };
+
+        tree.forget_subtree(&root.join("a"));
+
+        assert!(tree.watched.contains(&root));
+        assert!(tree.watched.contains(&root.join("ab")));
+        assert!(!tree.watched.contains(&root.join("a")));
+        assert!(!tree.watched.contains(&root.join("a/b")));
+    }
+
+    /// Manual measurement of what the change saves: the watches notify's
+    /// recursive mode mounts against the watches this tree mounts, for a
+    /// checkout-shaped fixture. Ignored so the suite does not spawn watchers.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture --test-threads=1 reports_watch_counts
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints inotify watch counts for a synthetic tree"]
+    fn reports_watch_counts_with_and_without_the_ignore_tree() {
+        use notify::Watcher as _;
+        use std::collections::HashSet;
+
+        fn inotify_fds() -> HashSet<String> {
+            let mut fds = HashSet::new();
+            let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+                return fds;
+            };
+            for entry in entries.flatten() {
+                let Ok(target) = fs::read_link(entry.path()) else {
+                    continue;
+                };
+                if target.to_string_lossy() == "anon_inode:inotify" {
+                    fds.insert(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            fds
+        }
+
+        fn watches_on(fd: &str) -> usize {
+            fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+                .map(|text| {
+                    text.lines()
+                        .filter(|line| line.starts_with("inotify wd:"))
+                        .count()
+                })
+                .unwrap_or(0)
+        }
+
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+
+        const NORMAL_TOP: usize = 20;
+        const NORMAL_NESTED: usize = 5;
+        const IGNORED_PACKAGES: usize = 200;
+
+        // The directories a search would visit: 20 top-level, 5 each.
+        for index in 0..NORMAL_TOP {
+            for nested in 0..NORMAL_NESTED {
+                fs::create_dir_all(root_path.join(format!("src-{index:02}/sub-{nested}")))
+                    .expect("create a normal directory");
+            }
+        }
+        // The directories the crawl skips, in the names a checkout actually
+        // has: `.git`, `node_modules`, `target`.
+        for index in 0..IGNORED_PACKAGES {
+            for ignored in [
+                format!(".git/objects/{index:03}"),
+                format!("node_modules/pkg-{index:03}/dist"),
+                format!("target/debug/deps-{index:03}"),
+            ] {
+                fs::create_dir_all(root_path.join(ignored)).expect("create an ignored directory");
+            }
+        }
+
+        let visited = 1 + NORMAL_TOP * (1 + NORMAL_NESTED);
+        let ignored = (2 + IGNORED_PACKAGES)      // .git and its objects
+            + (1 + 2 * IGNORED_PACKAGES)          // node_modules, packages, dist
+            + (2 + IGNORED_PACKAGES); // target/debug and its deps
+
+        let before = inotify_fds();
+        let mut recursive = notify::recommended_watcher(|_| {}).expect("create a watcher");
+        recursive
+            .watch(&root_path, notify::RecursiveMode::Recursive)
+            .expect("watch the tree recursively");
+        let after = inotify_fds();
+        let recursive_fd = after
+            .difference(&before)
+            .next()
+            .expect("the recursive watcher opened an inotify descriptor");
+        let recursive_count = watches_on(recursive_fd);
+        drop(recursive);
+
+        let before = inotify_fds();
+        let mut watcher = notify::recommended_watcher(|_| {}).expect("create a watcher");
+        let overrides = super::crawl_overrides(&root_path);
+        let mut tree = super::LinuxWatchTree {
+            watched: HashSet::new(),
+            overrides,
+        };
+        tree.mount(&mut watcher, &root_path)
+            .expect("mount the ignore-aware tree");
+        let after = inotify_fds();
+        let tree_fd = after
+            .difference(&before)
+            .next()
+            .expect("the tree watcher opened an inotify descriptor");
+        let tree_count = watches_on(tree_fd);
+
+        println!();
+        println!("inotify watches for {visited} visited and {ignored} ignored directories");
+        println!("  recursive mode   {recursive_count:>4}");
+        println!("  ignore-aware     {tree_count:>4}");
+        println!("  saved            {:>4}", recursive_count - tree_count);
+
+        assert_eq!(
+            tree_count, visited,
+            "one watch per directory the crawl visits"
+        );
+        assert_eq!(
+            recursive_count,
+            visited + ignored,
+            "recursive mode watches the ignored trees too"
+        );
     }
 }
