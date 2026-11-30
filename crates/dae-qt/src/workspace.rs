@@ -519,6 +519,8 @@ mod workspace_impl {
         fn cloud_authorize_finished(&mut self, ok: bool, message: String);
         #[qsignal]
         fn connections_changed(&mut self);
+        #[qsignal]
+        fn drive_encryption_ready(&mut self, status: String);
 
 
         fn begin_operation(&mut self, label: &str) {
@@ -584,25 +586,21 @@ mod workspace_impl {
             }
         }
 
-        /// Turns a drive tool's outcome into the same toast and status-center row
-        /// every other command uses.
-        fn run_drive_action(
-            &mut self,
-            kind: &str,
-            result: Result<(), FileSystemError>,
-            success: &str,
-        ) {
-            match result {
-                Ok(()) => {
-                    self.begin_operation(success);
-                    self.set_status(success.to_owned());
-                    self.finish_operation(kind, "", None);
+        /// Runs a drive tool off the Qt thread and feeds its outcome into the
+        /// same toast and status-center row every other command uses.
+        fn spawn_drive_action<F>(&mut self, label: &str, task: F)
+        where
+            F: FnOnce() -> Result<String, FileSystemError> + Send + 'static,
+        {
+            self.begin_operation(label);
+            let thread = self.get_thread_handle();
+            dispatch(thread, "drive", async move {
+                match tokio::task::spawn_blocking(task).await {
+                    Ok(Ok(focus)) => Outcome::ok(focus),
+                    Ok(Err(error)) => Outcome::failed(error),
+                    Err(error) => Outcome::failed(FileSystemError::Internal(error.to_string())),
                 }
-                Err(error) => {
-                    let message = error.to_string();
-                    self.finish_operation(kind, "", Some(message));
-                }
-            }
+            });
         }
 
         /// One line for the status center. Runs before the toast, so a failed
@@ -719,70 +717,67 @@ mod workspace_impl {
         #[qslot]
 
         fn eject_drive(&mut self, path: String) {
-            self.run_drive_action("drive", drives::eject(&path.to_string()), "Ejected");
+            self.spawn_drive_action("Ejected", move || {
+                drives::eject(&path).map(|()| String::new())
+            });
         }
 
         #[qslot]
 
         fn unmount_drive(&mut self, path: String) {
-            self.run_drive_action("drive", drives::unmount(&path.to_string()), "Unmounted");
+            self.spawn_drive_action("Unmounted", move || {
+                drives::unmount(&path).map(|()| String::new())
+            });
         }
 
         #[qslot]
 
         fn mount_drive(&mut self, target: String) {
-            match drives::mount(&target) {
-                Ok(mount_point) => {
-                    self.begin_operation("Mounted");
-                    // The Qt side navigates to this path when `focus` is not
-                    // empty, which is how an unmounted sidebar row opens after
-                    // it is mounted.
-                    self.finish_operation("drive", &mount_point, None);
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    self.finish_operation("drive", "", Some(message));
-                }
-            }
+            self.spawn_drive_action("Mounted", move || drives::mount(&target));
         }
 
         #[qslot]
 
         fn format_drive(&mut self, path: String) {
-            self.run_drive_action(
-                "drive",
-                drives::open_format_tool(&path.to_string()),
-                "Format dialog opened",
-            );
+            self.spawn_drive_action("Format dialog opened", move || {
+                drives::open_format_tool(&path).map(|()| String::new())
+            });
         }
 
         #[qslot]
 
         fn open_storage_cleanup(&mut self) {
-            self.run_drive_action(
-                "drive",
-                drives::open_cleanup_tool(),
-                "Storage settings opened",
-            );
+            self.spawn_drive_action("Storage settings opened", || {
+                drives::open_cleanup_tool().map(|()| String::new())
+            });
         }
 
         #[qslot]
 
-        fn drive_encryption_status(&mut self, path: String) -> String {
-            match drives::encryption_status(&path.to_string()) {
-                Ok(text) => text.to_owned(),
-                Err(error) => error.to_string(),
-            }
+        fn drive_encryption_status(&mut self, path: String) {
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let text = match tokio::task::spawn_blocking(move || {
+                    drives::encryption_status(&path)
+                })
+                .await
+                {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                thread.invoke_mut(move |workspace| {
+                    workspace.drive_encryption_ready(text);
+                });
+            });
         }
 
         #[qslot]
 
         fn open_previous_versions(&mut self, path: String) {
-            self.run_drive_action(
-                "drive",
-                drives::open_previous_versions(&path.to_string()),
-                "Previous versions opened",
-            );
+            self.spawn_drive_action("Previous versions opened", move || {
+                drives::open_previous_versions(&path).map(|()| String::new())
+            });
         }
 
         #[qslot]
@@ -3074,7 +3069,6 @@ mod workspace_impl {
         #[qslot]
 
         fn reveal(&mut self, path: String) {
-            let path = path.to_string();
             if !vfs::is_local_path(&path) {
                 self.finish_operation(
                     "reveal",
@@ -3083,9 +3077,18 @@ mod workspace_impl {
                 );
                 return;
             }
-            if let Err(message) = platform::reveal_path(&path) {
-                self.finish_operation("reveal", "", Some(message));
-            }
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let outcome = tokio::task::spawn_blocking(move || platform::reveal_path(&path)).await;
+                let error = match outcome {
+                    Ok(Ok(())) => return,
+                    Ok(Err(message)) => message,
+                    Err(error) => error.to_string(),
+                };
+                thread.invoke_mut(move |workspace| {
+                    workspace.finish_operation("reveal", "", Some(error));
+                });
+            });
         }
 
         #[qslot]

@@ -80,6 +80,9 @@ pub mod ffi {
         /// The OS icon shared by every file with `extension`.
         fn dae_qt_render_type_icon(extension: &str, size: i32) -> IconImage;
 
+        /// The OS icon shared by extensionless executable files on Unix.
+        fn dae_qt_render_executable_icon(size: i32) -> IconImage;
+
         /// A launcher's icon name, as found in a `.desktop` entry. Linux only;
         /// the other shells key icons on a file, so this answers empty and the
         /// open-with row keeps its fallback glyph.
@@ -150,8 +153,23 @@ pub(crate) fn source_for_lazy(
     full_path: impl FnOnce() -> String,
     version: impl FnOnce() -> String,
 ) -> String {
+    source_for_entry(name, is_dir, false, full_path, version)
+}
+
+/// Like [`source_for_lazy`], routing extensionless executables to the shared
+/// executable icon instead of the blank extension type lookup.
+pub(crate) fn source_for_entry(
+    name: &str,
+    is_dir: bool,
+    executable: bool,
+    full_path: impl FnOnce() -> String,
+    version: impl FnOnce() -> String,
+) -> String {
     if !is_dir {
         let extension = extension_of(name);
+        if extension.is_empty() && executable {
+            return format!("image://fileicon/exec?size={DEFAULT_EDGE}");
+        }
         if !PER_FILE_EXTENSIONS.contains(&extension.as_str()) {
             return format!(
                 "image://fileicon/type/{}?size={DEFAULT_EDGE}",
@@ -201,6 +219,14 @@ fn dae_qt_render_type_icon(extension: &str, size: i32) -> ffi::IconImage {
     let key = format!("type|{extension}|{size}");
     render(CacheClass::Shared, &key, || {
         dae_core::fs::icons::extract_type_decoded(&extension, size)
+    })
+}
+
+fn dae_qt_render_executable_icon(size: i32) -> ffi::IconImage {
+    let size = clamp_edge(size);
+    let key = format!("exec|{size}");
+    render(CacheClass::Shared, &key, || {
+        dae_core::fs::icons::extract_executable_decoded(size)
     })
 }
 
@@ -449,6 +475,17 @@ mod tests {
         let second = source_for("C:/tree/src/lib.rs", false, "3-4");
         assert_eq!(first, second);
         assert_eq!(first, "image://fileicon/type/rs?size=36");
+    }
+
+    #[test]
+    fn extensionless_executables_route_to_the_shared_exec_icon() {
+        let exec = source_for_entry("tool", false, true, String::new, String::new);
+        let plain = source_for_entry("Makefile", false, false, String::new, String::new);
+        let script = source_for_entry("run.sh", false, true, String::new, String::new);
+
+        assert_eq!(exec, "image://fileicon/exec?size=36");
+        assert_eq!(plain, "image://fileicon/type/?size=36");
+        assert_eq!(script, "image://fileicon/type/sh?size=36");
     }
 
     #[test]

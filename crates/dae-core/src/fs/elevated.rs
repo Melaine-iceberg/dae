@@ -299,17 +299,132 @@ fn execute_job_file(path: &Path) -> Result<JobReport, FileSystemError> {
     })
 }
 
-/// True when `path` sits directly inside [`job_directory`].
+/// True when `path` sits directly inside one of the user's own job directories.
 fn is_own_job(path: &Path) -> bool {
-    let Ok(directory) = job_directory() else {
+    let directories = allowed_job_directories();
+    if !is_job_in_directories(path, &directories) {
+        return false;
+    }
+
+    #[cfg(target_os = "linux")]
+    if !is_trusted_pkexec_owner(path) {
+        return false;
+    }
+
+    true
+}
+
+fn is_job_in_directories(path: &Path, directories: &[PathBuf]) -> bool {
+    let Some(parent) = path.parent() else {
         return false;
     };
+    let Ok(parent) = parent.canonicalize() else {
+        return false;
+    };
+    directories
+        .iter()
+        .any(|directory| directory.canonicalize().is_ok_and(|dir| dir == parent))
+}
 
-    match (path.parent(), directory.canonicalize()) {
-        (Some(parent), Ok(directory)) => parent
-            .canonicalize()
-            .is_ok_and(|parent| parent == directory),
-        _ => false,
+fn allowed_job_directories() -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Ok(directory) = job_directory() {
+        directories.push(directory);
+    }
+
+    // `pkexec` runs the child as root with a sanitized environment (`HOME=/root`,
+    // `XDG_CONFIG_HOME` removed), while the parent wrote the job into the
+    // invoking user's config directory. Resolve that user's directory from
+    // `PKEXEC_UID` so the elevated child still recognizes its own job file.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::geteuid() } == 0
+        && let Some(uid) = pkexec_uid()
+        && let Some(home) = passwd_home_dir(uid)
+        && let Some(config_root) =
+            crate::paths::resolve_config_root(None, Some(home.as_os_str()))
+    {
+        let directory = config_root
+            .join(crate::paths::APP_IDENTIFIER)
+            .join("elevated");
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+
+    directories
+}
+
+#[cfg(target_os = "linux")]
+fn pkexec_uid() -> Option<u32> {
+    std::env::var("PKEXEC_UID").ok()?.parse::<u32>().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn is_trusted_pkexec_owner(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    if unsafe { libc::geteuid() } != 0 {
+        return true;
+    }
+    let Some(uid) = pkexec_uid() else {
+        return true;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = fs::symlink_metadata(parent) else {
+        return false;
+    };
+    let owner_ok = |meta: &fs::Metadata| meta.uid() == uid || meta.uid() == 0;
+    if !owner_ok(&parent_meta) || (parent_meta.mode() & 0o002) != 0 {
+        return false;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(file_meta) => owner_ok(&file_meta),
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn passwd_home_dir(uid: u32) -> Option<PathBuf> {
+    use std::ffi::{CStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: `pwd`, `buffer` and `result` are valid out-parameters for
+        // `getpwuid_r`, and `buffer.len()` matches the allocated slice.
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid as libc::uid_t,
+                pwd.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 65_536 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: `result` is non-null and points to the initialized `pwd`,
+        // whose `pw_dir` points into `buffer`.
+        let dir = unsafe {
+            let dir_ptr = (*result).pw_dir;
+            if dir_ptr.is_null() {
+                return None;
+            }
+            CStr::from_ptr(dir_ptr).to_bytes().to_vec()
+        };
+        if dir.is_empty() {
+            return None;
+        }
+        return Some(PathBuf::from(OsString::from_vec(dir)));
     }
 }
 
@@ -602,6 +717,10 @@ impl Waiter {
                 let status = child
                     .wait()
                     .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+                #[cfg(target_os = "linux")]
+                if let Some(error) = pkexec_exit_error(status.code()) {
+                    return Err(error);
+                }
                 let result = status_to_result(status);
                 #[cfg(target_os = "macos")]
                 let result = result.map_err(|error| match error {
@@ -772,6 +891,22 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
         .map_err(|error| FileSystemError::Unsupported(error.to_string()))?;
 
     Ok(Waiter::Unix(child))
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pkexec_exit_error(code: Option<i32>) -> Option<FileSystemError> {
+    match code {
+        // pkexec(1): 126 = dialog dismissed or authorization refused;
+        // 127 = authentication error / no authentication agent.
+        Some(126) => Some(FileSystemError::PermissionDenied(
+            "The elevation prompt was dismissed".to_owned(),
+        )),
+        Some(127) => Some(FileSystemError::PermissionDenied(
+            "Elevation failed or no polkit authentication agent is available".to_owned(),
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(not(windows))]
@@ -1078,5 +1213,41 @@ mod tests {
 
         done.store(true, Ordering::Relaxed);
         watcher.join().expect("watcher exits");
+    }
+
+    #[test]
+    fn pkexec_exit_codes_map_to_permission_denied() {
+        assert!(matches!(
+            pkexec_exit_error(Some(126)),
+            Some(FileSystemError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            pkexec_exit_error(Some(127)),
+            Some(FileSystemError::PermissionDenied(_))
+        ));
+        assert!(pkexec_exit_error(Some(1)).is_none());
+        assert!(pkexec_exit_error(None).is_none());
+    }
+
+    #[test]
+    fn job_directory_allowlist_accepts_invoking_users_directory() {
+        let scratch = Scratch::new("allowlist");
+        let fallback_dir = scratch.0.join("root-elevated");
+        let user_dir = scratch.0.join("user-elevated");
+        fs::create_dir_all(&fallback_dir).expect("root dir");
+        fs::create_dir_all(&user_dir).expect("user dir");
+
+        let job = user_dir.join("123.json");
+        fs::write(&job, b"{}").expect("job file");
+        assert!(is_job_in_directories(&job, &[fallback_dir, user_dir]));
+        assert!(!is_job_in_directories(&job, &[scratch.0.join("other")]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolves_current_users_home_from_passwd() {
+        let uid = unsafe { libc::geteuid() };
+        let home = passwd_home_dir(uid).expect("passwd home directory");
+        assert!(home.is_absolute(), "{home:?}");
     }
 }

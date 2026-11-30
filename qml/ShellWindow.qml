@@ -4039,9 +4039,7 @@ Window {
             Workspace.openStorageCleanup()
             break
         case "encryptionDrive":
-            confirmDialog.open(qsTr("磁盘加密状态"),
-                               Workspace.driveEncryptionStatus(path), qsTr("关闭"), false)
-            root.confirmMode = ""
+            Workspace.driveEncryptionStatus(path)
             break
         case "previousVersionsDrive":
             Workspace.openPreviousVersions(path)
@@ -4231,6 +4229,11 @@ Window {
 
         function onVolumesChanged() {
             overviewModelInstance.refresh()
+        }
+
+        function onDriveEncryptionReady(status) {
+            confirmDialog.open(qsTr("磁盘加密状态"), status, qsTr("关闭"), false)
+            root.confirmMode = ""
         }
 
         function onOperationFinished(kind, focus) {

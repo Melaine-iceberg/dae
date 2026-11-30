@@ -303,6 +303,9 @@ fn row_for(
     };
     let (created_at, created_fallback) = created_fields(&stat);
     let read_only = stat.stx_mask & libc::STATX_MODE != 0 && u32::from(stat.stx_mode) & 0o200 == 0;
+    let executable = kind == EntryKind::File
+        && stat.stx_mask & libc::STATX_MODE != 0
+        && u32::from(stat.stx_mode) & 0o111 != 0;
 
     Some(ListingRow {
         name: String::from_utf8_lossy(name_bytes).into_owned(),
@@ -315,6 +318,7 @@ fn row_for(
         size,
         hidden: name_bytes.first() == Some(&b'.'),
         read_only,
+        executable,
         broken_link,
     })
 }

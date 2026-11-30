@@ -631,6 +631,8 @@ staging="$2"
 install="$3"
 launch="$4"
 log="${TMPDIR:-/tmp}/dae-update.log"
+backup="${staging}.bak"
+manifest="${staging}.manifest"
 
 i=0
 while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 450 ]; do
@@ -639,10 +641,61 @@ while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 450 ]; do
 done
 sleep 0.3
 
-if cp -R -p "$staging/." "$install/" 2>>"$log"; then
-    rm -rf "$staging"
+restore_backup() {
+    for entry in "$backup"/* "$backup"/.[!.]* "$backup"/..?*; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then
+            name=${entry##*/}
+            rm -rf "$install/$name" 2>/dev/null
+            mv "$entry" "$install/$name" 2>>"$log"
+        fi
+    done
+    rm -rf "$backup" "$manifest"
+}
+
+if ! ( cd "$staging" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort > "$manifest" ) 2>>"$log"; then
+    rm -f "$manifest"
+    echo "dae update failed while indexing staged files" >>"$log"
+elif ! { rm -rf "$backup" && mkdir -p "$backup"; } 2>>"$log"; then
+    rm -f "$manifest"
+    echo "dae update failed while preparing backup" >>"$log"
 else
-    echo "dae update failed while copying files" >>"$log"
+    # Replace staged top-level entries cleanly so deleted/renamed .so plugins
+    # under lib/, qml/, or plugin directories do not linger across updates.
+    move_ok=1
+    for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        name=${entry##*/}
+        [ "$name" = ".dae-manifest" ] && continue
+        if [ -e "$install/$name" ] || [ -L "$install/$name" ]; then
+            if ! mv "$install/$name" "$backup/$name" 2>>"$log"; then
+                move_ok=0
+                break
+            fi
+        fi
+    done
+
+    if [ "$move_ok" -eq 1 ] && cp -R -p "$staging/." "$install/" 2>>"$log"; then
+        if [ -f "$install/.dae-manifest" ]; then
+            while IFS= read -r rel; do
+                case "$rel" in
+                    ""|"."|".."|".dae-manifest"|/*|../*|*/../*|*/..) continue ;;
+                esac
+                if [ ! -e "$staging/$rel" ] && [ ! -L "$staging/$rel" ]; then
+                    rm -f "$install/$rel" 2>/dev/null
+                    parent=$(dirname "$install/$rel")
+                    while [ "$parent" != "$install" ] && [ "$parent" != "/" ]; do
+                        rmdir "$parent" 2>/dev/null || break
+                        parent=$(dirname "$parent")
+                    done
+                fi
+            done < "$install/.dae-manifest"
+        fi
+        mv -f "$manifest" "$install/.dae-manifest" 2>>"$log"
+        rm -rf "$backup" "$staging"
+    else
+        echo "dae update failed while copying files" >>"$log"
+        restore_backup
+    fi
 fi
 
 ( cd "$install" && exec "$launch" ) >/dev/null 2>&1 &
@@ -838,5 +891,84 @@ mod tests {
         assert!(first.starts_with(directory.path()));
         assert!(first.is_dir());
         assert!(second.is_dir());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn portable_shell_prunes_stale_plugins_and_preserves_untracked_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("install");
+        let staging = directory.path().join("staging");
+
+        fs::create_dir_all(install.join("lib")).unwrap();
+        fs::create_dir_all(install.join("qml/OldPlugin")).unwrap();
+        fs::create_dir_all(install.join("platforms")).unwrap();
+        fs::create_dir_all(install.join("dropped-plugin")).unwrap();
+
+        fs::write(install.join("dae"), b"old-bin").unwrap();
+        fs::write(install.join("lib/libKeep.so"), b"old-keep").unwrap();
+        fs::write(install.join("lib/libStale.so"), b"stale").unwrap();
+        fs::write(install.join("qml/OldPlugin/libold.so"), b"old-qml").unwrap();
+        fs::write(install.join("qml/OldPlugin/qmldir"), b"old").unwrap();
+        fs::write(install.join("platforms/libqxcb.so"), b"old-plat").unwrap();
+        fs::write(install.join("dropped.txt"), b"gone").unwrap();
+        fs::write(install.join("dropped-plugin/libgone.so"), b"gone").unwrap();
+        fs::write(install.join("user-notes.txt"), b"keep-me").unwrap();
+        fs::write(
+            install.join(".dae-manifest"),
+            "dropped.txt\ndropped-plugin/libgone.so\nlib/libKeep.so\n",
+        )
+        .unwrap();
+
+        fs::create_dir_all(staging.join("lib")).unwrap();
+        fs::create_dir_all(staging.join("qml/NewPlugin")).unwrap();
+        fs::create_dir_all(staging.join("platforms")).unwrap();
+
+        fs::write(staging.join("dae"), b"new-bin").unwrap();
+        fs::write(staging.join("lib/libKeep.so"), b"new-keep").unwrap();
+        fs::write(staging.join("lib/libRenamed.so"), b"new-lib").unwrap();
+        fs::write(staging.join("qml/NewPlugin/libnew.so"), b"new-qml").unwrap();
+        fs::write(staging.join("platforms/libqxcb.so"), b"new-plat").unwrap();
+
+        let script = directory.path().join("update.sh");
+        fs::write(&script, PORTABLE_SHELL).unwrap();
+
+        let mut finished = Command::new("/bin/true").spawn().unwrap();
+        let dead_pid = finished.id();
+        let _ = finished.wait();
+
+        let status = Command::new("/bin/sh")
+            .arg(&script)
+            .arg(dead_pid.to_string())
+            .arg(&staging)
+            .arg(&install)
+            .arg("/bin/true")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        assert_eq!(fs::read(install.join("dae")).unwrap(), b"new-bin");
+        assert_eq!(fs::read(install.join("lib/libKeep.so")).unwrap(), b"new-keep");
+        assert_eq!(
+            fs::read(install.join("lib/libRenamed.so")).unwrap(),
+            b"new-lib"
+        );
+        assert_eq!(
+            fs::read(install.join("qml/NewPlugin/libnew.so")).unwrap(),
+            b"new-qml"
+        );
+        assert!(!install.join("lib/libStale.so").exists());
+        assert!(!install.join("qml/OldPlugin").exists());
+        assert!(!install.join("dropped.txt").exists());
+        assert!(!install.join("dropped-plugin").exists());
+        assert_eq!(
+            fs::read(install.join("user-notes.txt")).unwrap(),
+            b"keep-me"
+        );
+
+        let manifest = fs::read_to_string(install.join(".dae-manifest")).unwrap();
+        assert!(manifest.lines().any(|line| line == "lib/libRenamed.so"));
+        assert!(!staging.exists());
+        assert!(!script.exists());
     }
 }

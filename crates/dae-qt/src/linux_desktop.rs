@@ -146,12 +146,22 @@ fn write_entry(exe: &Path, update_mime_cache: bool) -> bool {
 ///
 /// `XDG_DATA_DIRS` defaults to `/usr/local/share:/usr/share` when unset, which
 /// is where both the `.deb` and the `.rpm` install theirs.
-fn installed_entry() -> Option<PathBuf> {
+pub(crate) fn installed_entry() -> Option<PathBuf> {
     let dirs = std::env::var("XDG_DATA_DIRS")
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
     installed_entry_in(&dirs)
+}
+
+/// The `Icon=` value for a portable build: the PNG beside the executable when
+/// present, falling back to the themed `dae` name.
+pub(crate) fn icon_value(exe: &Path) -> String {
+    exe.parent()
+        .map(|parent| parent.join("dae.png"))
+        .filter(|icon| icon.is_file())
+        .map(|icon| icon.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dae".to_owned())
 }
 
 fn installed_entry_in(dirs: &str) -> Option<PathBuf> {
@@ -211,12 +221,7 @@ fn contents(exe: &Path) -> String {
 }
 
 fn contents_with_actions(exe: &Path, actions: &[DesktopAction]) -> String {
-    let icon = exe
-        .parent()
-        .map(|parent| parent.join("dae.png"))
-        .filter(|icon| icon.is_file())
-        .map(|icon| icon.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "dae".to_owned());
+    let icon = icon_value(exe);
 
     let mut out = format!(
         "[Desktop Entry]\n\

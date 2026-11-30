@@ -983,7 +983,7 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
 
 #[cfg(target_os = "linux")]
 fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemError> {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     fn spawn(
         program: &str,
@@ -991,7 +991,18 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
         directory: &std::path::Path,
     ) -> Result<(), std::io::Error> {
         let mut command = Command::new(program);
-        command.args(extra_args).current_dir(directory).spawn()?;
+        let mut child = command
+            .args(extra_args)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Reap on a detached thread so closing the terminal does not leave a
+        // zombie process behind while dae keeps running.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 
@@ -1035,14 +1046,58 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
         consider_terminal(&mut programs, program);
     }
 
-    for program in &programs {
-        let args = terminal_args(program, &dir);
-        if spawn(program, &args, directory).is_ok() {
+    for entry in &programs {
+        let Some((program, mut args)) = split_terminal_command(entry) else {
+            continue;
+        };
+        args.extend(terminal_args(&program, &dir));
+        if spawn(&program, &args, directory).is_ok() {
             return Ok(());
         }
     }
 
     Err(FileSystemError::Internal("fs.terminal_not_found".into()))
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn split_terminal_command(command: &str) -> Option<(String, Vec<String>)> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) if ch == '\\' && quote == Some('"') => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            Some(_) => current.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch == '\\' => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+
+    if !current.is_empty() {
+        parts.push(current);
+    }
+
+    let mut iter = parts.into_iter();
+    let program = iter.next()?;
+    Some((program, iter.collect()))
 }
 
 #[cfg(target_os = "linux")]
@@ -1202,7 +1257,20 @@ fn is_pure_local(sources: &[TransferSource], destination: &str) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::terminal_args;
+    use super::{split_terminal_command, terminal_args};
+
+    #[test]
+    fn terminal_command_splits_program_and_extra_flags() {
+        assert_eq!(
+            split_terminal_command("kitty --single-instance"),
+            Some(("kitty".to_owned(), vec!["--single-instance".to_owned()]))
+        );
+        assert_eq!(
+            split_terminal_command("\"/opt/My Terminal/term\" -e"),
+            Some(("/opt/My Terminal/term".to_owned(), vec!["-e".to_owned()]))
+        );
+        assert_eq!(split_terminal_command("   "), None);
+    }
 
     #[test]
     fn known_terminals_get_the_working_directory_with_their_own_syntax() {

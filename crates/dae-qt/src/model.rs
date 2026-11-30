@@ -126,6 +126,7 @@ struct StoredRow {
     created_fallback: bool,
     hidden: bool,
     read_only: bool,
+    executable: bool,
     /// A symbolic link whose target no longer resolves. Read once when the row
     /// is built — symlinks are rare, and the listing pipeline must not stat
     /// every ordinary row again.
@@ -235,6 +236,7 @@ impl PartialEq for StoredRow {
             && self.created_fallback == other.created_fallback
             && self.hidden == other.hidden
             && self.read_only == other.read_only
+            && self.executable == other.executable
             && self.broken_link == other.broken_link
     }
 }
@@ -275,6 +277,7 @@ impl StoredRow {
             created_fallback: entry.created_fallback,
             hidden: entry.hidden,
             read_only: entry.read_only,
+            executable: false,
             broken_link: link_is_broken(entry.kind, &entry.path),
             selected: false,
             group_label: String::new(),
@@ -307,6 +310,7 @@ impl StoredRow {
             created_fallback: row.created_fallback,
             hidden: row.hidden,
             read_only: row.read_only,
+            executable: row.executable,
             broken_link,
             selected: false,
             group_label: String::new(),
@@ -1829,9 +1833,10 @@ mod rows {
                     if self.remote && is_dir {
                         return QVariant::from(&QString::default());
                     }
-                    let url = crate::icons::source_for_lazy(
+                    let url = crate::icons::source_for_entry(
                         &row.name,
                         is_dir,
+                        !self.remote && row.executable,
                         || {
                             if self.remote {
                                 row.name.clone()
@@ -4761,6 +4766,7 @@ mod tests {
             created_fallback: false,
             hidden,
             read_only: false,
+            executable: false,
             broken_link: false,
             selected: false,
             group_label: String::new(),

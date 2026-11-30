@@ -335,6 +335,17 @@ fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
     let kind = entry_kind(metadata.file_type());
     let size = matches!(kind, EntryKind::File).then_some(metadata.len());
     let (hidden, read_only) = entry_state_flags(&metadata, &name);
+    let executable = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            kind == EntryKind::File && (metadata.permissions().mode() & 0o111) != 0
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
     let (created_at, created_fallback) = created_at_millis(&metadata);
 
     ListingRow {
@@ -347,6 +358,7 @@ fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
         size,
         hidden,
         read_only,
+        executable,
         // The path is not in hand here, and only the Linux walk keeps the
         // directory descriptor that makes the check cheap. The model checks
         // rows that leave it unset.
@@ -1182,6 +1194,13 @@ mod tests {
         fs::set_permissions(&read_only, permissions).expect("mark the file read-only");
 
         fs::write(directory.join(".hidden.txt"), "hidden").expect("write a hidden file");
+        let runnable = directory.join("run-tool");
+        fs::write(&runnable, "#!/bin/sh\n").expect("write an executable script");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&runnable, fs::Permissions::from_mode(0o755))
+                .expect("mark the script executable");
+        }
 
         // Bulk, so the comparison covers ordering as well as fields: mixed case,
         // digits and a repeated prefix, which is what makes the two orderings
@@ -1214,7 +1233,7 @@ mod tests {
 
         // A fixture where the walk answered nothing would pass a comparison
         // against an empty listing for the wrong reason.
-        assert_eq!(std_rows.len(), 309, "the fixture holds 309 entries");
+        assert_eq!(std_rows.len(), 310, "the fixture holds 310 entries");
         assert!(
             std_rows.iter().any(|row| row.kind == EntryKind::Symlink),
             "the fixture keeps symlinks for the kind rule to disagree about"
@@ -1250,6 +1269,19 @@ mod tests {
                 .filter(|row| row.kind != EntryKind::Symlink)
                 .all(|row| row.broken_link.is_none()),
             "the link question is only answered where it applies"
+        );
+
+        assert!(
+            by_name(&linux_rows, "run-tool").executable,
+            "an executable script sets the executable flag"
+        );
+        assert!(
+            !by_name(&linux_rows, "plain.txt").executable,
+            "a regular non-executable file does not"
+        );
+        assert!(
+            !by_name(&linux_rows, "folder").executable,
+            "a directory with +x is not marked as an executable file"
         );
 
         for row in &mut linux_rows {

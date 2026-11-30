@@ -26,6 +26,34 @@ pub(crate) fn mount_point_for_device(device: &str) -> Option<PathBuf> {
     parse_device_mount(&bytes, device.as_bytes())
 }
 
+/// The device backing `mount_point`, or `None` when no matching mount exists.
+///
+/// Both device and mount fields in `/proc/self/mounts` escape whitespace and
+/// backslashes (`\040`, `\011`, `\012`, `\134`), so volume labels containing
+/// spaces must be matched against unescaped targets.
+pub(crate) fn device_for_mount_point(mount_point: &str) -> Option<String> {
+    let bytes = fs::read("/proc/self/mounts")
+        .or_else(|_| fs::read("/etc/mtab"))
+        .ok()?;
+    parse_mount_device(&bytes, mount_point)
+}
+
+fn parse_mount_device(bytes: &[u8], mount_point: &str) -> Option<String> {
+    let trimmed = mount_point.trim_end_matches('/');
+    let wanted = if trimmed.is_empty() { "/" } else { trimmed }.as_bytes();
+    // Reverse order picks the topmost mount when multiple filesystems are
+    // stacked on the same mount point.
+    bytes.split(|byte| *byte == b'\n').rev().find_map(|line| {
+        let mut fields = line
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
+        let source = fields.next()?;
+        let mount = fields.next()?;
+        (unescape_mount_point(mount).as_slice() == wanted)
+            .then(|| String::from_utf8_lossy(&unescape_mount_point(source)).into_owned())
+    })
+}
+
 fn parse_device_mount(bytes: &[u8], device: &[u8]) -> Option<PathBuf> {
     bytes.split(|byte| *byte == b'\n').find_map(|line| {
         let mut fields = line
@@ -110,5 +138,22 @@ mod tests {
             Some(PathBuf::from("/mnt/with space"))
         );
         assert_eq!(parse_device_mount(mounts, b"/dev/sdz1"), None);
+    }
+
+    #[test]
+    fn finds_the_device_backing_a_mount_point_including_spaces_and_root() {
+        let mounts = b"/dev/nvme0n1p2 / btrfs rw 0 0\n\
+                       /dev/sda1 /run/media/me/My\\040Drive ext4 rw 0 0\n";
+
+        assert_eq!(parse_mount_device(mounts, "/").as_deref(), Some("/dev/nvme0n1p2"));
+        assert_eq!(
+            parse_mount_device(mounts, "/run/media/me/My Drive").as_deref(),
+            Some("/dev/sda1")
+        );
+        assert_eq!(
+            parse_mount_device(mounts, "/run/media/me/My Drive/").as_deref(),
+            Some("/dev/sda1")
+        );
+        assert_eq!(parse_mount_device(mounts, "/mnt/missing"), None);
     }
 }

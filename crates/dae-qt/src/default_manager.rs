@@ -182,17 +182,21 @@ mod platform {
 #[cfg(any(target_os = "linux", test))]
 mod desktop {
     pub(super) const DESKTOP_ID: &str = "dae-folder.desktop";
+    pub(super) const INSTALLED_DESKTOP_ID: &str = "dae.desktop";
     pub(super) const MIME: &str = "inode/directory";
 
-    pub(super) fn contents(exe: &str) -> String {
+    pub(super) fn contents(exe: &str, icon: &str) -> String {
+        // `NoDisplay=true` keeps the folder-handler registration from adding a
+        // duplicate `dae` entry to the application launcher beside `dae.desktop`.
         format!(
             "[Desktop Entry]\n\
              Type=Application\n\
              Name=dae\n\
              Comment=Aesthetic file manager\n\
              Exec={} %f\n\
-             Icon=dae\n\
+             Icon={icon}\n\
              Terminal=false\n\
+             NoDisplay=true\n\
              Categories=FileManager;Utility;Core;\n\
              MimeType={MIME};\n\
              StartupNotify=true\n",
@@ -224,13 +228,18 @@ mod desktop {
         format!("\"{escaped}\"")
     }
 
-    /// Removes only the exact `inode/directory=dae-folder.desktop` entry, so
-    /// other folders' defaults in `mimeapps.list` survive an unset.
+    /// Removes `inode/directory=dae-folder.desktop` and
+    /// `inode/directory=dae.desktop` entries, so other folders' defaults in
+    /// `mimeapps.list` survive an unset.
     pub(super) fn strip_mimeapps_entry(existing: &str) -> String {
-        let needle = format!("{MIME}={DESKTOP_ID}");
+        let legacy = format!("{MIME}={DESKTOP_ID}");
+        let installed = format!("{MIME}={INSTALLED_DESKTOP_ID}");
         let filtered: Vec<&str> = existing
             .lines()
-            .filter(|line| line.trim() != needle)
+            .filter(|line| {
+                let trimmed = line.trim();
+                trimmed != legacy && trimmed != installed
+            })
             .collect();
         filtered.join("\n") + "\n"
     }
@@ -315,7 +324,7 @@ mod macos {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::desktop::{self, DESKTOP_ID, MIME};
+    use super::desktop::{self, DESKTOP_ID, INSTALLED_DESKTOP_ID, MIME};
     use super::{DefaultManagerStatus, FileSystemError, current_exe};
     use std::fs;
     use std::path::PathBuf;
@@ -355,11 +364,13 @@ mod linux {
     }
 
     fn status_now() -> DefaultManagerStatus {
-        let is_default = query_default() == DESKTOP_ID;
+        let current = query_default();
+        let has_installed = crate::linux_desktop::installed_entry().is_some();
+        let is_default = current == DESKTOP_ID || (has_installed && current == INSTALLED_DESKTOP_ID);
         DefaultManagerStatus {
             supported: true,
             is_default,
-            is_registered: is_default || desktop_path().exists(),
+            is_registered: is_default || has_installed || desktop_path().exists(),
             detail: None,
         }
     }
@@ -373,13 +384,32 @@ mod linux {
     /// touched; this never registers dae.
     pub fn refresh() {
         let path = desktop_path();
+        if crate::linux_desktop::installed_entry().is_some() {
+            // The packaged entry already declares `inode/directory`. If an old
+            // portable folder entry is left behind, migrate the default and
+            // remove the duplicate file.
+            if query_default() == DESKTOP_ID {
+                let _ = Command::new("xdg-mime")
+                    .args(["default", INSTALLED_DESKTOP_ID, MIME])
+                    .status();
+            }
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+                let _ = Command::new("update-desktop-database")
+                    .arg(applications_dir())
+                    .status();
+            }
+            return;
+        }
+
         let Ok(existing) = fs::read_to_string(&path) else {
             return;
         };
         let Ok(exe) = current_exe() else {
             return;
         };
-        let desired = desktop::contents(&exe.to_string_lossy());
+        let icon = crate::linux_desktop::icon_value(&exe);
+        let desired = desktop::contents(&exe.to_string_lossy(), &icon);
         if existing == desired {
             return;
         }
@@ -398,17 +428,30 @@ mod linux {
     }
 
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
-        let exe = current_exe()?;
         let dir = applications_dir();
-        fs::create_dir_all(&dir).map_err(|error| {
-            FileSystemError::Internal(format!("default_manager.set_failed: {error}"))
-        })?;
-        fs::write(desktop_path(), desktop::contents(&exe.to_string_lossy())).map_err(|error| {
-            FileSystemError::Internal(format!("default_manager.set_failed: {error}"))
-        })?;
+        let target_id = if crate::linux_desktop::installed_entry().is_some() {
+            // System package already ships `/usr/share/applications/dae.desktop`
+            // with `MimeType=inode/directory;`; don't create a duplicate file.
+            let _ = fs::remove_file(desktop_path());
+            INSTALLED_DESKTOP_ID
+        } else {
+            let exe = current_exe()?;
+            let icon = crate::linux_desktop::icon_value(&exe);
+            fs::create_dir_all(&dir).map_err(|error| {
+                FileSystemError::Internal(format!("default_manager.set_failed: {error}"))
+            })?;
+            fs::write(
+                desktop_path(),
+                desktop::contents(&exe.to_string_lossy(), &icon),
+            )
+            .map_err(|error| {
+                FileSystemError::Internal(format!("default_manager.set_failed: {error}"))
+            })?;
+            DESKTOP_ID
+        };
 
         let registered = Command::new("xdg-mime")
-            .args(["default", DESKTOP_ID, MIME])
+            .args(["default", target_id, MIME])
             .status()
             .map_err(|error| {
                 FileSystemError::Internal(format!("default_manager.set_failed: {error}"))
@@ -862,11 +905,13 @@ mod tests {
 
     #[test]
     fn desktop_entry_advertises_the_folder_mime_type() {
-        let contents = desktop::contents("/opt/dae/dae");
+        let contents = desktop::contents("/opt/dae/dae", "/opt/dae/dae.png");
         assert!(contents.contains("Exec=/opt/dae/dae %f"));
+        assert!(contents.contains("Icon=/opt/dae/dae.png"));
+        assert!(contents.contains("NoDisplay=true"));
         assert!(contents.contains("MimeType=inode/directory;"));
         // A path with a space still has to be quoted for the desktop parser.
-        let spaced = desktop::contents("/opt/my apps/dae");
+        let spaced = desktop::contents("/opt/my apps/dae", "dae");
         assert!(spaced.contains("Exec=\"/opt/my apps/dae\" %f"));
     }
 
@@ -874,9 +919,11 @@ mod tests {
     fn unset_removes_only_the_dae_folder_entry() {
         let existing = "[Default Applications]\n\
                         inode/directory=dae-folder.desktop\n\
+                        inode/directory=dae.desktop\n\
                         image/png=viewer.desktop\n";
         let stripped = desktop::strip_mimeapps_entry(existing);
         assert!(!stripped.contains("inode/directory=dae-folder.desktop"));
+        assert!(!stripped.contains("inode/directory=dae.desktop"));
         assert!(stripped.contains("image/png=viewer.desktop"));
     }
 }

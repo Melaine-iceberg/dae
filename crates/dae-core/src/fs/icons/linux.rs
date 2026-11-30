@@ -102,6 +102,13 @@ pub(super) fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIco
     extract_type_with(extension, size, IconOutput::Decoded)
 }
 
+/// The theme icon for an extensionless executable binary or script, decoded to RGBA.
+pub(super) fn extract_executable_decoded(size: u32) -> Option<FileIcon> {
+    let names = type_icon_names("", true);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    lookup(&names, &["mimetypes", "places"], size, IconOutput::Decoded)
+}
+
 fn extract_type_with(extension: &str, size: u32, output: IconOutput) -> Option<FileIcon> {
     let names = type_icon_names(extension, false);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();

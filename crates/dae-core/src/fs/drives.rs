@@ -67,8 +67,8 @@ pub fn capabilities() -> DriveCapabilities {
             eject: true,
             unmount: true,
             mount: true,
-            // gnome-disks is the entry point; there is no portable dialog.
-            format: which("gnome-disks").is_some(),
+            // GUI disk managers vary by desktop environment.
+            format: format_tool().is_some(),
             cleanup: false,
             encryption: true,
             previous_versions: false,
@@ -431,15 +431,37 @@ fn udisks_mount_point(output: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn format_tool() -> Option<&'static str> {
+    ["gnome-disks", "partitionmanager", "gparted"]
+        .into_iter()
+        .find(|tool| which(tool).is_some())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn format_tool() -> Option<&'static str> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn format_native(_mount_point: &str) -> Result<(), FileSystemError> {
-    if which("gnome-disks").is_some() {
-        return run("gnome-disks", &[])
-            .map(|_| ())
-            .map_err(|error| tool_error("gnome-disks", error));
-    }
-    Err(FileSystemError::Unsupported(
-        "gnome-disks is not installed".to_owned(),
-    ))
+    let Some(program) = format_tool() else {
+        return Err(FileSystemError::Unsupported(
+            "No disk utility is installed (gnome-disks, partitionmanager, or gparted)".to_owned(),
+        ));
+    };
+    let mut child = Command::new(program)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| FileSystemError::Internal(format!("{program}: {error}")))?;
+    // Reap on a detached thread so closing the disk manager does not leave a
+    // zombie while dae remains open, and without blocking the caller until exit.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -468,14 +490,7 @@ fn previous_versions_native(_mount_point: &str) -> Result<(), FileSystemError> {
 
 #[cfg(target_os = "linux")]
 fn mount_device(mount_point: &str) -> Option<String> {
-    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
-    let wanted = mount_point.trim_end_matches('/');
-    mounts.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let device = fields.next()?;
-        let target = fields.next()?;
-        (target == wanted).then(|| device.to_owned())
-    })
+    super::mounts::device_for_mount_point(mount_point)
 }
 
 // --------------------------------------------------------------- macOS

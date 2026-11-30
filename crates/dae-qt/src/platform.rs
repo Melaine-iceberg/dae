@@ -180,6 +180,11 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        #[cfg(target_os = "linux")]
+        if reveal_via_file_manager1(target) {
+            return Ok(());
+        }
+
         let directory = if target.is_dir() {
             target
         } else {
@@ -193,6 +198,41 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
         let _ = target;
         Err("this platform has no file manager".to_owned())
     }
+}
+
+/// Asks the desktop's `org.freedesktop.FileManager1` service to highlight
+/// `target` inside its parent folder (or open it when it is a directory).
+/// Returns `false` when no FileManager1 service answers on the session bus so
+/// the caller can fall back to opening the directory directly.
+#[cfg(target_os = "linux")]
+fn reveal_via_file_manager1(target: &Path) -> bool {
+    let absolute = if target.is_absolute() {
+        target.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(target)
+    } else {
+        return false;
+    };
+    let Ok(uri) = url::Url::from_file_path(&absolute) else {
+        return false;
+    };
+    let Ok(connection) = portal::Connection::session() else {
+        return false;
+    };
+    let method = if absolute.is_dir() {
+        "ShowFolders"
+    } else {
+        "ShowItems"
+    };
+    connection
+        .call_method(
+            Some("org.freedesktop.FileManager1"),
+            "/org/freedesktop/FileManager1",
+            Some("org.freedesktop.FileManager1"),
+            method,
+            &([uri.as_str()], ""),
+        )
+        .is_ok()
 }
 
 /// The OS accent colour as `#rrggbb`, or the shell's default blue where the

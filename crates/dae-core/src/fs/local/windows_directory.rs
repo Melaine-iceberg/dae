@@ -275,6 +275,7 @@ fn row_from_find_data(data: &WIN32_FIND_DATAW) -> ListingRow {
         size,
         hidden: attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
         read_only: attributes & FILE_ATTRIBUTE_READONLY.0 != 0,
+        executable: false,
         // The find data does not say whether a reparse point's target resolves,
         // and asking would cost a per-symlink open. The model checks it.
         broken_link: None,

@@ -266,6 +266,8 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
         icon = dae_qt_render_type_icon(
             std::string(extension.constData(), extension.size()), dimension);
+    } else if (body == QStringLiteral("exec")) {
+        icon = dae_qt_render_executable_icon(dimension);
     } else if (body.startsWith(QStringLiteral("name/"))) {
         // A freedesktop icon name, or a colon-separated list of candidates.
         const QByteArray names =

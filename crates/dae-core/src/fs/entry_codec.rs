@@ -220,6 +220,10 @@ pub struct ListingRow {
     pub size: Option<u64>,
     pub hidden: bool,
     pub read_only: bool,
+    /// True on Unix for regular files with an executable permission bit
+    /// (`mode & 0o111 != 0`), so the shell can give extensionless binaries and
+    /// scripts the theme's executable icon without an extra stat per row.
+    pub executable: bool,
     /// Whether the row's symlink target fails to resolve, when the walk that
     /// produced the row could tell.
     ///
@@ -272,6 +276,7 @@ impl From<&DirectoryEntry> for ListingRow {
             size: entry.size,
             hidden: entry.hidden,
             read_only: entry.read_only,
+            executable: false,
             broken_link: None,
         }
     }

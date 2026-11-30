@@ -137,6 +137,19 @@ pub fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIcon> {
     }
 }
 
+/// The OS icon for an extensionless executable file at `size`, decoded to RGBA
+/// pixels where supported.
+pub fn extract_executable_decoded(size: u32) -> Option<FileIcon> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::extract_executable_decoded(size)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        extract_type_decoded("", size)
+    }
+}
+
 /// The theme's own icon for a name — a `.desktop`'s `Icon=` value — at `size`.
 ///
 /// Linux only. The other two platforms key their icons on a file, and a name

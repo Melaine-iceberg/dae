@@ -54,9 +54,10 @@ const COALESCE_LIMIT: usize = 1_024;
 /// events that arrive mid-crawl are answered by the crawl's own upserts.
 pub fn start(store: Store, root: String) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        crawl(&store, &root);
-        watch(&store, &root);
-        super::clear_started(&root);
+        let should_clear = watch(&store, &root);
+        if should_clear {
+            super::clear_started(&root);
+        }
     })
 }
 
@@ -157,59 +158,154 @@ fn crawl_overrides(root: &Path) -> Option<Override> {
     }
 }
 
-/// Arms the watcher on an already-canonicalized `root` and applies its events
-/// until the process ends.
-fn watch(store: &Store, root: &str) {
-    let root_path = match dunce::canonicalize(root) {
-        Ok(path) => path,
-        Err(error) => {
-            log::warn!("Unable to canonicalize {root} for the file index: {error}");
-            return;
-        }
-    };
-    let root = path_to_string(&root_path);
+/// Outcome of handling one watcher delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchStatus {
+    Healthy,
+    /// The OS dropped events (e.g. `IN_Q_OVERFLOW`); rebuild watches and
+    /// rescan from disk so deletions and new directories cannot drift.
+    RescanNeeded,
+    /// Watch limit reached (`MaxFilesWatch`); coverage is incomplete.
+    Exhausted,
+}
 
+fn uncover_root(store: &Store, root: &str) {
+    if let Err(error) = store.mark_root(root, false) {
+        log::warn!("Unable to mark {root} uncovered in the file index: {error}");
+    }
+}
+
+fn arm_backend(
+    root_path: &Path,
+) -> Result<
+    (
+        WatchBackend,
+        std::sync::mpsc::Receiver<notify::Result<Event>>,
+    ),
+    notify::Error,
+> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let watcher = match notify::recommended_watcher(move |result| {
+    let watcher = notify::recommended_watcher(move |result| {
         // The send fails only when the reading end is gone, which cannot
         // happen while this watcher is alive; a dropped report is cheaper
         // than a panicking watcher thread.
         let _ = sender.send(result);
-    }) {
-        Ok(watcher) => watcher,
+    })?;
+    let backend = WatchBackend::arm(watcher, root_path)?;
+    Ok((backend, receiver))
+}
+
+/// Arms the watcher on `root`, performs the initial crawl, and applies
+/// subsequent filesystem events. Returns `true` when `STARTED` may be cleared
+/// (transient setup failure or channel disconnect) and `false` when the OS
+/// watch limit was hit so repeated searches do not immediately re-crawl.
+fn watch(store: &Store, root: &str) -> bool {
+    let root_path = match dunce::canonicalize(root) {
+        Ok(path) => path,
         Err(error) => {
-            log::warn!("Unable to create a watcher for {root}: {error}");
-            return;
+            uncover_root(store, root);
+            log::warn!("Unable to canonicalize {root} for the file index: {error}");
+            return true;
         }
     };
-    let mut backend = match WatchBackend::arm(watcher, &root_path) {
-        Ok(backend) => backend,
+    let root = path_to_string(&root_path);
+    watch_loop(store, &root, &root_path, arm_backend)
+}
+
+fn watch_loop<F>(store: &Store, root: &str, root_path: &Path, mut arm: F) -> bool
+where
+    F: FnMut(
+        &Path,
+    ) -> Result<
+        (
+            WatchBackend,
+            std::sync::mpsc::Receiver<notify::Result<Event>>,
+        ),
+        notify::Error,
+    >,
+{
+    let (mut backend, mut receiver) = match arm(root_path) {
+        Ok(armed) => armed,
         Err(error) => {
+            uncover_root(store, root);
             log::warn!("Unable to watch {root} for index updates: {error}");
-            return;
+            return !matches!(error.kind, notify::ErrorKind::MaxFilesWatch);
         }
     };
 
-    // `backend` owns the sending end of `receiver`, so it stays armed for
-    // exactly as long as this loop.
-    let mut rename_from = None;
-    for result in &receiver {
-        backend.handle(store, &root, result, &mut rename_from);
+    // Arm before crawling so changes happening during the initial walk queue
+    // into `receiver`, and never advertise coverage if watches couldn't arm.
+    crawl(store, root);
 
-        // Coalesce: drain whatever queued while the previous events were
-        // applied, in arrival order — an upsert deferred past a removal of
-        // the same path would resurrect a deleted row.
-        for _ in 0..COALESCE_LIMIT {
-            match receiver.try_recv() {
-                Ok(result) => backend.handle(store, &root, result, &mut rename_from),
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+    loop {
+        let mut rename_from = None;
+        let mut rescan = false;
+
+        for result in &receiver {
+            let mut status = backend.handle(store, root, result, &mut rename_from);
+
+            // Coalesce: drain whatever queued while the previous events were
+            // applied, in arrival order — an upsert deferred past a removal of
+            // the same path would resurrect a deleted row.
+            if status == WatchStatus::Healthy {
+                for _ in 0..COALESCE_LIMIT {
+                    match receiver.try_recv() {
+                        Ok(result) => {
+                            status = backend.handle(store, root, result, &mut rename_from);
+                            if status != WatchStatus::Healthy {
+                                break;
+                            }
+                        }
+                        Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+
+            match status {
+                WatchStatus::Healthy => {
+                    // A rename's two halves always arrive adjacently, so a `From` still
+                    // pending once the burst is drained has no `To` coming: the move
+                    // left the tree, and its row is dropped rather than left pointing
+                    // at nothing.
+                    flush_rename(store, root, &mut rename_from);
+                }
+                WatchStatus::RescanNeeded => {
+                    rescan = true;
+                    break;
+                }
+                WatchStatus::Exhausted => {
+                    uncover_root(store, root);
+                    return false;
+                }
             }
         }
-        // A rename's two halves always arrive adjacently, so a `From` still
-        // pending once the burst is drained has no `To` coming: the move
-        // left the tree, and its row is dropped rather than left pointing
-        // at nothing.
-        flush_rename(store, &root, &mut rename_from);
+
+        if !rescan {
+            // Watcher thread disconnected unexpectedly; do not claim coverage.
+            uncover_root(store, root);
+            return true;
+        }
+
+        // Drop the overflowed watcher before clearing stale entries and
+        // re-arming so events during the rescan accumulate cleanly.
+        drop(backend);
+        drop(receiver);
+        if let Err(error) = store.forget_root(root) {
+            log::warn!("Unable to clear {root} before rescanning the file index: {error}");
+            uncover_root(store, root);
+        }
+        match arm(root_path) {
+            Ok((next_backend, next_receiver)) => {
+                backend = next_backend;
+                receiver = next_receiver;
+            }
+            Err(error) => {
+                uncover_root(store, root);
+                log::warn!("Unable to re-arm watcher on {root} after overflow: {error}");
+                return !matches!(error.kind, notify::ErrorKind::MaxFilesWatch);
+            }
+        }
+        crawl(store, root);
     }
 }
 
@@ -247,21 +343,38 @@ impl WatchBackend {
         }
     }
 
-    /// One watcher report: an event, or a watcher error to log and outlive.
+    /// One watcher report: an event, an overflow/rescan notice, or a watcher error.
     fn handle(
         &mut self,
         store: &Store,
         root: &str,
         result: Result<Event, notify::Error>,
         rename_from: &mut Option<String>,
-    ) {
+    ) -> WatchStatus {
         match result {
             Ok(event) => {
+                if event.need_rescan() {
+                    log::warn!("The watcher on {root} reported an event overflow; rescanning");
+                    return WatchStatus::RescanNeeded;
+                }
                 #[cfg(target_os = "linux")]
-                self.tree.follow(&mut self.watcher, &event);
+                if let Err(error) = self.tree.follow(&mut self.watcher, &event) {
+                    if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                        log::warn!("The watcher on {root} hit the OS watch limit: {error}");
+                        return WatchStatus::Exhausted;
+                    }
+                }
                 apply_event(store, root, event, rename_from);
+                WatchStatus::Healthy
             }
-            Err(error) => log::warn!("The watcher on {root} reported: {error}"),
+            Err(error) => {
+                log::warn!("The watcher on {root} reported: {error}");
+                if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                    WatchStatus::Exhausted
+                } else {
+                    WatchStatus::Healthy
+                }
+            }
         }
     }
 }
@@ -313,11 +426,11 @@ impl LinuxWatchTree {
     /// Keeps the watch set aligned with a change that can add or remove a
     /// directory subtree. Runs before the event reaches the store, so a
     /// directory that arrived is watched before its next change is reported.
-    fn follow(&mut self, watcher: &mut notify::RecommendedWatcher, event: &Event) {
+    fn follow(&mut self, watcher: &mut notify::RecommendedWatcher, event: &Event) -> notify::Result<()> {
         match &event.kind {
             EventKind::Create(CreateKind::Folder) => {
                 for path in &event.paths {
-                    self.mount_if_directory(watcher, path);
+                    self.mount_if_directory(watcher, path)?;
                 }
             }
             EventKind::Remove(_) => {
@@ -333,7 +446,7 @@ impl LinuxWatchTree {
                 }
                 RenameMode::To => {
                     for path in &event.paths {
-                        self.mount_if_directory(watcher, path);
+                        self.mount_if_directory(watcher, path)?;
                     }
                 }
                 RenameMode::Both => {
@@ -341,7 +454,7 @@ impl LinuxWatchTree {
                         self.forget_subtree(from);
                     }
                     if let Some(to) = event.paths.get(1) {
-                        self.mount_if_directory(watcher, to);
+                        self.mount_if_directory(watcher, to)?;
                     }
                 }
                 // No platform that reaches this module emits these for a
@@ -351,7 +464,7 @@ impl LinuxWatchTree {
                     for path in &event.paths {
                         match fs::symlink_metadata(path) {
                             Ok(metadata) if metadata.is_dir() => {
-                                self.mount_if_directory(watcher, path);
+                                self.mount_if_directory(watcher, path)?;
                             }
                             Ok(_) => {}
                             Err(_) => self.forget_subtree(path),
@@ -361,22 +474,22 @@ impl LinuxWatchTree {
             },
             _ => {}
         }
+        Ok(())
     }
 
-    fn mount_if_directory(&mut self, watcher: &mut notify::RecommendedWatcher, path: &Path) {
+    fn mount_if_directory(
+        &mut self,
+        watcher: &mut notify::RecommendedWatcher,
+        path: &Path,
+    ) -> notify::Result<()> {
         if self.is_ignored(path) {
-            return;
+            return Ok(());
         }
         let is_directory = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
         if !is_directory {
-            return;
+            return Ok(());
         }
-        if let Err(error) = self.mount(watcher, path) {
-            log::warn!(
-                "Unable to watch the new directory {} for index updates: {error}",
-                path.display()
-            );
-        }
+        self.mount(watcher, path)
     }
 
     fn forget_subtree(&mut self, path: &Path) {
@@ -1001,6 +1114,93 @@ mod tests {
             recursive_count,
             visited + ignored,
             "recursive mode watches the ignored trees too"
+        );
+    }
+
+    #[test]
+    fn handle_detects_rescan_overflow_and_max_files_watch() {
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+        let store = super::Store::open(db.path()).expect("open the store");
+
+        let watcher = notify::recommended_watcher(|_| {}).expect("create watcher");
+        let mut backend = super::WatchBackend::arm(watcher, &root_path).expect("arm watcher");
+        let mut rename_from = None;
+
+        let overflow = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(
+            backend.handle(&store, &root, Ok(overflow), &mut rename_from),
+            super::WatchStatus::RescanNeeded
+        );
+
+        let exhausted = notify::Error::new(notify::ErrorKind::MaxFilesWatch);
+        assert_eq!(
+            backend.handle(&store, &root, Err(exhausted), &mut rename_from),
+            super::WatchStatus::Exhausted
+        );
+    }
+
+    #[test]
+    fn watch_loop_rescans_on_overflow_and_uncovers_on_watch_limit() {
+        use std::sync::mpsc;
+
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+        let store = super::Store::open(db.path()).expect("open the store");
+
+        let stale = root_path.join("stale.txt");
+        fs::write(&stale, b"").expect("write stale.txt");
+        let fresh = root_path.join("fresh.txt");
+
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        let mut receivers = vec![rx1, rx2].into_iter();
+        let mut arm_calls = 0usize;
+
+        tx1.send(Ok(
+            Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+        ))
+        .unwrap();
+        tx2.send(Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)))
+            .unwrap();
+
+        let should_clear = super::watch_loop(&store, &root, &root_path, |p| {
+            arm_calls += 1;
+            if arm_calls == 2 {
+                // Simulate unnotified filesystem drift that occurred during overflow.
+                fs::remove_file(&stale).expect("remove stale.txt before rescan");
+                fs::write(&fresh, b"").expect("write fresh.txt before rescan");
+            }
+            let rx = receivers
+                .next()
+                .ok_or_else(|| notify::Error::new(notify::ErrorKind::MaxFilesWatch))?;
+            let watcher = notify::recommended_watcher(|_| {})?;
+            let backend = super::WatchBackend::arm(watcher, p)?;
+            Ok((backend, rx))
+        });
+
+        assert_eq!(arm_calls, 2);
+
+        assert!(
+            !should_clear,
+            "MaxFilesWatch should keep STARTED latched so searches do not re-crawl endlessly"
+        );
+        assert!(
+            !store.covered_roots().contains(&root),
+            "MaxFilesWatch must mark the root uncovered"
+        );
+        assert!(
+            store.query("stale", &[root.clone()], 10).is_empty(),
+            "overflow rescan must prune entries deleted before/during overflow"
+        );
+        assert_eq!(
+            store.query("fresh", &[root.clone()], 10),
+            vec![path_to_string(&fresh)],
+            "overflow rescan must pick up entries created during overflow"
         );
     }
 }
