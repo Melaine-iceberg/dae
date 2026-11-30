@@ -575,6 +575,64 @@ Window {
         onTriggered: Updater.check(false)
     }
 
+    // `scripts/opt/pgo.mjs train` only. The harness sets
+    // `DAE_PERF_TRAIN_QUIT_MS`, which `WindowController.trainingRun` reports;
+    // a shipped launch leaves the timer stopped. The corpus directory passed
+    // on the command line covers enumeration, the worker re-sort and the first
+    // paint, but a profile also needs the paths only interaction reaches:
+    // scrolling (delegate creation, tag requests), search, and the other view
+    // modes. The step budget is ~9 s, well inside a 45 s training run.
+    property int trainingStep: 0
+    property string trainingViewMode: "list"
+    Timer {
+        id: trainingDriver
+        interval: 900
+        repeat: true
+        running: chrome.trainingRun() && root.firstWindow && root.folderActive
+        onTriggered: {
+            const step = root.trainingStep
+            root.trainingStep = step + 1
+            switch (step % 10) {
+            case 0:
+                // Remember the preference the run started from; the last
+                // step puts it back so a local training run does not rewrite
+                // the user's own view mode.
+                root.trainingViewMode = ExplorerPrefs.viewMode
+                root.fileListScroll(0.4)
+                break
+            case 1:
+                root.fileListScroll(0.75)
+                break
+            case 2:
+                root.fileListScroll(0)
+                break
+            case 3:
+                root.searchQuery = "entry-01"
+                root.runSearch()
+                break
+            case 4:
+                root.fileListScroll(0.5)
+                break
+            case 5:
+                root.searchQuery = ""
+                root.runSearch()
+                break
+            case 6:
+                ExplorerPrefs.setString("viewMode", "grid")
+                break
+            case 7:
+                root.fileListScroll(0.5)
+                break
+            case 8:
+                ExplorerPrefs.setString("viewMode", "list")
+                break
+            case 9:
+                ExplorerPrefs.setString("viewMode", root.trainingViewMode)
+                break
+            }
+        }
+    }
+
     onActiveIndexChanged: {
         root.resetSearchState()
         inspector.showPaths([])
@@ -2149,6 +2207,15 @@ Window {
                                   root.searchSize)
             ExplorerPrefs.rememberSearch(query)
         }
+    }
+
+    /// Training driver only (see `trainingDriver`): the listing owns the
+    /// scroll offset, so the request goes through FileList rather than a view
+    /// id that only exists in one mode.
+    function fileListScroll(fraction) {
+        if (!root.folderActive || root.activeTab === null)
+            return
+        fileList.scrollToFraction(fraction)
     }
 
     function acceptPreview(path, isDir) {

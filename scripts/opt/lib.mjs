@@ -404,6 +404,39 @@ export const PROFILE_USE_ARGS = process.env.DAE_PGO_WARN_MISSING
   ? ["-C", "llvm-args=-pgo-warn-missing-function"]
   : [];
 
+/**
+ * The C++ compiler the profiled builds should use.
+ *
+ * `crates/dae-qt/build.rs` and `apps/dae/build.rs` only add the LLVM profile
+ * flags when the `cc` build runs clang, and only when its LLVM major matches
+ * rustc's (`llvm-profdata` cannot merge GCC/MSVC data, and profraw is
+ * versioned). Linux defaults to GCC, so a profiled build would silently leave
+ * the whole C++ bridge — cxx-qt glue, `qml_cache_init.cpp` and the QML AOT
+ * units — out of the profile. Selecting clang here makes the two halves share
+ * one profile; a missing or mismatched clang keeps the old behaviour and the
+ * build script's warning explains why. An explicit `CXX` always wins.
+ */
+export function profiledCxxEnv() {
+  if (!IS_LINUX) return {};
+  if (process.env.CXX) return {};
+  const clang = which("clang++");
+  if (!clang) return {};
+  const rustcLlvm = rustcLlvmVersion();
+  const { stdout } = run(clang, ["--version"], { capture: true, quiet: true, allowFailure: true });
+  const match = /clang version (\d+)\./.exec(stdout ?? "");
+  if (!rustcLlvm || !match) return {};
+  const rustcMajor = rustcLlvm.split(".")[0];
+  if (rustcMajor !== match[1]) {
+    warn(
+      `clang++ is LLVM ${match[1]} but rustc is LLVM ${rustcMajor}; the C++ bridge stays ` +
+        "out of the profile (set CXX to a matching clang++ to include it)",
+    );
+    return {};
+  }
+  const cc = which("clang");
+  return { CXX: clang, ...(cc ? { CC: cc } : {}) };
+}
+
 // ---------------------------------------------------------------------------
 // build outputs
 
@@ -463,8 +496,16 @@ export const isElf = (file) => {
 // training
 
 /** A directory worth listing: several directories, a few hundred names, a mix
- *  of extensions. Enough for the listing pipeline and the icon path to do real
- *  work, small enough that creating it costs nothing. */
+ *  of extensions, and one directory large enough to take the worker re-sort.
+ *  Returns the directory the training run opens: the large one.
+ *
+ *  The old corpus was fixed-width (`entry-0000.ts`), so readdir order already
+ *  satisfied the natural-order guard in `crates/dae-qt/src/model.rs` and the
+ *  completion re-sort — the hottest path the A/B measured — never executed.
+ *  `huge-natural` names are unpadded (`IMG_2.png` before `IMG_10.png`), and
+ *  they are created in an order that is neither of those, so
+ *  `rows_are_sorted` fails whichever order the filesystem returns. 2,600 rows
+ *  is above `WORKER_SORT_MIN_ROWS` (2,048). */
 export function prepareCorpus(count = 320) {
   const dirs = ["src", "src/features/explorer", "docs", "bench", "assets/icons", "node_modules"];
   for (const dir of dirs) mkdirSync(path.join(corpusDir, dir), { recursive: true });
@@ -475,7 +516,17 @@ export function prepareCorpus(count = 320) {
     const file = path.join(corpusDir, dir, `entry-${String(index).padStart(4, "0")}${extension}`);
     if (!existsSync(file)) writeFileSync(file, `training corpus file ${index}\n`);
   }
-  return corpusDir;
+
+  const naturalDir = path.join(corpusDir, "huge-natural");
+  mkdirSync(naturalDir, { recursive: true });
+  const hugeOrder = [];
+  for (let number = 2599; number >= 1; number -= 2) hugeOrder.push(number);
+  for (let number = 2; number <= 2600; number += 2) hugeOrder.push(number);
+  for (const number of hugeOrder) {
+    const file = path.join(naturalDir, `IMG_${number}.png`);
+    if (!existsSync(file)) writeFileSync(file, "");
+  }
+  return naturalDir;
 }
 
 const clearDirectory = (dir) => {

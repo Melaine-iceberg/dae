@@ -303,6 +303,17 @@ mod window_impl {
             ffi::native_window_handle(&self.token.borrow())
         }
 
+        /// True only during `scripts/opt/pgo.mjs train`: the harness sets
+        /// `DAE_PERF_TRAIN_QUIT_MS` on the instrumented binary. QML replays a
+        /// short scroll/search/view cycle so the profile covers paths a corpus
+        /// directory alone cannot reach; a shipped launch never sets it, so
+        /// the script's timer stays stopped.
+        #[qslot]
+
+        pub fn training_run(&self) -> bool {
+            std::env::var_os("DAE_PERF_TRAIN_QUIT_MS").is_some()
+        }
+
         #[qslot]
 
         pub fn set_taskbar_progress(&self, state: String, progress: f64) -> bool {

@@ -16,7 +16,6 @@ import {
   appBinary,
   boltLinkFlags,
   buildShell,
-  corpusDir,
   fail,
   fileSize,
   findLlvmTool,
@@ -30,6 +29,7 @@ import {
   pgoRawDir,
   perfDir,
   prepareCorpus,
+  profiledCxxEnv,
   qtDir,
   repoRoot,
   resetProfileDirectory,
@@ -135,12 +135,16 @@ const useFlags = () => ["-C", `profile-use=${pgoProfilePath}`, ...PROFILE_USE_AR
  *  with the same LLVM major as rustc; those build scripts warn and ignore the
  *  variable for MSVC/GCC, whose profiles `llvm-profdata` cannot merge.
  *
+ *  `profiledCxxEnv` also picks clang on Linux, where `cc` would otherwise
+ *  default to GCC and silently leave the bridge out of the profile.
+ *
  *  The Tauri shell has no cxx-qt bridge, so it gets nothing. */
 function cxxProfileEnv(kind) {
   if (resolveShell() !== "qt") return {};
+  const compiler = profiledCxxEnv();
   return kind === "generate"
-    ? { DAE_PERF_CXX_PROFILE_GENERATE: pgoRawDir }
-    : { DAE_PERF_CXX_PROFILE_USE: pgoProfilePath };
+    ? { ...compiler, DAE_PERF_CXX_PROFILE_GENERATE: pgoRawDir }
+    : { ...compiler, DAE_PERF_CXX_PROFILE_USE: pgoProfilePath };
 }
 
 function describeArtifacts() {
@@ -263,9 +267,11 @@ function flags({ bolt }) {
     );
   }
   const env = rustflagsEnv(extra);
+  const compiler = profiledCxxEnv();
   const lines = [
     `CARGO_ENCODED_RUSTFLAGS=${env.CARGO_ENCODED_RUSTFLAGS}`,
     ...(bolt ? ["CARGO_PROFILE_RELEASE_STRIP=false"] : []),
+    ...Object.entries(compiler).map(([name, value]) => `${name}=${value}`),
   ];
   // The C++ bridge reads its own profile through the build script; on MSVC or
   // GCC the build script warns and ignores it, so the Rust profile is still
@@ -281,7 +287,9 @@ async function train({ seconds, target }) {
   if (!Number.isFinite(seconds) || seconds <= 0) fail("--seconds must be a positive number");
   resetProfileDirectory(pgoRawDir);
   profdataTool();
-  prepareCorpus();
+  // `prepareCorpus` returns the large natural-order directory; listing the
+  // corpus root instead would never create enough rows for the worker sort.
+  const corpus = prepareCorpus();
   buildShell({
     env: { ...rustflagsEnv(instrumentFlags()), ...cxxProfileEnv("generate") },
     args: [...targetArgs(target), ...TRAIN_FEATURE_ARGS],
@@ -294,7 +302,7 @@ async function train({ seconds, target }) {
   // `pgoRawDir`, and the app quits cleanly (DAE_PERF_TRAIN_QUIT_MS), so the
   // default per-process naming is what we want. The C++ units are compiled with
   // a file name in the same directory, so one merge sees both halves.
-  await runTrainingWorkload({ exe, seconds, directory: corpusDir, shell: resolveShell() });
+  await runTrainingWorkload({ exe, seconds, directory: corpus, shell: resolveShell() });
 
   const raw = rawProfiles();
   if (!raw.length) {

@@ -4,6 +4,13 @@
 > `qt`（`apps/dae`，cxx-qt 桥）与已退役的 Tauri 腿的脚本同源。本地流程（Windows）与
 > `release.yml` 都覆盖，Linux 额外带 LLVM BOLT；每一步都有降级路径。
 >
+> **2026-11-30 更新：训练覆盖已补齐。** 脚本化语料改为 2,600 条非定宽名，越过
+> `WORKER_SORT_MIN_ROWS` 迫使完成重排执行；QML 驱动在 `DAE_PERF_TRAIN_QUIT_MS` 存在时
+> 滚动列表/网格、搜索并切换视图。Linux 的 `CXX` 由 `profiledCxxEnv` 自动选与 rustc
+> 同 LLVM 主版本的 `clang++`，C++ 桥与 QML AOT 单元进入同一份 profile。旧 A/B 的
+> 结论（没有正数）仍然有效：**新负载尚未重跑 A/B**。验证数据见
+> [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4。
+>
 > **A/B 的数字（Windows x64，Ryzen 9 7940H，K: ReFS，同一份工作区代码，两两交替采样）：**
 >
 > | 口径 | 基线（plain release） | `-Cprofile-use` | 判读 |
@@ -99,8 +106,11 @@ MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本�
 版本不一致时会打一条 `cargo:warning` 并跳过 C++ 半，**Rust 半照常**。因此：
 
 - macOS（Qt 用的就是 clang，且版本与 rustc 一致时）：C++ 桥也进 profile；
-- Windows（MSVC）、Linux（GCC）：C++ 桥不进 profile，只有 Rust 侧被优化；
-- 想覆盖 C++ 半，就在 Linux 上用与 rustc 同版本的 clang 构建（`CXX=clang++`）。
+- Windows（MSVC）：C++ 桥不进 profile，只有 Rust 侧被优化；
+- Linux：`scripts/opt/lib.mjs::profiledCxxEnv` 在 `CXX` 未显式设置时自动选与 rustc
+  同 LLVM 主版本的 `clang++`（找不到或版本不一致才回落 GCC，并由构建脚本警告）。
+  `pgo.mjs flags` 也会把 `CXX`/`CC` 写进 `$GITHUB_ENV`，所以 CI 的正式产物同样覆盖
+  C++ 半。想固定另一份 clang，显式导出 `CXX` 即可。
 
 这不是「少接了一半」，而是「另一半的工具链不支持同一份 profile」。Qt 本体无论哪种
 情况都不会被优化。
@@ -224,7 +234,10 @@ BOLT 只认 **ELF**（x86-64 / AArch64）。Windows 是 PE/COFF、macOS 是 Mach
 BOLT：
 
 1. `bun scripts/opt/pgo.mjs train --seconds 45 --target <triple> [--qt]`：插桩构建 → 启动 app、
-   打开一个生成的语料目录、跑 45 秒（Linux 无 DISPLAY 时套 `xvfb-run`）→ merge。
+   打开生成的 `huge-natural` 语料（2,600 条非定宽名）并跑 45 秒（Linux 无 DISPLAY 时套
+   `xvfb-run`）→ merge。训练进程在 `DAE_PERF_TRAIN_QUIT_MS` 控制下由 QML 依次滚动列表与
+   网格、执行名称搜索、切换视图（§3「训练负载是怎么被采集的」与
+   [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4）。
    这一步 `continue-on-error`。`--target` 是矩阵里的字段，当前两条腿（Windows、
    Linux）都是空串；非空时它既传给构建命令，也决定去 `target/<triple>/release/`
    找 exe，交叉编译的腿靠的就是这个。
@@ -254,7 +267,7 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
 |---|---|
 | 训练跑不起来（runner 没有可用的 GUI 会话 / 缺 WebKit 或 Qt 平台插件） | 没有 profdata → `flags` 不导出 `-Cprofile-use`，产物是普通 release 构建 |
 | 训练失败（macOS/Windows 都算） | 同上；Linux 还会保留 BOLT 的链接 flag（只是没有 PGO） |
-| Qt 腿的 C++ 编译器不是 clang，或 LLVM 主版本与 rustc 不同 | 构建脚本打 `cargo:warning`，C++ 半不进 profile；Rust 半照常 |
+| Qt 腿的 C++ 编译器不是 clang，或 LLVM 主版本与 rustc 不同 | 构建脚本打 `cargo:warning`，C++ 半不进 profile；Rust 半照常（Linux 上脚本会自动选匹配的 clang，只有显式 `CXX` 指错时才走到这里） |
 | `llvm-bolt` 没装 | `post-link` 打印原因、strip 之后继续打包 |
 | 二进制没有 `.rela.text` | 同上：跳过 BOLT，不跳过打包 |
 | BOLT 中途失败 | 打警告、还原原始二进制、继续打包（`DAE_PERF_STRICT=1` 可以让它硬失败） |
@@ -281,14 +294,19 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
 - **BOLT 版本不等于 rustc 的 LLVM 版本**（Ubuntu 26.04 上 `llvm-bolt` 是 21，rustc 是 23）。
   BOLT 读的是 ELF，不要求版本一致，只是新版本对个别段的处理更全；失败就降级。
 - **`.perf/` 是产物，不要提交。** 已在 `.gitignore` 里。
-- **CI 的训练负载只是「启动 + 列一个目录」。** 它一定不如人练得好。正式发布前如果在意收益，
-  应该用本地训练出来的 `.profdata`（可以传进 CI 复用，但 BOLT 的 fdata 必须对应 CI 自己链接
+- **脚本化训练负载覆盖完成重排、滚动、搜索与视图切换，但仍不如人练得准。**
+  语料是 2,600 条非定宽名（越过 `WORKER_SORT_MIN_ROWS`），QML 驱动在
+  `DAE_PERF_TRAIN_QUIT_MS` 存在时执行约 9 秒一轮的滚动/搜索/视图循环。2026-11-30 的
+  本地验证里，profile 覆盖了 `DirectoryListModel::start_worker_sort`、140 个 C++ 桥函数
+  与搜索模型（`llvm-profdata show --covered`），日志也有
+  `re-sort: 2600 rows, sort 1.5 ms, permute 0.1 ms`。正式发布前如果在意收益，仍应该用
+  本地训练出来的 `.profdata`（可以传进 CI 复用，但 BOLT 的 fdata 必须对应 CI 自己链接
   出来的那个二进制，不能跨机构复用）。
-- **`DAE_PERF_TRAIN_QUIT_MS` 是唯一的产品代码改动**，两个壳各一份同构实现
-  （`src-tauri/src/lib.rs::spawn_training_quit`、`apps/dae/src/main.rs::perf_train`，
-  含注释各约 60 行）。不设就走原路径，不注册任何东西；如果不想要它，删掉那个函数和调用点、
-  以及对应 `Cargo.toml` 里的 `perf-train` feature 即可，代价是 CI 里的训练步骤以后采不到
-  profile（本地手动训练也采不到，因为人也没法把它“干净”关掉）。
+- **训练相关的产品代码只有三处**：`DAE_PERF_TRAIN_QUIT_MS` 的退出钩子
+  （`apps/dae/src/main.rs::perf_train`）、只读环境变量的
+  `WindowController::training_run`、以及 `ShellWindow.qml` 里仅在该变量存在时运行的
+  `trainingDriver` 计时器。不设变量时它们全都不运行；如果不想要脚本化负载，删掉计时器
+  与 `training_run` 即可，退出钩子仍能单独保留（CI 采 profile 需要它）。
 - **Qt 的训练会经过单实例锁。** `activation::claim()` 发现已有 dae 在跑时会让本次进程直接
   退出，训练因此得到空 profile。CI 是干净会话所以不成问题；本地训练前先关掉正在运行的实例。
 - **Qt 的 C++ 半没有独立的 `llvm-profdata merge`。** clang 的 profraw 与 rustc 的在同一目录，
@@ -329,11 +347,12 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
 
 ## 8. 还没做
 
-- **A/B 已有数字（2026-11-18，见文首状态块）：脚本化语料训练出的 profile 无可测收益，
-  完成重排反而慢 3.5%。** 下一份 profile 训练时必须驱动自然序目录的导航；在那之前
-  `release.yml` 的 PGO 腿跑通流程可以，但不要引用它当性能依据。
-- **没有把本地训练的 profdata 接进 CI。** 现在 CI 自己练，覆盖率低但流程闭环；且训练
-  负载与本节结论相同——语料目录只覆盖到守卫通过的那条路径。
+- **新训练负载还没有做 A/B。** 2026-11-18 的 A/B（文首）用的是只覆盖守卫通过路径的
+  旧语料，完成重排反而慢 3.5%；2026-11-30 已把语料改成 2,600 条自然序名、并加入
+  滚动/搜索/视图切换，本地 profile 已覆盖 `start_worker_sort`（见 §6），但**没有重新跑
+  两份二进制的 A/B**。在拿到正数之前，仍然不要引用这份 PGO 宣称收益。
+- **没有把本地训练的 profdata 接进 CI。** 现在 CI 自己练，覆盖率比旧语料高，但仍低于
+  真实使用。
 
 - **没有 macOS/Windows 的等价后链接步骤**（BOLT 只认 ELF，不存在等价物）；PGO 三平台都已开。
 - **没有 sign 之后的验证**：`latest.json` 的签名是否始终指向 BOLT 后的产物，需要一次真实

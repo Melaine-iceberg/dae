@@ -897,6 +897,24 @@ Item {
             list.forceActiveFocus()
     }
 
+    /// Training driver only (`scripts/opt/pgo.mjs train` reaches this through
+    /// `ShellWindow.fileListScroll`): moves the showing surface to `fraction`
+    /// of its scrollable height. A scripted PGO run has no wheel, and
+    /// scrolling is what creates delegates and asks for the visible rows'
+    /// tags. The column view has no single scroll offset and is left alone.
+    function scrollToFraction(fraction) {
+        if (viewMode === "grid" && gridView !== null) {
+            gridView.scrollToFraction(fraction)
+            return
+        }
+        if (viewMode !== "list")
+            return
+        const range = list.contentHeight - list.height
+        if (range <= 0)
+            return
+        list.contentY = Math.max(0, Math.min(range, fraction * range))
+    }
+
     function cursorIndex() {
         if (viewMode === "grid" && gridView !== null)
             return gridView.cursorIndex()

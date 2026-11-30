@@ -141,6 +141,15 @@ Item {
         grid.forceActiveFocus()
     }
 
+    /// `FileList.scrollToFraction` reaches the grid through this; see that
+    /// function for why the training driver scrolls at all.
+    function scrollToFraction(fraction) {
+        const range = grid.contentHeight - grid.height
+        if (range <= 0)
+            return
+        grid.contentY = Math.max(0, Math.min(range, fraction * range))
+    }
+
     /// The folder under a drop point: a directory tile is the target,
     /// anything else means the directory on screen.
     function dropDirectoryAt(x, y) {
