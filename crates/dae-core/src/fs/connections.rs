@@ -17,6 +17,7 @@ pub enum Protocol {
     Smb,
     Sftp,
     Ftp,
+    Ftps,
     WebDav,
 }
 
@@ -26,6 +27,7 @@ impl Protocol {
             Protocol::Smb => "smb",
             Protocol::Sftp => "sftp",
             Protocol::Ftp => "ftp",
+            Protocol::Ftps => "ftps",
             Protocol::WebDav => "webdav",
         }
     }
@@ -357,6 +359,28 @@ mod tests {
         assert!(list_connections().expect("list after delete").is_empty());
         let (_, password) = resolve_credentials(Protocol::Smb, "myserver.local", Some(445));
         assert_eq!(password, None);
+
+        let ftps = save_connection(SaveConnectionInput {
+            protocol: Protocol::Ftps,
+            host: "Ftps.Local".into(),
+            port: Some(2121),
+            username: Some("carol".into()),
+            password: Some("tls-secret".into()),
+            remember_password: false,
+        })
+        .expect("save FTPS connection");
+        assert_eq!(ftps.id, "ftps://ftps.local:2121");
+        assert_eq!(ftps.protocol, Protocol::Ftps);
+
+        let (username, password) = resolve_credentials(Protocol::Ftps, "ftps.local", Some(2121));
+        assert_eq!(username.as_deref(), Some("carol"));
+        assert_eq!(password.as_deref(), Some("tls-secret"));
+
+        use_config_dir_for_tests(config_dir.clone()).expect("reload FTPS connection");
+        let listed = list_connections().expect("list FTPS after reload");
+        assert_eq!(listed, vec![ftps]);
+
+        delete_connection("ftps://ftps.local:2121".into()).expect("delete FTPS connection");
 
         fs::remove_dir_all(config_dir).expect("remove test directory");
     }

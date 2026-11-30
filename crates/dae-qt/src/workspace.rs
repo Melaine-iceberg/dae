@@ -3905,6 +3905,7 @@ fn protocol_from(value: &str) -> Result<Protocol, String> {
         "smb" => Ok(Protocol::Smb),
         "sftp" => Ok(Protocol::Sftp),
         "ftp" => Ok(Protocol::Ftp),
+        "ftps" => Ok(Protocol::Ftps),
         "webdav" => Ok(Protocol::WebDav),
         other => Err(format!("Unsupported connection protocol: {other}")),
     }
@@ -4539,8 +4540,22 @@ mod tests {
         assert_eq!(sftp.protocol, Protocol::Sftp);
         assert_eq!(sftp.port, Some(2222));
         assert_eq!(sftp.password.as_deref(), Some("secret"));
-    }
 
+        let ftps = connection_input(
+            "FTPS",
+            "ftp.local",
+            "2121",
+            " alice ",
+            "secret",
+            false,
+        )
+        .expect("valid FTPS input");
+        assert_eq!(ftps.protocol, Protocol::Ftps);
+        assert_eq!(ftps.host, "ftp.local");
+        assert_eq!(ftps.port, Some(2121));
+        assert_eq!(ftps.username.as_deref(), Some("alice"));
+        assert_eq!(ftps.password.as_deref(), Some("secret"));
+    }
     #[test]
     fn connection_validation_reports_the_offending_field() {
         let missing_host = connection_input(

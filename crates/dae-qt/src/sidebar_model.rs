@@ -510,6 +510,7 @@ fn protocol_label(protocol: Protocol) -> &'static str {
         Protocol::Smb => "SMB",
         Protocol::Sftp => "SFTP",
         Protocol::Ftp => "FTP",
+        Protocol::Ftps => "FTPS",
         Protocol::WebDav => "WebDAV",
     }
 }
@@ -615,6 +616,20 @@ mod tests {
         assert_eq!(row.kind, "connection");
         assert_eq!(row.detail, "SFTP · 2222");
         assert!(row.is_dir);
+    }
+
+    #[test]
+    fn an_ftps_connection_keeps_its_secure_scheme() {
+        let row = connection_row(StoredConnection {
+            id: "ftps://nas.local:2121".into(),
+            protocol: Protocol::Ftps,
+            host: "nas.local".into(),
+            port: Some(2121),
+            username: Some("alice".into()),
+        });
+
+        assert_eq!(row.path, "ftps://nas.local:2121");
+        assert_eq!(row.detail, "FTPS · 2121");
     }
 
     #[test]

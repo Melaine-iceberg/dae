@@ -132,7 +132,13 @@ fn ftp_session(tls: bool) -> (SharedBackend, String) {
     let password = optional(&format!("{prefix}_PASSWORD"));
     let root = required(&format!("{prefix}_ROOT"));
 
-    save_session(Protocol::Ftp, host, port, user, password);
+    save_session(
+        if tls { Protocol::Ftps } else { Protocol::Ftp },
+        host,
+        port,
+        user,
+        password,
+    );
     let backend = vfs::resolve(&root).expect("FTP connection");
     (backend, root)
 }

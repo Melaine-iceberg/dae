@@ -3,7 +3,7 @@ import QtQuick
 import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
 
-// The add/edit dialog for SMB and SFTP servers.
+// The add/edit dialog for SMB, SFTP, FTP, FTPS and WebDAV servers.
 //
 // Validation, testing and storage all live on the bridge; this file only
 // collects the fields, shows the outcome, and emits intent, so the same dialog
@@ -46,6 +46,8 @@ Item {
         if (root.protocol === "webdav")
             return "80"
         if (root.protocol === "ftp")
+            return "21"
+        if (root.protocol === "ftps")
             return "21"
         return "445"
     }
@@ -207,7 +209,7 @@ Item {
         id: card
         anchors.centerIn: parent
         width: Math.min(470, root.width - 48)
-        height: 380
+        height: 416
         radius: Theme.radiusXl
         color: "transparent"
 
@@ -230,7 +232,7 @@ Item {
             width: parent.width
             inset: 20
             title: qsTr("连接网络存储")
-            subtitle: qsTr("连接 SMB 服务器（NAS、Windows 共享）或 SFTP 服务器（Linux、NAS）。")
+            subtitle: qsTr("连接 SMB、SFTP、FTP、FTPS 或 WebDAV 服务器。")
             onCloseRequested: root.dismiss()
         }
 
@@ -242,36 +244,42 @@ Item {
             font.pixelSize: Theme.typeMicro
         }
 
-        Row {
+        Flow {
             x: 20
             y: 92
+            width: card.width - 40
             spacing: 8
 
             ProtocolButton {
                 protocol: "smb"
-                label: qsTr("SMB / Windows 共享")
+                label: qsTr("SMB")
             }
 
             ProtocolButton {
                 protocol: "sftp"
-                label: "SFTP / SSH"
+                label: "SFTP"
+            }
+
+            ProtocolButton {
+                protocol: "ftp"
+                label: "FTP"
+            }
+
+            ProtocolButton {
+                protocol: "ftps"
+                label: "FTPS"
             }
 
             ProtocolButton {
                 protocol: "webdav"
                 label: "WebDAV"
             }
-
-            ProtocolButton {
-                protocol: "ftp"
-                label: "FTP / FTPS"
-            }
         }
 
         Field {
             id: hostField
             x: 20
-            y: 138
+            y: 174
             width: card.width - 40 - 104 - 12
             label: qsTr("服务器地址")
             placeholder: qsTr("例如 nas.local 或 192.168.1.10")
@@ -281,7 +289,7 @@ Item {
         Field {
             id: portField
             x: hostField.x + hostField.width + 12
-            y: 138
+            y: 174
             width: 104
             label: qsTr("端口")
             placeholder: root.defaultPort()
@@ -292,7 +300,7 @@ Item {
         Field {
             id: userField
             x: 20
-            y: 202
+            y: 238
             width: (card.width - 40 - 12) / 2
             label: qsTr("账号（可选）")
             onEdited: root.clearStatus()
@@ -301,7 +309,7 @@ Item {
         Field {
             id: passField
             x: userField.x + userField.width + 12
-            y: 202
+            y: 238
             width: userField.width
             label: qsTr("密码（可选）")
             password: true
@@ -311,7 +319,7 @@ Item {
         Item {
             id: rememberRow
             x: 20
-            y: 266
+            y: 302
             width: card.width - 40
             height: Theme.controlXs
 
@@ -360,7 +368,7 @@ Item {
         Text {
             id: statusText
             x: 20
-            y: 292
+            y: 328
             width: card.width - 40
             height: Theme.controlXl
             text: root.testMessage !== "" ? root.testMessage : root.errorText

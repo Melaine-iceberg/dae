@@ -14,10 +14,10 @@
 //!
 //! # TLS
 //!
-//! The URL's scheme picks the mode: `ftp://` is plain FTP, `ftps://` is
-//! explicit TLS. Explicit TLS issues `AUTH TLS` before the login; implicit
-//! TLS, wrapped from the first byte, only ever comes out of the connect
-//! dialog's probe ([`test_backend`]), which selects it on port 990.
+//! explicit TLS. Explicit TLS issues `AUTH TLS` before the login; the `ftps://`
+//! scheme and the dialog's FTPS selection both choose it. Implicit TLS, wrapped
+//! from the first byte, remains the port-990 behavior of the plain FTP probe
+//! ([`test_backend`]).
 //!
 //! Certificates are verified against the OS trust store
 //! (`rustls-native-certs`); there is no trust-on-first-use fallback, so a
@@ -160,14 +160,31 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
     open_with(url, tls)
 }
 
-/// Probes a server with the credentials the connect dialog holds, before they
-/// are saved. Blocking; the caller is already on a blocking thread. Port 990
-/// selects implicit FTPS, every other port is plain FTP.
+/// Probes a plain FTP server with the credentials the connect dialog holds.
+/// Blocking; the caller is already on a blocking thread. Port 990 retains the
+/// legacy implicit-TLS behavior; use [`test_backend_with_tls`] when the dialog
+/// carries an explicit TLS selection.
 pub fn test_backend(
     host: &str,
     port: Option<u16>,
     username: Option<&str>,
     password: Option<&str>,
+) -> Result<(), FileSystemError> {
+    let tls = if port == Some(IMPLICIT_TLS_PORT) {
+        TlsMode::Implicit
+    } else {
+        TlsMode::Plain
+    };
+    test_backend_with_tls(host, port, username, password, tls)
+}
+
+/// Probes a server using the TLS mode selected by the connection dialog.
+pub fn test_backend_with_tls(
+    host: &str,
+    port: Option<u16>,
+    username: Option<&str>,
+    password: Option<&str>,
+    tls: TlsMode,
 ) -> Result<(), FileSystemError> {
     let host = host.trim().to_owned();
     if host.is_empty() {
@@ -175,16 +192,11 @@ pub fn test_backend(
             "A server host is required".into(),
         ));
     }
-    let tls = if port == Some(IMPLICIT_TLS_PORT) {
-        TlsMode::Implicit
-    } else {
-        TlsMode::Plain
-    };
     let config = ServerConfig {
         host,
         port: port.unwrap_or(match tls {
             TlsMode::Implicit => IMPLICIT_TLS_PORT,
-            _ => DEFAULT_PORT,
+            TlsMode::Plain | TlsMode::Explicit => DEFAULT_PORT,
         }),
         tls,
         username: username
@@ -206,7 +218,11 @@ pub fn test_backend(
 
 fn open_with(url: &EntryUrl, tls: TlsMode) -> Result<SharedBackend, FileSystemError> {
     let server = server_of(url);
-    if let Some(existing) = connections::session_for(Protocol::Ftp, &server.host, server.port) {
+    let protocol = match tls {
+        TlsMode::Plain => Protocol::Ftp,
+        TlsMode::Explicit | TlsMode::Implicit => Protocol::Ftps,
+    };
+    if let Some(existing) = connections::session_for(protocol, &server.host, server.port) {
         return Ok(existing);
     }
 
@@ -217,7 +233,7 @@ fn open_with(url: &EntryUrl, tls: TlsMode) -> Result<SharedBackend, FileSystemEr
     // A username in the URL is an explicit choice; otherwise the connection
     // store supplies one, and nothing at all means anonymous.
     let (stored_user, stored_password) =
-        connections::resolve_credentials(Protocol::Ftp, &server.host, server.port);
+        connections::resolve_credentials(protocol, &server.host, server.port);
     let username = server
         .username
         .clone()
@@ -262,7 +278,7 @@ fn open_with(url: &EntryUrl, tls: TlsMode) -> Result<SharedBackend, FileSystemEr
         pool,
         mlsd: AtomicU8::new(MLSD_UNKNOWN),
     });
-    connections::store_session(Protocol::Ftp, &server.host, server.port, backend.clone());
+    connections::store_session(protocol, &server.host, server.port, backend.clone());
     Ok(backend)
 }
 

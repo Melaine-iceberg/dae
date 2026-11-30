@@ -871,6 +871,13 @@ pub async fn test_connection(input: SaveConnectionInput) -> Result<(), FileSyste
                 input.username.as_deref(),
                 input.password.as_deref(),
             ),
+            Protocol::Ftps => super::ftp::test_backend_with_tls(
+                &host,
+                input.port,
+                input.username.as_deref(),
+                input.password.as_deref(),
+                super::ftp::TlsMode::Explicit,
+            ),
             Protocol::WebDav => super::webdav::test_backend(
                 &host,
                 input.port,
