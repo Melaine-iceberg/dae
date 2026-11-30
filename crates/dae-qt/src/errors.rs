@@ -96,6 +96,10 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("Trash is only available for local items")
     } else if code.starts_with("fs.terminal_local_dir_only") {
         Some("Terminal can only open local directories")
+    } else if code.starts_with("fs.terminal_not_found") {
+        Some("No terminal emulator was found. Install one, or set TERMINAL to its command")
+    } else if code.starts_with("fs.terminal_launch_failed") {
+        Some("The terminal emulator could not be started")
     } else if code.starts_with("fs.open_with_local_only") {
         Some("Open With is only available for local items")
     } else if code.starts_with("fs.open_with_not_found") {
@@ -195,6 +199,14 @@ mod tests {
         assert_eq!(
             friendly_error("fs.content_search_local_only"),
             "Content search is only available in local directories"
+        );
+        assert_eq!(
+            friendly_error("fs.terminal_not_found"),
+            "No terminal emulator was found. Install one, or set TERMINAL to its command"
+        );
+        assert_eq!(
+            friendly_error("fs.terminal_launch_failed: No such file or directory"),
+            "The terminal emulator could not be started"
         );
         assert_eq!(
             friendly_error("The requested path was not found: C:/x"),

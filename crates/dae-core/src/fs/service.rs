@@ -987,7 +987,7 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
 
     fn spawn(
         program: &str,
-        extra_args: &[&str],
+        extra_args: &[String],
         directory: &std::path::Path,
     ) -> Result<(), std::io::Error> {
         let mut command = Command::new(program);
@@ -995,61 +995,132 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
         Ok(())
     }
 
-    // Honor an explicit user override first.
+    let dir = directory.to_string_lossy().into_owned();
+    let mut programs: Vec<String> = Vec::new();
+
+    // An explicit override wins over every desktop setting.
     if let Ok(terminal) = std::env::var("TERMINAL") {
-        let terminal = terminal.trim();
-        if !terminal.is_empty() && spawn(terminal, &[], directory).is_ok() {
-            return Ok(());
-        }
+        consider_terminal(&mut programs, &terminal);
+    }
+    // The cross-desktop default-terminal spec; when installed it already knows
+    // the user's choice and the desktop-specific storage.
+    consider_terminal(&mut programs, "xdg-terminal-exec");
+    // GNOME and most GTK desktops keep the terminal here. The key is old but
+    // still present on current GNOME, and niri users commonly set it too.
+    if let Some(terminal) = gnome_default_terminal() {
+        consider_terminal(&mut programs, &terminal);
+    }
+    // Plasma keeps its own setting in kdeglobals.
+    if let Some(terminal) = kde_default_terminal() {
+        consider_terminal(&mut programs, &terminal);
+    }
+    consider_terminal(&mut programs, "x-terminal-emulator");
+
+    // Last resort: a fixed list of common emulators. Terminals without a
+    // working-directory flag inherit `directory` through `current_dir`.
+    for program in [
+        "ghostty",
+        "gnome-terminal",
+        "kgx",
+        "konsole",
+        "xfce4-terminal",
+        "mate-terminal",
+        "tilix",
+        "wezterm",
+        "kitty",
+        "alacritty",
+        "foot",
+        "xterm",
+    ] {
+        consider_terminal(&mut programs, program);
     }
 
-    // Candidates: (program, args). Terminals without a working-directory
-    // flag inherit `directory` through `current_dir`.
-    let dir = directory.to_string_lossy().into_owned();
-    let candidates: Vec<(String, Vec<String>)> = vec![
-        // The cross-desktop default-terminal spec.
-        ("xdg-terminal-exec".into(), vec![]),
-        // Debian's alternatives symlink.
-        ("x-terminal-emulator".into(), vec![]),
-        (
-            "gnome-terminal".into(),
-            vec!["--working-directory".into(), dir.clone()],
-        ),
-        (
-            "kgx".into(),
-            vec!["--working-directory".into(), dir.clone()],
-        ),
-        ("konsole".into(), vec!["--workdir".into(), dir.clone()]),
-        (
-            "xfce4-terminal".into(),
-            vec!["--working-directory".into(), dir.clone()],
-        ),
-        (
-            "mate-terminal".into(),
-            vec!["--working-directory".into(), dir.clone()],
-        ),
-        (
-            "tilix".into(),
-            vec!["--working-directory".into(), dir.clone()],
-        ),
-        (
-            "wezterm".into(),
-            vec!["start".into(), "--cwd".into(), dir.clone()],
-        ),
-        ("kitty".into(), vec![]),
-        ("alacritty".into(), vec![]),
-        ("foot".into(), vec![]),
-        ("xterm".into(), vec![]),
-    ];
-
-    for (program, args) in candidates {
-        let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-        if spawn(&program, &arg_refs, directory).is_ok() {
+    for program in &programs {
+        let args = terminal_args(program, &dir);
+        if spawn(program, &args, directory).is_ok() {
             return Ok(());
         }
     }
 
     Err(FileSystemError::Internal("fs.terminal_not_found".into()))
+}
+
+#[cfg(target_os = "linux")]
+fn consider_terminal(programs: &mut Vec<String>, terminal: &str) {
+    let terminal = terminal.trim();
+    if !terminal.is_empty() && !programs.iter().any(|known| known == terminal) {
+        programs.push(terminal.to_owned());
+    }
+}
+
+/// Reads GNOME's configured terminal. `gsettings` prints a quoted GVariant
+/// string (`'ghostty'`); a missing schema, no session bus or a failed read all
+/// mean "no answer", not an error, so the caller can try the next source.
+#[cfg(target_os = "linux")]
+fn gnome_default_terminal() -> Option<String> {
+    let output = std::process::Command::new("gsettings")
+        .args([
+            "get",
+            "org.gnome.desktop.default-applications.terminal",
+            "exec",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout);
+    let value = value.trim().trim_matches('\'');
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Reads Plasma's configured terminal. KDE 5 and 6 both ship `kreadconfig`;
+/// the key has been `Terminal` for a long time and some versions also write
+/// `TerminalApplication`.
+#[cfg(target_os = "linux")]
+fn kde_default_terminal() -> Option<String> {
+    for tool in ["kreadconfig6", "kreadconfig5"] {
+        for key in ["Terminal", "TerminalApplication"] {
+            let Ok(output) = std::process::Command::new(tool)
+                .args(["--file", "kdeglobals", "--group", "General", "--key", key])
+                .output()
+            else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            let value = String::from_utf8_lossy(&output.stdout);
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// The working-directory flag each known terminal understands. A configured
+/// terminal outside this table still opens; it just starts in `current_dir`.
+#[cfg(target_os = "linux")]
+fn terminal_args(program: &str, directory: &str) -> Vec<String> {
+    let name = std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    match name {
+        // Ghostty takes configuration keys as `--key=value` only.
+        "ghostty" => vec![format!("--working-directory={directory}")],
+        "gnome-terminal" | "kgx" | "xfce4-terminal" | "mate-terminal" | "tilix" => {
+            vec!["--working-directory".into(), directory.to_owned()]
+        }
+        "konsole" => vec!["--workdir".into(), directory.to_owned()],
+        "wezterm" => vec!["start".into(), "--cwd".into(), directory.to_owned()],
+        "kitty" => vec!["--directory".into(), directory.to_owned()],
+        "alacritty" => vec!["--working-directory".into(), directory.to_owned()],
+        "foot" => vec![format!("--working-directory={directory}")],
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1127,4 +1198,26 @@ fn is_pure_local(sources: &[TransferSource], destination: &str) -> bool {
         && sources
             .iter()
             .all(|source| vfs::is_local_path(&source.path))
+}
+
+#[cfg(all(target_os = "linux", test))]
+mod tests {
+    use super::terminal_args;
+
+    #[test]
+    fn known_terminals_get_the_working_directory_with_their_own_syntax() {
+        assert_eq!(
+            terminal_args("ghostty", "/tmp/x"),
+            vec!["--working-directory=/tmp/x".to_owned()]
+        );
+        assert_eq!(
+            terminal_args("/usr/bin/konsole", "/tmp/x"),
+            vec!["--workdir".to_owned(), "/tmp/x".to_owned()]
+        );
+        assert_eq!(
+            terminal_args("gnome-terminal", "/tmp/x"),
+            vec!["--working-directory".to_owned(), "/tmp/x".to_owned()]
+        );
+        assert!(terminal_args("some-terminal", "/tmp/x").is_empty());
+    }
 }
