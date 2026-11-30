@@ -102,8 +102,18 @@ fn main() {
     // `init` on purpose: `addApplicationFont` takes the same database lock, so
     // spawning it earlier made the main thread wait for the warm instead of
     // overlapping with it (measured: +206 ms on the first bundled face).
+    //
+    // Linux is excluded on purpose: Fontconfig's scan is ~5 ms there and Qt's
+    // face cache is per thread, so warming on a worker does not reach the GUI
+    // thread. Paired A/B: first-frame 369.9 ms warm vs 371.8 ms without
+    // (`docs/decisions/linux-qt-startup.md`). `DAE_FONT_WARM=0` still skips
+    // the worker on Windows for the A/B.
     #[cfg(windows)]
-    std::thread::spawn(dae_qt::window::warm_font_database);
+    if std::env::var_os("DAE_FONT_WARM")
+        .is_none_or(|value| value != std::ffi::OsString::from("0"))
+    {
+        std::thread::spawn(dae_qt::window::warm_font_database);
+    }
 
     // Put a solid, text-free window on screen before the QML tree is loaded.
     // The tree's first synchronous CJK text layout is where the one-time font

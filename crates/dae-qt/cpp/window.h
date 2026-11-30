@@ -1466,18 +1466,25 @@ inline void dae_qt_apply_fonts()
 /// Populates the font database on a worker thread. Qt documents every
 /// `QFontDatabase` function as thread-safe. Used by the startup A/B: the main
 /// thread can build the engine while this pays the first-query cost.
+///
+/// Windows pays DirectWrite's whole database here (200–300 ms) and the sample
+/// below builds the CJK fallback face that the first Chinese string would
+/// otherwise build inside `engine.load` (a single ~232 ms text item,
+/// docs/qml-aot.md §19); the two sizes are the ones the first screen's text
+/// uses (`Theme.typeMicro` 11, `Theme.typeCaption` 12). Paired A/B on Windows:
+/// first-frame 1247 → 1127 ms.
+///
+/// Linux deliberately has no warm: Fontconfig's scan is ~5 ms on a real
+/// machine and Qt keeps the font-engine/face cache per thread, so a worker's
+/// CJK layout does not reach the GUI thread. Paired A/B (7 runs): first-frame
+/// 369.9 ms warm vs 371.8 ms without; `qml-first-model` 294.2 vs 285.6. See
+/// `docs/decisions/linux-qt-startup.md`.
 inline void dae_qt_warm_font_database()
 {
 #if defined(Q_OS_WIN)
     dae_qt_startup_mark("font-db warm begin");
     QFontDatabase::families();
     dae_qt_startup_mark("font-db warm end");
-    // DirectWrite builds the CJK fallback face on the first Chinese string the
-    // GUI thread lays out; on the eager shell tree that was a single ~232 ms
-    // text item inside `engine.load` (docs/qml-aot.md §19). Build it here
-    // instead. The two sizes are the ones the first screen's text uses
-    // (`Theme.typeMicro` 11, `Theme.typeCaption` 12); more sizes cost nothing
-    // measurable once the face exists. Paired A/B: first-frame 1247 -> 1127 ms.
     dae_qt_startup_mark("cjk-warm begin");
     const QString sample = QStringLiteral("没有排队中的传输 查找项目 名称 大小 修改日期");
     const QFont base = QGuiApplication::font();
