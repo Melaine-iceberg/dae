@@ -1264,9 +1264,16 @@ inline double dae_qt_native_handle(const QString&)
 /// A translucent QQuickWindow needs its default alpha buffer switched on
 /// before the first window is created. Called from `main` before the engine
 /// loads QML.
-inline void dae_qt_enable_alpha()
+///
+/// `translucent` is the Rust side's decision (`window::alpha_buffer_needed`):
+/// an ARGB surface is only worth its compositing and blending cost where a
+/// backdrop can actually show through it. On Linux that means Wayland with
+/// `ext-background-effect-v1`; X11 and blurless compositors stay opaque.
+/// Windows and macOS keep it, because DWM and `NSVisualEffectView` can always
+/// composite (and a live settings toggle must not find an opaque surface).
+inline void dae_qt_enable_alpha(bool translucent)
 {
-    QQuickWindow::setDefaultAlphaBuffer(true);
+    QQuickWindow::setDefaultAlphaBuffer(translucent);
     // Keep Qt's antialiased distance-field glyphs. NativeTextRendering made
     // small UI text look unsmoothed on Windows regardless of the font family.
     // Set this globally before the first window exists so every QML Text uses

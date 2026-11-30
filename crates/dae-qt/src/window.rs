@@ -53,7 +53,7 @@ pub mod ffi {
         fn dae_qt_caption_icon_family_rs() -> String;
 
         #[namespace = "dae_qt"]
-        fn dae_qt_enable_alpha();
+        fn dae_qt_enable_alpha(translucent: bool);
 
         /// True when this platform can blur a window behind it: Wayland with
         /// `ext-background-effect-v1`, or macOS with `NSVisualEffectView`.
@@ -451,7 +451,38 @@ mod windows_taskbar {
 }
 
 pub fn enable_alpha() {
-    ffi::dae_qt_enable_alpha();
+    ffi::dae_qt_enable_alpha(alpha_buffer_needed());
+}
+
+/// Whether the first window should get an alpha channel.
+///
+/// `QQuickWindow::setDefaultAlphaBuffer` is process-wide and only read when a
+/// window is created, so this decision cannot follow a live settings toggle
+/// afterwards. Linux therefore keys it off *capability*, not the current
+/// `blur` setting: `ext-background-effect-v1` answers whether a backdrop can
+/// ever show through, and turning blur on in the settings panel must find a
+/// surface that can composite it. X11 (`blur_supported` false) and Wayland
+/// compositors without the protocol never resolve to a material, so their
+/// windows stay opaque and skip the ARGB blending cost.
+///
+/// Windows and macOS keep the alpha buffer unconditionally: DWM and
+/// `NSVisualEffectView` can always composite, and the settings panel applies a
+/// new material to the live window.
+///
+/// `DAE_ALPHA_BUFFER=0|1` overrides the decision for the startup A/B; an
+/// unset value keeps the policy above.
+fn alpha_buffer_needed() -> bool {
+    if let Some(value) = std::env::var_os("DAE_ALPHA_BUFFER") {
+        return value != std::ffi::OsString::from("0");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        blur_supported()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 /// Whether this session can blur a window behind it: Wayland with

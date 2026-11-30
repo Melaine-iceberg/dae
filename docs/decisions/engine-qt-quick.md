@@ -278,6 +278,13 @@ Linux Wayland 新增 `ext-background-effect-v1` 背景模糊；合成器未提�
 `blur = false` / `windowMaterial = "none"`，即默认不透明；材质仍是设置项，打开后按
 上面的回退规则生效。
 
+**2026-11-30 更新**：Linux 的 Alpha 缓冲改为按能力开启——只有 Wayland 且合成器提供
+`ext-background-effect-v1` 的 `BLUR` capability 时才调用
+`setDefaultAlphaBuffer(true)`，X11 与无协议 Wayland 使用不透明表面。判据是能力而不是
+当前 `blur` 设置，因为 alpha 只在窗口创建时读取一次，按设置关闭会让运行期打开模糊
+必须重启。Windows/macOS 不变。测量见
+[`linux-qt-startup.md`](linux-qt-startup.md) §1。
+
 **独立 exe 的构建与部署**（Windows-first）：
 
 ```powershell
