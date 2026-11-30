@@ -80,6 +80,10 @@ Item {
     readonly property int directoryFiles: root.listing !== null ? root.listing.files : 0
     readonly property string directoryPath: root.listing !== null ? root.listing.path : ""
     readonly property bool directoryLoading: root.listing !== null && !root.listing.finished
+    /// The folder's counts are post-filter, so zero can mean "the chips hid
+    /// everything" rather than "the folder is empty". Keep the two apart.
+    readonly property bool directoryFiltered: root.listing !== null
+        && root.listing.entryFiltersActive
     readonly property string directoryGitBranch: root.listing !== null ? root.listing.gitBranch : ""
     readonly property string directoryGitRoot: root.listing !== null ? root.listing.gitRoot : ""
     readonly property bool directoryRemote: root.listing !== null && root.listing.remote
@@ -589,9 +593,20 @@ Item {
                     width: parent.width
                     visible: root.listing !== null && !root.directoryLoading
                         && root.directoryFolders === 0 && root.directoryFamilies.length === 0
+                        && !root.directoryFiltered
                     text: qsTr("空文件夹")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
+                }
+
+                Text {
+                    width: parent.width
+                    visible: root.listing !== null && !root.directoryLoading
+                        && root.directoryItems === 0 && root.directoryFiltered
+                    text: qsTr("筛选后没有可见项目")
+                    color: root.faintColor
+                    font.pixelSize: Theme.typeCaption
+                    wrapMode: Text.Wrap
                 }
 
                 Column {
@@ -1725,7 +1740,7 @@ Item {
         /// pressed, so they are the panel's tab stop. A transparent ring is
         /// drawn outside the text because the text is only 26 px tall and a
         /// border inside it would touch the glyphs.
-        activeFocusOnTab: action.available
+        activeFocusOnTab: action.available || activeFocus
         Keys.onReturnPressed: action.clicked()
         Keys.onEnterPressed: action.clicked()
         Keys.onSpacePressed: action.clicked()

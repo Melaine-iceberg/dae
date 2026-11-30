@@ -384,6 +384,11 @@
         <source>这个文件夹是空的</source>
         <translation>This folder is empty</translation>
     </message>
+    <message>
+        <location filename="../ColumnView.qml" line="1"/>
+        <source>没有匹配项</source>
+        <translation>No matches</translation>
+    </message>
 </context>
 <context>
     <name>CommandPalette</name>
@@ -1656,6 +1661,11 @@
         <source>重试</source>
         <translation>Retry</translation>
     </message>
+    <message>
+        <location filename="../FileList.qml" line="1"/>
+        <source>当前筛选隐藏了这个文件夹里的所有项目。</source>
+        <translation>Current filters hide every item in this folder.</translation>
+    </message>
 </context>
 <context>
     <name>FilterMenu</name>
@@ -2087,9 +2097,30 @@
         <source>图片无法加载</source>
         <translation>Image could not be loaded</translation>
     </message>
+    <message>
+        <location filename="../Inspector.qml" line="1"/>
+        <source>筛选后没有可见项目</source>
+        <translation>No visible items after filtering</translation>
+    </message>
 </context>
 <context>
     <name>Localize</name>
+    <message>
+        <source>%1 个文件 · %2 处匹配</source>
+        <translation>%1 files · %2 matches</translation>
+    </message>
+    <message>
+        <source>当前默认</source>
+        <translation>Current default</translation>
+    </message>
+    <message>
+        <source>推荐应用</source>
+        <translation>Recommended apps</translation>
+    </message>
+    <message>
+        <source>其他应用</source>
+        <translation>Other apps</translation>
+    </message>
     <message>
         <location filename="../Localize.js" line="30"/>
         <source>%1 项 · %2</source>
@@ -3519,6 +3550,14 @@
 <context>
     <name>MoveToDialog</name>
     <message>
+        <source>目标文件夹不存在</source>
+        <translation>The target folder does not exist</translation>
+    </message>
+    <message>
+        <source>请输入目标路径</source>
+        <translation>Enter a destination path</translation>
+    </message>
+    <message>
         <location filename="../MoveToDialog.qml" line="44"/>
         <location filename="../MoveToDialog.qml" line="168"/>
         <source>移动到</source>
@@ -3565,6 +3604,21 @@
         <location filename="../MoveToDialog.qml" line="391"/>
         <source>移动</source>
         <translation>Move</translation>
+    </message>
+    <message>
+        <location filename="../MoveToDialog.qml" line="38"/>
+        <source>解压到新文件夹</source>
+        <translation>Extract to new folder</translation>
+    </message>
+    <message>
+        <location filename="../MoveToDialog.qml" line="38"/>
+        <source>将压缩包解压到下面的文件夹。</source>
+        <translation>Extract the archive into the folder below.</translation>
+    </message>
+    <message>
+        <location filename="../MoveToDialog.qml" line="38"/>
+        <source>解压</source>
+        <translation>Extract</translation>
     </message>
 </context>
 <context>

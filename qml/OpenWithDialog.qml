@@ -288,7 +288,7 @@ FocusScope {
                             anchors.left: parent.left
                             anchors.leftMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
-                            text: entry.kind === "header" ? entry.label : ""
+                            text: entry.kind === "header" ? Localize.message(entry.label) : ""
                             color: root.mutedColor
                             font.pixelSize: Theme.typeMicro
                             font.weight: Font.Medium

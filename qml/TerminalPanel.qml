@@ -832,7 +832,7 @@ Item {
         /// inside a shell — so it may only be part of the focus chain while the
         /// panel is on screen. Hidden, it would be a stop that swallows the key
         /// and leaves focus nowhere.
-        activeFocusOnTab: root.active
+        activeFocusOnTab: root.active || activeFocus
         session: root.session
         /// Selections copy themselves when the setting says so. A C++
         /// property, so qmllint cannot see it.

@@ -90,7 +90,7 @@ Item {
     Accessible.selected: row.isSelected
     Accessible.onPressAction: row.activated()
 
-    activeFocusOnTab: row.focusable
+    activeFocusOnTab: row.focusable || row.activeFocus
 
     Keys.onReturnPressed: row.activated()
     Keys.onEnterPressed: row.activated()

@@ -635,6 +635,16 @@ impl RowFilter {
         true
     }
 
+    /// True when a name/kind/date/size chip can hide a row. The hidden-file
+    /// switch is deliberately not counted: hiding dotfiles is the default and
+    /// must not turn an actually empty folder into "no matches".
+    fn narrows_entries(&self) -> bool {
+        self.kind != KindFilter::All
+            || self.modified != ModifiedFilter::Any
+            || self.size != SizeFilter::Any
+            || self.name.is_some()
+    }
+
     fn size_range(&self) -> Option<(u64, u64)> {
         const MIB: u64 = 1024 * 1024;
         match self.size {
@@ -1629,6 +1639,11 @@ mod rows {
         sort_request: u64,
         order: ViewOrder,
         filter: RowFilter,
+        /// The name/kind/date/size chips can hide rows. The hidden-file switch
+        /// is excluded: hiding dotfiles is the default, not a narrow filter.
+        /// Empty states read this to say "no matches" instead of "the folder
+        /// is empty" when the listing is zero only because of a filter.
+        entry_filters_active: bool,
         /// Which rows are selected. The flags live on the rows; this is the index
         /// that keeps a click from scanning the whole listing.
         selection: Selection,
@@ -1714,6 +1729,7 @@ mod rows {
                 sort_request: 0,
                 order: ViewOrder::default(),
                 filter: RowFilter::default(),
+                entry_filters_active: false,
                 selection: Selection::default(),
                 git_root: String::new(),
                 git_branch: String::new(),
@@ -1948,6 +1964,7 @@ mod rows {
         qproperty!("selectedCount", Member = selected_count, Notify = selected_count_changed);
         qproperty!("selectedSizeText", Member = selected_size_text, Notify = selected_size_text_changed);
         qproperty!("finished", Member = finished, Notify = finished_changed);
+        qproperty!("entryFiltersActive", Member = entry_filters_active, Notify = entry_filters_active_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("path", Member = path, Notify = path_changed);
         qproperty!("breadcrumbNames", Member = breadcrumb_names, Notify = breadcrumb_names_changed);
@@ -1985,6 +2002,8 @@ mod rows {
         fn selected_size_text_changed(&mut self);
         #[qsignal]
         fn finished_changed(&mut self);
+        #[qsignal]
+        fn entry_filters_active_changed(&mut self);
         #[qsignal]
         fn status_changed(&mut self);
         #[qsignal]
@@ -2038,6 +2057,7 @@ mod rows {
             set_selected_count(i32) => selected_count, selected_count_changed;
             set_selected_size_text(String) => selected_size_text, selected_size_text_changed;
             set_finished(bool) => finished, finished_changed;
+            set_entry_filters_active(bool) => entry_filters_active, entry_filters_active_changed;
             set_status(String) => status, status_changed;
             set_path(String) => path, path_changed;
             set_breadcrumb_names(Vec<String>) => breadcrumb_names, breadcrumb_names_changed;
@@ -2906,6 +2926,7 @@ mod rows {
                 return;
             }
             self.filter = next;
+            self.set_entry_filters_active(self.filter.narrows_entries());
             if !self.path.is_empty() {
                 self.reload();
             }
@@ -5630,6 +5651,47 @@ mod tests {
             .map(|row| row.name.as_str())
             .collect();
         assert_eq!(kept, ["hidden.txt", "photo.png", "folder", "huge.iso"]);
+    }
+
+    #[test]
+    fn only_entry_chips_make_a_listing_narrowed() {
+        assert!(!RowFilter::default().narrows_entries());
+        assert!(
+            !RowFilter {
+                show_hidden: false,
+                ..RowFilter::default()
+            }
+            .narrows_entries(),
+            "hiding dotfiles is the default, not a narrow filter"
+        );
+        assert!(
+            RowFilter {
+                kind: KindFilter::Folders,
+                ..RowFilter::default()
+            }
+            .narrows_entries()
+        );
+        assert!(
+            RowFilter {
+                modified: ModifiedFilter::Today,
+                ..RowFilter::default()
+            }
+            .narrows_entries()
+        );
+        assert!(
+            RowFilter {
+                size: SizeFilter::Small,
+                ..RowFilter::default()
+            }
+            .narrows_entries()
+        );
+        assert!(
+            RowFilter {
+                name: Some("report".to_owned()),
+                ..RowFilter::default()
+            }
+            .narrows_entries()
+        );
     }
 
     #[test]

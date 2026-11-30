@@ -447,8 +447,14 @@ mod tests {
 
     #[test]
     fn a_known_deletion_time_uses_the_listing_format() {
-        // 2026-10-25T00:00:00Z
-        assert_eq!(deleted_text(1_792_886_400), "2026-10-25 00:00");
+        // The trash column and the listing share one formatter; assert the
+        // relationship instead of a wall-clock string so the test does not
+        // depend on the machine's time zone.
+        let seconds = 1_792_886_400i64;
+        assert_eq!(
+            deleted_text(seconds),
+            crate::format::timestamp(seconds as u64 * 1000)
+        );
     }
 
     #[test]

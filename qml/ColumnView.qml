@@ -353,6 +353,7 @@ Item {
         readonly property string title: root.nameOf(pane.depth === 0 && pane.tab !== null
             ? pane.tab.listing.path : pane.path)
         readonly property bool empty: pane.listing.finished && pane.listing.loaded === 0
+        readonly property bool emptyFiltered: pane.empty && pane.listing.entryFiltersActive
         readonly property bool emptyError: pane.empty && pane.listing.status !== ""
             && !/^\d+ items?$/.test(pane.listing.status)
 
@@ -860,7 +861,9 @@ Item {
 
             Text {
                 width: parent.width
-                text: pane.emptyError ? qsTr("无法打开此文件夹") : qsTr("这个文件夹是空的")
+                text: pane.emptyError ? qsTr("无法打开此文件夹")
+                    : pane.emptyFiltered ? qsTr("没有匹配项")
+                    : qsTr("这个文件夹是空的")
                 color: Theme.ink
                 font.pixelSize: Theme.typeBody
                 horizontalAlignment: Text.AlignHCenter

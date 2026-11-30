@@ -63,7 +63,7 @@ Rectangle {
     /// The chip is a tab stop only while it exists: an empty queue has nothing
     /// to show in its panel. The border it already carries turns into the
     /// focus ring rather than gaining a second one.
-    activeFocusOnTab: chip.visible
+    activeFocusOnTab: chip.visible || chip.activeFocus
     border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
     Keys.onReturnPressed: chip.openPanel()
     Keys.onSpacePressed: chip.openPanel()

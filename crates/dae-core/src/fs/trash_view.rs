@@ -121,6 +121,9 @@ mod browse {
     };
     use super::TrashEntry;
     use std::ffi::OsString;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use std::path::Path;
+    use std::path::PathBuf;
 
     /// See `commands::list_trash` for the contract; this half is engine-free.
     pub async fn list_trash() -> Result<Vec<TrashEntry>, FileSystemError> {
@@ -187,10 +190,9 @@ mod browse {
 
             let mut restored = 0u64;
             for item in selected {
-                let original = item.original_path();
-                trash::os_limited::restore_all(std::iter::once(item)).map_err(trash_error)?;
+                let destination = restore_item(item)?;
                 restored += 1;
-                progress.advance(&original);
+                progress.advance(&destination);
             }
             progress.finish();
             Ok(restored)
@@ -286,8 +288,151 @@ mod browse {
             .collect())
     }
 
+    /// Restores one entry where the user can see it again.
+    ///
+    /// `trash::os_limited::restore_all` recreates the original parent, which
+    /// contradicts the trash page's promise ("原位置不存在时放回主目录") and
+    /// fails outright when an unplugged medium took that parent with it. On
+    /// freedesktop systems the id names the payload's `.trashinfo`, so a
+    /// missing parent can be redirected to the home directory. Windows has no
+    /// such path in the shell item and keeps the shell's own restore.
+    fn restore_item(item: trash::TrashItem) -> Result<PathBuf, FileSystemError> {
+        let original = item.original_path();
+        if item.original_parent.is_dir() {
+            trash::os_limited::restore_all(std::iter::once(item)).map_err(trash_error)?;
+            return Ok(original);
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let home = dirs::home_dir()
+                .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_restore_no_home".into()))?;
+            return restore_payload_to_home(&item, &home);
+        }
+
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            trash::os_limited::restore_all(std::iter::once(item)).map_err(trash_error)?;
+            Ok(original)
+        }
+    }
+
+    /// Moves one freedesktop trash payload into `home`, under a name that does
+    /// not collide with what is already there, and drops its `.trashinfo`.
+    ///
+    /// A rename is the normal case (the same filesystem); `copy_entry_unreported`
+    /// covers a payload on a mount whose home is elsewhere, then the trash copy
+    /// is removed only after the copy succeeded.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn restore_payload_to_home(
+        item: &trash::TrashItem,
+        home: &Path,
+    ) -> Result<PathBuf, FileSystemError> {
+        let info = PathBuf::from(&item.id);
+        let stem = info
+            .file_stem()
+            .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_entries_missing".into()))?;
+        let payload = info
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_entries_missing".into()))?
+            .join("files")
+            .join(stem);
+        let destination = unique_restore_path(home, &item.name.to_string_lossy())?;
+
+        if std::fs::rename(&payload, &destination).is_err() {
+            crate::fs::local::copy_entry_unreported(&payload, &destination)?;
+            let metadata = std::fs::symlink_metadata(&payload)?;
+            if metadata.is_dir() {
+                std::fs::remove_dir_all(&payload)?;
+            } else {
+                std::fs::remove_file(&payload)?;
+            }
+        }
+
+        std::fs::remove_file(&info)?;
+        Ok(destination)
+    }
+
+    /// The first free name in `home`: the entry's own name, then the UI's
+    /// "副本" spelling, then numbered variants.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn unique_restore_path(home: &Path, name: &str) -> Result<PathBuf, FileSystemError> {
+        let original = home.join(name);
+        if !original.try_exists()? {
+            return Ok(original);
+        }
+
+        let mut attempt = 0u32;
+        loop {
+            let candidate = home.join(crate::fs::transfer::duplicate_name(name, attempt));
+            if !candidate.try_exists()? {
+                return Ok(candidate);
+            }
+            attempt += 1;
+        }
+    }
+
     fn trash_error(error: trash::Error) -> FileSystemError {
         FileSystemError::Internal(error.to_string())
+    }
+
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    mod tests {
+        use super::*;
+
+        fn trashed_file(root: &Path, name: &str) -> trash::TrashItem {
+            let folder = root.join("Trash");
+            std::fs::create_dir_all(folder.join("files")).expect("files dir");
+            std::fs::create_dir_all(folder.join("info")).expect("info dir");
+            std::fs::write(folder.join("files").join(name), b"payload").expect("payload");
+            let info = folder.join("info").join(format!("{name}.trashinfo"));
+            std::fs::write(&info, "[Trash Info]\nPath=/gone/parent/file.txt\n")
+                .expect("info file");
+            trash::TrashItem {
+                id: info.into_os_string(),
+                name: name.into(),
+                original_parent: root.join("gone"),
+                time_deleted: 0,
+            }
+        }
+
+        #[test]
+        fn a_missing_parent_sends_the_payload_home_and_drops_its_info() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let home = root.path().join("home");
+            std::fs::create_dir(&home).expect("home");
+            let item = trashed_file(root.path(), "report.txt");
+
+            let restored = restore_payload_to_home(&item, &home).expect("restore");
+
+            assert_eq!(restored, home.join("report.txt"));
+            assert_eq!(
+                std::fs::read(&restored).expect("restored bytes"),
+                b"payload"
+            );
+            assert!(!Path::new(&item.id).exists());
+            assert!(!root.path().join("Trash/files/report.txt").exists());
+            assert!(!root.path().join("gone").exists());
+        }
+
+        #[test]
+        fn a_home_collision_uses_the_duplicate_suffix() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let home = root.path().join("home");
+            std::fs::create_dir(&home).expect("home");
+            std::fs::write(home.join("report.txt"), b"old").expect("existing");
+            let item = trashed_file(root.path(), "report.txt");
+
+            let restored = restore_payload_to_home(&item, &home).expect("restore");
+
+            assert_eq!(
+                restored,
+                home.join(crate::fs::transfer::duplicate_name("report.txt", 0))
+            );
+            assert_eq!(std::fs::read(home.join("report.txt")).expect("old"), b"old");
+            assert_eq!(std::fs::read(&restored).expect("new"), b"payload");
+        }
     }
 }
 

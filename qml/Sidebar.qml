@@ -546,7 +546,9 @@ Item {
             /// the kind is where it goes, and the current row is the selected
             /// one. The volume's tree below it is a separate list of rows.
             Accessible.role: row.isAction ? Accessible.Button : Accessible.ListItem
-            Accessible.name: row.name
+            /// Built-in places travel as their model names ("Home", "Desktop",
+            /// …); `rowLabel` is the one table that localizes them.
+            Accessible.name: row.builtInName ? root.rowLabel(row.name) : row.name
             Accessible.description: row.isVolume
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
                   + qsTr("%1 可用").arg(row.detail)

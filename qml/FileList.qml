@@ -422,6 +422,11 @@ Item {
     readonly property bool emptyVisible: model !== null && model.finished
         && model.loaded === 0
     readonly property bool emptyIsSearch: searchModel !== null
+    /// Zero rows because the listing's name/kind/date/size chips hid them —
+    /// not because the directory has nothing in it. The empty state must not
+    /// tell the user the folder is empty, and must offer the way back.
+    readonly property bool emptyIsFiltered: emptyVisible && searchModel === null
+        && model !== null && model.entryFiltersActive && !emptyIsError
     readonly property bool emptyIsError: {
         if (!emptyVisible || model === null || model.status === "")
             return false
@@ -446,14 +451,19 @@ Item {
                 ? qsTr("没有匹配“%1”的文件").arg(root.searchQuery)
                 : qsTr("没有匹配项")
         }
+        if (emptyIsFiltered)
+            return qsTr("没有匹配项")
         return qsTr("这个文件夹是空的")
     }
     readonly property string emptyHint: emptyIsError
-        ? Localize.message(model.status) : ""
+        ? Localize.message(model.status)
+        : emptyIsFiltered ? qsTr("当前筛选隐藏了这个文件夹里的所有项目。") : ""
     readonly property string emptyPrimaryLabel: {
         if (emptyIsSearch)
             return root.emptyIsError || root.searchMode === "content"
                 ? qsTr("清除筛选") : qsTr("在此文件夹中搜索内容")
+        if (emptyIsFiltered)
+            return qsTr("清除筛选")
         if (emptyIsError)
             return root.emptyIsMissing ? qsTr("返回到上一级")
                 : (root.emptyIsPermission && !root.remote)
@@ -465,6 +475,8 @@ Item {
         if (emptyIsSearch)
             return root.emptyIsError || root.searchMode === "content"
                 ? "" : qsTr("清除筛选")
+        if (emptyIsFiltered)
+            return ""
         if (emptyIsError)
             return root.emptyIsMissing ? "" : qsTr("复制错误详情")
         return !remote && Workspace.clipboardMode !== "" ? qsTr("粘贴") : ""
@@ -2986,7 +2998,12 @@ Item {
 
                     visible: row.editing
                     x: nameCell.x
-                    width: nameCell.width
+                    /// The conflict hint sits to the right of the field, so
+                    /// the field yields it the same room a warning suffix
+                    /// would take. Otherwise the z:4 well paints over the
+                    /// text and the red border is all the user sees.
+                    width: Math.max(0, nameCell.width
+                        - (renameErrorText.visible ? renameErrorText.width + 8 : 0))
                     height: Theme.controlSm
                     anchors.verticalCenter: parent.verticalCenter
                     radius: Theme.radiusSm
@@ -3057,6 +3074,7 @@ Item {
                 /// own trailing gap. It replaces the warning suffix, which the
                 /// rename is about to change anyway.
                 Text {
+                    id: renameErrorText
                     visible: row.editing && root.renameError !== ""
                     anchors.right: detailsRow.left
                     anchors.rightMargin: 8
@@ -3066,7 +3084,14 @@ Item {
                     font.pixelSize: Theme.typeMicro
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    width: Math.min(implicitWidth, Math.max(0, detailsRow.x - 12))
+                    /// Never take more than the trailing half of the name cell:
+                    /// the field the user is typing in has to stay usable.
+                    width: Math.min(implicitWidth, Math.max(0, nameCell.width * 0.45))
+                    /// The hint is the explanation for the field's red border;
+                    /// it has to paint above that border rather than under it.
+                    z: 5
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
             }
         }
@@ -3408,6 +3433,8 @@ Item {
                         root.clearSearchRequested()
                     else
                         root.contentSearchRequested()
+                } else if (root.emptyIsFiltered) {
+                    ExplorerPrefs.resetFilters()
                 } else if (root.emptyIsError) {
                     if (root.emptyIsMissing)
                         root.upRequested()

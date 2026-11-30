@@ -458,21 +458,34 @@ fn escape_exec_arg(value: &str) -> String {
 }
 
 /// The `Exec=` value. `%u` is the URL or path the desktop passes to the
-/// handler; the executable is always quoted, which the Desktop Entry spec
-/// accepts even when the path has no spaces.
+/// handler. The executable stays unquoted when its path is plain: `xdg-open`
+/// takes the first word literally, so a quoted path becomes a command name
+/// with quotes in it and its handler is skipped.
 fn exec_line(exe: &Path) -> String {
-    let escaped = escape_exec_arg(&exe.to_string_lossy());
-    format!("\"{escaped}\" %u")
+    format!("{} %u", exec_program(exe))
 }
 
 fn exec_with_arg(exe: &Path, arg: &str) -> String {
-    let escaped_exe = escape_exec_arg(&exe.to_string_lossy());
+    let program = exec_program(exe);
     if arg.starts_with("--") {
-        format!("\"{escaped_exe}\" {arg}")
+        format!("{program} {arg}")
     } else {
         let escaped_arg = escape_exec_arg(arg);
-        format!("\"{escaped_exe}\" \"{escaped_arg}\"")
+        format!("{program} \"{escaped_arg}\"")
     }
+}
+
+/// Quotes `exe` only when the shell-style parser the desktop uses would
+/// otherwise split it.
+fn exec_program(exe: &Path) -> String {
+    let value = exe.to_string_lossy();
+    let needs_quotes = value
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | '%'));
+    if !needs_quotes {
+        return value.into_owned();
+    }
+    format!("\"{}\"", escape_exec_arg(&value))
 }
 
 #[cfg(test)]
@@ -480,8 +493,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quotes_the_executable_and_keeps_the_url_placeholder() {
-        assert_eq!(exec_line(Path::new("/opt/dae/dae")), "\"/opt/dae/dae\" %u");
+    fn quotes_only_when_the_executable_needs_it_and_keeps_the_url_placeholder() {
+        assert_eq!(exec_line(Path::new("/opt/dae/dae")), "/opt/dae/dae %u");
         assert_eq!(
             exec_line(Path::new("/home/me/My Apps/dae")),
             "\"/home/me/My Apps/dae\" %u"
@@ -507,11 +520,11 @@ mod tests {
     fn the_entry_declares_the_scheme_and_the_portable_icon() {
         let entry = contents(Path::new("/opt/dae/dae"));
         assert!(entry.contains("MimeType=x-scheme-handler/dae;"));
-        assert!(entry.contains("Exec=\"/opt/dae/dae\" %u"));
+        assert!(entry.contains("Exec=/opt/dae/dae %u"));
         assert!(entry.contains("StartupWMClass=dae"));
         assert!(entry.contains("Actions=NewWindow;"));
         assert!(entry.contains("[Desktop Action NewWindow]"));
-        assert!(entry.contains("Exec=\"/opt/dae/dae\" --new-window"));
+        assert!(entry.contains("Exec=/opt/dae/dae --new-window"));
     }
 
     #[test]

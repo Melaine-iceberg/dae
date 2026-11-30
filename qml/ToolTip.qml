@@ -35,11 +35,15 @@ Item {
     z: 1100
 
     /// The plate lives outside this item while it is visible (see `reveal`),
-    /// so it would otherwise outlive a toolbar slot that is rebuilt.
+    /// so it would otherwise outlive a toolbar slot that is rebuilt. Hand it
+    /// back to the Loader, which owns and destroys it; `Item.destroy()` is
+    /// only for objects built with `Qt.createComponent`.
     Component.onDestruction: {
         const plate = plateLoader.item as Item
-        if (plate !== null && plate.parent !== root && plate.parent !== plateLoader)
-            plate.destroy()
+        if (plate !== null && plate.parent !== root && plate.parent !== plateLoader) {
+            plate.visible = false
+            plate.parent = plateLoader
+        }
     }
 
     HoverHandler {

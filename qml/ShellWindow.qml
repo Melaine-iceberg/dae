@@ -323,6 +323,10 @@ Window {
         if (match)
             return qsTr("%1 项结果").arg(match[1])
                 + (match[2] ? " · " + qsTr("已截断") : "")
+        match = /^Files: (\d+) · Matches: (\d+)( · Truncated)?$/.exec(text)
+        if (match)
+            return qsTr("%1 个文件 · %2 处匹配").arg(match[1]).arg(match[2])
+                + (match[3] ? " · " + qsTr("已截断") : "")
         match = /^(\d+) changes?$/.exec(text)
         if (match)
             return qsTr("%1 项变更").arg(match[1])
@@ -485,7 +489,9 @@ Window {
         Accessible.name: chip.label
         Accessible.onPressAction: chip.activated()
 
-        activeFocusOnTab: chip.visible
+        /// Keep the tab stop while it has focus: flipping the binding to false
+        /// on the focused item is the one transition Qt refuses.
+        activeFocusOnTab: chip.visible || chip.activeFocus
         Keys.onReturnPressed: chip.activated()
         Keys.onSpacePressed: chip.activated()
 
@@ -4685,7 +4691,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("后退")
 
-                    activeFocusOnTab: canGo
+                    activeFocusOnTab: canGo || activeFocus
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.accent
                     Keys.onReturnPressed: {
@@ -4750,7 +4756,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("前进")
 
-                    activeFocusOnTab: canGo
+                    activeFocusOnTab: canGo || activeFocus
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.accent
                     Keys.onReturnPressed: {
@@ -4813,7 +4819,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("上一级")
 
-                    activeFocusOnTab: root.folderActive
+                    activeFocusOnTab: root.folderActive || activeFocus
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.accent
                     Keys.onReturnPressed: {
@@ -4886,7 +4892,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("刷新")
 
-                    activeFocusOnTab: root.folderActive
+                    activeFocusOnTab: root.folderActive || activeFocus
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.accent
                     Keys.onReturnPressed: {
@@ -4927,7 +4933,7 @@ Window {
 
                     opacity: root.remoteLocation ? 0.35 : 1
 
-                    activeFocusOnTab: !root.remoteLocation
+                    activeFocusOnTab: !root.remoteLocation || activeFocus
                     Keys.onReturnPressed: {
                         searchRipple.pulse()
                         root.openSearch()
@@ -5007,7 +5013,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("清空回收站")
 
-                    activeFocusOnTab: trashClear.visible
+                    activeFocusOnTab: trashClear.visible || trashClear.activeFocus
                     border.width: trashClear.activeFocus ? 2 : 0
                     border.color: Theme.accent
                     Keys.onReturnPressed: root.requestEmptyTrash()
@@ -5059,7 +5065,7 @@ Window {
                         width: 20
                         height: Theme.controlMd
 
-                        activeFocusOnTab: root.folderActive
+                        activeFocusOnTab: root.folderActive || activeFocus
                         Keys.onReturnPressed: root.openDisplayMenu()
                         Keys.onSpacePressed: root.openDisplayMenu()
 
@@ -5083,6 +5089,7 @@ Window {
 
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("显示菜单")
+                        Accessible.onPressAction: root.openDisplayMenu()
 
                         MouseArea {
                             id: viewMenuMouse
@@ -5149,6 +5156,7 @@ Window {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("更多")
+                    Accessible.onPressAction: moreSlot.openMenu()
 
                     MouseArea {
                         id: moreMouse
@@ -6186,6 +6194,10 @@ Window {
             // transfer chip and the pane toggles would still answer Tab while
             // the action bar is the footer on screen.
             enabled: !root.actionActive
+            /// The strip stays in the tree at height 0 for the column's
+            /// arithmetic, but a reader must not tab into controls the action
+            /// bar replaced. `enabled` alone does not remove them from AT-SPI.
+            Accessible.ignored: root.actionActive
             color: root.chromeColor
 
             // A hairline instead of a colour step: the strip is the same surface
@@ -6412,7 +6424,7 @@ Window {
                         : qsTr("状态中心")
                     Accessible.onPressAction: historyChip.openPanel()
 
-                    activeFocusOnTab: historyChip.visible
+                    activeFocusOnTab: historyChip.visible || historyChip.activeFocus
                     Keys.onReturnPressed: historyChip.openPanel()
                     Keys.onSpacePressed: historyChip.openPanel()
 
@@ -6472,7 +6484,7 @@ Window {
                         .arg(root.gitListing !== null ? root.gitListing.gitBranch : "")
                     Accessible.onPressAction: gitStatus.openPanel()
 
-                    activeFocusOnTab: gitStatus.visible
+                    activeFocusOnTab: gitStatus.visible || gitStatus.activeFocus
                     Keys.onReturnPressed: gitStatus.openPanel()
                     Keys.onSpacePressed: gitStatus.openPanel()
 
@@ -6594,7 +6606,7 @@ Window {
                     /// The status bar closes the tab chain, so its two pane
                     /// switches are the last stops: Enter flips them the way a
                     /// click does.
-                    activeFocusOnTab: inspectorToggle.visible
+                    activeFocusOnTab: inspectorToggle.visible || inspectorToggle.activeFocus
                     Keys.onReturnPressed: root.toggleInspector()
                     Keys.onSpacePressed: root.toggleInspector()
 
@@ -6654,7 +6666,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: root.terminalActive ? qsTr("隐藏终端") : qsTr("显示终端")
 
-                    activeFocusOnTab: terminalToggle.visible && !root.remoteLocation
+                    activeFocusOnTab: (terminalToggle.visible && !root.remoteLocation) || terminalToggle.activeFocus
                     Keys.onReturnPressed: root.toggleTerminal()
                     Keys.onSpacePressed: root.toggleTerminal()
 
@@ -7140,9 +7152,7 @@ Window {
             instantiate().open(destination, moving);
         }
         function openExtract(destination, source) {
-            const dialog = instantiate()
-            dialog.extractSource = source
-            dialog.open(destination, [])
+            instantiate().openExtract(destination, source);
         }
         function close() {
             if (content !== null)

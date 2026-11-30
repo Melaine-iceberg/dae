@@ -22,12 +22,27 @@ FocusScope {
     property string current: ""
     /// The folder the user picked, empty when they typed nothing else.
     property string picked: ""
+    /// Why the typed destination cannot be used, shown under the path field.
+    property string pathError: ""
     /// The directory the menu was opened in, shown as one-click target.
     property string origin: ""
     /// When set, the picker belongs to "extract to": the confirm hands this
     /// archive to `extractArchive` instead of the transfer queue. Empty means
     /// the normal move dialog.
     property string extractSource: ""
+
+    /// The dialog borrows its folder picker for two verbs. Everything that
+    /// names the action (title, count line, confirm button) reads this, so a
+    /// new caller cannot end up with a "move" label on an extraction.
+    readonly property bool extractMode: extractSource !== ""
+
+    readonly property string actionTitle: root.extractMode
+        ? qsTr("解压到新文件夹") : qsTr("移动到")
+    readonly property string actionDetail: root.extractMode
+        ? qsTr("将压缩包解压到下面的文件夹。")
+        : root.paths.length + qsTr(" 项将移动到下面的文件夹。")
+    readonly property string confirmLabel: root.extractMode
+        ? qsTr("解压") : qsTr("移动")
 
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
@@ -41,13 +56,26 @@ FocusScope {
     focus: visible
 
     Accessible.role: Accessible.Dialog
-    Accessible.name: qsTr("移动到")
+    Accessible.name: root.actionTitle
 
     function open(destination, moving) {
         root.extractSource = ""
         root.paths = (moving || []).slice()
+        root.present(destination)
+    }
+
+    /// "解压到新文件夹…": the archive replaces the moved paths as the
+    /// subject, and the picked folder is handed to `extractArchive`.
+    function openExtract(destination, source) {
+        root.extractSource = source
+        root.paths = []
+        root.present(destination)
+    }
+
+    function present(destination) {
         root.origin = destination
         root.picked = ""
+        root.pathError = ""
         root.browse(destination)
         root.visible = true
         root.forceActiveFocus()
@@ -66,6 +94,7 @@ FocusScope {
         const clean = root.normalize(path)
         if (clean === "")
             return
+        root.pathError = ""
         root.current = clean
         root.picked = clean
         pathInput.text = clean
@@ -99,12 +128,28 @@ FocusScope {
 
     function accept() {
         const target = root.normalize(root.picked !== "" ? root.picked : pathInput.text)
-        if (target === "" || target === root.origin || root.paths.length === 0) {
-            root.close()
+        if (target === "") {
+            root.pathError = qsTr("请输入目标路径")
+            pathInput.forceActiveFocus()
+            return
+        }
+        if (!root.extractMode && !Workspace.pathIsDirectory(target)) {
+            // The dialog used to close and queue the transfer anyway; the
+            // engine then failed in the status center, which is not where the
+            // user is looking after pressing 移动.
+            root.pathError = qsTr("目标文件夹不存在")
+            pathInput.forceActiveFocus()
             return
         }
         if (root.extractSource !== "") {
+            // A destination equal to the archive's own folder is a valid
+            // "extract into this folder"; the move verb's no-op guard does
+            // not apply to extraction.
             Workspace.extractArchive(root.extractSource, target, "")
+            root.close()
+            return
+        }
+        if (target === root.origin || root.paths.length === 0) {
             root.close()
             return
         }
@@ -167,8 +212,8 @@ FocusScope {
 
             DialogHeader {
                 width: parent.width
-                title: qsTr("移动到")
-                subtitle: root.paths.length + qsTr(" 项将移动到下面的文件夹。")
+                title: root.actionTitle
+                subtitle: root.actionDetail
                 onCloseRequested: root.close()
             }
 
@@ -232,12 +277,35 @@ FocusScope {
                         Accessible.role: Accessible.EditableText
                         Accessible.name: qsTr("目标路径")
 
+                        // `browse()` seeds `picked` with the current folder.
+                        // A typed path must win over that seed, or the dialog
+                        // would ignore every destination the user types.
+                        onTextEdited: {
+                            root.picked = ""
+                            root.pathError = ""
+                        }
+
                         onAccepted: root.browse(text)
                     }
                 }
             }
 
-            Item { width: 1; height: 8 }
+            Item { width: 1; height: root.pathError !== "" ? 6 : 8 }
+
+            Text {
+                width: parent.width
+                height: root.pathError !== "" ? 16 : 0
+                visible: root.pathError !== ""
+                text: root.pathError
+                color: Theme.danger
+                font.pixelSize: Theme.typeMicro
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                Accessible.ignored: !visible
+            }
+
+            Item { width: 1; height: 4 }
 
             Row {
                 width: parent.width
@@ -382,7 +450,7 @@ FocusScope {
 
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("移动")
+                        text: root.confirmLabel
                         color: Theme.inkOnAccent
                         font.pixelSize: Theme.typeCaption
                     }
@@ -390,7 +458,7 @@ FocusScope {
                     MouseArea {
                         id: moveMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("移动")
+                        Accessible.name: root.confirmLabel
                         anchors.fill: parent
                         hoverEnabled: true
                         onClicked: root.accept()

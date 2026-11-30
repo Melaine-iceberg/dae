@@ -59,18 +59,21 @@ pub(crate) fn unset() -> Result<DefaultManagerStatus, FileSystemError> {
     platform::unset()
 }
 
-/// Repairs a folder-handler registration that points at a path which is gone.
+/// Repairs a folder-handler registration left behind by an earlier build.
 ///
 /// The Windows registration stores an absolute command, and a packaged install
 /// gets a new directory on every update, so the command is what goes stale.
-/// `claim()` calls this once per launch: an existing registration whose
-/// executable no longer exists is rewritten to the current launch path (the
-/// package's execution alias when packaged), and one that still resolves is
-/// left untouched. Nothing is registered here — turning the handler on stays a
-/// settings action.
+/// The Linux entry can go stale the same way, and an older build wrote its
+/// `Exec=` quoted even for a plain path — which `xdg-open`'s parser treats as a
+/// command name with quotes in it. `claim()` calls this once per launch:
+/// an existing registration is rewritten to the current launch path and the
+/// current quoting rules; a missing one is left missing. Nothing is registered
+/// here — turning the handler on stays a settings action.
 pub(crate) fn refresh() {
     #[cfg(windows)]
     windows_impl::refresh();
+    #[cfg(target_os = "linux")]
+    linux::refresh();
 }
 
 /// The executable name the package manifest exposes as an app execution alias.
@@ -187,13 +190,38 @@ mod desktop {
              Type=Application\n\
              Name=dae\n\
              Comment=Aesthetic file manager\n\
-             Exec=\"{exe}\" %f\n\
+             Exec={} %f\n\
              Icon=dae\n\
              Terminal=false\n\
              Categories=FileManager;Utility;Core;\n\
              MimeType={MIME};\n\
-             StartupNotify=true\n"
+             StartupNotify=true\n",
+            exec_program(exe)
         )
+    }
+
+    /// The executable as `Exec=` spells it.
+    ///
+    /// The Desktop Entry spec accepts a quoted path even without spaces, but
+    /// `xdg-open`'s shell parser takes the first word literally: quotes become
+    /// part of the command name, `command -v` fails, and the handler is
+    /// silently skipped in favour of a browser fallback. Keep the common path
+    /// unquoted so that parser can launch dae; quote only when the path really
+    /// needs it.
+    fn exec_program(exe: &str) -> String {
+        let needs_quotes = exe
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | '%'));
+        if !needs_quotes {
+            return exe.to_owned();
+        }
+        let escaped = exe
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`")
+            .replace('%', "%%");
+        format!("\"{escaped}\"")
     }
 
     /// Removes only the exact `inode/directory=dae-folder.desktop` entry, so
@@ -338,6 +366,35 @@ mod linux {
 
     pub fn status() -> Result<DefaultManagerStatus, FileSystemError> {
         Ok(status_now())
+    }
+
+    /// Rewrites an entry an older build left with the old executable path or
+    /// the always-quoted `Exec=` shape. Only an entry that already exists is
+    /// touched; this never registers dae.
+    pub fn refresh() {
+        let path = desktop_path();
+        let Ok(existing) = fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(exe) = current_exe() else {
+            return;
+        };
+        let desired = desktop::contents(&exe.to_string_lossy());
+        if existing == desired {
+            return;
+        }
+        match fs::write(&path, desired) {
+            Ok(()) => {
+                let _ = Command::new("update-desktop-database")
+                    .arg(applications_dir())
+                    .status();
+            }
+            Err(error) => log::warn!(
+                target: "dae::default_manager",
+                "could not repair {}: {error}",
+                path.display()
+            ),
+        }
     }
 
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
@@ -806,8 +863,11 @@ mod tests {
     #[test]
     fn desktop_entry_advertises_the_folder_mime_type() {
         let contents = desktop::contents("/opt/dae/dae");
-        assert!(contents.contains("Exec=\"/opt/dae/dae\" %f"));
+        assert!(contents.contains("Exec=/opt/dae/dae %f"));
         assert!(contents.contains("MimeType=inode/directory;"));
+        // A path with a space still has to be quoted for the desktop parser.
+        let spaced = desktop::contents("/opt/my apps/dae");
+        assert!(spaced.contains("Exec=\"/opt/my apps/dae\" %f"));
     }
 
     #[test]

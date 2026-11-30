@@ -57,20 +57,39 @@ pub fn size_with(bytes: u64, units: SizeUnits) -> String {
     format!("{value:.1} {}", labels[unit])
 }
 
-/// `YYYY-MM-DD HH:MM` in UTC. Calendar math is inlined (Howard Hinnant's
-/// `civil_from_days`) so the shell does not pull a date crate in just to label
-/// a row.
+/// `YYYY-MM-DD HH:MM` in the user's local time zone. A file stamped 17:08
+/// must read 17:08 in the inspector, the properties sheet and the trash, not
+/// the UTC wall clock the model used to print while the listing formatted the
+/// same stamp with JavaScript's local `Date`.
 pub fn timestamp(epoch_millis: u64) -> String {
-    if epoch_millis == 0 {
-        return "-".to_owned();
+    format_timestamp(&chrono::Local, epoch_millis)
+}
+
+/// The formatter behind [`timestamp`], with the zone injected so tests do not
+/// depend on the machine's TZ.
+fn format_timestamp<Tz: chrono::TimeZone>(zone: &Tz, epoch_millis: u64) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match datetime_in(zone, epoch_millis) {
+        Some(moment) => moment.format("%Y-%m-%d %H:%M").to_string(),
+        None => "-".to_owned(),
     }
-    let seconds = (epoch_millis / 1000) as i64;
-    let days = seconds.div_euclid(86_400);
-    let seconds_of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3_600;
-    let minute = (seconds_of_day % 3_600) / 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+fn datetime_in<Tz: chrono::TimeZone>(
+    zone: &Tz,
+    epoch_millis: u64,
+) -> Option<chrono::DateTime<Tz>>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if epoch_millis == 0 {
+        return None;
+    }
+    let millis = i64::try_from(epoch_millis).ok()?;
+    let utc = chrono::DateTime::from_timestamp_millis(millis)?;
+    Some(utc.with_timezone(zone))
 }
 
 /// A compact label for an overview row: "今天", "昨天", "N 天前", or the
@@ -81,53 +100,55 @@ pub fn day_label(epoch_millis: u64) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
-    day_label_at(now, epoch_millis)
+    day_label_at(&chrono::Local, now, epoch_millis)
 }
 
-fn day_label_at(now_millis: u64, epoch_millis: u64) -> String {
-    if epoch_millis == 0 {
+fn day_label_at<Tz: chrono::TimeZone>(
+    zone: &Tz,
+    now_millis: u64,
+    epoch_millis: u64,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(now) = datetime_in(zone, now_millis) else {
         return "-".to_owned();
-    }
-    let now_days = (now_millis / 86_400_000) as i64;
-    let then_days = (epoch_millis / 86_400_000) as i64;
-    match now_days - then_days {
+    };
+    let Some(then) = datetime_in(zone, epoch_millis) else {
+        return "-".to_owned();
+    };
+    let days = now
+        .date_naive()
+        .signed_duration_since(then.date_naive())
+        .num_days();
+    match days {
         0 => "Today".to_owned(),
         1 => "Yesterday".to_owned(),
         days @ 2..=6 => format!("{days} days ago"),
-        _ => timestamp(epoch_millis)
-            .split(' ')
-            .next()
-            .unwrap_or("-")
-            .to_owned(),
+        _ => then.format("%Y-%m-%d").to_string(),
     }
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = (z - era * 146_097) as u64;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era as i64 + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn zone(hours: i32) -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(hours * 3_600).expect("valid zone")
+    }
+
     #[test]
-    fn formats_a_known_epoch() {
+    fn formats_a_known_epoch_in_the_given_zone() {
         // 2026-10-25T00:00:00Z
-        assert_eq!(timestamp(1_792_886_400_000), "2026-10-25 00:00");
+        assert_eq!(
+            format_timestamp(&zone(0), 1_792_886_400_000),
+            "2026-10-25 00:00"
+        );
+        assert_eq!(
+            format_timestamp(&zone(8), 1_792_886_400_000),
+            "2026-10-25 08:00"
+        );
+        assert_eq!(format_timestamp(&zone(8), 0), "-");
     }
 
     #[test]
@@ -158,13 +179,27 @@ mod tests {
 
     #[test]
     fn labels_recent_days_and_falls_back_to_a_date() {
-        let now = 1_792_929_600_000; // 2026-10-25T12:00:00Z
+        let utc = zone(0);
+        let now = 1_792_958_400_000; // 2026-10-25T20:00:00Z
         let day = 86_400_000;
 
-        assert_eq!(day_label_at(now, now - 10 * 3_600_000), "Today");
-        assert_eq!(day_label_at(now, now - day), "Yesterday");
-        assert_eq!(day_label_at(now, now - 3 * day), "3 days ago");
-        assert_eq!(day_label_at(now, now - 30 * day), "2026-09-25");
-        assert_eq!(day_label_at(now, 0), "-");
+        assert_eq!(day_label_at(&utc, now, now - 10 * 3_600_000), "Today");
+        assert_eq!(day_label_at(&utc, now, now - day), "Yesterday");
+        assert_eq!(day_label_at(&utc, now, now - 3 * day), "3 days ago");
+        assert_eq!(day_label_at(&utc, now, now - 30 * day), "2026-09-25");
+        assert_eq!(day_label_at(&utc, now, 0), "-");
+    }
+
+    #[test]
+    fn day_labels_follow_the_local_calendar_not_utc() {
+        // 2026-10-25T20:00:00Z is already 2026-10-26 04:00 in +08:00, while
+        // five hours earlier is 2026-10-25 23:00 there. The same two stamps
+        // fall on one UTC date, which is what the old whole-day math used.
+        let utc = zone(0);
+        let east = zone(8);
+        let now = 1_792_958_400_000;
+        let earlier = now - 5 * 3_600_000;
+        assert_eq!(day_label_at(&utc, now, earlier), "Today");
+        assert_eq!(day_label_at(&east, now, earlier), "Yesterday");
     }
 }

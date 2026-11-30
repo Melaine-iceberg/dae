@@ -53,6 +53,9 @@ const QML_FILES: &[(&str, &str)] = &[
     // The nine-patch shadow, one texture per theme (proposal §6.5).
     ("../../Assets/shadow-light.png", "qml/assets/shadow-light.png"),
     ("../../Assets/shadow-dark.png", "qml/assets/shadow-dark.png"),
+    // The open-with list names dae's own launcher; a development build has no
+    // hicolor `dae` icon, so the provider's fallback needs the artwork here.
+    ("../../packaging/icons/128x128.png", "qml/assets/dae-icon.png"),
     ("../../qml/DisplayMenu.qml", "qml/DisplayMenu.qml"),
     ("../../qml/FilterMenu.qml", "qml/FilterMenu.qml"),
     ("../../qml/ContentResults.qml", "qml/ContentResults.qml"),

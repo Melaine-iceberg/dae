@@ -49,6 +49,11 @@ function line(value) {
         return qsTr("%1 项结果").arg(match[1])
             + (match[2] ? " · " + qsTr("已截断") : "")
     }
+    match = /^Files: (\d+) · Matches: (\d+)( · Truncated)?$/.exec(value)
+    if (match) {
+        return qsTr("%1 个文件 · %2 处匹配").arg(match[1]).arg(match[2])
+            + (match[3] ? " · " + qsTr("已截断") : "")
+    }
     match = /^(\d+) changes?$/.exec(value)
     if (match)
         return qsTr("%1 项变更").arg(match[1])
@@ -120,6 +125,9 @@ function line(value) {
     switch (value) {
     case "No matches": return qsTr("没有匹配项")
     case "No matching content": return qsTr("没有匹配内容")
+    case "Current default": return qsTr("当前默认")
+    case "Recommended apps": return qsTr("推荐应用")
+    case "Other apps": return qsTr("其他应用")
     case "No searchable local location": return qsTr("没有可搜索的本地位置")
     case "Tags cannot be saved with files at this location and only apply within dae":
         return qsTr("此位置无法随文件保存标签，标签只在 dae 内生效")

@@ -109,11 +109,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        open_with_desktop_handler(path)
     }
 
     #[cfg(not(any(windows, unix)))]
@@ -121,6 +117,33 @@ pub fn open_path(path: &str) -> Result<(), String> {
         let _ = target;
         Err("this platform has no default handler".to_owned())
     }
+}
+
+/// Opens a local path on a freedesktop system.
+///
+/// `gio` resolves the file's MIME handler directly and reports whether the
+/// launch was started. `xdg-open` is the fallback for minimal systems, but its
+/// "generic" path tries browsers when the desktop is unknown — on a niri/Wayland
+/// session that is a stderr full of missing browser names and a failure, even
+/// when the folder handler exists. Prefer the handler that knows the MIME
+/// database.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_with_desktop_handler(path: &str) -> Result<(), String> {
+    match std::process::Command::new("gio")
+        .args(["open", path])
+        .output()
+    {
+        Ok(output) if output.status.success() => return Ok(()),
+        // A missing `gio` is expected on minimal systems; a refused launch is
+        // the fallback's turn either way.
+        _ => {}
+    }
+
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// Shows `path` selected in the platform file manager.
@@ -162,11 +185,7 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
         } else {
             target.parent().unwrap_or(target)
         };
-        std::process::Command::new("xdg-open")
-            .arg(directory)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        open_with_desktop_handler(&directory.to_string_lossy())
     }
 
     #[cfg(not(any(windows, unix)))]

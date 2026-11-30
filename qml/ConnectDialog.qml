@@ -348,6 +348,11 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: qsTr("记住密码（保存在系统钥匙串中）")
+                Accessible.checkable: true
+                Accessible.checked: root.remember
+                Accessible.onPressAction: root.remember = !root.remember
                 onClicked: root.remember = !root.remember
             }
         }
@@ -364,6 +369,9 @@ Item {
             font.pixelSize: Theme.typeMicro
             wrapMode: Text.Wrap
             elide: Text.ElideRight
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            Accessible.ignored: text === ""
         }
 
         Rectangle {
@@ -391,6 +399,9 @@ Item {
                 id: testMouse
                 anchors.fill: parent
                 hoverEnabled: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("测试连接")
+                Accessible.onPressAction: root.requestTest()
                 onClicked: root.requestTest()
             }
         }
@@ -420,6 +431,10 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 enabled: !root.testing && !root.saving
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("连接")
+                Accessible.defaultButton: true
+                Accessible.onPressAction: root.submit()
                 onClicked: root.submit()
             }
         }
@@ -448,6 +463,9 @@ Item {
                 id: cancelMouse
                 anchors.fill: parent
                 hoverEnabled: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("取消")
+                Accessible.onPressAction: root.dismiss()
                 onClicked: root.dismiss()
             }
         }
@@ -507,11 +525,16 @@ Item {
         height: 52
 
         Text {
+            id: fieldLabel
             x: 0
             y: 0
             text: field.label
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
+            /// Qt reports a password `TextInput` with role PasswordText but no
+            /// name, so the visible label is the node a reader can announce.
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
         }
 
         Rectangle {
@@ -552,6 +575,10 @@ Item {
 
                 Accessible.role: Accessible.EditableText
                 Accessible.name: field.label
+                Accessible.editable: true
+                Accessible.focusable: true
+                Accessible.passwordEdit: field.password
+                Accessible.labelledBy: fieldLabel
                 clip: true
 
                 onTextEdited: field.edited()

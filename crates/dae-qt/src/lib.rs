@@ -50,6 +50,7 @@ pub mod elevated {
     pub use dae_core::fs::elevated::{JOB_FLAG, ElevatedJob, run_from_args};
 }
 mod errors;
+pub mod file_clipboard;
 pub mod format;
 pub mod i18n;
 pub mod icons;

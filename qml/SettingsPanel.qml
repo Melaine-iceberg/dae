@@ -1615,6 +1615,10 @@ FocusScope {
                                 width: shortcutColumn.width
                                 height: modelData.header ? 34 : 40
 
+                                /// The group is the header text; the rows below
+                                /// expose their own key pills. Giving the text
+                                /// an explicit name keeps AT-SPI from reading
+                                /// the delegate's missing `title` field.
                                 Text {
                                     visible: shortcutRow.modelData.header
                                     anchors.left: parent.left
@@ -1625,6 +1629,9 @@ FocusScope {
                                     color: Theme.inkSecondary
                                     font.pixelSize: Theme.typeCaption
                                     font.weight: Font.DemiBold
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: text
+                                    Accessible.ignored: !visible
                                 }
 
                                 Rectangle {
@@ -1683,6 +1690,10 @@ FocusScope {
                                             id: keyMouse
                                             Accessible.role: Accessible.Button
                                             Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
+                                            /// A group header has no key pill;
+                                            /// its hidden control must not surface
+                                            /// as "设置快捷键：undefined".
+                                            Accessible.ignored: shortcutRow.modelData.header
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             onClicked: root.beginCapture(shortcutRow.modelData.id,
@@ -1705,6 +1716,7 @@ FocusScope {
                                         /// picture, the name is the meaning.
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("恢复默认快捷键")
+                                        Accessible.ignored: shortcutRow.modelData.header
                                         Accessible.onPressAction: {
                                             root.shortcutError = ""
                                             Workspace.resetShortcut(shortcutRow.modelData.id)

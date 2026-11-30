@@ -21,9 +21,9 @@ use qtbridge::{QmlElement, QmlObject, QThreadHandle, qobject};
 use dae_core::error::FileSystemError;
 use dae_core::fs::actions;
 use dae_core::fs::archive::{self, ArchiveFormat};
-use dae_core::fs::clipboard::{
-    ClipboardEffect, SystemClipboardFiles, clipboard_sequence as system_clipboard_sequence,
-};
+use dae_core::fs::clipboard::{ClipboardEffect, SystemClipboardFiles};
+#[cfg(not(target_os = "linux"))]
+use dae_core::fs::clipboard::clipboard_sequence as system_clipboard_sequence;
 use dae_core::fs::cloud::accounts as cloud_accounts;
 use dae_core::fs::cloud::oauth::{self as cloud_oauth, AuthorizeCloudAccountInput};
 use dae_core::fs::cloud::provider::CloudProviderKind;
@@ -2441,29 +2441,46 @@ mod workspace_impl {
             }
             let paths = paths;
             self.set_clipboard_state(&mode, &paths);
-            self.system_clipboard_sequence = system_clipboard_sequence();
 
-            // Only local paths mean anything to Explorer; remote entries stay in
-            // the in-app mirror and are pasted by this shell alone.
+            // Only local paths mean anything to another file manager; remote
+            // entries stay in the in-app mirror and are pasted by this shell
+            // alone.
             let local: Vec<String> = paths
                 .into_iter()
                 .filter(|path| vfs::is_local_path(path))
                 .collect();
             self.system_clipboard_paths = local.clone();
-            if local.is_empty() {
-                return;
+
+            // Linux's clipboard is Qt's, so the GUI thread writes it and then
+            // records the sequence the write produced. The other shells go
+            // through the engine's system clipboard on a worker.
+            #[cfg(target_os = "linux")]
+            {
+                if local.is_empty() {
+                    return;
+                }
+                let cut = mode == "cut";
+                crate::file_clipboard::write(&local, cut);
+                self.system_clipboard_sequence = crate::file_clipboard::sequence();
             }
 
-            let effect = if mode == "cut" {
-                ClipboardEffect::Move
-            } else {
-                ClipboardEffect::Copy
-            };
-            runtime::spawn(async move {
-                if let Err(error) = service::write_files_to_clipboard(local, effect).await {
-                    log::warn!(target: "dae::workspace", "could not place the selection on the system clipboard: {error}");
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.system_clipboard_sequence = system_clipboard_sequence();
+                if local.is_empty() {
+                    return;
                 }
-            });
+                let effect = if mode == "cut" {
+                    ClipboardEffect::Move
+                } else {
+                    ClipboardEffect::Copy
+                };
+                runtime::spawn(async move {
+                    if let Err(error) = service::write_files_to_clipboard(local, effect).await {
+                        log::warn!(target: "dae::workspace", "could not place the selection on the system clipboard: {error}");
+                    }
+                });
+            }
         }
 
         #[qslot]
@@ -2489,14 +2506,31 @@ mod workspace_impl {
             let sequence = self.system_clipboard_sequence;
             let mirror = self.clipboard_paths.clone();
             let mirror_mode = self.clipboard_mode.to_string();
-            let thread = self.get_thread_handle();
-            runtime::spawn(async move {
-                let (system, current) = system_clipboard_snapshot().await;
+
+            #[cfg(target_os = "linux")]
+            {
+                let (system, current) = system_clipboard_snapshot();
                 let contents =
                     clipboard_contents(system, &own, &mirror, &mirror_mode, current == sequence);
-                let _ = thread
-                    .invoke_mut(move |workspace| workspace.apply_paste(contents, destination));
-            });
+                self.apply_paste(contents, destination);
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                let thread = self.get_thread_handle();
+                runtime::spawn(async move {
+                    let (system, current) = system_clipboard_snapshot().await;
+                    let contents = clipboard_contents(
+                        system,
+                        &own,
+                        &mirror,
+                        &mirror_mode,
+                        current == sequence,
+                    );
+                    let _ = thread
+                        .invoke_mut(move |workspace| workspace.apply_paste(contents, destination));
+                });
+            }
         }
 
         fn apply_paste(&mut self, contents: ClipboardContents, destination: String) {
@@ -2530,43 +2564,81 @@ mod workspace_impl {
             let sequence = self.system_clipboard_sequence;
             let mirror = self.clipboard_paths.clone();
             let mirror_mode = self.clipboard_mode.to_string();
-            let thread = self.get_thread_handle();
-            runtime::spawn(async move {
-                let (system, current) = system_clipboard_snapshot().await;
+
+            #[cfg(target_os = "linux")]
+            {
+                let (system, current) = system_clipboard_snapshot();
                 let contents =
                     clipboard_contents(system, &own, &mirror, &mirror_mode, current == sequence);
-                thread.invoke_mut(move |workspace| match contents {
-                    ClipboardContents::Empty => workspace.finish_operation(
-                        "shortcut",
-                        "",
-                        Some("Clipboard is empty".to_owned()),
-                    ),
-                    ClipboardContents::Files { paths, .. } => workspace
-                        .create_shortcuts_paths(paths, destination),
+                self.apply_shortcut_paste(contents, destination);
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                let thread = self.get_thread_handle();
+                runtime::spawn(async move {
+                    let (system, current) = system_clipboard_snapshot().await;
+                    let contents = clipboard_contents(
+                        system,
+                        &own,
+                        &mirror,
+                        &mirror_mode,
+                        current == sequence,
+                    );
+                    let _ = thread.invoke_mut(move |workspace| {
+                        workspace.apply_shortcut_paste(contents, destination)
+                    });
                 });
-            });
+            }
+        }
+
+        fn apply_shortcut_paste(
+            &mut self,
+            contents: ClipboardContents,
+            destination: String,
+        ) {
+            match contents {
+                ClipboardContents::Empty => self.finish_operation(
+                    "shortcut",
+                    "",
+                    Some("Clipboard is empty".to_owned()),
+                ),
+                ClipboardContents::Files { paths, .. } => {
+                    self.create_shortcuts_paths(paths, destination)
+                }
+            }
         }
 
         #[qslot]
 
         fn refresh_clipboard(&mut self) {
+            #[cfg(not(target_os = "linux"))]
             let generation = self.clipboard_generation;
             let own = self.system_clipboard_paths.clone();
-            let thread = self.get_thread_handle();
-            runtime::spawn(async move {
-                let (system, sequence) = match service::read_files_from_clipboard().await {
-                    Ok(system) => (system, system_clipboard_sequence()),
-                    Err(_) => return,
-                };
-                thread.invoke_mut(move |workspace| {
-                    // An in-app copy that happened after the read wins.
-                    if workspace.clipboard_generation != generation {
-                        return;
-                    }
-                    workspace
-                        .apply_clipboard_refresh(system, sequence, &own);
+
+            #[cfg(target_os = "linux")]
+            {
+                let (system, sequence) = system_clipboard_snapshot();
+                self.apply_clipboard_refresh(system, sequence, &own);
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                let thread = self.get_thread_handle();
+                runtime::spawn(async move {
+                    let (system, sequence) = match service::read_files_from_clipboard().await {
+                        Ok(system) => (system, system_clipboard_sequence()),
+                        Err(_) => return,
+                    };
+                    thread.invoke_mut(move |workspace| {
+                        // An in-app copy that happened after the read wins.
+                        if workspace.clipboard_generation != generation {
+                            return;
+                        }
+                        workspace.apply_clipboard_refresh(system, sequence, &own);
+                    });
                 });
-            });
+            }
         }
 
         fn apply_clipboard_refresh(
@@ -2711,6 +2783,17 @@ mod workspace_impl {
                     Err(error) => Outcome::failed(error),
                 }
             });
+        }
+
+        /// Whether `path` is an existing local directory. Remote paths answer
+        /// `true`: the dialog lets the transfer engine report their failures
+        /// rather than blocking the GUI thread on a stat.
+        #[qslot]
+        fn path_is_directory(&self, path: String) -> bool {
+            if path.is_empty() || !vfs::is_local_path(&path) {
+                return !path.is_empty();
+            }
+            std::fs::metadata(path.as_str()).is_ok_and(|metadata| metadata.is_dir())
         }
 
         #[qslot]
@@ -3708,7 +3791,22 @@ where
 }
 
 /// The system clipboard's files (`None` when it holds no file list) and the
-/// change counter read alongside them.
+/// change counter. Linux reads Qt's clipboard on this thread; the other
+/// shells ask the engine off the GUI thread.
+#[cfg(target_os = "linux")]
+fn system_clipboard_snapshot() -> (Option<SystemClipboardFiles>, u32) {
+    let files = crate::file_clipboard::read().map(|files| SystemClipboardFiles {
+        paths: files.paths,
+        effect: if files.cut {
+            ClipboardEffect::Move
+        } else {
+            ClipboardEffect::Copy
+        },
+    });
+    (files, crate::file_clipboard::sequence())
+}
+
+#[cfg(not(target_os = "linux"))]
 async fn system_clipboard_snapshot() -> (Option<SystemClipboardFiles>, u32) {
     let files = service::read_files_from_clipboard().await.ok().flatten();
     (files, system_clipboard_sequence())
@@ -4380,7 +4478,8 @@ mod tests {
             Some(2048),
             Some(1_792_886_400_000),
         );
-        assert_eq!(detail, "BIN · 2.0 KiB\nModified 2026-10-25 00:00");
+        let modified = crate::format::timestamp(1_792_886_400_000);
+        assert_eq!(detail, format!("BIN · 2.0 KiB\nModified {modified}"));
 
         // A folder has no size and a remote entry may have no timestamp; both
         // read as an em dash rather than as a zero.

@@ -26,6 +26,10 @@ Item {
 
     implicitHeight: Theme.actionBar
     height: Theme.actionBar
+    /// The shell hides the bar by zeroing its height while the status strip
+    /// takes over. Hidden QQuickItems are still walked by AT-SPI, so the
+    /// subtree declares the state the pointer already sees.
+    Accessible.ignored: !visible
 
     signal actionRequested(string id)
     /// `kind` is `tags` or `more`. The point is in window coordinates: the menu
@@ -186,7 +190,7 @@ Item {
                     Accessible.name: modelData.label
                     Accessible.onPressAction: button.trigger()
 
-                    activeFocusOnTab: modelData.enabled
+                    activeFocusOnTab: modelData.enabled || button.activeFocus
                     Keys.onReturnPressed: {
                         actionRipple.pulse()
                         button.trigger()

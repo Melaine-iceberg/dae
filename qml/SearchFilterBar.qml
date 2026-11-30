@@ -159,7 +159,7 @@ Item {
         Accessible.name: chip.label
         Accessible.onPressAction: chip.clicked()
 
-        activeFocusOnTab: chip.available
+        activeFocusOnTab: chip.available || chip.activeFocus
         Keys.onReturnPressed: chip.clicked()
         Keys.onEnterPressed: chip.clicked()
         Keys.onSpacePressed: chip.clicked()
@@ -318,7 +318,7 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("按类型筛选：%1").arg(root.typeLabel(root.typeId))
             Accessible.onPressAction: root.openTypeMenu()
-            activeFocusOnTab: typeChip.visible
+            activeFocusOnTab: typeChip.visible || typeChip.activeFocus
             Keys.onReturnPressed: root.openTypeMenu()
             Keys.onEnterPressed: root.openTypeMenu()
             Keys.onSpacePressed: root.openTypeMenu()

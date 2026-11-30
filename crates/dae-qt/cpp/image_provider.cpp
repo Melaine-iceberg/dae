@@ -260,6 +260,7 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
     dimension = qBound(kMinIconSize, dimension, kMaxIconSize);
 
     IconImage icon{};
+    bool daeIcon = false;
     if (body.startsWith(QStringLiteral("type/"))) {
         const QByteArray extension =
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
@@ -271,6 +272,10 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
         icon = dae_qt_render_named_icon(
             std::string(names.constData(), names.size()), dimension);
+        const QStringList candidates =
+            QString::fromUtf8(names).split(QLatin1Char(':'));
+        daeIcon = candidates.contains(QStringLiteral("dae"))
+            || candidates.contains(QStringLiteral("dae-symbolic"));
     } else if (body.startsWith(QStringLiteral("path/"))) {
         const QByteArray path =
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
@@ -284,6 +289,16 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
     }
 
     QImage image = icon_image(icon);
+    if (image.isNull() && daeIcon) {
+        // A portable build ships `dae.png` beside the executable and an
+        // installed one puts it in hicolor; neither is guaranteed in a
+        // development run, where the launcher's `Icon=dae` still appears in
+        // the open-with list.
+        image = QImage(QStringLiteral(":/qt/qml/dae/qml/assets/dae-icon.png"));
+        if (!image.isNull() && image.width() != dimension)
+            image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+    }
     if (image.isNull())
         return {};
 

@@ -63,6 +63,11 @@ Item {
     }
     focus: visible
     z: 1000
+    /// A closed menu keeps its delegates (so the next open is instant), and
+    /// hidden QQuickItems are still walked by AT-SPI unless the subtree is
+    /// ignored. Without this a screen reader keeps finding the previous menu's
+    /// rows after the menu has gone.
+    Accessible.ignored: !root.visible
 
     /// Set on first open so closed menus pay no Shadow/Glass/MenuList/Repeater cost.
     property bool everOpened: false
@@ -332,6 +337,10 @@ Item {
 
                 MenuList {
                     id: list
+                    /// `Accessible.ignored` on the host does not necessarily
+                    /// prune child nodes from Qt's cache; the row list is the
+                    /// node AT-SPI actually walks, so it carries the state too.
+                    Accessible.ignored: !root.visible
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -384,6 +393,7 @@ Item {
                     Rectangle {
                         id: submenuPanel
                         visible: root.submenuActions.length > 0
+                        Accessible.ignored: !submenuPanel.visible
                         width: submenuList.naturalWidth
                         height: Math.min(submenuList.contentHeight + 8, root.height - 16)
                         x: Math.max(8, Math.min(root.submenuX, root.width - width - 8))
@@ -407,6 +417,8 @@ Item {
 
                         MenuList {
                             id: submenuList
+                            Accessible.ignored: !root.visible
+                                || root.submenuActions.length === 0
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top

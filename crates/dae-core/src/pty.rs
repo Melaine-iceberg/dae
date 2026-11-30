@@ -254,8 +254,40 @@ struct RenderCache {
     /// The row ids of the last frame the painter received, so the next
     /// snapshot can collapse a scroll into a shift.
     last_ids: Vec<GhosttyRowId>,
+    /// The cells of the last viewport the painter received. Row ids alone
+    /// cannot prove a shift is lossless: a row written while it was the
+    /// bottom line and scrolled up in the same frame keeps its id but holds
+    /// new content, so the painter's copy of the shifted rows must be
+    /// compared cell by cell before a shift is allowed.
+    last_cells: Option<Vec<CellSnapshot>>,
     last_dark: Option<bool>,
     last_size: (usize, usize),
+}
+
+/// The largest scroll the painter can apply without losing a changed row.
+///
+/// A row id only identifies the scrollback line; overwriting the bottom row
+/// and scrolling in the same frame leaves a row whose id moved but whose
+/// cells the painter never received. The client's cached viewport is therefore
+/// compared cell for cell, not just by id.
+fn shift_amount(
+    rows: usize,
+    cols: usize,
+    ids: &[GhosttyRowId],
+    cells: &[CellSnapshot],
+    last_ids: &[GhosttyRowId],
+    last_cells: &[CellSnapshot],
+) -> Option<usize> {
+    if last_ids.len() != rows || last_cells.len() != rows.saturating_mul(cols) {
+        return None;
+    }
+    (1..rows)
+        .filter(|&k| {
+            let moved = (rows - k) * cols;
+            ids[0..rows - k] == last_ids[k..rows]
+                && cells[0..moved] == last_cells[k * cols..k * cols + moved]
+        })
+        .max()
 }
 
 struct TerminalState {
@@ -351,6 +383,7 @@ impl TerminalSession {
         let render = Mutex::new(RenderCache {
             state: RenderState::new()?,
             last_ids: Vec::new(),
+            last_cells: None,
             last_dark: None,
             last_size: (0, 0),
         });
@@ -737,7 +770,11 @@ impl TerminalSession {
 
         need_full |= render.last_dark != Some(dark)
             || render.last_size != (cols, rows)
-            || render.last_ids.len() != rows;
+            || render.last_ids.len() != rows
+            || render
+                .last_cells
+                .as_ref()
+                .is_none_or(|cells| cells.len() != cols.saturating_mul(rows));
 
         if !need_full && dirty == ghostty_vt::RENDER_STATE_DIRTY_FALSE {
             return Some(TerminalSnapshot {
@@ -778,6 +815,12 @@ impl TerminalSession {
             for (y, id) in row_ids {
                 render.last_ids[y] = id;
             }
+            if let Some(cached) = render.last_cells.as_mut() {
+                for dirty in &dirty_rows {
+                    let start = usize::from(dirty.row) * cols;
+                    cached[start..start + cols].copy_from_slice(&dirty.cells);
+                }
+            }
             render.state.clean();
             return Some(TerminalSnapshot {
                 cols,
@@ -808,23 +851,22 @@ impl TerminalSession {
             }
         });
 
-        let pure_scroll = !need_full
-            && render.last_ids.len() == rows
-            && render.last_dark == Some(dark);
-        let shift = pure_scroll
+        let shift = (!need_full && render.last_dark == Some(dark))
             .then(|| {
-                (1..rows)
-                    .filter(|&k| (0..rows - k).all(|i| ids[i] == render.last_ids[i + k]))
-                    .max()
+                render.last_cells.as_deref().and_then(|last| {
+                    shift_amount(rows, cols, &ids, &cells, &render.last_ids, last)
+                })
             })
             .flatten();
 
+        let cached_cells = cells.clone();
         let (kind, cells) = match shift {
             Some(k) => (SnapshotKind::Shift(k), cells.split_off((rows - k) * cols)),
             None => (SnapshotKind::Full, cells),
         };
 
         render.last_ids = ids;
+        render.last_cells = Some(cached_cells);
         render.last_dark = Some(dark);
         render.last_size = (cols, rows);
         render.state.clean();
@@ -1175,6 +1217,53 @@ mod tests {
         // OSC 9 (ConEmu) and OSC 1337 (iTerm2) carry bare paths already.
         assert_eq!(decode_pwd_report("K:\\code"), "K:\\code");
         assert_eq!(decode_pwd_report(""), "");
+    }
+
+    fn row_id(n: u64) -> GhosttyRowId {
+        GhosttyRowId { bits: [n, 0] }
+    }
+
+    fn grid(cols: usize, rows: &[&str]) -> Vec<CellSnapshot> {
+        rows.iter()
+            .flat_map(|row| {
+                let mut chars: Vec<char> = row.chars().collect();
+                chars.resize(cols, ' ');
+                chars.into_iter().map(|ch| CellSnapshot {
+                    ch,
+                    fg: 0,
+                    bg: 0,
+                    flags: 0,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_row_overwritten_before_a_scroll_blocks_the_shift() {
+        let cols = 4;
+        let last_ids = vec![row_id(0), row_id(1), row_id(2)];
+        let last_cells = grid(cols, &["AAAA", "BBBB", "CCCC"]);
+        // The bottom row was overwritten with "LINE" and then scrolled up in
+        // the same frame; its id is unchanged, its content is not.
+        let ids = vec![row_id(1), row_id(2), row_id(3)];
+        let cells = grid(cols, &["BBBB", "LINE", "new "]);
+        assert_eq!(
+            shift_amount(3, cols, &ids, &cells, &last_ids, &last_cells),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pure_scroll_still_shifts_by_cells() {
+        let cols = 4;
+        let last_ids = vec![row_id(0), row_id(1), row_id(2)];
+        let last_cells = grid(cols, &["AAAA", "BBBB", "CCCC"]);
+        let ids = vec![row_id(1), row_id(2), row_id(3)];
+        let cells = grid(cols, &["BBBB", "CCCC", "new "]);
+        assert_eq!(
+            shift_amount(3, cols, &ids, &cells, &last_ids, &last_cells),
+            Some(1)
+        );
     }
 
     #[test]
