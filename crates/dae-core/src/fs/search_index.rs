@@ -21,7 +21,9 @@
 //! * **macOS** — not implemented (no artifact ships).
 //!
 //! Failure is never an error the user sees: the walk's results are the answer,
-//! and the index only ever adds to them.
+//! and the index only ever adds to them. The caller skips this module entirely
+//! when dae's own file index already covers every requested root, so the warm
+//! path starts no helper process at all.
 
 use std::sync::LazyLock;
 
@@ -77,6 +79,8 @@ fn probe() -> Option<Backend> {
 /// search on a blocking thread. An unavailable index or a failed query is an
 /// empty contribution, not an error the search has to surface.
 pub fn query(text: &str, limit: usize) -> Vec<String> {
+    #[cfg(test)]
+    QUERY_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match try_query(text, limit) {
         Ok(paths) => paths,
         Err(error) => {
@@ -109,6 +113,16 @@ pub fn try_query(text: &str, limit: usize) -> Result<Vec<String>, FileSystemErro
         _ => Ok(Vec::new()),
     };
     answer
+}
+
+/// Counts production `query` calls in tests, so a search test can prove the
+/// covered-root fast path does not spawn a desktop index helper.
+#[cfg(test)]
+static QUERY_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn query_calls() -> usize {
+    QUERY_CALLS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether `program` resolves through `PATH`, with the Windows executable

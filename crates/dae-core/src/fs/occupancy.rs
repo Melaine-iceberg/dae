@@ -8,7 +8,7 @@
 //! | Platform | Mechanism | What it costs |
 //! |---|---|---|
 //! | Windows | Restart Manager (`rstrtmgr.dll`) | a session per query, ~1 ms |
-//! | Linux | `readlink /proc/<pid>/fd/*` | a walk over every process, ~5–40 ms |
+//! | Linux | `openat`/`getdents64`/`readlinkat` on `/proc/<pid>/fd` | a parallel walk over this user's processes, ~1–3 ms |
 //! | macOS | `lsof -F pc` | a process spawn, ~50 ms |
 //!
 //! All three are best-effort by design: a probe that fails returns "nobody",
@@ -259,15 +259,7 @@ mod platform {
 
         // SAFETY: a null buffer with `count = 0` is the documented way to ask
         // for the required size; the call then answers `ERROR_MORE_DATA`.
-        let sized = unsafe {
-            RmGetList(
-                session.0,
-                &mut needed,
-                &mut count,
-                None,
-                &mut reasons,
-            )
-        };
+        let sized = unsafe { RmGetList(session.0, &mut needed, &mut count, None, &mut reasons) };
         if sized != ERROR_MORE_DATA || needed == 0 {
             return Vec::new();
         }
@@ -346,8 +338,16 @@ mod platform {
 mod platform {
     use super::Holder;
     use crate::error::FileSystemError;
-    use std::collections::BTreeMap;
+    use rayon::prelude::*;
+    use std::collections::HashSet;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+
+    /// Directory-entry buffer for one `getdents64` call.
+    const ENTRY_BUFFER: usize = 16 * 1024;
+    /// `/proc/<pid>/fd/<n>` targets are `d_path` results, bounded by `PATH_MAX`.
+    const LINK_BUFFER: usize = 4096;
 
     pub(super) fn end_process(pid: u32) -> Result<(), FileSystemError> {
         // SIGTERM gives the program a chance to flush; SIGKILL remains the
@@ -365,7 +365,7 @@ mod platform {
     pub(super) fn holders(paths: &[String]) -> Vec<Holder> {
         // Canonical spellings only: `/proc/<pid>/fd` links point at the real
         // path, so a symlinked or relative argument would never match.
-        let targets: Vec<PathBuf> = paths
+        let targets: HashSet<PathBuf> = paths
             .iter()
             .filter_map(|path| Path::new(path).canonicalize().ok())
             .collect();
@@ -378,63 +378,152 @@ mod platform {
         let Ok(processes) = std::fs::read_dir("/proc") else {
             return Vec::new();
         };
-
-        let mut held: BTreeMap<u32, String> = BTreeMap::new();
-
-        for process in processes.flatten() {
-            let Some(pid) = process
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
-                continue;
-            };
-
-            if pid == own_pid {
-                continue;
-            }
-
-            let Ok(descriptors) = std::fs::read_dir(process.path().join("fd")) else {
-                // Another user's process, or one that exited mid-walk.
-                continue;
-            };
-
-            let mut holds = false;
-            for descriptor in descriptors.flatten() {
-                let Ok(link) = std::fs::read_link(descriptor.path()) else {
-                    continue;
-                };
-                let link = strip_deleted(link);
-                if targets.iter().any(|target| target == &link) {
-                    holds = true;
-                    break;
-                }
-            }
-
-            if holds {
-                held.insert(pid, process_name(pid));
-            }
+        let pids: Vec<u32> = processes
+            .flatten()
+            .filter_map(|process| {
+                let pid = process.file_name().to_str()?.parse::<u32>().ok()?;
+                (pid != own_pid).then_some(pid)
+            })
+            .collect();
+        if pids.is_empty() {
+            return Vec::new();
         }
 
-        held.into_iter()
-            .map(|(pid, name)| Holder { pid, name })
-            .collect()
+        // One directory fd for `/proc`; each worker opens `<pid>/fd` relative
+        // to it, so no path is rebuilt and no `read_dir` allocation is made.
+        let procfd = unsafe {
+            libc::open(
+                c"/proc".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if procfd < 0 {
+            return Vec::new();
+        }
+        let procfd = OwnedFd(procfd);
+
+        // Foreign processes fail the first `openat` with `EACCES` and cost no
+        // directory read; the processes this user owns are scanned in
+        // parallel. A deep query passes thousands of targets, so membership is
+        // a hash lookup rather than a linear scan per descriptor.
+        let mut holders: Vec<Holder> = pids
+            .par_iter()
+            .filter_map(|pid| {
+                process_holds(*pid, procfd.0, &targets).then(|| Holder {
+                    pid: *pid,
+                    name: process_name(*pid),
+                })
+            })
+            .collect();
+        holders.sort_by_key(|holder| holder.pid);
+        holders
+    }
+
+    /// Whether `pid` has any descriptor whose link resolves to a target.
+    fn process_holds(pid: u32, procfd: libc::c_int, targets: &HashSet<PathBuf>) -> bool {
+        let directory = format!("{pid}/fd\0");
+        let dirfd = unsafe {
+            libc::openat(
+                procfd,
+                directory.as_ptr().cast(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if dirfd < 0 {
+            return false;
+        }
+        let dirfd = OwnedFd(dirfd);
+
+        let mut entries = [0u8; ENTRY_BUFFER];
+        let mut link = [0u8; LINK_BUFFER];
+        loop {
+            let count = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    dirfd.0,
+                    entries.as_mut_ptr(),
+                    entries.len(),
+                )
+            };
+            if count < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return false;
+            }
+            if count == 0 {
+                return false;
+            }
+
+            let count = count as usize;
+            let mut offset = 0;
+            while offset + 19 <= count {
+                let record = &entries[offset..count];
+                let length = usize::from(u16::from_ne_bytes([record[16], record[17]]));
+                if length < 20 || length > record.len() {
+                    return false;
+                }
+                // `d_name` is NUL-terminated inside the record; pass the
+                // NUL to `readlinkat` but compare dot names without it.
+                let name = &record[19..length];
+                let Some(end) = name.iter().position(|byte| *byte == 0) else {
+                    return false;
+                };
+                let name = &name[..=end];
+                let dot = end == 1 && name[0] == b'.';
+                let dot_dot = end == 2 && &name[..2] == b"..";
+                if end != 0 && !dot && !dot_dot && target_matches(dirfd.0, name, &mut link, targets)
+                {
+                    return true;
+                }
+                offset += length;
+            }
+        }
+    }
+
+    fn target_matches(
+        dirfd: libc::c_int,
+        name: &[u8],
+        link: &mut [u8],
+        targets: &HashSet<PathBuf>,
+    ) -> bool {
+        let length = unsafe {
+            libc::readlinkat(
+                dirfd,
+                name.as_ptr().cast(),
+                link.as_mut_ptr().cast(),
+                link.len(),
+            )
+        };
+        if length <= 0 {
+            return false;
+        }
+        let target = strip_deleted(&link[..length as usize]);
+        targets.contains(Path::new(OsStr::from_bytes(target)))
     }
 
     /// A deleted file keeps its descriptor; the link gains " (deleted)" and the
     /// comparison would otherwise miss it.
-    fn strip_deleted(path: PathBuf) -> PathBuf {
-        let text = path.to_string_lossy();
-        match text.strip_suffix(" (deleted)") {
-            Some(trimmed) => PathBuf::from(trimmed),
-            None => path,
-        }
+    fn strip_deleted(path: &[u8]) -> &[u8] {
+        path.strip_suffix(b" (deleted)").unwrap_or(path)
     }
 
     fn process_name(pid: u32) -> String {
         std::fs::read_to_string(format!("/proc/{pid}/comm"))
             .map(|name| name.trim().to_owned())
             .unwrap_or_else(|_| "unknown".to_owned())
+    }
+
+    struct OwnedFd(libc::c_int);
+
+    impl Drop for OwnedFd {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor came from `open`/`openat` and is closed
+            // exactly once.
+            unsafe {
+                libc::close(self.0);
+            }
+        }
     }
 }
 
@@ -595,6 +684,54 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The Linux scanner skips dae's own descriptors, so a holder has to be
+    /// another process. `sleep` keeps its inherited stdin fd open long enough
+    /// for the parallel `/proc` walk to find it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_another_process_holding_an_open_file() {
+        use std::process::{Command, Stdio};
+
+        let path = std::env::temp_dir().join(format!(
+            "dae-occupancy-child-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, b"held").expect("write the probe file");
+        let file = std::fs::File::open(&path).expect("open the probe file");
+
+        let mut child = Command::new("sleep")
+            .arg("10")
+            .stdin(Stdio::from(file))
+            .spawn()
+            .expect("spawn the holder");
+        let pid = child.id();
+        let query = path.to_string_lossy().into_owned();
+
+        let mut found = None;
+        for _ in 0..100 {
+            if let Some(holder) = holders_of(std::slice::from_ref(&query))
+                .into_iter()
+                .find(|holder| holder.pid == pid)
+            {
+                found = Some(holder);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&path);
+
+        let holder = found.unwrap_or_else(|| panic!("child {pid} holding the file was not found"));
+        assert_eq!(holder.pid, pid);
+        assert!(!holder.name.is_empty());
+    }
+
     #[test]
     fn a_lock_error_gains_the_process_that_holds_it() {
         // Nothing holds this path, so the message must come back untouched —
@@ -621,5 +758,139 @@ mod tests {
             FileSystemError::NotFound("gone".to_owned()),
         );
         assert!(matches!(error, FileSystemError::NotFound(_)));
+    }
+
+    /// The old serial walk, kept only as the measurement baseline: `read_dir`
+    /// per process, `read_link` per descriptor, and a linear target scan.
+    #[cfg(target_os = "linux")]
+    fn legacy_holders(paths: &[String]) -> Vec<u32> {
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+
+        let targets: Vec<PathBuf> = paths
+            .iter()
+            .filter_map(|path| Path::new(path).canonicalize().ok())
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+
+        let own_pid = std::process::id();
+        let Ok(processes) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut held: BTreeMap<u32, ()> = BTreeMap::new();
+        for process in processes.flatten() {
+            let Some(pid) = process
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == own_pid {
+                continue;
+            }
+            let Ok(descriptors) = std::fs::read_dir(process.path().join("fd")) else {
+                continue;
+            };
+            for descriptor in descriptors.flatten() {
+                let Ok(link) = std::fs::read_link(descriptor.path()) else {
+                    continue;
+                };
+                let link = match link.to_string_lossy().strip_suffix(" (deleted)") {
+                    Some(trimmed) => PathBuf::from(trimmed),
+                    None => link,
+                };
+                if targets.iter().any(|target| target == &link) {
+                    held.insert(pid, ());
+                    break;
+                }
+            }
+        }
+        held.into_keys().collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "walks the live /proc and compares the old serial walk"]
+    fn reports_proc_scan_cost() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "dae-occupancy-cost-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create the probe dir");
+        let held_path = dir.join("held.txt");
+        std::fs::write(&held_path, b"held").expect("write the held file");
+        let file = std::fs::File::open(&held_path).expect("open the held file");
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(file))
+            .spawn()
+            .expect("spawn the holder");
+        let query = vec![held_path.to_string_lossy().into_owned()];
+
+        for _ in 0..100 {
+            if !holders_of(&query).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let mut new_times: Vec<Duration> = Vec::new();
+        let mut old_times: Vec<Duration> = Vec::new();
+        for _ in 0..10 {
+            let started = Instant::now();
+            let found = holders_of(&query);
+            assert!(!found.is_empty(), "the child must be found");
+            new_times.push(started.elapsed());
+
+            let started = Instant::now();
+            let found = legacy_holders(&query);
+            assert!(!found.is_empty(), "legacy walk must find the child too");
+            old_times.push(started.elapsed());
+        }
+        new_times.sort();
+        old_times.sort();
+        println!(
+            "single holder: serial legacy {:?}, parallel raw {:?} (median)",
+            old_times[old_times.len() / 2],
+            new_times[new_times.len() / 2]
+        );
+
+        // A deep query passes one path per selected file. The old linear
+        // target scan costs targets x descriptors; the hash lookup does not.
+        let mut deep: Vec<String> = Vec::new();
+        for index in 0..256 {
+            let path = dir.join(format!("deep-{index:03}.txt"));
+            std::fs::write(&path, b"").expect("write a deep target");
+            deep.push(path.to_string_lossy().into_owned());
+        }
+        let mut new_deep = Vec::new();
+        let mut old_deep = Vec::new();
+        for _ in 0..3 {
+            let started = Instant::now();
+            let _ = holders_of(&deep);
+            new_deep.push(started.elapsed());
+
+            let started = Instant::now();
+            let _ = legacy_holders(&deep);
+            old_deep.push(started.elapsed());
+        }
+        println!(
+            "256 targets: serial legacy {:?}, parallel raw {:?} (median)",
+            old_deep[1], new_deep[1]
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

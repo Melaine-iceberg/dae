@@ -167,12 +167,15 @@ fn search_local(
 
     let mut candidates: Vec<SearchEntry> = Vec::new();
     let mut truncated = false;
+    let mut all_roots_covered = true;
     for root in &request.roots {
         // A root the file index covers answers from the table instead of the
         // walk: instant on a disk that would take the walk minutes. The rows
         // are held to exactly the walk's meaning — `index_entry` stats each
         // one and applies the filters, the name test and the depth bound.
-        if super::file_index::covered(root) {
+        let covered = super::file_index::covered(root);
+        all_roots_covered &= covered;
+        if covered {
             let paths = super::file_index::query(root, &text, INDEX_QUERY_LIMIT);
             truncated |= paths.len() >= INDEX_QUERY_LIMIT;
             for path in paths {
@@ -207,7 +210,20 @@ fn search_local(
     // scope of several volumes), and it answers even while the walk is still
     // running. Its hits are held to the same meaning as the walk's: the file
     // name must contain the query, and the entry has to survive the filters.
-    if text.chars().count() >= 2 {
+    //
+    // It is also the only part of the search that starts a desktop helper
+    // process. Once dae's own index covers every requested root it holds the
+    // same name universe the walk searches (both apply `ALWAYS_IGNORED`), so
+    // spawning tracker/baloo (or entering Windows Search) can add nothing but
+    // latency.
+    let platform_index_wanted = text.chars().count() >= 2;
+    if all_roots_covered && !request.roots.is_empty() && platform_index_wanted {
+        log::debug!(
+            target: "dae::search",
+            "platform index skipped: dae's index covers every root"
+        );
+    }
+    if !all_roots_covered && platform_index_wanted {
         let mut seen: HashSet<String> = candidates
             .iter()
             .map(|entry| path_key(&entry.path))
@@ -626,12 +642,14 @@ mod tests {
             .expect("seed the row");
         store.mark_root(&root, true).expect("mark the root covered");
         drop(store);
+        let platform_queries = crate::fs::search_index::query_calls();
         let response = search(SearchRequest {
-            // One character: the platform-index merge below the covered-root
-            // block needs two, and this test is about *dae's* index, not the
-            // Windows Search provider whose first-ever activation in the test
-            // process disturbs the shell concurrency of the icon tests.
-            text: "n".to_owned(),
+            // Two characters reach the platform-index merge. Because every
+            // root is covered by dae's own index, that helper must not be
+            // spawned — the counter is the assertion for that, and it also
+            // keeps the Windows Search provider from activating inside the
+            // test process (which disturbs the icon tests' shell concurrency).
+            text: "needle".to_owned(),
             roots: vec![root],
             ..SearchRequest::default()
         })
@@ -640,6 +658,11 @@ mod tests {
         assert!(
             response.entries.iter().any(|entry| entry.path == file),
             "the index row must answer: {response:?}"
+        );
+        assert_eq!(
+            crate::fs::search_index::query_calls(),
+            platform_queries,
+            "a covered root must not spawn the platform index"
         );
     }
 }
