@@ -180,11 +180,25 @@ static STREAM_SUPPORT: LazyLock<Mutex<HashMap<String, bool>>> =
 #[derive(Clone, Debug)]
 pub struct TagStore {
     config_dir: PathBuf,
+    /// Local mount roots, longest first. Linux keys index shards and the
+    /// stream-support cache by these; the other platforms have their own key.
+    #[cfg(target_os = "linux")]
+    mounts: Vec<PathBuf>,
 }
 
 impl TagStore {
+    /// The store rooted at the app config directory. On Linux the first store
+    /// for a config directory also splits the pre-volume index shard, so tags
+    /// written before per-mount shards existed stay queryable.
     pub fn new(config_dir: PathBuf) -> Self {
-        Self { config_dir }
+        let store = Self {
+            config_dir,
+            #[cfg(target_os = "linux")]
+            mounts: local_mount_roots(),
+        };
+        #[cfg(target_os = "linux")]
+        store.migrate_legacy_shard();
+        store
     }
 
     /// The process-wide store. Falls back to an in-memory-free "no config"
@@ -367,7 +381,7 @@ impl TagStore {
         let mut shard_cache: HashMap<PathBuf, IndexShard> = HashMap::new();
         let mut answers = Vec::with_capacity(paths.len());
         for path in paths {
-            let shard_path = shard_path(&self.config_dir, &volume_key(path));
+            let shard_path = shard_path(&self.config_dir, &self.volume_key(path));
             let shard = shard_cache
                 .entry(shard_path.clone())
                 .or_insert_with(|| read_shard(&shard_path).unwrap_or_default());
@@ -381,7 +395,7 @@ impl TagStore {
                     answers.push(EntryTags {
                         path: path.clone(),
                         tag_ids: entry.tag_ids.clone(),
-                        source: stored_source(path),
+                        source: self.stored_source(path),
                     });
                     continue;
                 }
@@ -419,7 +433,7 @@ impl TagStore {
                 answers.push(EntryTags {
                     path: path.clone(),
                     tag_ids: ids,
-                    source: stored_source(path),
+                    source: self.stored_source(path),
                 });
                 continue;
             }
@@ -460,7 +474,7 @@ impl TagStore {
         let now = now_millis();
 
         for path in paths {
-            if !file_store_possible(path) {
+            if !self.file_store_possible(path) {
                 report.file_store_unavailable = true;
                 if self.index_set(path, &ids, now).is_ok() {
                     report.index_only += 1;
@@ -489,7 +503,7 @@ impl TagStore {
                 },
                 Err(error) => {
                     log::debug!(target: "dae::tags", "stream write failed for {path}: {error}");
-                    mark_stream_unsupported(path);
+                    self.mark_stream_unsupported(path);
                     report.file_store_unavailable = true;
                     if self.index_set(path, &ids, now).is_ok() {
                         report.index_only += 1;
@@ -503,7 +517,7 @@ impl TagStore {
     }
 
     fn index_set(&self, path: &str, ids: &[String], now: u64) -> Result<(), FileSystemError> {
-        let shard_path = shard_path(&self.config_dir, &volume_key(path));
+        let shard_path = shard_path(&self.config_dir, &self.volume_key(path));
         let mut shard = read_shard(&shard_path).unwrap_or_default();
         let key = index_key(path);
         if ids.is_empty() {
@@ -708,7 +722,7 @@ impl TagStore {
                     entry.tag_ids = ids;
                     report.adopted_from_file += 1;
                 }
-                let volume = volume_key(&path);
+                let volume = self.volume_key(&path);
                 let key = index_key(&path);
                 let group = groups.entry(volume).or_default();
                 let keep_new = group
@@ -792,8 +806,8 @@ impl TagStore {
         }
         let _guard = INDEX_LOCK.lock().expect("tag index poisoned");
 
-        let from_shard_path = shard_path(&self.config_dir, &volume_key(from));
-        let to_shard_path = shard_path(&self.config_dir, &volume_key(to));
+        let from_shard_path = shard_path(&self.config_dir, &self.volume_key(from));
+        let to_shard_path = shard_path(&self.config_dir, &self.volume_key(to));
         let Ok(mut from_shard) = read_shard(&from_shard_path) else {
             return;
         };
@@ -940,7 +954,10 @@ fn normalise_color(value: &str, position: usize) -> String {
         "#a3392f", "#9a5a20", "#7d6a12", "#2f6b34", "#1d6560", "#2b5590", "#5b3f92", "#5c6169",
     ];
     let trimmed = value.trim();
-    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed).to_ascii_lowercase();
+    let hex = trimmed
+        .strip_prefix('#')
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
     let legacy = match hex.as_str() {
         "4c8dff" => Some("#2b5590"), // blue
         "e0524d" => Some("#a3392f"), // red
@@ -1003,31 +1020,169 @@ fn index_key(path: &str) -> String {
     }
 }
 
-/// The shard a path belongs to: one per volume or remote host, so a single
-/// document never grows with the whole disk and a corrupt one loses one
-/// volume's tags rather than all of them.
-fn volume_key(path: &str) -> String {
-    if let Ok(url) = EntryUrl::parse(path)
-        && let Some(server) = url.server()
-    {
-        return format!("{}://{}", url.scheme().as_str(), server.authority_text());
+impl TagStore {
+    /// The shard a path belongs to: one per volume or remote host, so a single
+    /// document never grows with the whole disk and a corrupt one loses one
+    /// volume's tags rather than all of them.
+    fn volume_key(&self, path: &str) -> String {
+        if let Ok(url) = EntryUrl::parse(path)
+            && let Some(server) = url.server()
+        {
+            return format!("{}://{}", url.scheme().as_str(), server.authority_text());
+        }
+        if let Ok(url) = EntryUrl::parse(path)
+            && url.scheme() == Scheme::Cloud
+        {
+            // One shard per cloud account, not per entry id tree.
+            let (provider, email) = url.cloud_account().expect("just checked");
+            return format!("cloud://{}:{email}", provider.as_str());
+        }
+
+        #[cfg(windows)]
+        {
+            let drive: String = path.chars().take(2).collect();
+            return drive.to_lowercase();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            local_volume_key(path, &self.mounts)
+        }
+        #[cfg(all(not(windows), not(target_os = "linux")))]
+        {
+            "/".to_owned()
+        }
     }
-    if let Ok(url) = EntryUrl::parse(path)
-        && url.scheme() == Scheme::Cloud
-    {
-        // One shard per cloud account, not per entry id tree.
-        let (provider, email) = url.cloud_account().expect("just checked");
-        return format!("cloud://{}:{email}", provider.as_str());
+}
+
+/// Linux keys a local path by its longest mount-point prefix. The root
+/// filesystem keeps `/`, so a single-volume install keeps its existing shard;
+/// separate `/home`, removable media and FUSE mounts each get their own.
+#[cfg(target_os = "linux")]
+fn local_volume_key(path: &str, mounts: &[PathBuf]) -> String {
+    let path = Path::new(path);
+    mounts
+        .iter()
+        .find(|mount| path.starts_with(mount))
+        .map(|mount| mount.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn local_mount_roots() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut mounts = match crate::fs::mounts::points() {
+        Ok(mounts) => mounts,
+        Err(error) => {
+            log::debug!(target: "dae::tags", "mount table unavailable: {error}");
+            return Vec::new();
+        }
+    };
+    mounts.sort_unstable_by_key(|mount| std::cmp::Reverse(mount.as_os_str().as_bytes().len()));
+    mounts
+}
+
+#[cfg(target_os = "linux")]
+impl TagStore {
+    /// Runs once per config directory and process; the actual split is
+    /// separate so a test can seed a legacy shard and call it directly.
+    fn migrate_legacy_shard(&self) {
+        use std::collections::HashSet;
+
+        static MIGRATED: LazyLock<Mutex<HashSet<PathBuf>>> =
+            LazyLock::new(|| Mutex::new(HashSet::new()));
+
+        // The common case is a store constructed long after the migration:
+        // answer from the set without taking the index lock.
+        {
+            let Ok(migrated) = MIGRATED.lock() else {
+                return;
+            };
+            if migrated.contains(&self.config_dir) {
+                return;
+            }
+        }
+
+        // Hold the index lock across the check and the split: a second store
+        // constructed concurrently must not read a half-split index.
+        let _guard = INDEX_LOCK.lock().expect("tag index poisoned");
+        {
+            let Ok(mut migrated) = MIGRATED.lock() else {
+                return;
+            };
+            if !migrated.insert(self.config_dir.clone()) {
+                return;
+            }
+        }
+        self.split_legacy_shard_locked();
     }
 
-    #[cfg(windows)]
-    {
-        let drive: String = path.chars().take(2).collect();
-        return drive.to_lowercase();
+    #[cfg(test)]
+    fn split_legacy_shard(&self) {
+        let _guard = INDEX_LOCK.lock().expect("tag index poisoned");
+        self.split_legacy_shard_locked();
     }
-    #[cfg(not(windows))]
-    {
-        "/".to_owned()
+
+    /// Moves entries out of the pre-volume `/` shard into their mount's shard.
+    /// The root filesystem's entries stay put. A write failure leaves the
+    /// legacy shard in place for the next launch; entries already copied are
+    /// merged by `updated_at`, so a retry is harmless.
+    fn split_legacy_shard_locked(&self) {
+        let legacy_path = shard_path(&self.config_dir, "/");
+        let Ok(legacy) = read_shard(&legacy_path) else {
+            return;
+        };
+        if legacy.entries.is_empty() {
+            let _ = fs::remove_file(&legacy_path);
+            return;
+        }
+
+        let mut remaining = IndexShard::default();
+        let mut moved: BTreeMap<String, IndexShard> = BTreeMap::new();
+        for (key, entry) in legacy.entries {
+            let volume = self.volume_key(&entry.path);
+            if volume == "/" {
+                remaining.entries.insert(key, entry);
+            } else {
+                moved.entry(volume).or_default().entries.insert(key, entry);
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+
+        for (volume, shard) in moved {
+            let path = shard_path(&self.config_dir, &volume);
+            let mut target = read_shard(&path).unwrap_or_default();
+            for (key, entry) in shard.entries {
+                let keep_new = target
+                    .entries
+                    .get(&key)
+                    .is_none_or(|existing| existing.updated_at <= entry.updated_at);
+                if keep_new {
+                    target.entries.insert(key, entry);
+                }
+            }
+            if let Err(error) = write_shard(&path, &target) {
+                log::warn!(
+                    target: "dae::tags",
+                    "could not split {} into {volume}: {error}",
+                    legacy_path.display()
+                );
+                return;
+            }
+        }
+        if let Err(error) = write_shard(&legacy_path, &remaining) {
+            log::warn!(
+                target: "dae::tags",
+                "could not rewrite {} after splitting: {error}",
+                legacy_path.display()
+            );
+            return;
+        }
+        if remaining.entries.is_empty() {
+            let _ = fs::remove_file(&legacy_path);
+        }
     }
 }
 
@@ -1119,48 +1274,62 @@ fn file_identity(path: &str) -> Option<String> {
     }
 }
 
-fn file_store_possible(path: &str) -> bool {
-    if !crate::fs::vfs::is_local_path(path) {
-        return false;
+impl TagStore {
+    fn file_store_possible(&self, path: &str) -> bool {
+        if !crate::fs::vfs::is_local_path(path) {
+            return false;
+        }
+        let Some(parent) = Path::new(path).parent() else {
+            return false;
+        };
+        self.stream_supported(parent)
     }
-    let Some(parent) = Path::new(path).parent() else {
-        return false;
-    };
-    stream_supported(parent)
-}
 
-fn mark_stream_unsupported(path: &str) {
-    if let Some(parent) = Path::new(path).parent() {
-        let key = volume_key(&parent.to_string_lossy());
-        if let Ok(mut cache) = STREAM_SUPPORT.lock() {
-            cache.insert(key, false);
+    fn mark_stream_unsupported(&self, path: &str) {
+        if let Some(parent) = Path::new(path).parent() {
+            let key = self.volume_key(&parent.to_string_lossy());
+            if let Ok(mut cache) = STREAM_SUPPORT.lock() {
+                cache.insert(key, false);
+            }
         }
     }
-}
 
-/// Probes a volume once by creating a temporary file in `directory` and
-/// writing the tag stream to it. A directory that is not writable, or a file
-/// system without ADS/xattr support, answers `false` and is remembered.
-fn stream_supported(directory: &Path) -> bool {
-    let key = volume_key(&directory.to_string_lossy());
-    if let Ok(cache) = STREAM_SUPPORT.lock()
-        && let Some(answer) = cache.get(&key)
-    {
-        return *answer;
+    /// Probes a volume once by creating a temporary file in `directory` and
+    /// writing the tag stream to it. A directory that is not writable, or a
+    /// file system without ADS/xattr support, answers `false` and is
+    /// remembered.
+    fn stream_supported(&self, directory: &Path) -> bool {
+        let key = self.volume_key(&directory.to_string_lossy());
+        if let Ok(cache) = STREAM_SUPPORT.lock()
+            && let Some(answer) = cache.get(&key)
+        {
+            return *answer;
+        }
+
+        let probe = directory.join(format!(".dae-tag-probe-{}", std::process::id()));
+        let written = fs::write(&probe, b"").is_ok()
+            && write_stream(&probe.to_string_lossy(), &["probe".to_owned()]).is_ok();
+        let read_back = read_stream(&probe.to_string_lossy()).ok().flatten();
+        let supported = written && read_back.is_some_and(|ids| ids == ["probe"]);
+        let _ = remove_stream(&probe.to_string_lossy());
+        let _ = fs::remove_file(&probe);
+
+        if let Ok(mut cache) = STREAM_SUPPORT.lock() {
+            cache.insert(key, supported);
+        }
+        supported
     }
 
-    let probe = directory.join(format!(".dae-tag-probe-{}", std::process::id()));
-    let written = fs::write(&probe, b"").is_ok()
-        && write_stream(&probe.to_string_lossy(), &["probe".to_owned()]).is_ok();
-    let read_back = read_stream(&probe.to_string_lossy()).ok().flatten();
-    let supported = written && read_back.is_some_and(|ids| ids == ["probe"]);
-    let _ = remove_stream(&probe.to_string_lossy());
-    let _ = fs::remove_file(&probe);
-
-    if let Ok(mut cache) = STREAM_SUPPORT.lock() {
-        cache.insert(key, supported);
+    /// Where an index hit's tags are *also* stored. The index is authoritative,
+    /// but the UI reports the stronger claim only when the file itself can hold
+    /// them.
+    fn stored_source(&self, path: &str) -> TagSource {
+        if self.file_store_possible(path) {
+            stream_source()
+        } else {
+            TagSource::Index
+        }
     }
-    supported
 }
 
 fn stream_source() -> TagSource {
@@ -1171,17 +1340,6 @@ fn stream_source() -> TagSource {
     #[cfg(not(windows))]
     {
         TagSource::Xattr
-    }
-}
-
-/// Where an index hit's tags are *also* stored. The index is authoritative,
-/// but the UI reports the stronger claim only when the file itself can hold
-/// them.
-fn stored_source(path: &str) -> TagSource {
-    if file_store_possible(path) {
-        stream_source()
-    } else {
-        TagSource::Index
     }
 }
 
@@ -1198,11 +1356,26 @@ fn write_stream(path: &str, ids: &[String]) -> Result<(), FileSystemError> {
     write_stream_bytes(path, &payload)
 }
 
+#[cfg(windows)]
 fn read_stream(path: &str) -> Result<Option<Vec<String>>, FileSystemError> {
     let Some(bytes) = read_stream_bytes(path)? else {
         return Ok(None);
     };
     Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// Reads and decodes in one pass: values that fit the 512-byte stack buffer
+/// never allocate their bytes, and only an oversized value takes the
+/// size-query plus heap path.
+#[cfg(unix)]
+fn read_stream(path: &str) -> Result<Option<Vec<String>>, FileSystemError> {
+    let Some(path) = sys::path_cstring(path) else {
+        return Ok(None);
+    };
+    let ids = sys::read(&path, &sys::name(), |bytes| {
+        serde_json::from_slice::<Vec<String>>(bytes).ok()
+    })?;
+    Ok(ids.flatten())
 }
 
 fn remove_stream(path: &str) -> Result<(), FileSystemError> {
@@ -1254,18 +1427,35 @@ mod sys {
         CString::new(Path::new(path).as_os_str().as_bytes()).ok()
     }
 
-    /// `None` for "the attribute does not exist"; `Err` for anything else.
-    pub fn get(path: &CString, name: &CString) -> std::io::Result<Option<Vec<u8>>> {
+    /// Reads `name` and decodes it through `decode`.
+    ///
+    /// The value is first read into a 512-byte stack buffer, which is one
+    /// syscall for the tag payloads the app writes. Only `ERANGE` (a value
+    /// larger than the buffer) falls back to a size query and a heap buffer;
+    /// if the value grows again in between, the stack read is retried.
+    ///
+    /// `None` means the attribute does not exist; `Err` is anything else.
+    pub fn read<T>(
+        path: &CString,
+        name: &CString,
+        decode: impl FnOnce(&[u8]) -> T,
+    ) -> std::io::Result<Option<T>> {
+        const STACK: usize = 512;
+        let mut stack = [0u8; STACK];
+
         loop {
-            // Apple's libc takes the resource-fork position and the options
-            // word; Linux takes neither. The two calls must stay separate.
-            #[cfg(target_os = "macos")]
-            let size = unsafe {
-                libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let size =
-                unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+            let read = read_into(path, name, &mut stack);
+            if read >= 0 {
+                return Ok(Some(decode(&stack[..read as usize])));
+            }
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(code) if missing(code) => return Ok(None),
+                Some(libc::ERANGE) => {}
+                _ => return Err(error),
+            }
+
+            let size = value_size(path, name);
             if size < 0 {
                 let error = std::io::Error::last_os_error();
                 return match error.raw_os_error() {
@@ -1274,29 +1464,9 @@ mod sys {
                 };
             }
             let mut buffer = vec![0u8; size as usize];
-            #[cfg(target_os = "macos")]
-            let read = unsafe {
-                libc::getxattr(
-                    path.as_ptr(),
-                    name.as_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    0,
-                    0,
-                )
-            };
-            #[cfg(not(target_os = "macos"))]
-            let read = unsafe {
-                libc::getxattr(
-                    path.as_ptr(),
-                    name.as_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
+            let read = read_into(path, name, &mut buffer);
             if read < 0 {
                 let error = std::io::Error::last_os_error();
-                // The value grew between the size query and the read.
                 if error.raw_os_error() == Some(libc::ERANGE) {
                     continue;
                 }
@@ -1305,8 +1475,43 @@ mod sys {
                     _ => Err(error),
                 };
             }
-            buffer.truncate(read as usize);
-            return Ok(Some(buffer));
+            return Ok(Some(decode(&buffer[..read as usize])));
+        }
+    }
+
+    /// Apple's libc takes the resource-fork position and the options word;
+    /// the other Unixes take neither. The two calls must stay separate.
+    fn read_into(path: &CString, name: &CString, buffer: &mut [u8]) -> isize {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0,
+                0,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        }
+    }
+
+    fn value_size(path: &CString, name: &CString) -> isize {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        unsafe {
+            libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0)
         }
     }
 
@@ -1374,14 +1579,6 @@ fn write_stream_bytes(path: &str, bytes: &[u8]) -> Result<(), FileSystemError> {
         .ok_or_else(|| FileSystemError::InvalidInput("path is not valid UTF-8".to_owned()))?;
     sys::set(&path, &sys::name(), bytes)?;
     Ok(())
-}
-
-#[cfg(unix)]
-fn read_stream_bytes(path: &str) -> Result<Option<Vec<u8>>, FileSystemError> {
-    let Some(path) = sys::path_cstring(path) else {
-        return Ok(None);
-    };
-    Ok(sys::get(&path, &sys::name())?)
 }
 
 #[cfg(unix)]
@@ -1807,5 +2004,214 @@ name = "Nameless"
             );
         }
         assert_eq!(store.counts().get(&work.id), Some(&2));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn local_volume_keys_use_the_longest_mount_prefix() {
+        let mounts = vec![
+            PathBuf::from("/mnt/disk"),
+            PathBuf::from("/mnt"),
+            PathBuf::from("/"),
+        ];
+        assert_eq!(local_volume_key("/home/ada/note.txt", &mounts), "/");
+        assert_eq!(local_volume_key("/mnt/disk/a/b", &mounts), "/mnt/disk");
+        assert_eq!(local_volume_key("/mnt/other/a", &mounts), "/mnt");
+        assert_eq!(local_volume_key("/mnt/disk2/a", &mounts), "/mnt");
+        assert_eq!(local_volume_key("/mnted/a", &mounts), "/");
+        assert_eq!(local_volume_key("/", &mounts), "/");
+        assert_eq!(local_volume_key("relative/path", &mounts), "/");
+    }
+
+    /// Users upgrading from the single-shard layout keep every index-only tag:
+    /// the first store splits `/` by mount point.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn splits_the_legacy_root_shard_by_mount_point() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config");
+        let legacy_path = shard_path(&config, "/");
+        let mut legacy = IndexShard::default();
+        legacy.entries.insert(
+            "/root/note".to_owned(),
+            IndexEntry {
+                path: "/root/note".to_owned(),
+                tag_ids: vec!["work".to_owned()],
+                updated_at: 1,
+                file_id: None,
+            },
+        );
+        legacy.entries.insert(
+            "/mnt/other/note".to_owned(),
+            IndexEntry {
+                path: "/mnt/other/note".to_owned(),
+                tag_ids: vec!["home".to_owned()],
+                updated_at: 2,
+                file_id: None,
+            },
+        );
+        write_shard(&legacy_path, &legacy).expect("legacy shard");
+
+        let store = TagStore {
+            config_dir: config.clone(),
+            mounts: vec![PathBuf::from("/mnt/other"), PathBuf::from("/")],
+        };
+        store.split_legacy_shard();
+
+        let root = read_shard(&legacy_path).expect("root shard");
+        assert!(root.entries.contains_key("/root/note"));
+        assert!(!root.entries.contains_key("/mnt/other/note"));
+        let moved = read_shard(&shard_path(&config, "/mnt/other")).expect("moved shard");
+        assert!(moved.entries.contains_key("/mnt/other/note"));
+
+        let answers = store.tags_for(&["/root/note".to_owned(), "/mnt/other/note".to_owned()]);
+        assert_eq!(answers[0].tag_ids, vec!["work".to_owned()]);
+        assert_eq!(answers[1].tag_ids, vec!["home".to_owned()]);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_emptied_legacy_shard_is_removed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config");
+        let legacy_path = shard_path(&config, "/");
+        let mut legacy = IndexShard::default();
+        legacy.entries.insert(
+            "/mnt/other/note".to_owned(),
+            IndexEntry {
+                path: "/mnt/other/note".to_owned(),
+                tag_ids: vec!["work".to_owned()],
+                updated_at: 1,
+                file_id: None,
+            },
+        );
+        write_shard(&legacy_path, &legacy).expect("legacy shard");
+
+        let store = TagStore {
+            config_dir: config.clone(),
+            mounts: vec![PathBuf::from("/mnt/other"), PathBuf::from("/")],
+        };
+        store.split_legacy_shard();
+
+        assert!(!legacy_path.exists());
+        assert!(shard_path(&config, "/mnt/other").exists());
+    }
+
+    /// The tag payload is normally a few hundred bytes, but a file with many
+    /// tags crosses the 512-byte stack buffer. That path must still round-trip
+    /// through the size query and heap read.
+    #[test]
+    #[cfg(unix)]
+    fn a_stream_larger_than_the_stack_buffer_round_trips() {
+        let (_dir, _store, file) = fixture();
+        let path = file.to_string_lossy().into_owned();
+        let ids: Vec<String> = (0..200).map(|index| format!("tag-{index:03}")).collect();
+        write_stream(&path, &ids).expect("write large stream");
+        assert_eq!(read_stream(&path).expect("read large stream"), Some(ids));
+        remove_stream(&path).expect("remove large stream");
+    }
+
+    /// Measurement entry point for the xattr read path. A small tag payload
+    /// should be one `getxattr` per read; the large loop exercises `ERANGE`.
+    #[test]
+    #[ignore = "prints xattr read timings"]
+    fn reports_xattr_read_cost() {
+        let started_guard = fixture();
+        let (_dir, _store, file) = started_guard;
+        let path = file.to_string_lossy().into_owned();
+        let small = vec!["work".to_owned(), "home".to_owned()];
+        write_stream(&path, &small).expect("write small stream");
+        let _ = read_stream(&path).expect("warm small");
+
+        let started = std::time::Instant::now();
+        for _ in 0..10_000 {
+            let read = read_stream(&path).expect("read small").expect("value");
+            assert_eq!(read, small);
+        }
+        println!("small stream: {:?} for 10,000 reads", started.elapsed());
+
+        let large: Vec<String> = (0..200).map(|index| format!("tag-{index:03}")).collect();
+        write_stream(&path, &large).expect("write large stream");
+        let _ = read_stream(&path).expect("warm large");
+
+        let started = std::time::Instant::now();
+        for _ in 0..1_000 {
+            let read = read_stream(&path).expect("read large").expect("value");
+            assert_eq!(read, large);
+        }
+        println!("large stream: {:?} for 1,000 reads", started.elapsed());
+        remove_stream(&path).expect("remove stream");
+    }
+
+    /// The single `/` shard grows with every tagged file on the machine; a
+    /// `tags_for` batch parses the shard for each volume it touches. Splitting
+    /// by mount point bounds that parse to one volume's entries.
+    #[test]
+    #[ignore = "builds a 16,000-entry synthetic shard and prints split costs"]
+    #[cfg(target_os = "linux")]
+    fn reports_shard_split_and_parse_cost() {
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config");
+        let mounts = vec![
+            PathBuf::from("/mnt/b"),
+            PathBuf::from("/mnt/a"),
+            PathBuf::from("/home"),
+            PathBuf::from("/"),
+        ];
+        let path_for = |mount: &Path, index: usize| {
+            if mount == Path::new("/") {
+                format!("/dir/file-{index:05}.txt")
+            } else {
+                format!("{}/dir/file-{index:05}.txt", mount.display())
+            }
+        };
+
+        let mut legacy = IndexShard::default();
+        for mount in &mounts {
+            for index in 0..4_000 {
+                let path = path_for(mount, index);
+                legacy.entries.insert(
+                    path.clone(),
+                    IndexEntry {
+                        path,
+                        tag_ids: vec!["work".to_owned()],
+                        updated_at: index as u64,
+                        file_id: None,
+                    },
+                );
+            }
+        }
+        let legacy_bytes = serde_json::to_vec(&legacy).expect("encode legacy");
+        write_shard(&shard_path(&config, "/"), &legacy).expect("legacy shard");
+
+        let store = TagStore {
+            config_dir: config.clone(),
+            mounts: mounts.clone(),
+        };
+        let started = Instant::now();
+        store.split_legacy_shard();
+        println!("split 16,000 entries: {:?}", started.elapsed());
+
+        // One operation parses one 4,000-entry shard instead of the 16,000-entry
+        // document. Compare the decode cost in isolation.
+        let mut per_volume = IndexShard::default();
+        for (key, value) in legacy.entries.iter().take(4_000) {
+            per_volume.entries.insert(key.clone(), value.clone());
+        }
+        let per_volume_bytes = serde_json::to_vec(&per_volume).expect("encode volume");
+
+        let started = Instant::now();
+        for _ in 0..100 {
+            let _: IndexShard = serde_json::from_slice(&legacy_bytes).expect("parse legacy");
+        }
+        println!("parse 16,000-entry shard x100: {:?}", started.elapsed());
+
+        let started = Instant::now();
+        for _ in 0..100 {
+            let _: IndexShard = serde_json::from_slice(&per_volume_bytes).expect("parse volume");
+        }
+        println!("parse 4,000-entry shard x100: {:?}", started.elapsed());
     }
 }
