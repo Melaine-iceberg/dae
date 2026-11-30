@@ -3592,9 +3592,9 @@ Window {
         ])
     }
 
-    /// What the drive menu may offer, read once from the shell. Every row is
-    /// gated on this and on `removable`, so an unsupported action is absent
-    /// rather than present and broken.
+    /// What the drive menu may offer, read once from the shell. Eject and
+    /// format are removable-only; unmount applies to any mounted volume except
+    /// the system root. Unsupported rows are absent rather than disabled.
     readonly property var driveCapabilities: {
         try {
             return JSON.parse(Workspace.driveCapabilities)
@@ -3619,15 +3619,13 @@ Window {
             }
             if (mounted)
                 items.push({ separator: true })
-            if (mounted && caps.eject)
-                items.push({ id: "ejectDrive", glyph: "drive", label: qsTr("弹出"),
-                             enabled: removable === true })
-            if (mounted && caps.unmount)
-                items.push({ id: "unmountDrive", glyph: "drive", label: qsTr("卸载"),
-                             enabled: removable === true })
-            if (mounted && caps.format)
+            if (mounted && caps.eject && removable === true)
+                items.push({ id: "ejectDrive", glyph: "drive", label: qsTr("弹出") })
+            if (mounted && caps.unmount && path !== "/")
+                items.push({ id: "unmountDrive", glyph: "drive", label: qsTr("卸载") })
+            if (mounted && caps.format && removable === true)
                 items.push({ id: "formatDrive", glyph: "archive", label: qsTr("格式化…"),
-                             enabled: removable === true, danger: true })
+                             danger: true })
             if (caps.cleanup)
                 items.push({ id: "cleanupDrive", glyph: "refresh", label: qsTr("存储清理…") })
             if (mounted && caps.encryption)

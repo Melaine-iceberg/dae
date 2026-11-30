@@ -472,15 +472,46 @@ fn cleanup_native() -> Result<(), FileSystemError> {
 #[cfg(target_os = "linux")]
 fn encryption_native(mount_point: &str) -> Result<String, FileSystemError> {
     let device = mount_device(mount_point).unwrap_or_else(|| mount_point.to_owned());
-    run("cryptsetup", &["status", &device])
-        .map(|output| {
-            output
-                .lines()
-                .find(|line| line.trim_start().starts_with("type:"))
-                .map(|line| line.trim().to_owned())
-                .unwrap_or_else(|| "Encrypted volume".to_owned())
+    // A btrfs subvolume source is spelled `/dev/mapper/name[/@]`; sysfs is
+    // keyed by the block device without the mount-option suffix.
+    let device = device
+        .split_once('[')
+        .map_or(device.as_str(), |(path, _)| path);
+    let name = std::fs::canonicalize(device)
+        .ok()
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
         })
-        .map_err(|error| tool_error("cryptsetup", error))
+        .or_else(|| {
+            std::path::Path::new(device)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+    let Some(name) = name else {
+        return Ok("Unknown encryption status".to_owned());
+    };
+    let uuid = std::fs::read_to_string(
+        std::path::Path::new("/sys/class/block")
+            .join(name)
+            .join("dm/uuid"),
+    )
+    .unwrap_or_default();
+    Ok(encryption_from_dm_uuid(&uuid))
+}
+
+#[cfg(target_os = "linux")]
+fn encryption_from_dm_uuid(uuid: &str) -> String {
+    let uuid = uuid.trim();
+    if uuid.starts_with("CRYPT-LUKS2-") {
+        "LUKS2".to_owned()
+    } else if uuid.starts_with("CRYPT-LUKS1-") {
+        "LUKS1".to_owned()
+    } else if uuid.starts_with("CRYPT-PLAIN-") {
+        "dm-crypt".to_owned()
+    } else {
+        "Not encrypted".to_owned()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -632,6 +663,22 @@ mod tests {
         );
         assert_eq!(udisks_mount_point("not a mount reply"), None);
         assert_eq!(udisks_mount_point("Mounted /dev/sda1 at .\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn classifies_dm_crypt_status_without_privileges() {
+        assert_eq!(
+            encryption_from_dm_uuid("CRYPT-LUKS2-abc-luks-root\n"),
+            "LUKS2"
+        );
+        assert_eq!(
+            encryption_from_dm_uuid("CRYPT-LUKS1-abc-luks-root"),
+            "LUKS1"
+        );
+        assert_eq!(encryption_from_dm_uuid("CRYPT-PLAIN-abc-root"), "dm-crypt");
+        assert_eq!(encryption_from_dm_uuid("LVM-abc-vg-root"), "Not encrypted");
+        assert_eq!(encryption_from_dm_uuid(""), "Not encrypted");
     }
 
     #[test]

@@ -231,6 +231,12 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
     #[cfg(target_os = "linux")]
     collapse_duplicate_mounts(&mut volumes);
 
+    // `sysinfo` compares whole-disk USB IDs with partition device names, so a
+    // mounted `/dev/sda1` is reported as fixed. Sysfs exposes the removable flag
+    // on the parent disk and is readable without privileges.
+    #[cfg(target_os = "linux")]
+    refresh_removable_from_sysfs(&mut volumes);
+
     // After collapsing, while `name` still identifies the device to look up.
     #[cfg(target_os = "linux")]
     replace_devices_with_labels(&mut volumes);
@@ -452,6 +458,44 @@ fn collapse_duplicate_mounts(volumes: &mut Vec<DiskVolume>) {
     // worth listing separately.
     let mut filesystems = HashSet::with_capacity(volumes.len());
     volumes.retain(|volume| filesystems.insert((volume.name.clone(), volume.total_bytes)));
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_removable_from_sysfs(volumes: &mut [DiskVolume]) {
+    for volume in volumes {
+        if volume.device.is_empty() {
+            continue;
+        }
+        let device = volume
+            .device
+            .split_once('[')
+            .map_or(volume.device.as_str(), |(path, _)| path);
+        let name = fs::canonicalize(device)
+            .ok()
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .or_else(|| {
+                Path::new(device)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            });
+        if let Some(name) = name {
+            volume.is_removable = block_is_removable(Path::new("/sys/class/block"), &name);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn block_is_removable(class_block: &Path, device_name: &str) -> bool {
+    let device = class_block.join(device_name);
+    sysfs_flag(&device.join("removable")) || sysfs_flag(&device.join("../removable"))
+}
+
+#[cfg(target_os = "linux")]
+fn sysfs_flag(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|value| value.trim() == "1")
 }
 
 /// Replaces the `fs_spec` device path in `name` with the volume label, leaving it
@@ -755,6 +799,28 @@ mod tests {
         collapse_duplicate_mounts(&mut volumes);
 
         assert_eq!(volumes.len(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_a_removable_partition_from_its_parent_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let class_block = root.path().join("class/block");
+        fs::create_dir_all(class_block.join("sda/sda1")).unwrap();
+        fs::create_dir_all(class_block.join("nvme0n1/nvme0n1p3")).unwrap();
+        fs::write(class_block.join("sda/removable"), "1\n").unwrap();
+        fs::write(class_block.join("sda/sda1/partition"), "1\n").unwrap();
+        fs::write(class_block.join("nvme0n1/removable"), "0\n").unwrap();
+        fs::write(class_block.join("nvme0n1/nvme0n1p3/partition"), "3\n").unwrap();
+        std::os::unix::fs::symlink(class_block.join("sda/sda1"), class_block.join("sda1")).unwrap();
+        std::os::unix::fs::symlink(
+            class_block.join("nvme0n1/nvme0n1p3"),
+            class_block.join("nvme0n1p3"),
+        )
+        .unwrap();
+
+        assert!(block_is_removable(&class_block, "sda1"));
+        assert!(!block_is_removable(&class_block, "nvme0n1p3"));
     }
 
     /// The dual-boot disk of the machine this was reported on: an EFI System
