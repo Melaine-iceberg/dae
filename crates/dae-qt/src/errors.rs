@@ -128,6 +128,8 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("Archives are read-only. Extract the files to edit them")
     } else if code.starts_with("fs.archive_missing_separator") {
         Some("An archive path is archive:<archive>!<inner path>")
+    } else if code.starts_with("fs.archive_missing_tool") {
+        Some("Install 7z, unrar, or bsdtar to open this archive format")
     } else if code.starts_with("tags.save_failed") {
         Some("Could not save tag definitions")
     } else if code.starts_with("tags.export_failed") {

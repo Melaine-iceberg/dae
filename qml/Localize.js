@@ -252,6 +252,7 @@ function line(value) {
     case "This file uses a compression method the archive viewer cannot read": return qsTr("此文件使用的压缩方法暂不支持读取")
     case "Archives are read-only. Extract the files to edit them": return qsTr("压缩包为只读，请解压后再编辑")
     case "An archive path is archive:<archive>!<inner path>": return qsTr("压缩包路径的格式为 archive:<压缩包>!<内部路径>")
+    case "Install 7z, unrar, or bsdtar to open this archive format": return qsTr("请安装 7z、unrar 或 bsdtar 以查看此压缩包格式")
     case "This directory is not in a Git repository": return qsTr("此目录不在 Git 仓库中")
     case "Branch not found": return qsTr("找不到分支")
     case "A branch with this name already exists": return qsTr("同名分支已存在")

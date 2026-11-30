@@ -1,16 +1,16 @@
 //! The `archive:` backend: one archive file on the local disk, one read-only
 //! tree (docs/decisions/archive-browse.md).
 //!
-//! Browsing is index-based, never extraction: ZIP's central directory and
-//! TAR's header scan produce a flat member list, and `read_dir` slices the
-//! children out of it. `open_read` reads byte ranges out of the archive
-//! file — `Stored` verbatim, `Deflated` through `flate2` — so Quick Look and
-//! drag-out copy work without ever materializing a file.
+//! Browsing and previewing are index-based, never full-archive extraction:
+//! ZIP's central directory, TAR/TAR.GZ header scans, and 7Z headers produce a
+//! flat member list cached in-process, and `read_dir` slices children out of it.
+//! RAR and ISO are supported when `7z`, `unrar`, or `bsdtar` is installed.
 //!
 //! The one thing this backend refuses to guess is encryption: an encrypted
-//! ZIP answers `fs.archive_encrypted` for the whole tree, because listing
+//! archive answers `fs.archive_encrypted` for the whole tree, because listing
 //! names while withholding content is a worse answer than "extract me".
 
+use super::actions::command_available;
 use super::archive::zip_error;
 use super::error::FileSystemError;
 use super::local::build_breadcrumbs;
@@ -21,21 +21,61 @@ use super::types::{
 };
 use super::url::{EntryUrl, Location};
 use super::vfs::{FileSystemBackend, SharedBackend};
-use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use flate2::read::GzDecoder;
+use sevenz_rust2::{Archive as SevenZipArchive, BlockDecoder, EncoderMethod, Password};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::process::{Child as ProcessChild, ChildStdout, Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::SystemTime;
 
-/// The two formats this backend can browse. Everything else keeps the
-/// extract path; the format check runs once, at `resolve`.
+/// The archive formats this backend can browse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowsedFormat {
     Zip,
     Tar,
+    TarGz,
+    SevenZip,
+    Rar,
+    Iso,
 }
 
 impl BrowsedFormat {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP",
+            Self::Tar => "TAR",
+            Self::TarGz => "TAR.GZ",
+            Self::SevenZip => "7Z",
+            Self::Rar => "RAR",
+            Self::Iso => "ISO",
+        }
+    }
+
+    fn detect(path: &Path) -> Option<Self> {
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        if name.ends_with(".zip") {
+            Some(Self::Zip)
+        } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+            Some(Self::TarGz)
+        } else if name.ends_with(".tar") {
+            Some(Self::Tar)
+        } else if name.ends_with(".7z") {
+            Some(Self::SevenZip)
+        } else if name.ends_with(".rar") {
+            Some(Self::Rar)
+        } else if name.ends_with(".iso") {
+            Some(Self::Iso)
+        } else {
+            None
+        }
+    }
+
     /// The browsable subset of `archive::ArchiveFormat`'s name detection.
     /// A remote target is rejected by `open_backend`, not here — the reason
     /// ("no seekable file") belongs to the whole archive, not its name.
@@ -45,17 +85,57 @@ impl BrowsedFormat {
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or_default()
             .to_lowercase();
-        if name.ends_with(".zip") {
-            Ok(Self::Zip)
-        } else if name.ends_with(".tar") {
-            Ok(Self::Tar)
-        } else {
-            Err(FileSystemError::InvalidInput(format!(
+        let Some(format) = Self::detect(path) else {
+            return Err(FileSystemError::InvalidInput(format!(
                 "fs.archive_format_unsupported: {name}"
-            )))
+            )));
+        };
+        if matches!(format, Self::Rar | Self::Iso) && external_tool_for(format).is_none() {
+            return Err(FileSystemError::InvalidInput(format!(
+                "fs.archive_format_unsupported: {name}"
+            )));
         }
+        Ok(format)
     }
 }
+
+/// True when the filename carries an archive extension recognized by dae.
+pub fn is_archive_file_name(path: &str) -> bool {
+    BrowsedFormat::detect(Path::new(path)).is_some()
+}
+
+/// True when `path` is a local archive file that the `archive:` backend can
+/// browse directly in-place.
+pub fn is_browsable_archive_path(path: &str) -> bool {
+    super::vfs::is_local_path(path) && BrowsedFormat::of_path(Path::new(path)).is_ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalTool {
+    SevenZip(&'static str),
+    Unrar,
+    Bsdtar,
+}
+
+fn external_tool_for(format: BrowsedFormat) -> Option<ExternalTool> {
+    if !matches!(format, BrowsedFormat::Rar | BrowsedFormat::Iso) {
+        return None;
+    }
+    if let Some(program) = ["7z", "7zz", "7za"]
+        .into_iter()
+        .find(|program| command_available(program))
+    {
+        return Some(ExternalTool::SevenZip(program));
+    }
+    if format == BrowsedFormat::Rar && command_available("unrar") {
+        return Some(ExternalTool::Unrar);
+    }
+    if command_available("bsdtar") {
+        return Some(ExternalTool::Bsdtar);
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 enum MemberData {
     /// The byte range after the local header, plus how it was compressed.
@@ -64,8 +144,14 @@ enum MemberData {
         compressed: u64,
         method: zip::CompressionMethod,
     },
-    /// The byte offset of the member's data inside the archive file.
+    /// The byte offset of the member's data inside the uncompressed TAR file.
     Tar { data_start: u64 },
+    /// The uncompressed byte offset of the member's data inside the TAR.GZ stream.
+    TarGz { data_start: u64 },
+    /// The file index and raw entry name inside the 7Z archive.
+    SevenZip { file_index: usize, entry_name: String },
+    /// Raw archive entry name passed to the external extraction tool.
+    External { raw_name: String },
 }
 
 /// One archive member with its inner path split into sanitized segments.
@@ -275,12 +361,12 @@ fn zip_modified_ms(time: zip::DateTime) -> Option<u64> {
 }
 /// A reader that shares its byte position, so a `tar::Archive` scan can
 /// record where each member's data starts without reading the data.
-struct CountingReader {
-    inner: std::fs::File,
+struct CountingReader<R> {
+    inner: R,
     position: Arc<std::sync::atomic::AtomicU64>,
 }
 
-impl Read for CountingReader {
+impl<R: Read> Read for CountingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buf)?;
         self.position
@@ -289,37 +375,470 @@ impl Read for CountingReader {
     }
 }
 
+fn tar_member_from<R: Read>(
+    entry: &tar::Entry<'_, R>,
+    data: MemberData,
+) -> Result<Option<Member>, FileSystemError> {
+    let segments = super::url::normalize_segments(&entry.path()?.to_string_lossy());
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Member {
+        is_dir: entry.header().entry_type().is_dir(),
+        size: entry.size(),
+        modified_ms: entry
+            .header()
+            .mtime()
+            .ok()
+            .and_then(|s| s.checked_mul(1000)),
+        data,
+        segments,
+    }))
+}
+
 fn tar_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
     let file = std::fs::File::open(target)?;
+    let mut archive = tar::Archive::new(file);
+    let mut members = Vec::new();
+    // Plain TAR is seekable: `entries_with_seek` jumps over member payloads
+    // and reads only the 512-byte headers, keeping large-archive scans fast.
+    for entry in archive.entries_with_seek()? {
+        let entry = entry?;
+        let data_start = entry.raw_file_position();
+        if let Some(member) = tar_member_from(&entry, MemberData::Tar { data_start })? {
+            members.push(member);
+        }
+    }
+    Ok(members)
+}
+
+fn tar_gz_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
+    let file = BufReader::new(std::fs::File::open(target)?);
+    let decoder = GzDecoder::new(file);
     let position = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counting = CountingReader {
-        inner: file,
+        inner: decoder,
         position: Arc::clone(&position),
     };
     let mut archive = tar::Archive::new(counting);
     let mut members = Vec::new();
     for entry in archive.entries()? {
         let entry = entry?;
-        let segments = super::url::normalize_segments(&entry.path()?.to_string_lossy());
+        // The iterator yields each entry with its data still unread, so the
+        // shared counter holds the uncompressed data start offset here.
+        let data_start = position.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(member) = tar_member_from(&entry, MemberData::TarGz { data_start })? {
+            members.push(member);
+        }
+    }
+    Ok(members)
+}
+
+fn sevenz_browse_error(error: sevenz_rust2::Error) -> FileSystemError {
+    match error {
+        sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => {
+            FileSystemError::InvalidInput("fs.archive_encrypted".into())
+        }
+        other => FileSystemError::Io(other.to_string()),
+    }
+}
+
+fn sevenzip_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
+    let archive = SevenZipArchive::open_with_password(target, &Password::empty())
+        .map_err(sevenz_browse_error)?;
+    if archive.blocks.iter().any(|block| {
+        block
+            .coders
+            .iter()
+            .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+    }) {
+        return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+    }
+    let mut members = Vec::with_capacity(archive.files.len());
+    for (file_index, entry) in archive.files.iter().enumerate() {
+        if entry.is_anti_item {
+            continue;
+        }
+        let segments = super::url::normalize_segments(&entry.name);
         if segments.is_empty() {
             continue;
         }
-        // The iterator yields each entry with its data still unread, so the
-        // shared counter holds the member's data start exactly here.
-        let data_start = position.load(std::sync::atomic::Ordering::Relaxed);
-        members.push(Member {
-            is_dir: entry.header().entry_type().is_dir(),
-            size: entry.size(),
-            modified_ms: entry
-                .header()
-                .mtime()
+        let modified_ms = if entry.has_last_modified_date {
+            SystemTime::from(entry.last_modified_date)
+                .duration_since(SystemTime::UNIX_EPOCH)
                 .ok()
-                .and_then(|s| s.checked_mul(1000)),
-            data: MemberData::Tar { data_start },
+                .map(|elapsed| elapsed.as_millis() as u64)
+        } else {
+            None
+        };
+        members.push(Member {
             segments,
+            is_dir: entry.is_directory,
+            size: entry.size,
+            modified_ms,
+            data: MemberData::SevenZip {
+                file_index,
+                entry_name: entry.name.clone(),
+            },
         });
     }
     Ok(members)
+}
+
+fn configure_background_command(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>, FileSystemError> {
+    let tool = external_tool_for(format).ok_or_else(|| {
+        FileSystemError::InvalidInput(format!(
+            "fs.archive_format_unsupported: {}",
+            target.display()
+        ))
+    })?;
+    match tool {
+        ExternalTool::SevenZip(program) => {
+            let mut command = Command::new(program);
+            command
+                .arg("l")
+                .arg("-slt")
+                .arg("-ba")
+                .arg("-sccUTF-8")
+                .arg("-p")
+                .arg(target);
+            configure_background_command(&mut command);
+            let output = command
+                .output()
+                .map_err(|error| FileSystemError::Io(format!("{program}: {error}")))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.to_ascii_lowercase().contains("wrong password")
+                    || stderr.to_ascii_lowercase().contains("encrypted")
+                {
+                    return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+                }
+                return Err(FileSystemError::Io(if stderr.trim().is_empty() {
+                    format!("{program} exited with {}", output.status)
+                } else {
+                    stderr.trim().to_owned()
+                }));
+            }
+            parse_7z_slt(&String::from_utf8_lossy(&output.stdout))
+        }
+        ExternalTool::Unrar => {
+            let mut command = Command::new("unrar");
+            command.arg("lt").arg("-p-").arg(target);
+            configure_background_command(&mut command);
+            let output = command
+                .output()
+                .map_err(|error| FileSystemError::Io(format!("unrar: {error}")))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.to_ascii_lowercase().contains("password")
+                    || stderr.to_ascii_lowercase().contains("encrypted")
+                {
+                    return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+                }
+                return Err(FileSystemError::Io(if stderr.trim().is_empty() {
+                    format!("unrar exited with {}", output.status)
+                } else {
+                    stderr.trim().to_owned()
+                }));
+            }
+            parse_unrar_lt(&String::from_utf8_lossy(&output.stdout))
+        }
+        ExternalTool::Bsdtar => {
+            let mut command = Command::new("bsdtar");
+            command.arg("-tf").arg(target);
+            configure_background_command(&mut command);
+            let output = command
+                .output()
+                .map_err(|error| FileSystemError::Io(format!("bsdtar: {error}")))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(FileSystemError::Io(if stderr.trim().is_empty() {
+                    format!("bsdtar exited with {}", output.status)
+                } else {
+                    stderr.trim().to_owned()
+                }));
+            }
+            let mut members = Vec::new();
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let raw = line.trim_end_matches('\r');
+                if raw.is_empty() {
+                    continue;
+                }
+                let is_dir = raw.ends_with('/') || raw.ends_with('\\');
+                let segments = super::url::normalize_segments(raw);
+                if segments.is_empty() {
+                    continue;
+                }
+                members.push(Member {
+                    segments,
+                    is_dir,
+                    size: 0,
+                    modified_ms: None,
+                    data: MemberData::External {
+                        raw_name: raw.to_owned(),
+                    },
+                });
+            }
+            Ok(members)
+        }
+    }
+}
+
+fn parse_7z_slt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
+    let mut members = Vec::new();
+    let mut path: Option<String> = None;
+    let mut size: u64 = 0;
+    let mut is_dir = false;
+    let mut encrypted = false;
+
+    let flush = |members: &mut Vec<Member>,
+                 path: &mut Option<String>,
+                 size: &mut u64,
+                 is_dir: &mut bool,
+                 encrypted: &mut bool|
+     -> Result<(), FileSystemError> {
+        if *encrypted {
+            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+        }
+        if let Some(raw_name) = path.take() {
+            let segments = super::url::normalize_segments(&raw_name);
+            if !segments.is_empty() {
+                members.push(Member {
+                    segments,
+                    is_dir: *is_dir,
+                    size: if *is_dir { 0 } else { *size },
+                    modified_ms: None,
+                    data: MemberData::External { raw_name },
+                });
+            }
+        }
+        *size = 0;
+        *is_dir = false;
+        *encrypted = false;
+        Ok(())
+    };
+
+    for line in stdout.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            flush(
+                &mut members,
+                &mut path,
+                &mut size,
+                &mut is_dir,
+                &mut encrypted,
+            )?;
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(" = ") {
+            match key.trim() {
+                "Path" => path = Some(value.to_owned()),
+                "Size" => size = value.trim().parse::<u64>().unwrap_or(0),
+                "Folder" => is_dir = value.trim() == "+",
+                "Attributes" if value.trim_start().starts_with('D') => is_dir = true,
+                "Encrypted" if value.trim() == "+" => encrypted = true,
+                _ => {}
+            }
+        }
+    }
+    flush(
+        &mut members,
+        &mut path,
+        &mut size,
+        &mut is_dir,
+        &mut encrypted,
+    )?;
+    Ok(members)
+}
+
+fn parse_unrar_lt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
+    let mut members = Vec::new();
+    let mut name: Option<String> = None;
+    let mut size: u64 = 0;
+    let mut is_dir = false;
+    let mut encrypted = false;
+
+    let flush = |members: &mut Vec<Member>,
+                 name: &mut Option<String>,
+                 size: &mut u64,
+                 is_dir: &mut bool,
+                 encrypted: &mut bool|
+     -> Result<(), FileSystemError> {
+        if *encrypted {
+            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+        }
+        if let Some(raw_name) = name.take() {
+            let segments = super::url::normalize_segments(&raw_name);
+            if !segments.is_empty() {
+                members.push(Member {
+                    segments,
+                    is_dir: *is_dir,
+                    size: if *is_dir { 0 } else { *size },
+                    modified_ms: None,
+                    data: MemberData::External { raw_name },
+                });
+            }
+        }
+        *size = 0;
+        *is_dir = false;
+        *encrypted = false;
+        Ok(())
+    };
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(
+                &mut members,
+                &mut name,
+                &mut size,
+                &mut is_dir,
+                &mut encrypted,
+            )?;
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(':') {
+            let value = value.trim();
+            match key.trim() {
+                "Name" => name = Some(value.to_owned()),
+                "Type" => is_dir = value.eq_ignore_ascii_case("Directory"),
+                "Size" => size = value.parse::<u64>().unwrap_or(0),
+                "Flags" if value.to_ascii_lowercase().contains("encrypted") => encrypted = true,
+                _ => {}
+            }
+        }
+    }
+    flush(
+        &mut members,
+        &mut name,
+        &mut size,
+        &mut is_dir,
+        &mut encrypted,
+    )?;
+    Ok(members)
+}
+
+struct ChannelReader {
+    rx: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+    current: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.pos >= self.current.len() {
+            match self.rx.recv() {
+                Ok(Ok(chunk)) => {
+                    self.current = chunk;
+                    self.pos = 0;
+                }
+                Ok(Err(err)) => return Err(err),
+                Err(_) => return Ok(0),
+            }
+        }
+        let available = &self.current[self.pos..];
+        let count = available.len().min(buf.len());
+        buf[..count].copy_from_slice(&available[..count]);
+        self.pos += count;
+        Ok(count)
+    }
+}
+
+struct ProcessStdoutReader {
+    child: ProcessChild,
+    stdout: Option<ChildStdout>,
+}
+
+impl Read for ProcessStdoutReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(stdout) = self.stdout.as_mut() else {
+            return Ok(0);
+        };
+        let n = stdout.read(buf)?;
+        if n == 0 {
+            self.stdout.take();
+            let status = self.child.wait()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "archive helper exited with {status}"
+                )));
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for ProcessStdoutReader {
+    fn drop(&mut self) {
+        self.stdout.take();
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn open_external_entry(
+    target: &Path,
+    format: BrowsedFormat,
+    raw_name: &str,
+) -> Result<Box<dyn Read + Send>, FileSystemError> {
+    let tool = external_tool_for(format).ok_or_else(|| {
+        FileSystemError::Unsupported(format!(
+            "fs.archive_format_unsupported: {}",
+            target.display()
+        ))
+    })?;
+    let mut command = match tool {
+        ExternalTool::SevenZip(program) => {
+            let mut command = Command::new(program);
+            command
+                .arg("x")
+                .arg("-so")
+                .arg("-y")
+                .arg("-bd")
+                .arg("-p")
+                .arg(target)
+                .arg(raw_name);
+            command
+        }
+        ExternalTool::Unrar => {
+            let mut command = Command::new("unrar");
+            command
+                .arg("p")
+                .arg("-inul")
+                .arg("-p-")
+                .arg(target)
+                .arg(raw_name);
+            command
+        }
+        ExternalTool::Bsdtar => {
+            let mut command = Command::new("bsdtar");
+            command.arg("-xOf").arg(target).arg(raw_name);
+            command
+        }
+    };
+    configure_background_command(&mut command);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|error| FileSystemError::Io(error.to_string()))?;
+    let stdout = child.stdout.take();
+    Ok(Box::new(ProcessStdoutReader { child, stdout }))
 }
 
 struct CachedIndex {
@@ -374,6 +893,9 @@ fn cached_members(
     let members = Arc::new(match format {
         BrowsedFormat::Zip => zip_members(target)?,
         BrowsedFormat::Tar => tar_members(target)?,
+        BrowsedFormat::TarGz => tar_gz_members(target)?,
+        BrowsedFormat::SevenZip => sevenzip_members(target)?,
+        BrowsedFormat::Rar | BrowsedFormat::Iso => external_members(target, format)?,
     });
 
     let mut guard = CACHE.lock().expect("archive index cache poisoned");
@@ -410,6 +932,219 @@ fn tar_index(target: &Path) -> Result<Arc<Vec<Member>>, FileSystemError> {
 #[cfg(test)]
 fn zip_index(target: &Path) -> Result<Arc<Vec<Member>>, FileSystemError> {
     cached_members(target, BrowsedFormat::Zip)
+}
+
+/// One entry in an archive preview tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivePreviewEntry {
+    pub name: String,
+    pub inner_path: String,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// Snapshot of an archive's contents for the preview pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivePreview {
+    pub format_label: &'static str,
+    pub folder_count: usize,
+    pub file_count: usize,
+    pub total_uncompressed_size: u64,
+    pub encrypted: bool,
+    pub browsable: bool,
+    pub error: Option<String>,
+    pub entries: Vec<ArchivePreviewEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Default)]
+struct PreviewNode {
+    is_dir: bool,
+    size: u64,
+    children: BTreeMap<String, PreviewNode>,
+}
+
+impl PreviewNode {
+    fn insert(&mut self, segments: &[String], is_dir: bool, size: u64) {
+        let Some((head, tail)) = segments.split_first() else {
+            return;
+        };
+        let child = self.children.entry(head.clone()).or_default();
+        if tail.is_empty() {
+            if is_dir || !child.children.is_empty() {
+                child.is_dir = true;
+            } else {
+                child.is_dir = false;
+                child.size = size;
+            }
+        } else {
+            child.is_dir = true;
+            child.insert(tail, is_dir, size);
+        }
+    }
+
+    fn count_totals(&self, folders: &mut usize, files: &mut usize, total_size: &mut u64) {
+        for child in self.children.values() {
+            if child.is_dir || !child.children.is_empty() {
+                *folders += 1;
+                child.count_totals(folders, files, total_size);
+            } else {
+                *files += 1;
+                *total_size = total_size.saturating_add(child.size);
+            }
+        }
+    }
+
+    fn sorted_children(&self) -> Vec<(&String, &PreviewNode)> {
+        let mut list: Vec<_> = self.children.iter().collect();
+        list.sort_by(|(name_a, node_a), (name_b, node_b)| {
+            let dir_a = node_a.is_dir || !node_a.children.is_empty();
+            let dir_b = node_b.is_dir || !node_b.children.is_empty();
+            dir_b
+                .cmp(&dir_a)
+                .then_with(|| name_a.to_lowercase().cmp(&name_b.to_lowercase()))
+                .then_with(|| name_a.cmp(name_b))
+        });
+        list
+    }
+}
+
+/// Builds a breadth-balanced tree preview of `members` capped at `max_entries`.
+/// Expanding level-by-level ensures top-level entries remain visible even when
+/// an early subfolder contains thousands of files, while keeping tree order.
+fn build_preview_tree(members: &[Member], max_entries: usize) -> (usize, usize, u64, Vec<ArchivePreviewEntry>, bool) {
+    let mut root = PreviewNode::default();
+    for member in members {
+        root.insert(&member.segments, member.is_dir, member.size);
+    }
+
+    let mut folder_count = 0usize;
+    let mut file_count = 0usize;
+    let mut total_size = 0u64;
+    root.count_totals(&mut folder_count, &mut file_count, &mut total_size);
+
+    let total_items = folder_count + file_count;
+    if max_entries == 0 || total_items == 0 {
+        return (
+            folder_count,
+            file_count,
+            total_size,
+            Vec::new(),
+            total_items > 0 && max_entries == 0,
+        );
+    }
+
+    // Select which nodes to show via BFS so shallow levels are prioritized.
+    let mut included: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let mut queue: VecDeque<(&PreviewNode, Vec<String>)> = VecDeque::new();
+    queue.push_back((&root, Vec::new()));
+
+    while let Some((node, prefix)) = queue.pop_front() {
+        for (name, child) in node.sorted_children() {
+            if included.len() >= max_entries {
+                break;
+            }
+            let mut path = prefix.clone();
+            path.push(name.clone());
+            included.insert(path.clone());
+            if (child.is_dir || !child.children.is_empty()) && !child.children.is_empty() {
+                queue.push_back((child, path));
+            }
+        }
+        if included.len() >= max_entries {
+            break;
+        }
+    }
+
+    let mut entries = Vec::with_capacity(included.len());
+    fn emit(
+        node: &PreviewNode,
+        prefix: &mut Vec<String>,
+        depth: usize,
+        included: &std::collections::HashSet<Vec<String>>,
+        entries: &mut Vec<ArchivePreviewEntry>,
+    ) {
+        for (name, child) in node.sorted_children() {
+            prefix.push(name.clone());
+            if included.contains(prefix.as_slice()) {
+                let is_dir = child.is_dir || !child.children.is_empty();
+                entries.push(ArchivePreviewEntry {
+                    name: name.clone(),
+                    inner_path: prefix.join("/"),
+                    depth,
+                    is_dir,
+                    size: if is_dir { 0 } else { child.size },
+                });
+                if is_dir && !child.children.is_empty() {
+                    emit(child, prefix, depth + 1, included, entries);
+                }
+            }
+            prefix.pop();
+        }
+    }
+
+    let mut prefix = Vec::new();
+    emit(&root, &mut prefix, 0, &included, &mut entries);
+
+    let truncated = total_items > entries.len();
+    (folder_count, file_count, total_size, entries, truncated)
+}
+
+/// Reads an archive's index (reusing [`cached_members`]) for the preview pane.
+pub fn inspect_archive(target: &Path, max_entries: usize) -> Option<ArchivePreview> {
+    let detected = BrowsedFormat::detect(target)?;
+    let format_label = detected.label();
+
+    let format = match BrowsedFormat::of_path(target) {
+        Ok(format) => format,
+        Err(_) => {
+            return Some(ArchivePreview {
+                format_label,
+                folder_count: 0,
+                file_count: 0,
+                total_uncompressed_size: 0,
+                encrypted: false,
+                browsable: false,
+                error: Some(format!("fs.archive_missing_tool:{}", detected.label())),
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+    };
+
+    match cached_members(target, format) {
+        Ok(members) => {
+            let (folder_count, file_count, total_uncompressed_size, entries, truncated) =
+                build_preview_tree(&members, max_entries);
+            Some(ArchivePreview {
+                format_label,
+                folder_count,
+                file_count,
+                total_uncompressed_size,
+                encrypted: false,
+                browsable: true,
+                error: None,
+                entries,
+                truncated,
+            })
+        }
+        Err(error) => {
+            let text = error.to_string();
+            let encrypted = text.contains("fs.archive_encrypted");
+            Some(ArchivePreview {
+                format_label,
+                folder_count: 0,
+                file_count: 0,
+                total_uncompressed_size: 0,
+                encrypted,
+                browsable: false,
+                error: if encrypted { None } else { Some(text) },
+                entries: Vec::new(),
+                truncated: false,
+            })
+        }
+    }
 }
 
 fn read_only(path: &str) -> FileSystemError {
@@ -471,6 +1206,13 @@ impl FileSystemBackend for ArchiveBackend {
     fn stat(&self, path: &str) -> Result<EntryStat, FileSystemError> {
         let inner = self.split(path)?;
         let members = self.members()?;
+        if inner.is_empty() {
+            return Ok(EntryStat {
+                kind: EntryKind::Directory,
+                size: 0,
+                modified_at: None,
+            });
+        }
         if let Some(member) = members.iter().find(|member| member.segments == inner) {
             return Ok(EntryStat {
                 kind: if member.is_dir {
@@ -503,19 +1245,21 @@ impl FileSystemBackend for ArchiveBackend {
     fn open_read(&self, path: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
         let inner = self.split(path)?;
         let members = self.members()?;
-        let Some(member) = members.iter().find(|member| member.segments == inner) else {
-            return Err(FileSystemError::NotFound(path.to_owned()));
-        };
+        let member = members
+            .iter()
+            .find(|member| member.segments == inner && !member.is_dir)
+            .or_else(|| members.iter().find(|member| member.segments == inner))
+            .ok_or_else(|| FileSystemError::NotFound(path.to_owned()))?;
         if member.is_dir {
             return Err(FileSystemError::NotDirectory(path.to_owned()));
         }
-        let mut file = std::fs::File::open(&self.target)?;
         match &member.data {
             MemberData::Zip {
                 start,
                 compressed,
                 method,
             } => {
+                let mut file = std::fs::File::open(&self.target)?;
                 file.seek(SeekFrom::Start(*start))?;
                 let range = file.take(*compressed);
                 match method {
@@ -531,8 +1275,94 @@ impl FileSystemBackend for ArchiveBackend {
             // `data_start` was recorded at scan time; the iterator had
             // already consumed the header and any long-name extension.
             MemberData::Tar { data_start } => {
+                let mut file = std::fs::File::open(&self.target)?;
                 file.seek(SeekFrom::Start(*data_start))?;
                 Ok(Box::new(file.take(member.size)))
+            }
+            MemberData::TarGz { data_start } => {
+                let file = BufReader::new(std::fs::File::open(&self.target)?);
+                let mut decoder = GzDecoder::new(file);
+                if *data_start > 0 {
+                    let skipped = std::io::copy(
+                        &mut decoder.by_ref().take(*data_start),
+                        &mut std::io::sink(),
+                    )?;
+                    if skipped < *data_start {
+                        return Err(FileSystemError::Io(
+                            "Unexpected end of compressed archive stream".into(),
+                        ));
+                    }
+                }
+                Ok(Box::new(decoder.take(member.size)))
+            }
+            MemberData::SevenZip {
+                file_index,
+                entry_name,
+            } => {
+                if member.size == 0 {
+                    return Ok(Box::new(std::io::empty()));
+                }
+                let archive =
+                    SevenZipArchive::open_with_password(&self.target, &Password::empty())
+                        .map_err(sevenz_browse_error)?;
+                let Some(block_index) = archive
+                    .stream_map
+                    .file_block_index
+                    .get(*file_index)
+                    .copied()
+                    .flatten()
+                else {
+                    return Ok(Box::new(std::io::empty()));
+                };
+                let mut file = std::fs::File::open(&self.target)?;
+                let target_name = entry_name.clone();
+                let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, std::io::Error>>(4);
+                std::thread::spawn(move || {
+                    let empty_password = Password::empty();
+                    let decoder = BlockDecoder::new(
+                        1,
+                        block_index,
+                        &archive,
+                        &empty_password,
+                        &mut file,
+                    );
+                    let mut found = false;
+                    let res = decoder.for_each_entries(&mut |entry, data| {
+                        if entry.name == target_name {
+                            found = true;
+                            let mut buf = vec![0u8; 64 * 1024];
+                            loop {
+                                let read = data.read(&mut buf)?;
+                                if read == 0 {
+                                    break;
+                                }
+                                if tx.send(Ok(buf[..read].to_vec())).is_err() {
+                                    return Ok(false);
+                                }
+                            }
+                            Ok(false)
+                        } else {
+                            std::io::copy(data, &mut std::io::sink())?;
+                            Ok(true)
+                        }
+                    });
+                    if let Err(err) = res {
+                        let _ = tx.send(Err(std::io::Error::other(err.to_string())));
+                    } else if !found {
+                        let _ = tx.send(Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            target_name,
+                        )));
+                    }
+                });
+                Ok(Box::new(ChannelReader {
+                    rx,
+                    current: Vec::new(),
+                    pos: 0,
+                }))
+            }
+            MemberData::External { raw_name } => {
+                open_external_entry(&self.target, self.format, raw_name)
             }
         }
     }
@@ -747,12 +1577,12 @@ mod tests {
             .expect("a plain text file is not browsable");
         assert!(error.to_string().contains("fs.archive_format_unsupported"));
 
-        // tar.gz parses as an archive path but is not browsable.
-        let tgz = dir.join("bundle.tar.gz");
-        std::fs::write(&tgz, b"pretend").unwrap();
-        let error = super::super::vfs::resolve(&format!("archive:{}!", tgz.to_string_lossy()))
+        // Unsupported container extension is rejected at resolve.
+        let cab = dir.join("bundle.cab");
+        std::fs::write(&cab, b"pretend").unwrap();
+        let error = super::super::vfs::resolve(&format!("archive:{}!", cab.to_string_lossy()))
             .err()
-            .expect("tar.gz is not browsable in-process");
+            .expect("cab is not browsable in-process");
         assert!(error.to_string().contains("fs.archive_format_unsupported"));
 
         let zip_path = dir.join("open.zip");
@@ -856,5 +1686,150 @@ mod tests {
             .read_dir(&format!("{empty_root}/blank"))
             .unwrap();
         assert!(view.entries.is_empty());
+    }
+
+    fn build_tar_gz(path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        for (name, body) in [
+            ("docs/readme.txt", b"tgz member" as &[u8]),
+            ("src/main.rs", b"fn main() {}" as &[u8]),
+        ] {
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, std::io::Cursor::new(body))
+                .unwrap();
+        }
+        let encoder = tar.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+
+    fn build_7z(path: &Path, password: Option<&str>) {
+        use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+        let mut writer = ArchiveWriter::create(path).unwrap();
+        if let Some(password) = password {
+            writer.set_content_methods(vec![
+                AesEncoderOptions::new(Password::new(password)).into(),
+                Lzma2Options::default().into(),
+            ]);
+        }
+        writer
+            .push_archive_entry(ArchiveEntry::new_directory("docs"), None::<std::io::Empty>)
+            .unwrap();
+        for (name, body) in [
+            ("docs/readme.txt", b"7z readme" as &[u8]),
+            ("top.txt", b"7z top" as &[u8]),
+        ] {
+            let mut entry = ArchiveEntry::new_file(name);
+            entry.size = body.len() as u64;
+            writer
+                .push_archive_entry(entry, Some(std::io::Cursor::new(body)))
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn browses_tar_gz_and_reads_members_without_extracting() {
+        let dir = scratch("tgz");
+        let tgz_path = dir.join("bundle.tar.gz");
+        build_tar_gz(&tgz_path);
+        let root = format!("archive:{}!", tgz_path.to_string_lossy());
+
+        assert!(is_browsable_archive_path(&tgz_path.to_string_lossy()));
+        let backend = resolve(&root);
+        let view = backend.read_dir(&root).unwrap();
+        assert_eq!(names(&view), ["docs", "src"]);
+
+        let mut text = String::new();
+        backend
+            .open_read(&format!("{root}/src/main.rs"))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "fn main() {}");
+    }
+
+    #[test]
+    fn browses_7z_and_rejects_encrypted_7z() {
+        let dir = scratch("7z");
+        let sz_path = dir.join("bundle.7z");
+        build_7z(&sz_path, None);
+        let root = format!("archive:{}!", sz_path.to_string_lossy());
+
+        assert!(is_browsable_archive_path(&sz_path.to_string_lossy()));
+        let backend = resolve(&root);
+        let view = backend.read_dir(&root).unwrap();
+        assert_eq!(names(&view), ["docs", "top.txt"]);
+
+        let mut text = String::new();
+        backend
+            .open_read(&format!("{root}/docs/readme.txt"))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "7z readme");
+
+        // Partial read (like preview's 64 KB cap) stops cleanly without error.
+        let mut head = [0u8; 2];
+        backend
+            .open_read(&format!("{root}/top.txt"))
+            .unwrap()
+            .read_exact(&mut head)
+            .unwrap();
+        assert_eq!(&head, b"7z");
+
+        let secret = dir.join("secret.7z");
+        build_7z(&secret, Some("hunter2"));
+        let err = resolve(&format!("archive:{}!", secret.to_string_lossy()))
+            .read_dir(&format!("archive:{}!", secret.to_string_lossy()))
+            .unwrap_err();
+        assert!(err.to_string().contains("fs.archive_encrypted"));
+
+        let preview = inspect_archive(&secret, 50).unwrap();
+        assert!(preview.encrypted);
+        assert!(!preview.browsable);
+    }
+
+    #[test]
+    fn inspects_archive_into_a_breadth_balanced_preview_tree() {
+        let dir = scratch("preview");
+        let zip_path = dir.join("project.zip");
+        build_zip(&zip_path);
+
+        let preview = inspect_archive(&zip_path, 200).unwrap();
+        assert_eq!(preview.format_label, "ZIP");
+        assert_eq!(preview.folder_count, 2); // docs, docs/nested
+        assert_eq!(preview.file_count, 4);
+        assert!(preview.browsable);
+        assert!(!preview.encrypted);
+        assert!(!preview.truncated);
+        // Folders first, alphabetical, with depths.
+        let summary: Vec<(&str, usize, bool)> = preview
+            .entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.depth, entry.is_dir))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("docs", 0, true),
+                ("nested", 1, true),
+                ("deep.txt", 2, false),
+                ("data.bin", 1, false),
+                ("readme.txt", 1, false),
+                ("top.txt", 0, false),
+            ]
+        );
+
+        // Truncated preview keeps top-level siblings visible.
+        let capped = inspect_archive(&zip_path, 3).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.entries.len(), 3);
     }
 }

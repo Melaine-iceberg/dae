@@ -2102,6 +2102,56 @@
         <source>筛选后没有可见项目</source>
         <translation>篩選後沒有可見項目</translation>
     </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>已加密</source>
+        <translation>已加密</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>无法预览</source>
+        <translation>無法預覽</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>空压缩包</source>
+        <translation>空壓縮檔</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 个文件夹</source>
+        <translation>%1 個資料夾</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 个文件</source>
+        <translation>%1 個檔案</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>浏览</source>
+        <translation>瀏覽</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>浏览压缩包</source>
+        <translation>瀏覽壓縮檔</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>此压缩包已加密</source>
+        <translation>此壓縮檔已加密</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>解压时输入密码后即可查看内容</source>
+        <translation>解壓縮時輸入密碼後即可檢視內容</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>仅显示前 200 项</source>
+        <translation>僅顯示前 200 項</translation>
+    </message>
 </context>
 <context>
     <name>Localize</name>
@@ -3426,6 +3476,11 @@
         <location filename="../Localize.js"/>
         <source>（占用：%1）</source>
         <translation>（佔用：%1）</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>请安装 7z、unrar 或 bsdtar 以查看此压缩包格式</source>
+        <translation>請安裝 7z、unrar 或 bsdtar 以檢視此壓縮檔格式</translation>
     </message>
 </context>
 <context>
@@ -7500,6 +7555,11 @@
         <location filename="../ShellWindow.qml"/>
         <source>选择其他应用</source>
         <translation>選擇其他應用程式</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>打开压缩包</source>
+        <translation>開啟壓縮檔</translation>
     </message>
 </context>
 <context>

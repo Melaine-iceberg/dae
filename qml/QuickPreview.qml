@@ -16,6 +16,8 @@ Item {
     property bool dark: true
     property color accent: Theme.accent
 
+    signal openRequested(string path, bool isDir)
+
     /// The plate and the Inspector behind it are built on the first open and
     /// kept afterwards: a preview nobody has asked for costs no resident tree.
     property bool plateLoaded: false
@@ -164,6 +166,10 @@ Item {
                         plate: true
                         wellHeight: 260
                         onCloseRequested: root.close()
+                        onOpenRequested: function (path, isDir) {
+                            root.close()
+                            root.openRequested(path, isDir)
+                        }
                     }
                 }
             }

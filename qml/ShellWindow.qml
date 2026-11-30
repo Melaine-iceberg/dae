@@ -2238,13 +2238,11 @@ Window {
             Workspace.openPath(path)
     }
 
-    /// A local zip/tar enters the archive view instead of launching the
-    /// container. Everything else answers false so the caller keeps its own
+    /// A local browsable archive enters the archive view instead of launching
+    /// the container. Everything else answers false so the caller keeps its own
     /// behavior.
     function enterArchivePath(path) {
-        if (root.isRemotePath(path))
-            return false
-        if (!/\.(zip|tar)$/i.test(path))
+        if (root.isRemotePath(path) || !Workspace.isBrowsableArchive(path))
             return false
         root.navigate("archive:" + path + "!")
         return true
@@ -3041,15 +3039,17 @@ Window {
         const hasPath = path !== ""
         const hasClipboard = Workspace.clipboardMode !== ""
         const remote = root.rowMenuRemote()
+        const browsableArchive = hasPath && !isDir && !remote && Workspace.isBrowsableArchive(path)
         const shellCommands = root.shellCommandSubmenu()
         const items = [
-            { id: "open", glyph: isDir ? "folder" : "external",
-              label: isDir ? qsTr("打开") : qsTr("用默认应用打开"),
+            { id: "open", glyph: isDir ? "folder" : (browsableArchive ? "archive" : "external"),
+              label: isDir ? qsTr("打开")
+                  : (browsableArchive ? qsTr("打开压缩包") : qsTr("用默认应用打开")),
               enabled: hasPath && (!remote || isDir), shortcut: root.chord("Enter") },
             { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开"),
-              enabled: hasPath && isDir },
+              enabled: hasPath && (isDir || browsableArchive) },
             { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开"),
-              enabled: hasPath && isDir }
+              enabled: hasPath && (isDir || browsableArchive) }
         ]
         // Folders have no "open with": like Explorer, only files offer it.
         if (!isDir)
@@ -3489,9 +3489,11 @@ Window {
         }
         root.contextKind = "breadcrumb"
         root.contextTab = split ? root.splitTab : null
-        const base = /[\\/]$/.test(path)
-            ? path
-            : path + (path.indexOf("\\") >= 0 ? "\\" : "/")
+        const base = /^archive:/i.test(path)
+            ? (path.endsWith("/") ? path : path + "/")
+            : (/[\\/]$/.test(path)
+                ? path
+                : path + (path.indexOf("\\") >= 0 ? "\\" : "/"))
         const items = []
         for (let index = 0; index < names.length; index += 1) {
             const name = String(names[index])
@@ -3914,14 +3916,18 @@ Window {
         case "open":
             if (isDir)
                 root.navigatePane(root.contextTab, path)
+            else if (!root.rowMenuRemote() && Workspace.isBrowsableArchive(path))
+                root.navigatePane(root.contextTab, "archive:" + path + "!")
             else
                 Workspace.openPath(path)
             break
         case "openTab":
-            root.addTab(path)
+            root.addTab(!isDir && !root.rowMenuRemote() && Workspace.isBrowsableArchive(path)
+                ? "archive:" + path + "!" : path)
             break
         case "openWindow":
-            root.newWindowAt(path)
+            root.newWindowAt(!isDir && !root.rowMenuRemote() && Workspace.isBrowsableArchive(path)
+                ? "archive:" + path + "!" : path)
             break
         case "reveal":
             Workspace.reveal(path)
@@ -7531,6 +7537,9 @@ Window {
         anchors.fill: parent
         dark: root.dark
         accent: root.accent
+        onOpenRequested: function (path, isDir) {
+            root.acceptPreview(path, isDir)
+        }
     }
 
     LazySurface {

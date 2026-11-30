@@ -20,18 +20,30 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use qtbridge::{QmlElement, QmlObject, qobject};
+use dae_core::fs::archive_view::{self, ArchivePreview};
 use dae_core::fs::media_meta;
+use dae_core::fs::url::Scheme;
 use dae_core::fs::vfs;
 use dae_core::fs::{office, preview, service};
 use dae_core::types::{EntryKind, FileProperties, display_name_from_path};
+use serde::Serialize;
 
+use crate::errors;
 use crate::format;
 use crate::markdown_model;
+use crate::model;
 use crate::office_markup;
 use crate::preview_markup::{self, MarkdownBlock, SourceKind};
 use crate::runtime;
 
 const PREVIEW_READ_BYTES: u32 = 64 * 1024;
+/// Bounded entry list for archive previews: enough to inspect a project tree
+/// without turning a huge tarball into a DOM/QML layout spike.
+const PREVIEW_ARCHIVE_ENTRIES: usize = 200;
+/// Neighbor speculation skips sequential/external archives larger than this so
+/// hovering next to a multi-GB `.tar.gz`/`.rar`/`.iso` does not trigger a full
+/// background decompress or subprocess scan before the user actually selects it.
+const PRELOAD_SEQUENTIAL_ARCHIVE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// The whole OOXML container has to be read before any part can be opened, so
 /// this is the pane's one large read. The core refuses anything above it.
 const PREVIEW_OFFICE_BYTES: u32 = 48 * 1024 * 1024;
@@ -99,6 +111,16 @@ struct Snapshot {
     office_format: String,
     office_truncated: bool,
     office_error: String,
+    has_archive: bool,
+    archive_format: String,
+    archive_folder_count: i32,
+    archive_file_count: i32,
+    archive_total_text: String,
+    archive_encrypted: bool,
+    archive_browsable: bool,
+    archive_truncated: bool,
+    archive_error: String,
+    archive_entries_json: String,
     remote: bool,
 }
 
@@ -209,6 +231,16 @@ mod preview_impl {
         office_format: String,
         office_truncated: bool,
         office_error: String,
+        has_archive: bool,
+        archive_format: String,
+        archive_folder_count: i32,
+        archive_file_count: i32,
+        archive_total_text: String,
+        archive_encrypted: bool,
+        archive_browsable: bool,
+        archive_truncated: bool,
+        archive_error: String,
+        archive_entries_json: String,
         loading: bool,
         error: String,
         remote: bool,
@@ -252,6 +284,16 @@ mod preview_impl {
         qproperty!("officeFormat", Member = office_format, Notify = office_format_changed);
         qproperty!("officeTruncated", Member = office_truncated, Notify = office_truncated_changed);
         qproperty!("officeError", Member = office_error, Notify = office_error_changed);
+        qproperty!("hasArchive", Member = has_archive, Notify = has_archive_changed);
+        qproperty!("archiveFormat", Member = archive_format, Notify = archive_format_changed);
+        qproperty!("archiveFolderCount", Member = archive_folder_count, Notify = archive_folder_count_changed);
+        qproperty!("archiveFileCount", Member = archive_file_count, Notify = archive_file_count_changed);
+        qproperty!("archiveTotalText", Member = archive_total_text, Notify = archive_total_text_changed);
+        qproperty!("archiveEncrypted", Member = archive_encrypted, Notify = archive_encrypted_changed);
+        qproperty!("archiveBrowsable", Member = archive_browsable, Notify = archive_browsable_changed);
+        qproperty!("archiveTruncated", Member = archive_truncated, Notify = archive_truncated_changed);
+        qproperty!("archiveError", Member = archive_error, Notify = archive_error_changed);
+        qproperty!("archiveEntriesJson", Member = archive_entries_json, Notify = archive_entries_json_changed);
         qproperty!("loading", Member = loading, Notify = loading_changed);
         qproperty!("error", Member = error, Notify = error_changed);
         qproperty!("remote", Member = remote, Notify = remote_changed);
@@ -305,6 +347,26 @@ mod preview_impl {
         #[qsignal]
         fn office_error_changed(&mut self);
         #[qsignal]
+        fn has_archive_changed(&mut self);
+        #[qsignal]
+        fn archive_format_changed(&mut self);
+        #[qsignal]
+        fn archive_folder_count_changed(&mut self);
+        #[qsignal]
+        fn archive_file_count_changed(&mut self);
+        #[qsignal]
+        fn archive_total_text_changed(&mut self);
+        #[qsignal]
+        fn archive_encrypted_changed(&mut self);
+        #[qsignal]
+        fn archive_browsable_changed(&mut self);
+        #[qsignal]
+        fn archive_truncated_changed(&mut self);
+        #[qsignal]
+        fn archive_error_changed(&mut self);
+        #[qsignal]
+        fn archive_entries_json_changed(&mut self);
+        #[qsignal]
         fn loading_changed(&mut self);
         #[qsignal]
         fn error_changed(&mut self);
@@ -336,6 +398,16 @@ mod preview_impl {
             set_office_format(String) => office_format, office_format_changed;
             set_office_truncated(bool) => office_truncated, office_truncated_changed;
             set_office_error(String) => office_error, office_error_changed;
+            set_has_archive(bool) => has_archive, has_archive_changed;
+            set_archive_format(String) => archive_format, archive_format_changed;
+            set_archive_folder_count(i32) => archive_folder_count, archive_folder_count_changed;
+            set_archive_file_count(i32) => archive_file_count, archive_file_count_changed;
+            set_archive_total_text(String) => archive_total_text, archive_total_text_changed;
+            set_archive_encrypted(bool) => archive_encrypted, archive_encrypted_changed;
+            set_archive_browsable(bool) => archive_browsable, archive_browsable_changed;
+            set_archive_truncated(bool) => archive_truncated, archive_truncated_changed;
+            set_archive_error(String) => archive_error, archive_error_changed;
+            set_archive_entries_json(String) => archive_entries_json, archive_entries_json_changed;
             set_loading(bool) => loading, loading_changed;
             set_error(String) => error, error_changed;
             set_remote(bool) => remote, remote_changed;
@@ -391,8 +463,11 @@ mod preview_impl {
                         return;
                     };
                     // The stat is the cheap half; the content reads are what a
-                    // moved-on selection must not pay for.
-                    if epoch.load(AtomicOrdering::Acquire) != generation {
+                    // moved-on selection must not pay for. Also skip large
+                    // sequential/external archives during neighbor speculation.
+                    if epoch.load(AtomicOrdering::Acquire) != generation
+                        || should_skip_preload(&properties)
+                    {
                         return;
                     }
                     snapshot_cached(properties, &path, dark).await;
@@ -432,6 +507,16 @@ mod preview_impl {
             self.set_office_format(String::new());
             self.set_office_truncated(false);
             self.set_office_error(String::new());
+            self.set_has_archive(false);
+            self.set_archive_format(String::new());
+            self.set_archive_folder_count(0);
+            self.set_archive_file_count(0);
+            self.set_archive_total_text(String::new());
+            self.set_archive_encrypted(false);
+            self.set_archive_browsable(false);
+            self.set_archive_truncated(false);
+            self.set_archive_error(String::new());
+            self.set_archive_entries_json(String::new());
             self.set_loading(false);
             self.set_error(String::new());
             self.set_remote(false);
@@ -507,6 +592,16 @@ mod preview_impl {
                     self.set_office_format(snapshot.office_format.to_owned());
                     self.set_office_truncated(snapshot.office_truncated);
                     self.set_office_error(snapshot.office_error.to_owned());
+                    self.set_has_archive(snapshot.has_archive);
+                    self.set_archive_format(snapshot.archive_format.to_owned());
+                    self.set_archive_folder_count(snapshot.archive_folder_count);
+                    self.set_archive_file_count(snapshot.archive_file_count);
+                    self.set_archive_total_text(snapshot.archive_total_text.to_owned());
+                    self.set_archive_encrypted(snapshot.archive_encrypted);
+                    self.set_archive_browsable(snapshot.archive_browsable);
+                    self.set_archive_truncated(snapshot.archive_truncated);
+                    self.set_archive_error(snapshot.archive_error.to_owned());
+                    self.set_archive_entries_json(snapshot.archive_entries_json.to_owned());
                     self.set_remote(snapshot.remote);
                     self.set_error(String::new());
 
@@ -543,6 +638,16 @@ mod preview_impl {
                     self.set_office_format(String::new());
                     self.set_office_truncated(false);
                     self.set_office_error(String::new());
+                    self.set_has_archive(false);
+                    self.set_archive_format(String::new());
+                    self.set_archive_folder_count(0);
+                    self.set_archive_file_count(0);
+                    self.set_archive_total_text(String::new());
+                    self.set_archive_encrypted(false);
+                    self.set_archive_browsable(false);
+                    self.set_archive_truncated(false);
+                    self.set_archive_error(String::new());
+                    self.set_archive_entries_json(String::new());
                     self.set_remote(!vfs::is_local_path(&path));
                     self.set_error(message.to_owned());
 
@@ -601,6 +706,24 @@ impl QmlElement for PreviewController {
     const MINOR_VERSION: u8 = 0;
     const MAJOR_VERSION: u8 = 1;
     const IS_SINGLETON: bool = false;
+}
+
+/// True when neighbor preloading should skip `properties` because indexing it
+/// requires a sequential full-stream scan or external tool over a large file.
+/// Interactive `open()` still previews these normally when selected.
+fn should_skip_preload(properties: &FileProperties) -> bool {
+    if properties.kind == EntryKind::Directory {
+        return false;
+    }
+    let size = properties.size.unwrap_or(0);
+    if size <= PRELOAD_SEQUENTIAL_ARCHIVE_MAX_BYTES {
+        return false;
+    }
+    let lower = properties.name.to_ascii_lowercase();
+    lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".rar")
+        || lower.ends_with(".iso")
 }
 
 async fn load_snapshot(path: &str, dark: bool) -> Result<Snapshot, String> {
@@ -688,11 +811,29 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         }
     };
 
+    // Archive containers on the local disk: read the central directory /
+    // header index into a tree preview, just like yazi, instead of dumping raw
+    // archive bytes as hex.
+    let archive = if !is_directory
+        && vfs::is_local_path(path)
+        && archive_view::is_archive_file_name(properties.name.as_str())
+    {
+        let archive_path = std::path::PathBuf::from(path);
+        tokio::task::spawn_blocking(move || {
+            archive_view::inspect_archive(&archive_path, PREVIEW_ARCHIVE_ENTRIES)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+
     // The one honest preview of an unknown binary: its first bytes as a hex
     // view. Only when nothing else answered — an image keeps its picture,
-    // media its tags, an Office container its sections — and only for a
-    // local file. The code card renders it: mono, no line numbers,
-    // horizontally scrollable, exactly what a byte listing wants.
+    // media its tags, an Office container its sections, an archive its tree —
+    // and only for a local file. The code card renders it: mono, no line
+    // numbers, horizontally scrollable, exactly what a byte listing wants.
     let hex = if is_directory || !vfs::is_local_path(path) {
         None
     } else {
@@ -702,6 +843,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
             || exif.is_some()
             || office.is_some()
             || !office_error.is_empty()
+            || archive.is_some()
             || preview::is_thumbnail_path(name)
             || is_media_path(name);
         if claimed {
@@ -723,7 +865,16 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
     };
 
     snapshot_from(
-        properties, text, media, exif, children, office, office_error, dark, forced_kind,
+        properties,
+        text,
+        media,
+        exif,
+        children,
+        office,
+        office_error,
+        archive,
+        dark,
+        forced_kind,
     )
 }
 
@@ -783,13 +934,44 @@ const HEX_PREVIEW_BYTES: u32 = 4096;
 /// bounded snapshot rather than a listing: no watcher, no sorting options, no
 /// git scan. A folder the backend cannot enumerate keeps a zero count.
 async fn folder_children(path: &str) -> (i32, Vec<String>) {
-    if !vfs::is_local_path(path) {
-        return (0, Vec::new());
+    if vfs::is_local_path(path) {
+        let path = std::path::PathBuf::from(path);
+        return tokio::task::spawn_blocking(move || read_children(&path))
+            .await
+            .unwrap_or((0, Vec::new()));
     }
-    let path = std::path::PathBuf::from(path);
-    tokio::task::spawn_blocking(move || read_children(&path))
-        .await
-        .unwrap_or((0, Vec::new()))
+    if matches!(vfs::scheme_of(path), Ok(Scheme::Archive)) {
+        let path = path.to_owned();
+        return tokio::task::spawn_blocking(move || read_archive_children(&path))
+            .await
+            .unwrap_or((0, Vec::new()));
+    }
+    (0, Vec::new())
+}
+
+fn read_archive_children(path: &str) -> (i32, Vec<String>) {
+    const PREVIEW_NAMES: usize = 4;
+    let Ok(backend) = vfs::resolve(path) else {
+        return (0, Vec::new());
+    };
+    let Ok(view) = backend.read_dir(path) else {
+        return (0, Vec::new());
+    };
+    let count = view.entries.len();
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    for entry in view.entries {
+        if entry.kind == EntryKind::Directory {
+            directories.push(entry.name);
+        } else {
+            files.push(entry.name);
+        }
+    }
+    directories.sort();
+    files.sort();
+    directories.extend(files);
+    directories.truncate(PREVIEW_NAMES);
+    (count.min(i32::MAX as usize) as i32, directories)
 }
 
 fn read_children(path: &std::path::Path) -> (i32, Vec<String>) {
@@ -819,6 +1001,45 @@ fn read_children(path: &std::path::Path) -> (i32, Vec<String>) {
     (count.min(i32::MAX as usize) as i32, directories)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchivePreviewEntryJson {
+    name: String,
+    inner_path: String,
+    depth: usize,
+    is_dir: bool,
+    size_text: String,
+    category: &'static str,
+}
+
+fn encode_archive_entries(preview: &ArchivePreview) -> String {
+    let entries: Vec<ArchivePreviewEntryJson> = preview
+        .entries
+        .iter()
+        .map(|entry| ArchivePreviewEntryJson {
+            name: entry.name.clone(),
+            inner_path: entry.inner_path.clone(),
+            depth: entry.depth,
+            is_dir: entry.is_dir,
+            size_text: if entry.is_dir {
+                String::new()
+            } else {
+                format::size(entry.size)
+            },
+            category: model::category_of(
+                if entry.is_dir {
+                    EntryKind::Directory
+                } else {
+                    EntryKind::File
+                },
+                &entry.name,
+            ),
+        })
+        .collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn snapshot_from(
     properties: FileProperties,
     text: Option<preview::TextPreview>,
@@ -827,6 +1048,7 @@ fn snapshot_from(
     children: (i32, Vec<String>),
     office: Option<office::OfficePreview>,
     office_error: String,
+    archive: Option<ArchivePreview>,
     dark: bool,
     forced_kind: Option<SourceKind>,
 ) -> Snapshot {
@@ -882,6 +1104,51 @@ fn snapshot_from(
         ),
         None => (String::new(), String::new(), false),
     };
+    let (
+        has_archive,
+        archive_format,
+        archive_folder_count,
+        archive_file_count,
+        archive_total_text,
+        archive_encrypted,
+        archive_browsable,
+        archive_truncated,
+        archive_error,
+        archive_entries_json,
+    ) = match &archive {
+        Some(archive) => (
+            true,
+            archive.format_label.to_owned(),
+            archive.folder_count.min(i32::MAX as usize) as i32,
+            archive.file_count.min(i32::MAX as usize) as i32,
+            if archive.file_count > 0 {
+                format::size(archive.total_uncompressed_size)
+            } else {
+                String::new()
+            },
+            archive.encrypted,
+            archive.browsable,
+            archive.truncated,
+            archive
+                .error
+                .as_deref()
+                .map(errors::friendly_error)
+                .unwrap_or_default(),
+            encode_archive_entries(archive),
+        ),
+        None => (
+            false,
+            String::new(),
+            0,
+            0,
+            String::new(),
+            false,
+            false,
+            false,
+            String::new(),
+            String::new(),
+        ),
+    };
     Snapshot {
         name: properties.name,
         is_directory,
@@ -914,6 +1181,16 @@ fn snapshot_from(
         office_format,
         office_truncated,
         office_error,
+        has_archive,
+        archive_format,
+        archive_folder_count,
+        archive_file_count,
+        archive_total_text,
+        archive_encrypted,
+        archive_browsable,
+        archive_truncated,
+        archive_error,
+        archive_entries_json,
         remote: !vfs::is_local_path(&properties.path),
     }
 }
@@ -1294,5 +1571,107 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archives_preview_as_entry_trees_and_archive_folders_count_children() {
+        let root =
+            std::env::temp_dir().join(format!("dae-preview-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let docs = root.join("src").join("docs");
+        let out_plain = root.join("out_plain");
+        let out_secret = root.join("out_secret");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&out_plain).unwrap();
+        std::fs::create_dir_all(&out_secret).unwrap();
+        std::fs::write(docs.join("readme.md"), b"# hello").unwrap();
+        let main_rs = root.join("src").join("main.rs");
+        std::fs::write(&main_rs, b"fn main() {}").unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let sources = vec![
+                docs.to_string_lossy().into_owned(),
+                main_rs.to_string_lossy().into_owned(),
+            ];
+            let host = Arc::new(dae_core::host::testing::RecordingHost::default());
+            let zip_str = dae_core::fs::archive::compress_entries(
+                sources.clone(),
+                out_plain.to_string_lossy().into_owned(),
+                dae_core::fs::archive::ArchiveFormat::Zip,
+                None,
+                "test-plain".to_owned(),
+                Arc::clone(&host) as Arc<dyn dae_core::host::Host>,
+            )
+            .await
+            .unwrap();
+
+            let secret_str = dae_core::fs::archive::compress_entries(
+                sources,
+                out_secret.to_string_lossy().into_owned(),
+                dae_core::fs::archive::ArchiveFormat::Zip,
+                Some("pw".to_owned()),
+                "test-secret".to_owned(),
+                host,
+            )
+            .await
+            .unwrap();
+
+            let props = service::get_file_properties(zip_str.clone()).await.unwrap();
+            let snap = snapshot_body(props, &zip_str, true).await;
+            assert!(snap.has_archive);
+            assert!(!snap.has_text, "archive must not fall back to hex dump");
+            assert!(snap.archive_browsable);
+            assert!(!snap.archive_encrypted);
+            assert_eq!(snap.archive_format, "ZIP");
+            assert_eq!(snap.archive_folder_count, 1);
+            assert_eq!(snap.archive_file_count, 2);
+            assert!(snap.archive_entries_json.contains("\"readme.md\""));
+
+            let inner_dir = format!("archive:{zip_str}!/docs");
+            let inner_props = service::get_file_properties(inner_dir.clone())
+                .await
+                .unwrap();
+            let inner_snap = snapshot_body(inner_props, &inner_dir, true).await;
+            assert!(inner_snap.is_directory);
+            assert_eq!(inner_snap.child_count, 1);
+            assert_eq!(inner_snap.child_names, vec!["readme.md"]);
+
+            let secret_props = service::get_file_properties(secret_str.clone())
+                .await
+                .unwrap();
+            let secret_snap = snapshot_body(secret_props, &secret_str, true).await;
+            assert!(secret_snap.has_archive);
+            assert!(secret_snap.archive_encrypted);
+            assert!(!secret_snap.has_text);
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn neighbor_preload_skips_only_large_sequential_archives() {
+        let make = |name: &str, size: u64| {
+            FileProperties::basic(
+                &format!("/tmp/{name}"),
+                dae_core::types::EntryStat {
+                    kind: EntryKind::File,
+                    size,
+                    modified_at: None,
+                },
+            )
+        };
+        let huge = PRELOAD_SEQUENTIAL_ARCHIVE_MAX_BYTES + 1;
+        assert!(should_skip_preload(&make("backup.tar.gz", huge)));
+        assert!(should_skip_preload(&make("backup.TGZ", huge)));
+        assert!(should_skip_preload(&make("disc.iso", huge)));
+        assert!(should_skip_preload(&make("dump.rar", huge)));
+        assert!(!should_skip_preload(&make("small.tar.gz", 1024)));
+        assert!(!should_skip_preload(&make("huge.zip", huge)));
+        assert!(!should_skip_preload(&make("huge.tar", huge)));
+        assert!(!should_skip_preload(&make("huge.7z", huge)));
     }
 }

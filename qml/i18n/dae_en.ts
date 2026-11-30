@@ -2102,6 +2102,56 @@
         <source>筛选后没有可见项目</source>
         <translation>No visible items after filtering</translation>
     </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>已加密</source>
+        <translation>Encrypted</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>无法预览</source>
+        <translation>Cannot preview</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>空压缩包</source>
+        <translation>Empty archive</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 个文件夹</source>
+        <translation>%1 folders</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 个文件</source>
+        <translation>%1 files</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>浏览</source>
+        <translation>Browse</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>浏览压缩包</source>
+        <translation>Browse archive</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>此压缩包已加密</source>
+        <translation>This archive is encrypted</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>解压时输入密码后即可查看内容</source>
+        <translation>Enter the password when extracting to view its contents</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>仅显示前 200 项</source>
+        <translation>Showing first 200 items</translation>
+    </message>
 </context>
 <context>
     <name>Localize</name>
@@ -3426,6 +3476,11 @@
         <location filename="../Localize.js"/>
         <source>（占用：%1）</source>
         <translation> (held by: %1)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>请安装 7z、unrar 或 bsdtar 以查看此压缩包格式</source>
+        <translation>Install 7z, unrar, or bsdtar to open this archive format</translation>
     </message>
 </context>
 <context>
@@ -7500,6 +7555,11 @@
         <location filename="../ShellWindow.qml"/>
         <source>选择其他应用</source>
         <translation>Choose another app</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>打开压缩包</source>
+        <translation>Open archive</translation>
     </message>
 </context>
 <context>

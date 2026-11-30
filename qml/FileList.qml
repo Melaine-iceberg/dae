@@ -1175,6 +1175,8 @@ Item {
     function activatePath(path, isDir) {
         if (isDir)
             root.navigateRequested(path)
+        else if (!root.remote && Workspace.isBrowsableArchive(path))
+            root.navigateRequested("archive:" + path + "!")
         else if (root.remote)
             root.remoteOpenRequested(path)
         else if (root.enterArchive !== null && root.enterArchive(path))
@@ -1745,6 +1747,23 @@ Item {
             if (index >= 0)
                 root.handleActivate(index)
             return true
+        }
+        // Yazi-style directory and archive traversal in list view: Right enters
+        // folders or browsable archives, Left climbs to the parent folder.
+        if (root.viewMode === "list"
+                && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier
+                                       | Qt.MetaModifier | Qt.ShiftModifier)) === 0) {
+            if (event.key === Qt.Key_Right && index >= 0 && root.model !== null) {
+                const path = root.pathAtIndex(index)
+                const isDir = root.model.isDirectoryAt(index)
+                if (path !== "" && (isDir || (!root.remote && Workspace.isBrowsableArchive(path)))) {
+                    root.activatePath(path, isDir)
+                    return true
+                }
+            } else if (event.key === Qt.Key_Left) {
+                root.upRequested()
+                return true
+            }
         }
 
         // The selection cursor follows the keyboard the same way it follows
@@ -3229,6 +3248,7 @@ Item {
                     onActivateRequested: function (path, isDir) {
                         root.activatePath(path, isDir)
                     }
+                    onUpRequested: root.upRequested()
                     onContextRequested: function (path, isDir, x, y) {
                         root.contextRequested(path, isDir, x, y)
                     }

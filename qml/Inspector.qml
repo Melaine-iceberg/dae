@@ -184,10 +184,21 @@ Item {
     readonly property bool showsRich: root.single && controller.hasText
         && !controller.isMarkdown && controller.contentHtml !== ""
     readonly property bool showsFolder: root.single && controller.isDirectory
+    readonly property bool showsArchive: root.single && controller.hasArchive
+    readonly property var archiveEntries: {
+        if (!root.showsArchive || controller.archiveEntriesJson === "")
+            return []
+        try {
+            const parsed = JSON.parse(controller.archiveEntriesJson)
+            return Array.isArray(parsed) ? parsed : []
+        } catch (error) {
+            return []
+        }
+    }
     readonly property bool showsFallback: root.single && !root.showsMedia
         && !root.showsThumbnail && !root.showsOffice && !root.showsText
         && !root.showsMarkdown && !root.showsRich && !root.showsFolder
-        && controller.path !== ""
+        && !root.showsArchive && controller.path !== ""
 
     /// The directory total is only measured when asked: a deep tree is a
     /// minute of I/O, so the row starts as an action instead of a number.
@@ -316,6 +327,45 @@ Item {
         showPaths([])
     }
 
+    function archiveRowGlyph(isDir, category) {
+        if (isDir)
+            return "folder"
+        switch (category) {
+        case "image":
+        case "code":
+        case "archive":
+        case "text":
+        case "link":
+            return category
+        case "video":
+        case "audio":
+            return "media"
+        case "executable":
+            return "exe"
+        default:
+            return "file"
+        }
+    }
+
+    function archiveSummaryText() {
+        if (controller.archiveEncrypted)
+            return qsTr("已加密")
+        if (controller.archiveError !== "")
+            return qsTr("无法预览")
+        const folders = controller.archiveFolderCount
+        const files = controller.archiveFileCount
+        if (folders === 0 && files === 0)
+            return qsTr("空压缩包")
+        const parts = []
+        if (folders > 0)
+            parts.push(qsTr("%1 个文件夹").arg(folders))
+        if (files > 0)
+            parts.push(qsTr("%1 个文件").arg(files))
+        if (controller.archiveTotalText !== "")
+            parts.push(controller.archiveTotalText)
+        return parts.join(" · ")
+    }
+
     /// Scrolls the column by `dy` pixels. The quick-preview overlay maps its
     /// arrow and page keys here: in the docked pane the flickable is reachable
     /// with the pointer, but an overlay that traps focus has to move it too.
@@ -323,7 +373,8 @@ Item {
         const inner = root.showsMarkdown ? markdownList
             : (root.showsRich ? richScroller
                 : (root.showsText ? plainScroller
-                    : (root.showsOffice ? officeScroller : null)))
+                    : (root.showsOffice ? officeScroller
+                        : (root.showsArchive ? archiveList : null))))
         if (inner !== null && inner.contentHeight > inner.height + 1) {
             const innerMax = Math.max(0, inner.contentHeight - inner.height)
             inner.contentY = Math.max(0, Math.min(innerMax, inner.contentY + dy))
@@ -1350,6 +1401,251 @@ Item {
                     }
                 }
 
+                // Archive container: a yazi-style entry tree inside the well so
+                // selecting a .zip, .tar, .tar.gz or .7z previews its contents
+                // instead of falling back to a hex dump.
+                Rectangle {
+                    id: archiveCard
+                    visible: root.showsArchive
+                    width: parent.width
+                    height: root.contentWellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    clip: true
+
+                    Item {
+                        id: archiveHeader
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 30
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                        }
+
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.right: archiveBrowseBtn.visible ? archiveBrowseBtn.left : parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            Rectangle {
+                                visible: controller.archiveFormat !== ""
+                                width: formatLabel.implicitWidth + 10
+                                height: 18
+                                radius: Theme.radiusXs
+                                color: Theme.surfaceContainer
+                                anchors.verticalCenter: parent.verticalCenter
+
+                                Text {
+                                    id: formatLabel
+                                    anchors.centerIn: parent
+                                    text: controller.archiveFormat
+                                    color: root.mutedColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.Medium
+                                    textFormat: Text.PlainText
+                                }
+                            }
+
+                            Text {
+                                width: Math.max(0, parent.width - (controller.archiveFormat !== "" ? formatLabel.implicitWidth + 16 : 0))
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.archiveSummaryText()
+                                color: root.faintColor
+                                font.pixelSize: Theme.typeCaption
+                                font.features: { "tnum": 1 }
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                        }
+
+                        Text {
+                            id: archiveBrowseBtn
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: controller.archiveBrowsable && !root.remote
+                            text: qsTr("浏览")
+                            color: archiveBrowseMouse.containsMouse ? Theme.accentHover : root.accent
+                            font.pixelSize: Theme.typeCaption
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+
+                            MouseArea {
+                                id: archiveBrowseMouse
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("浏览压缩包")
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.openRequested("archive:" + controller.path + "!", true)
+                            }
+                        }
+                    }
+
+                    Column {
+                        anchors.centerIn: parent
+                        anchors.verticalCenterOffset: 15
+                        width: Math.min(parent.width - 32, 220)
+                        spacing: 6
+                        visible: controller.archiveEncrypted || controller.archiveError !== ""
+                            || root.archiveEntries.length === 0
+
+                        Glyph {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 28
+                            height: 28
+                            kind: "archive"
+                            tint: Theme.inkTertiary
+                        }
+
+                        Text {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: controller.archiveEncrypted
+                                ? qsTr("此压缩包已加密")
+                                : (controller.archiveError !== ""
+                                    ? Localize.message(controller.archiveError)
+                                    : qsTr("空压缩包"))
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeCaption
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: controller.archiveEncrypted
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("解压时输入密码后即可查看内容")
+                            color: root.faintColor
+                            font.pixelSize: Theme.typeMicro
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+                    }
+
+                    ListView {
+                        id: archiveList
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: archiveHeader.bottom
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 4
+                        anchors.bottomMargin: controller.archiveTruncated ? 22 : 4
+                        visible: !controller.archiveEncrypted && controller.archiveError === ""
+                            && root.archiveEntries.length > 0
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        reuseItems: true
+                        model: root.archiveEntries
+
+                        delegate: Item {
+                            id: archiveRow
+                            required property var modelData
+                            readonly property int rowDepth: Math.min(6, modelData.depth || 0)
+
+                            width: archiveList.width
+                            height: 24
+
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: 4
+                                anchors.rightMargin: 4
+                                radius: Theme.radiusXs
+                                color: archiveRowMouse.containsMouse ? Theme.hover : "transparent"
+                            }
+
+                            Glyph {
+                                id: archiveRowIcon
+                                x: 10 + archiveRow.rowDepth * 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 14
+                                kind: root.archiveRowGlyph(archiveRow.modelData.isDir,
+                                                           archiveRow.modelData.category)
+                                tint: archiveRow.modelData.isDir ? Theme.folderOutline : root.mutedColor
+                            }
+
+                            Text {
+                                id: archiveRowSize
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: archiveRow.modelData.sizeText || ""
+                                color: root.faintColor
+                                font.pixelSize: Theme.typeMicro
+                                font.features: { "tnum": 1 }
+                                textFormat: Text.PlainText
+                            }
+
+                            Text {
+                                anchors.left: archiveRowIcon.right
+                                anchors.leftMargin: 6
+                                anchors.right: archiveRowSize.left
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: archiveRow.modelData.isDir
+                                    ? archiveRow.modelData.name + "/"
+                                    : archiveRow.modelData.name
+                                color: archiveRow.modelData.isDir ? root.textColor : root.mutedColor
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.typeCaption
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+
+                            MouseArea {
+                                id: archiveRowMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: controller.archiveBrowsable && !root.remote
+                                    ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onDoubleClicked: {
+                                    if (!controller.archiveBrowsable || root.remote)
+                                        return
+                                    const inner = String(archiveRow.modelData.innerPath || "")
+                                    if (archiveRow.modelData.isDir) {
+                                        root.openRequested("archive:" + controller.path + "!/" + inner, true)
+                                    } else {
+                                        const slash = inner.lastIndexOf("/")
+                                        const parentInner = slash >= 0 ? "/" + inner.slice(0, slash) : ""
+                                        root.openRequested("archive:" + controller.path + "!" + parentInner, true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ScrollBar {
+                        target: archiveList
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        anchors.top: archiveHeader.bottom
+                        anchors.bottom: parent.bottom
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 6
+                        visible: controller.archiveTruncated
+                        text: qsTr("仅显示前 200 项")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                    }
+                }
+
                 // A type with no inner preview: the family mark and the type
                 // name. The well stays in the layout so the rows below do not
                 // jump between selections.
@@ -1521,7 +1817,9 @@ Item {
                         TextAction {
                             id: openAction
                             label: controller.isDirectory ? qsTr("打开文件夹")
-                                : (root.remote ? qsTr("远程文件") : qsTr("打开"))
+                                : (root.showsArchive && controller.archiveBrowsable && !root.remote
+                                    ? qsTr("浏览压缩包")
+                                    : (root.remote ? qsTr("远程文件") : qsTr("打开")))
                             available: !root.remote || controller.isDirectory
                             onClicked: root.openRequested(controller.path, controller.isDirectory)
                         }

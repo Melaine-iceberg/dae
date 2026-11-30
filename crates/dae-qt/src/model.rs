@@ -1359,7 +1359,9 @@ fn category_for_extension(extension: &str) -> &'static str {
         "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
     ];
     const AUDIO: &[&str] = &["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus"];
-    const ARCHIVE: &[&str] = &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "iso"];
+    const ARCHIVE: &[&str] = &[
+        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso",
+    ];
     const CODE: &[&str] = &[
         "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "qml", "py", "go", "java", "c", "h", "cpp",
         "hpp", "cc", "cs", "rb", "php", "swift", "kt", "kts", "lua", "sh", "bash", "zsh", "ps1",

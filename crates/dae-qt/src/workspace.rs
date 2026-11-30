@@ -2919,6 +2919,12 @@ mod workspace_impl {
 
         #[qslot]
 
+        fn is_browsable_archive(&self, path: String) -> bool {
+            dae_core::fs::archive_view::is_browsable_archive_path(&path.to_string())
+        }
+
+        #[qslot]
+
         fn subdirectories(&self, directory: String) -> Vec<String> {
             let directory = directory.to_string();
             let mut names: Vec<String> = Vec::new();
@@ -2934,6 +2940,19 @@ mod workspace_impl {
                         if let Ok(name) = entry.file_name().into_string() {
                             names.push(name);
                         }
+                    }
+                }
+            } else if !directory.is_empty()
+                && matches!(
+                    dae_core::fs::vfs::scheme_of(&directory),
+                    Ok(dae_core::fs::url::Scheme::Archive)
+                )
+                && let Ok(backend) = dae_core::fs::vfs::resolve(&directory)
+                && let Ok(view) = backend.read_dir(&directory)
+            {
+                for entry in view.entries {
+                    if entry.kind == dae_core::types::EntryKind::Directory {
+                        names.push(entry.name);
                     }
                 }
             }

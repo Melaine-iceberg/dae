@@ -35,6 +35,7 @@ Item {
     property int activePaneIndex: 0
 
     signal activateRequested(string path, bool isDir)
+    signal upRequested()
     signal contextRequested(string path, bool isDir, real x, real y)
     signal emptyContextRequested(real x, real y)
     signal selectionChanged()
@@ -229,8 +230,14 @@ Item {
         }
     }
 
+    function isArchiveRoot(path) {
+        return /^archive:.*!$/i.test(String(path || ""))
+    }
+
     function nameOf(path) {
-        const text = String(path).replace(/[\\/]+$/, "")
+        let text = String(path).replace(/[\\/]+$/, "")
+        if (/^archive:.*!$/i.test(text))
+            text = text.slice(0, -1)
         const parts = text.split(/[\\/]/)
         return parts.length > 0 ? parts[parts.length - 1] : text
     }
@@ -352,7 +359,18 @@ Item {
 
         readonly property string title: root.nameOf(pane.depth === 0 && pane.tab !== null
             ? pane.tab.listing.path : pane.path)
+        readonly property bool isArchiveHeader: root.isArchiveRoot(
+            pane.depth === 0 && pane.tab !== null ? pane.tab.listing.path : pane.path)
         readonly property bool empty: pane.listing.finished && pane.listing.loaded === 0
+
+        function isArchiveDrillable(filePath, isDir) {
+            return !isDir && !pane.listing.remote && filePath !== ""
+                && Workspace.isBrowsableArchive(filePath)
+        }
+
+        function drillTarget(filePath, isDir) {
+            return isDir ? filePath : "archive:" + filePath + "!"
+        }
         readonly property bool emptyFiltered: pane.empty && pane.listing.entryFiltersActive
         readonly property bool emptyError: pane.empty && pane.listing.status !== ""
             && !/^\d+ items?$/.test(pane.listing.status)
@@ -570,7 +588,7 @@ Item {
                 Glyph {
                     width: 14
                     height: 14
-                    kind: "folder"
+                    kind: pane.isArchiveHeader ? "archive" : "folder"
                     tint: pane.activePane ? Theme.ink : Theme.inkSecondary
                 }
 
@@ -632,8 +650,10 @@ Item {
                 case Qt.Key_Right: {
                     const path = list.currentIndex >= 0
                         ? pane.listing.pathAt(list.currentIndex) : ""
-                    if (path !== "" && pane.listing.isDirectoryAt(list.currentIndex)) {
-                        pane.drillRequested(path, pane.depth)
+                    const isDir = list.currentIndex >= 0
+                        && pane.listing.isDirectoryAt(list.currentIndex)
+                    if (path !== "" && (isDir || pane.isArchiveDrillable(path, isDir))) {
+                        pane.drillRequested(pane.drillTarget(path, isDir), pane.depth)
                         event.accepted = true
                     }
                     return
@@ -641,6 +661,9 @@ Item {
                 case Qt.Key_Left:
                     if (pane.depth > 0) {
                         pane.popRequested(pane.depth)
+                        event.accepted = true
+                    } else if (/^archive:/i.test(String(pane.listing.path))) {
+                        root.upRequested()
                         event.accepted = true
                     }
                     return
@@ -697,8 +720,10 @@ Item {
                 rowHeight: pane.rowHeight
 
                 required property bool selected
+                readonly property bool archiveDrillable: pane.isArchiveDrillable(row.filePath, row.isDir)
                 readonly property bool expanded: pane.activeChildPath !== ""
-                    && pane.activeChildPath === row.filePath
+                    && (pane.activeChildPath === row.filePath
+                        || pane.activeChildPath === "archive:" + row.filePath + "!")
                 readonly property bool current: list.currentIndex === row.index
                 readonly property bool cursorActive: list.activeFocus
                     && pane.keyboardCursor && row.current
@@ -738,7 +763,7 @@ Item {
                 trailing: Glyph {
                     width: 12
                     height: 12
-                    visible: row.isDir
+                    visible: row.isDir || row.archiveDrillable
                     kind: "chevron"
                     tint: Theme.inkTertiary
                     opacity: pane.dimmed ? 0.7 : 1
@@ -820,9 +845,9 @@ Item {
                     pane.handleClick(row.index,
                                      (mouse.modifiers & Qt.ControlModifier) !== 0,
                                      (mouse.modifiers & Qt.ShiftModifier) !== 0)
-                    if (row.isDir && (mouse.modifiers
-                                      & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
-                        pane.drillRequested(row.filePath, pane.depth)
+                    if ((row.isDir || row.archiveDrillable)
+                            && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
+                        pane.drillRequested(pane.drillTarget(row.filePath, row.isDir), pane.depth)
                 }
                 onDoubleClicked: function (mouse) {
                     if (mouse.button === Qt.LeftButton)
