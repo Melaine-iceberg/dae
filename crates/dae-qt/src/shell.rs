@@ -44,6 +44,10 @@ pub mod ffi {
         #[rust_name = "cursor_logical_y"]
         fn dae_qt_cursor_logical_y() -> i32;
 
+        #[namespace = "dae_qt"]
+        #[rust_name = "last_tab_drag_cancelled"]
+        fn dae_qt_last_tab_drag_cancelled() -> bool;
+
         include!("window.h");
         #[namespace = "dae_qt"]
         #[rust_name = "focus_window"]
@@ -79,6 +83,12 @@ mod shell_impl {
 
         fn cursor_logical_y(&self) -> i32 {
             ffi::cursor_logical_y()
+        }
+
+        #[qslot]
+
+        fn last_tab_drag_cancelled(&self) -> bool {
+            ffi::last_tab_drag_cancelled()
         }
 
         #[qslot]

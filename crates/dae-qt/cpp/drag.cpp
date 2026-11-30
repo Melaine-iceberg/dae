@@ -2,12 +2,14 @@
 
 #include <QCursor>
 #include <QDrag>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
+#include <QKeyEvent>
 #include <QMimeData>
 #include <QPainter>
 #include <QPen>
@@ -15,6 +17,13 @@
 #include <QPoint>
 #include <QUrl>
 #include <QWindow>
+
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include <string>
 
@@ -27,6 +36,23 @@ namespace {
 /// A drag's modal loop dispatches queued events re-entrantly, so a second
 /// gesture arriving mid-drag must not start a nested drag.
 bool s_drag_in_progress = false;
+bool s_last_tab_drag_cancelled = false;
+
+class TabDragEscapeFilter final : public QObject
+{
+public:
+    bool escape_pressed = false;
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event && event->type() == QEvent::KeyPress) {
+            const auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape)
+                escape_pressed = true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
 
 /// The image the drag cursor carries: the first entry's own shell icon, so a
 /// file looks the same leaving this window as it does in Explorer. Falls back
@@ -241,6 +267,7 @@ int dae_qt_start_tab_drag(const QString& source_token, const QString& title,
                           int height, const QString& background,
                           const QString& border, const QString& text)
 {
+    s_last_tab_drag_cancelled = false;
     if (s_drag_in_progress || width <= 0 || height <= 0)
         return Qt::IgnoreAction;
 
@@ -268,10 +295,30 @@ int dae_qt_start_tab_drag(const QString& source_token, const QString& title,
     drag->setHotSpot(
         QPoint(qBound(0, grab_x, width - 1), qBound(0, grab_y, height - 1)));
 
+    TabDragEscapeFilter escape_filter;
+    qGuiApp->installEventFilter(&escape_filter);
     s_drag_in_progress = true;
     const Qt::DropAction action = drag->exec(Qt::MoveAction);
     s_drag_in_progress = false;
+    qGuiApp->removeEventFilter(&escape_filter);
+
+    if (action == Qt::IgnoreAction) {
+        bool cancelled = escape_filter.escape_pressed;
+#if defined(Q_OS_WIN)
+        if (!cancelled
+            && ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)) {
+            cancelled = true;
+        }
+#endif
+        s_last_tab_drag_cancelled = cancelled;
+    }
     return int(action);
+}
+
+bool dae_qt_last_tab_drag_cancelled()
+{
+    return s_last_tab_drag_cancelled;
 }
 
 int dae_qt_cursor_logical_x()

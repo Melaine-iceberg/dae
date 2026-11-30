@@ -54,6 +54,10 @@ int dae_qt_start_tab_drag(const QString& source_token, const QString& title,
                           int height, const QString& background,
                           const QString& border, const QString& text);
 
+/// Whether the most recent `dae_qt_start_tab_drag` returned `Qt::IgnoreAction`
+/// because the user cancelled the gesture (e.g. Escape) rather than releasing.
+bool dae_qt_last_tab_drag_cancelled();
+
 /// Device-independent cursor position, the space QML `Window.x/y` uses.
 ///
 /// The tab strip reads this once a native drag returns to place a torn-off

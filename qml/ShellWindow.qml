@@ -1160,7 +1160,6 @@ Window {
                 "firstWindow": false,
                 "initialTabs": tabs,
                 "initialActive": active,
-                "material": root.material,
                 "x": record.x,
                 "y": record.y,
                 "width": record.width,
@@ -1292,7 +1291,6 @@ Window {
             "firstWindow": false,
             "initialTabs": [tab],
             "initialActive": 0,
-            "material": root.material,
             "x": Math.round(globalX - 90),
             "y": Math.round(globalY - 18),
             "width": root.width,
@@ -1334,7 +1332,6 @@ Window {
             "token": Shell.newToken(),
             "firstWindow": false,
             "startupPath": path || root.activePath,
-            "material": root.material,
             "x": Math.round(root.x + 32),
             "y": Math.round(root.y + 32),
             "width": root.width,
@@ -6676,17 +6673,21 @@ Window {
             const split = payload.indexOf("\t")
             if (split < 0)
                 return null
+            const token = payload.substring(0, split)
+            const onStrip = drag.y >= topBar.y
+                && drag.y < topBar.y + topBar.height
             return {
-                "token": payload.substring(0, split),
+                "token": token,
                 "index": parseInt(payload.substring(split + 1), 10),
-                "onStrip": drag.y >= topBar.y
-                    && drag.y < topBar.y + topBar.height
+                "onStrip": onStrip,
+                "acceptable": token !== root.token || onStrip
             }
         }
 
         onEntered: function (drag) {
             const tab = draggedTab(drag)
-            if (tab === null) {
+            if (tab === null || !tab.acceptable) {
+                topBar.clearDrop()
                 drag.accepted = false
                 return
             }
@@ -6695,7 +6696,8 @@ Window {
         }
         onPositionChanged: function (drag) {
             const tab = draggedTab(drag)
-            if (tab === null) {
+            if (tab === null || !tab.acceptable) {
+                topBar.clearDrop()
                 drag.accepted = false
                 return
             }
@@ -6706,7 +6708,7 @@ Window {
         onDropped: function (drop) {
             const tab = draggedTab(drop)
             topBar.clearDrop()
-            if (tab === null) {
+            if (tab === null || !tab.acceptable) {
                 drop.accepted = false
                 return
             }
@@ -7884,6 +7886,7 @@ Window {
         Session.saveWindow(root.token, JSON.stringify(root.sessionRecord()))
         if (ShellState.count() <= 1)
             Session.markClean()
+        ShellState.unregister(root.token)
         root.disposeTabs()
         if (!root.firstWindow)
             Qt.callLater(root.destroy)

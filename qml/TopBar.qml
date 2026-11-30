@@ -285,12 +285,6 @@ Item {
         return "folder"
     }
 
-    function insideWindow(x, y) {
-        return hostWindow !== null
-            && x >= hostWindow.x && x < hostWindow.x + hostWindow.width
-            && y >= hostWindow.y && y < hostWindow.y + hostWindow.height
-    }
-
     function showDrop(x) {
         dropX = x
     }
@@ -324,6 +318,7 @@ Item {
         const drop = ShellState.takeTabDrop()
         const globalX = Shell.cursorLogicalX()
         const globalY = Shell.cursorLogicalY()
+        const cancelled = Shell.lastTabDragCancelled() || dropX >= 0
 
         dragging = false
         dragIndex = -1
@@ -345,7 +340,7 @@ Item {
             return
         }
 
-        if (action === Qt.IgnoreAction && !insideWindow(globalX, globalY))
+        if (action === Qt.IgnoreAction && !cancelled)
             tabTornOff(index, globalX, globalY)
     }
 
