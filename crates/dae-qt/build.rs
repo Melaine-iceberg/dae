@@ -324,6 +324,12 @@ fn main() {
             .file(dir.join("parser.c"))
             .flag_if_supported("-Wno-unused-parameter")
             .flag_if_supported("-Wno-unused-but-set-variable");
+        // The generated LaTeX lexer declares `next_state` in START_LEXER but
+        // one rule never branches to it; the label is macro-generated, not
+        // something to fix in the vendored parser.
+        if grammar == "latex" {
+            ts_build.flag_if_supported("-Wno-unused-label");
+        }
         if cfg!(target_env = "msvc") {
             ts_build.flag("-utf-8");
         }
