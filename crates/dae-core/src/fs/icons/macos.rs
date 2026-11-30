@@ -82,6 +82,7 @@ fn render(icon: &NSImage, size: u32) -> Option<FileIcon> {
     Some(FileIcon {
         mime: "image/png",
         bytes,
+        bitmap: None,
     })
 }
 

@@ -1,6 +1,7 @@
 #include "image_provider.h"
 
 #include "dae-qt/src/icons.rs.h"
+#include "icon_image.h"
 #include "material_marks.h"
 
 #include <QFileInfo>
@@ -38,8 +39,11 @@ QString decodedPath(QString id)
     int query = id.indexOf(QLatin1Char('?'));
     if (query >= 0)
         id.truncate(query);
-    while (id.startsWith(QLatin1Char('/')))
-        id.remove(0, 1);
+    // `image://thumbnail/<encoded path>`: QQuickImageProvider hands over
+    // everything after the provider's separator, so an absolute path keeps its
+    // leading slash. Stripping it made every Linux path relative to the
+    // process's working directory, and the provider a miss for every local
+    // file.
     return QUrl::fromPercentEncoding(id.toUtf8());
 }
 
@@ -131,12 +135,33 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     }
 
     // PDF first pages, video frames and formats Qt has no image plugin for.
+    // Linux hands back the shared cache file itself; opening it here keeps the
+    // PNG out of the bridge and out of a second in-memory copy.
     if (image.isNull()) {
-        const rust::Vec<uint8_t> bytes = dae_qt_render_system_thumbnail(
+        const ThumbnailImage thumbnail = dae_qt_render_system_thumbnail(
             path.toStdString(), dimension, info.lastModified().toMSecsSinceEpoch());
-        if (!bytes.empty()) {
-            image = QImage::fromData(reinterpret_cast<const uchar*>(bytes.data()),
-                                     int(bytes.size()));
+        if (!thumbnail.path.empty()) {
+            const QString cached = QString::fromUtf8(
+                thumbnail.path.data(), static_cast<qsizetype>(thumbnail.path.size()));
+            QImageReader reader(cached);
+            reader.setAutoTransform(true);
+            const QSize original = reader.size();
+            if (original.isValid() && original.width() > 0 && original.height() > 0) {
+                const QSize target =
+                    original.scaled(dimension, dimension, Qt::KeepAspectRatio);
+                if (target.isValid())
+                    reader.setScaledSize(target);
+            }
+            image = reader.read();
+            if (!image.isNull()
+                && (image.width() > dimension || image.height() > dimension)) {
+                image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                                     Qt::SmoothTransformation);
+            }
+        } else if (!thumbnail.bytes.empty()) {
+            image = QImage::fromData(
+                reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
+                int(thumbnail.bytes.size()));
         }
     }
 
@@ -234,17 +259,17 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
         dimension = kDefaultIconSize;
     dimension = qBound(kMinIconSize, dimension, kMaxIconSize);
 
-    rust::Vec<uint8_t> bytes;
+    IconImage icon{};
     if (body.startsWith(QStringLiteral("type/"))) {
         const QByteArray extension =
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
-        bytes = dae_qt_render_type_icon(
+        icon = dae_qt_render_type_icon(
             std::string(extension.constData(), extension.size()), dimension);
     } else if (body.startsWith(QStringLiteral("name/"))) {
         // A freedesktop icon name, or a colon-separated list of candidates.
         const QByteArray names =
             QUrl::fromPercentEncoding(body.mid(5).toUtf8()).toUtf8();
-        bytes = dae_qt_render_named_icon(
+        icon = dae_qt_render_named_icon(
             std::string(names.constData(), names.size()), dimension);
     } else if (body.startsWith(QStringLiteral("path/"))) {
         const QByteArray path =
@@ -253,16 +278,12 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
             query.queryItemValue(QStringLiteral("v")).toUtf8();
         const bool isDir =
             query.queryItemValue(QStringLiteral("dir")) == QStringLiteral("1");
-        bytes = dae_qt_render_file_icon(
+        icon = dae_qt_render_file_icon(
             std::string(path.constData(), path.size()), isDir, dimension,
             std::string(version.constData(), version.size()));
     }
 
-    if (bytes.empty())
-        return {};
-
-    QImage image = QImage::fromData(reinterpret_cast<const uchar*>(bytes.data()),
-                                    int(bytes.size()));
+    QImage image = icon_image(icon);
     if (image.isNull())
         return {};
 

@@ -33,6 +33,7 @@ pub(super) fn extract(path: &str, size: u32, _is_dir: bool) -> Option<FileIcon> 
     Some(FileIcon {
         mime: "image/png",
         bytes,
+        bitmap: None,
     })
 }
 
@@ -89,6 +90,7 @@ pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
     bytes.map(|bytes| FileIcon {
         mime: "image/png",
         bytes,
+        bitmap: None,
     })
 }
 

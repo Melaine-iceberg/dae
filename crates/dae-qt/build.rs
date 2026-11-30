@@ -225,6 +225,7 @@ fn main() {
         "cpp/activation.h",
         "cpp/clipboard.h",
         "cpp/drag.h",
+        "cpp/icon_image.h",
         "cpp/image_provider.h",
         "cpp/ime.h",
         "cpp/lookup.h",

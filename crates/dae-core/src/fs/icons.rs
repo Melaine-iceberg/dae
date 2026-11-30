@@ -18,12 +18,25 @@
 //! frontend keeps its own artwork.
 
 /// One rendered icon. `mime` travels with the bytes because the producers
-/// disagree about format: Linux rasterizes a themed SVG to PNG at the requested
-/// size (see `icons::linux` for why the vector must not reach the renderer),
-/// while the other two platforms hand back whatever their shell extracted.
+/// disagree about format: Linux can hand over a raw RGBA bitmap (the decoded
+/// form) or an encoded file, while the other two platforms hand back whatever
+/// their shell extracted.
 pub struct FileIcon {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
+    /// Set when `bytes` is a raw RGBA8 bitmap rather than an encoded file: the
+    /// pixels are `R, G, B, A` bytes, straight (not premultiplied) alpha, and
+    /// `stride` is the row length in bytes. `None` means `bytes` is a file the
+    /// renderer decodes itself.
+    pub bitmap: Option<BitmapLayout>,
+}
+
+/// The geometry of a raw RGBA8 bitmap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitmapLayout {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -94,6 +107,36 @@ pub fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
     backend::extract_type(extension, size)
 }
 
+/// [`extract`] with an SVG decoded to RGBA pixels where the backend can do it
+/// without the encode/decode round trip [`extract`] pays for a data URL.
+///
+/// The Qt image provider takes this form; a caller that needs self-contained
+/// bytes (a `data:` URL) keeps using [`extract`]. Platforms whose shell has no
+/// vector form answer exactly like [`extract`], so the bytes are always safe to
+/// decode — check [`FileIcon::bitmap`] to know which form arrived.
+pub fn extract_decoded(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::extract_decoded(path, size, is_dir)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        backend::extract(path, size, is_dir)
+    }
+}
+
+/// [`extract_type`] with an SVG decoded to RGBA pixels. See [`extract_decoded`].
+pub fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIcon> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::extract_type_decoded(extension, size)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        backend::extract_type(extension, size)
+    }
+}
+
 /// The theme's own icon for a name — a `.desktop`'s `Icon=` value — at `size`.
 ///
 /// Linux only. The other two platforms key their icons on a file, and a name
@@ -104,7 +147,18 @@ pub fn named(name: &str, size: u32) -> Option<FileIcon> {
     linux::resolve_named_icon(name, size)
 }
 
+/// [`named`] with an SVG decoded to RGBA pixels. See [`extract_decoded`].
+#[cfg(target_os = "linux")]
+pub fn named_decoded(name: &str, size: u32) -> Option<FileIcon> {
+    linux::resolve_named_icon_decoded(name, size)
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn named(_name: &str, _size: u32) -> Option<FileIcon> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn named_decoded(_name: &str, _size: u32) -> Option<FileIcon> {
     None
 }

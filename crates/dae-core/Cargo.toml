@@ -27,8 +27,8 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
 # The icon backends: macOS re-encodes AppKit's TIFF as PNG, Windows encodes the
-# shell's DIB. Thumbnail decoding stays in the shells' renderers.
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+# shell's DIB. Thumbnail decoding stays in the shells' renderers. Both are
+# target-specific, so Linux does not pull the crate in at all.
 # `fs::media_meta`: image EXIF for the preview pane's metadata block.
 kamadak-exif = "0.6"
 keyring = "4.1.6"
@@ -143,6 +143,11 @@ windows = { version = "0.62.2", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The only two users are `fs::windows_image` and `fs::icons::macos`; neither
+# module exists on Linux.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The icon theme's SVG answers are rasterized out of process-free gdk-pixbuf

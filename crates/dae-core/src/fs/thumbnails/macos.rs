@@ -72,6 +72,7 @@ pub(super) fn extract(path: &str, size: u32, _modified: Option<SystemTime>) -> O
         .then_some(Thumbnail {
             mime: "image/png",
             bytes,
+            path: None,
         })
 }
 

@@ -23,20 +23,19 @@
 //!     mimetypes icons live under `48x48/`. Parsing the index is the difference
 //!     between "works on the machine it was written on" and works on a user's.
 //!
-//! SVG answers are rasterized here, at the size the row asked for, and travel
-//! as PNG. Handing the vector to WebKitGTK does not work: it rasterizes an SVG
-//! in an `<img>` at the CSS box rather than at the device pixels and then
-//! upscales that bitmap, so a 16 CSS-px row on a 1.5-scale display drew a 16-px
-//! render blown up to 24 — a smear where the same vector rendered at 24 by
-//! `rsvg-convert` is crisp. gdk-pixbuf is the same librsvg the desktop's own
-//! icon loaders drive, and it needs no display, so the crisp render costs one
-//! small crate and no main-thread hop.
+//! SVG answers are rasterized here, at the size the row asked for. The Qt
+//! image provider takes a raw RGBA bitmap, so the pixels cross the bridge once
+//! and `QImage` adopts them without decoding a PNG this side just encoded;
+//! `named_icon_data_url`, which has to be self-contained, still asks for PNG.
+//! gdk-pixbuf is the same librsvg the desktop's own icon loaders drive, and it
+//! needs no display, so the crisp render costs one small crate and no
+//! main-thread hop.
 
-use super::FileIcon;
+use super::{BitmapLayout, FileIcon};
 use crate::xdg::{config_roots, data_roots, home_dir};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// How far the `Inherits=` walk goes. Real chains are two or three deep; this
 /// is the cycle guard, not a working limit.
@@ -50,8 +49,29 @@ const DEFAULT_ICON_THEME: &str = "Adwaita";
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// How an SVG answer leaves this module.
+///
+/// `Encoded` is a PNG for callers that need self-contained bytes (a `data:`
+/// URL). `Decoded` is the raw RGBA bitmap the Qt image provider takes, which
+/// skips the PNG encoder on this side and the PNG decoder on the other. The
+/// encoded form is kept because a `data:` URL cannot carry raw pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IconOutput {
+    Encoded,
+    Decoded,
+}
+
 /// The icon the desktop theme would show for this path.
 pub(super) fn extract(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> {
+    extract_with(path, size, is_dir, IconOutput::Encoded)
+}
+
+/// [`extract`] with an SVG decoded to RGBA.
+pub(super) fn extract_decoded(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> {
+    extract_with(path, size, is_dir, IconOutput::Decoded)
+}
+
+fn extract_with(path: &str, size: u32, is_dir: bool, output: IconOutput) -> Option<FileIcon> {
     let names = icon_names_for(Path::new(path), is_dir);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
 
@@ -64,7 +84,7 @@ pub(super) fn extract(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> {
         &["mimetypes", "places"]
     };
 
-    lookup(&names, contexts, size)
+    lookup(&names, contexts, size, output)
 }
 
 /// The icon the theme draws for a whole file type, named by its extension.
@@ -72,12 +92,21 @@ pub(super) fn extract(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> {
 /// The path-shaped half of [`extract`] is what this drops: the mimetype names
 /// come from `mime_guess`, which reads an extension off a string and never the
 /// file behind it. That is what lets one answer serve every `.rs` in a column of
-/// 800, and it is why no request for a type icon touches the disk.
+/// 800, and it is why no request for a type icon touches the file itself.
 pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
+    extract_type_with(extension, size, IconOutput::Encoded)
+}
+
+/// [`extract_type`] with an SVG decoded to RGBA.
+pub(super) fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIcon> {
+    extract_type_with(extension, size, IconOutput::Decoded)
+}
+
+fn extract_type_with(extension: &str, size: u32, output: IconOutput) -> Option<FileIcon> {
     let names = type_icon_names(extension, false);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
 
-    lookup(&names, &["mimetypes", "places"], size)
+    lookup(&names, &["mimetypes", "places"], size, output)
 }
 
 /// Themed icon names (a `.desktop`'s `Icon=`, which is where the context menu
@@ -95,6 +124,15 @@ pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
 /// The order is the theme spec's, so it is preserved; `:` cannot appear inside an
 /// icon name, which is what lets the whole list ride in one query parameter.
 pub(crate) fn resolve_named_icon(name: &str, size: u32) -> Option<FileIcon> {
+    resolve_named_icon_with(name, size, IconOutput::Encoded)
+}
+
+/// [`resolve_named_icon`] with an SVG decoded to RGBA.
+pub(crate) fn resolve_named_icon_decoded(name: &str, size: u32) -> Option<FileIcon> {
+    resolve_named_icon_with(name, size, IconOutput::Decoded)
+}
+
+fn resolve_named_icon_with(name: &str, size: u32, output: IconOutput) -> Option<FileIcon> {
     let names = icon_candidates(name);
     if names.is_empty() {
         return None;
@@ -106,7 +144,7 @@ pub(crate) fn resolve_named_icon(name: &str, size: u32) -> Option<FileIcon> {
     // launcher's `Icon=` really does name, because packs place their glyphs
     // inconsistently.
     const APP_CONTEXTS: &[&str] = &["applications", "actions", "status", "mimetypes", "places"];
-    lookup(&names, APP_CONTEXTS, size)
+    lookup(&names, APP_CONTEXTS, size, output)
 }
 
 /// The names in one colon-joined icon field, in the order to try them.
@@ -248,10 +286,107 @@ fn is_executable(path: &Path) -> bool {
 // The search
 // ---------------------------------------------------------------------------
 
+/// The files present in the theme directories the search has looked at, read
+/// once per process.
+///
+/// The search used to ask the disk about every candidate path: a name no theme
+/// ships cost `names × themes × roots × directories × formats` failed `open`
+/// calls. Almost all of those answers are "absent", and the inventory needed to
+/// say so is one `read_dir` per directory. The index keeps that inventory.
+///
+/// A directory is listed on first use, not when the chain is built, so a theme
+/// the lookup never reaches costs nothing. A directory that cannot be listed is
+/// remembered as [`DirectoryFiles::Unreadable`] and the caller probes it
+/// directly: an EMFILE or a permission problem must not turn a present icon
+/// into a permanent miss, and those cases are rare enough that the old path is
+/// the right fallback for them.
+struct IconIndex {
+    /// The XDG data roots, read once so the index and the chain cannot disagree
+    /// about where a theme lives.
+    roots: Vec<PathBuf>,
+    directories: Mutex<HashMap<PathBuf, DirectoryFiles>>,
+}
+
+enum DirectoryFiles {
+    /// Every file name the directory held when it was listed.
+    Listed(HashSet<Box<str>>),
+    /// The directory does not exist, so every candidate in it is absent.
+    Missing,
+    /// The listing failed for a reason other than absence; probe candidates
+    /// directly rather than claiming they are absent.
+    Unreadable,
+}
+
+fn icon_index() -> &'static IconIndex {
+    static INDEX: std::sync::LazyLock<IconIndex> = std::sync::LazyLock::new(|| IconIndex {
+        roots: data_roots(),
+        directories: Mutex::new(HashMap::new()),
+    });
+
+    &INDEX
+}
+
+impl IconIndex {
+    /// Whether `directory` exists, without probing every child.
+    fn directory_exists(&self, directory: &Path) -> bool {
+        let mut directories = self.lock();
+        !matches!(
+            directories
+                .entry(directory.to_owned())
+                .or_insert_with(|| list_directory(directory)),
+            DirectoryFiles::Missing
+        )
+    }
+
+    /// Whether `file_name` was in `directory` when it was listed.
+    ///
+    /// `true` for an unreadable directory: the caller then tries the file and
+    /// keeps the old behaviour for a case the inventory cannot answer.
+    fn contains(&self, directory: &Path, file_name: &str) -> bool {
+        let mut directories = self.lock();
+        directories
+            .entry(directory.to_owned())
+            .or_insert_with(|| list_directory(directory))
+            .contains(file_name)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, DirectoryFiles>> {
+        self.directories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+impl DirectoryFiles {
+    fn contains(&self, file_name: &str) -> bool {
+        match self {
+            Self::Listed(files) => files.contains(file_name),
+            Self::Missing => false,
+            Self::Unreadable => true,
+        }
+    }
+}
+
+fn list_directory(directory: &Path) -> DirectoryFiles {
+    match std::fs::read_dir(directory) {
+        Ok(entries) => {
+            let mut files = HashSet::new();
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    files.insert(name.into());
+                }
+            }
+            DirectoryFiles::Listed(files)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DirectoryFiles::Missing,
+        Err(_) => DirectoryFiles::Unreadable,
+    }
+}
+
 /// Looks the first resolvable name up across the theme chain and the data roots.
-fn lookup(names: &[&str], contexts: &[&str], size: u32) -> Option<FileIcon> {
+fn lookup(names: &[&str], contexts: &[&str], size: u32, output: IconOutput) -> Option<FileIcon> {
     let chain = theme_chain();
-    let roots = data_roots();
+    let index = icon_index();
 
     // Name outermost, deliberately. GTK trades name preference against size
     // distance in a single score, but the names handed here are a *preference*
@@ -261,19 +396,31 @@ fn lookup(names: &[&str], contexts: &[&str], size: u32) -> Option<FileIcon> {
         // An absolute `Icon=` value is a path, not a themed name, and no theme
         // search can answer it. Checked once per name rather than per theme.
         if name.starts_with('/') {
-            if let Some(icon) = read_icon_file(Path::new(name), size) {
+            if let Some(icon) = read_icon_file(Path::new(name), size, output) {
                 return Some(icon);
             }
             continue;
         }
 
         for theme in chain {
-            for root in &roots {
+            for root in &index.roots {
                 let base = root.join("icons").join(&theme.name);
+                // A theme usually lives in one root; skipping the roots that do
+                // not carry it is one cached `read_dir` per name rather than a
+                // failed probe per directory.
+                if !index.directory_exists(&base) {
+                    continue;
+                }
+
                 for directory in theme.directories_for(contexts, size) {
+                    let directory = base.join(directory);
                     for extension in ["svg", "png"] {
-                        let candidate = base.join(directory).join(format!("{name}.{extension}"));
-                        if let Some(icon) = read_icon_file(&candidate, size) {
+                        let file_name = format!("{name}.{extension}");
+                        if !index.contains(&directory, &file_name) {
+                            continue;
+                        }
+                        let candidate = directory.join(&file_name);
+                        if let Some(icon) = read_icon_file(&candidate, size, output) {
                             return Some(icon);
                         }
                     }
@@ -284,10 +431,17 @@ fn lookup(names: &[&str], contexts: &[&str], size: u32) -> Option<FileIcon> {
         // Last resort for this name, and the one place the theme structure is
         // bypassed: packages that never installed a themed icon drop a file into
         // `/usr/share/pixmaps`.
-        for extension in ["svg", "png"] {
-            let candidate = Path::new("/usr/share/pixmaps").join(format!("{name}.{extension}"));
-            if let Some(icon) = read_icon_file(&candidate, size) {
-                return Some(icon);
+        let pixmaps = Path::new("/usr/share/pixmaps");
+        if index.directory_exists(pixmaps) {
+            for extension in ["svg", "png"] {
+                let file_name = format!("{name}.{extension}");
+                if !index.contains(pixmaps, &file_name) {
+                    continue;
+                }
+                let candidate = pixmaps.join(&file_name);
+                if let Some(icon) = read_icon_file(&candidate, size, output) {
+                    return Some(icon);
+                }
             }
         }
     }
@@ -602,27 +756,29 @@ fn mime_for_extension(extension: &str) -> Option<&'static str> {
 /// a miss, not an error — themes are dropped and half-installed often enough
 /// that one broken file must not blank a whole directory.
 ///
-/// An SVG is rendered to a PNG of `size` pixels on the way out — see the module
-/// docs for why the vector must not reach the webview. A host with no SVG
-/// pixbuf loader keeps the old answer rather than losing the icon to it.
-fn read_icon_file(path: &Path, size: u32) -> Option<FileIcon> {
+/// An SVG is rasterized at `size` pixels into the form `output` asks for: PNG
+/// for a data URL, raw RGBA for the image provider. A host with no SVG pixbuf
+/// loader keeps the file's own bytes rather than losing the icon to it.
+fn read_icon_file(path: &Path, size: u32, output: IconOutput) -> Option<FileIcon> {
     let mime = mime_for_extension(path.extension()?.to_str()?)?;
     if mime == "image/svg+xml"
-        && let Some(bytes) = rasterize_svg(path, size)
+        && let Some(icon) = rasterize_svg(path, size, output)
     {
-        return Some(FileIcon {
-            mime: "image/png",
-            bytes,
-        });
+        return Some(icon);
     }
     let bytes = std::fs::read(path).ok()?;
     if bytes.is_empty() {
         return None;
     }
-    Some(FileIcon { mime, bytes })
+    Some(FileIcon {
+        mime,
+        bytes,
+        bitmap: None,
+    })
 }
 
-/// The vector at `size` pixels, as PNG bytes.
+/// The vector at `size` pixels, in the form the caller can hand over without an
+/// encoder/decoder round trip.
 ///
 /// `from_file_at_size` fits the viewBox into the box preserving aspect ratio,
 /// which for the square artwork every theme ships is exactly `size`×`size`.
@@ -630,18 +786,64 @@ fn read_icon_file(path: &Path, size: u32) -> Option<FileIcon> {
 /// gdk-pixbuf's loaders need neither, which is the same reason the resolver
 /// here reads theme files instead of driving `GtkIconTheme`.
 #[cfg(target_os = "linux")]
-fn rasterize_svg(path: &Path, size: u32) -> Option<Vec<u8>> {
+fn rasterize_svg(path: &Path, size: u32, output: IconOutput) -> Option<FileIcon> {
     use gdk_pixbuf::Pixbuf;
 
     let edge = i32::try_from(size).ok()?;
     let pixbuf = Pixbuf::from_file_at_size(path, edge, edge).ok()?;
-    pixbuf.save_to_bufferv("png", &[]).ok()
+
+    match output {
+        IconOutput::Encoded => {
+            let bytes = pixbuf.save_to_bufferv("png", &[]).ok()?;
+            Some(FileIcon {
+                mime: "image/png",
+                bytes,
+                bitmap: None,
+            })
+        }
+        IconOutput::Decoded => {
+            // gdk-pixbuf stores straight RGBA; a loader that produced RGB is
+            // widened here so the bridge has one pixel format to copy.
+            let pixbuf = if pixbuf.has_alpha() {
+                pixbuf
+            } else {
+                pixbuf.add_alpha(false, 0, 0, 0).ok()?
+            };
+            if pixbuf.n_channels() != 4 {
+                return None;
+            }
+
+            let width = u32::try_from(pixbuf.width()).ok()?;
+            let height = u32::try_from(pixbuf.height()).ok()?;
+            let stride = u32::try_from(pixbuf.rowstride()).ok()?;
+            let pixels = pixbuf.read_pixel_bytes();
+            let pixels: &[u8] = pixels.as_ref();
+            let needed = usize::try_from(stride)
+                .ok()?
+                .checked_mul(usize::try_from(height).ok()?)?;
+            if pixels.len() < needed {
+                return None;
+            }
+
+            Some(FileIcon {
+                // Not a wire MIME type: the bitmap layout is the signal, and
+                // this string only keeps the field meaningful in a debugger.
+                mime: "image/rgba",
+                bytes: pixels.to_vec(),
+                bitmap: Some(BitmapLayout {
+                    width,
+                    height,
+                    stride,
+                }),
+            })
+        }
+    }
 }
 
 /// The Windows host this module is test-compiled on has no gdk-pixbuf behind
 /// it, and a theme lookup there is a miss anyway.
 #[cfg(not(target_os = "linux"))]
-fn rasterize_svg(_path: &Path, _size: u32) -> Option<Vec<u8>> {
+fn rasterize_svg(_path: &Path, _size: u32, _output: IconOutput) -> Option<FileIcon> {
     None
 }
 
@@ -846,7 +1048,15 @@ Type=Fixed
     /// rather than depending on the host's icon set.
     #[test]
     fn an_unresolvable_name_is_none_not_a_panic() {
-        assert!(lookup(&["dae-no-such-icon-name-zzz"], &["apps"], 16).is_none());
+        assert!(
+            lookup(
+                &["dae-no-such-icon-name-zzz"],
+                &["apps"],
+                16,
+                IconOutput::Encoded
+            )
+            .is_none()
+        );
         assert!(resolve_named_icon("", 16).is_none());
         assert!(resolve_named_icon("-", 16).is_none());
     }
@@ -878,14 +1088,159 @@ Type=Fixed
 
     #[test]
     fn an_unreadable_icon_file_is_a_miss() {
-        assert!(read_icon_file(Path::new("/nonexistent/folder.svg"), 32).is_none());
+        assert!(
+            read_icon_file(
+                Path::new("/nonexistent/folder.svg"),
+                32,
+                IconOutput::Encoded
+            )
+            .is_none()
+        );
         // A `.xpm` that exists is still not something to hand to a renderer.
-        assert!(read_icon_file(Path::new("/usr/share/pixmaps"), 32).is_none());
+        assert!(read_icon_file(Path::new("/usr/share/pixmaps"), 32, IconOutput::Encoded).is_none());
+    }
+
+    /// The index is what replaces a failed `open` per candidate with one
+    /// `read_dir` per directory. The second half is the important one: a file
+    /// that appears after the scan must not be found, or this would just be a
+    /// wrapper around `metadata` with extra memory.
+    #[test]
+    fn the_directory_index_answers_from_one_scan() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-icon-index-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create the fixture");
+        std::fs::write(directory.join("present.svg"), b"<svg/>").expect("write a fixture file");
+
+        let index = IconIndex {
+            roots: Vec::new(),
+            directories: Mutex::new(HashMap::new()),
+        };
+        assert!(index.contains(&directory, "present.svg"));
+        assert!(!index.contains(&directory, "absent.svg"));
+        assert!(index.directory_exists(&directory));
+        assert!(!index.directory_exists(&directory.join("no-such-subdirectory")));
+
+        std::fs::write(directory.join("later.svg"), b"<svg/>").expect("write a second file");
+        assert!(
+            !index.contains(&directory, "later.svg"),
+            "the answer comes from the listing the index holds, not from the disk"
+        );
+
+        std::fs::remove_dir_all(directory).expect("remove the fixture");
+    }
+
+    /// The Qt provider takes an SVG as RGBA pixels; the data-URL route still
+    /// needs a self-contained PNG. Both forms must describe the same raster.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_svg_is_available_as_raw_rgba_or_png() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-icon-rgba-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create the fixture");
+        let path = directory.join("square.svg");
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"#,
+        )
+        .expect("write the fixture SVG");
+
+        let encoded =
+            read_icon_file(&path, 32, IconOutput::Encoded).expect("rasterize the SVG as PNG");
+        assert_eq!(encoded.mime, "image/png");
+        assert!(encoded.bitmap.is_none());
+
+        let decoded =
+            read_icon_file(&path, 32, IconOutput::Decoded).expect("rasterize the SVG as pixels");
+        let layout = decoded
+            .bitmap
+            .expect("the decoded form carries its geometry");
+        assert_eq!((layout.width, layout.height), (32, 32));
+        assert!(layout.stride >= layout.width * 4);
+        assert_eq!(
+            decoded.bytes.len(),
+            (layout.stride * layout.height) as usize,
+            "the buffer is exactly the rows the layout describes"
+        );
+
+        std::fs::remove_dir_all(directory).expect("remove the fixture");
     }
 
     #[test]
     fn splits_index_lists_without_leaving_blanks() {
         assert_eq!(split_list("a, b ,,c"), vec!["a", "b", "c"]);
         assert!(split_list("").is_empty());
+    }
+
+    /// Prints what an icon request costs against the host's theme: the search
+    /// for a name no theme has, and the two shapes a real extension takes — a
+    /// first name that hits, and one that has to fall through to its generic.
+    ///
+    /// ```bash
+    /// cd crates/dae-core
+    /// cargo test --lib --release -- --ignored --nocapture reports_icon_lookup_and_rasterization_costs
+    /// ```
+    ///
+    /// The encoded and decoded rows render the same SVG through the two output
+    /// forms the Qt provider can receive; their difference is the PNG encode
+    /// plus decode the decoded form removes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints icon lookup timings against the host theme"]
+    fn reports_icon_lookup_and_rasterization_costs() {
+        use std::time::Instant;
+
+        let median_ms = |body: &dyn Fn()| -> f64 {
+            let mut samples = Vec::with_capacity(15);
+            for _ in 0..15 {
+                let started = Instant::now();
+                body();
+                samples.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        };
+
+        let started = Instant::now();
+        let first = extract_type("pdf", 36);
+        let cold_ms = started.elapsed().as_secs_f64() * 1e3;
+        assert!(
+            first.is_some(),
+            "the host theme must resolve a pdf icon for this measurement"
+        );
+
+        println!();
+        println!("icon pipeline on this host (median of 15 calls)");
+        println!("  first pdf call  {cold_ms:>8.3} ms (theme chain/index + loader init)");
+        println!(
+            "  miss search     {:>8.3} ms (one name through every theme/root/directory)",
+            median_ms(&|| {
+                std::hint::black_box(lookup(
+                    &["dae-no-such-icon-name-zzz"],
+                    &["mimetypes", "places"],
+                    36,
+                    IconOutput::Encoded,
+                ));
+            })
+        );
+        println!(
+            "  pdf hit         {:>8.3} ms (two names, SVG raster + encoded output)",
+            median_ms(&|| {
+                std::hint::black_box(extract_type("pdf", 36));
+            })
+        );
+        println!(
+            "  pdf decoded     {:>8.3} ms (the same SVG as raw pixels)",
+            median_ms(&|| {
+                std::hint::black_box(extract_type_decoded("pdf", 36));
+            })
+        );
+        println!(
+            "  rs hit          {:>8.3} ms (one wasted name, generic SVG raster)",
+            median_ms(&|| {
+                std::hint::black_box(extract_type("rs", 36));
+            })
+        );
     }
 }

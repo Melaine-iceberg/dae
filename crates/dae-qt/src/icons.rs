@@ -13,14 +13,19 @@
 //! ordinary case in a folder of unfamiliar files, and an unremembered miss
 //! repeats the entire theme search for each row that arrives.
 
+use dae_core::fs::icons::FileIcon;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Icons kept before the oldest answer is dropped. A listing shows a few dozen
-/// distinct types; the path-shaped entries (folders with custom icons,
-/// shortcuts) are what make this larger than a screenful.
-const CACHE_ENTRIES: usize = 512;
+/// Type and name icons are shared by whole columns and menus, and a listing
+/// re-requests them constantly; they get the larger budget.
+const SHARED_CACHE_ENTRIES: usize = 512;
+
+/// Path-shaped icons are the few entries with their own artwork (custom folder
+/// icons, shortcuts, executables). A separate budget is what keeps a refresh
+/// that streams hundreds of those from evicting the type answers.
+const PATH_CACHE_ENTRIES: usize = 128;
 
 /// The default icon edge in physical pixels, used only when QML did not say.
 const DEFAULT_EDGE: u32 = 36;
@@ -32,6 +37,25 @@ const PER_FILE_EXTENSIONS: &[&str] = &["exe", "lnk", "url", "ico", "appref-ms", 
 
 #[cxx::bridge]
 pub mod ffi {
+    /// One icon ready for `QImage`: either a raw RGBA8 bitmap (`raw`) with the
+    /// geometry needed to adopt it, or an encoded file the platform's shell
+    /// returned. Empty `bytes` is a miss.
+    struct IconImage {
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        stride: u32,
+        raw: bool,
+    }
+
+    /// A desktop-produced thumbnail: either bytes in hand, or a file the
+    /// renderer opens itself. Linux's shared cache is the second case, which is
+    /// what keeps the PNG out of the bridge and out of a second in-memory copy.
+    struct ThumbnailImage {
+        bytes: Vec<u8>,
+        path: String,
+    }
+
     unsafe extern "C++" {
         include!("image_provider.h");
         #[namespace = "dae_qt"]
@@ -50,15 +74,16 @@ pub mod ffi {
     extern "Rust" {
         /// The OS icon for one path. `version` is the listing's `mtime-size`, so
         /// a folder whose custom icon changed lands on a new cache key.
-        fn dae_qt_render_file_icon(path: &str, is_dir: bool, size: i32, version: &str) -> Vec<u8>;
+        fn dae_qt_render_file_icon(path: &str, is_dir: bool, size: i32, version: &str)
+        -> IconImage;
 
         /// The OS icon shared by every file with `extension`.
-        fn dae_qt_render_type_icon(extension: &str, size: i32) -> Vec<u8>;
+        fn dae_qt_render_type_icon(extension: &str, size: i32) -> IconImage;
 
         /// A launcher's icon name, as found in a `.desktop` entry. Linux only;
         /// the other shells key icons on a file, so this answers empty and the
         /// open-with row keeps its fallback glyph.
-        fn dae_qt_render_named_icon(names: &str, size: i32) -> Vec<u8>;
+        fn dae_qt_render_named_icon(names: &str, size: i32) -> IconImage;
 
         /// A desktop-produced thumbnail (PDF page, video frame, HEIC photo).
         /// `modified_ms` is the source's mtime as the provider's `QFileInfo`
@@ -66,7 +91,11 @@ pub mod ffi {
         /// the cached file with the source, and the provider already paid for
         /// that stat. The image provider's own cache version-tags these, so
         /// they are not kept a second time here.
-        fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> Vec<u8>;
+        fn dae_qt_render_system_thumbnail(
+            path: &str,
+            size: i32,
+            modified_ms: i64,
+        ) -> ThumbnailImage;
 
         /// Whether a path addresses the local disk. The thumbnail provider
         /// asks before it touches `QFileInfo`, which only knows local files.
@@ -158,38 +187,72 @@ pub(crate) fn thumbnail_source(path: &str, version: &str) -> String {
     )
 }
 
-fn dae_qt_render_file_icon(path: &str, is_dir: bool, size: i32, version: &str) -> Vec<u8> {
+fn dae_qt_render_file_icon(path: &str, is_dir: bool, size: i32, version: &str) -> ffi::IconImage {
     let size = clamp_edge(size);
     let key = format!("path|{path}|{is_dir}|{version}|{size}");
-    cached(&key, || {
-        dae_core::fs::icons::extract(path, size, is_dir).map(|icon| icon.bytes)
+    render(CacheClass::Path, &key, || {
+        dae_core::fs::icons::extract_decoded(path, size, is_dir)
     })
-    .unwrap_or_default()
 }
 
-fn dae_qt_render_type_icon(extension: &str, size: i32) -> Vec<u8> {
+fn dae_qt_render_type_icon(extension: &str, size: i32) -> ffi::IconImage {
     let size = clamp_edge(size);
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
     let key = format!("type|{extension}|{size}");
-    cached(&key, || {
-        dae_core::fs::icons::extract_type(&extension, size).map(|icon| icon.bytes)
+    render(CacheClass::Shared, &key, || {
+        dae_core::fs::icons::extract_type_decoded(&extension, size)
     })
-    .unwrap_or_default()
 }
 
-fn dae_qt_render_named_icon(names: &str, size: i32) -> Vec<u8> {
+fn dae_qt_render_named_icon(names: &str, size: i32) -> ffi::IconImage {
     let size = clamp_edge(size);
     let key = format!("name|{names}|{size}");
-    cached(&key, || {
-        dae_core::fs::icons::named(names, size).map(|icon| icon.bytes)
+    render(CacheClass::Shared, &key, || {
+        dae_core::fs::icons::named_decoded(names, size)
     })
-    .unwrap_or_default()
 }
 
-fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> Vec<u8> {
-    dae_core::fs::thumbnails::extract(path, clamp_edge(size), modified_from_ms(modified_ms))
-        .map(|thumbnail| thumbnail.bytes)
+/// Looks one key up, producing it outside the lock, and returns the payload
+/// `QImage` takes. A miss is an empty payload, which the C++ side drops.
+fn render(
+    class: CacheClass,
+    key: &str,
+    produce: impl FnOnce() -> Option<FileIcon>,
+) -> ffi::IconImage {
+    cached(class, key, || produce().map(RenderedIcon::from_file_icon))
         .unwrap_or_default()
+        .into_ffi()
+}
+
+fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ffi::ThumbnailImage {
+    let Some(thumbnail) =
+        dae_core::fs::thumbnails::extract(path, clamp_edge(size), modified_from_ms(modified_ms))
+    else {
+        return ffi::ThumbnailImage {
+            bytes: Vec::new(),
+            path: String::new(),
+        };
+    };
+
+    match thumbnail.path {
+        // The shared cache holds a file the renderer can open; the FFI string
+        // needs UTF-8, and a non-UTF-8 cache name (a basename carried into the
+        // larger buckets) falls back to the bytes rather than a lossy path.
+        Some(file) => match file.to_str() {
+            Some(file) => ffi::ThumbnailImage {
+                bytes: Vec::new(),
+                path: file.to_owned(),
+            },
+            None => ffi::ThumbnailImage {
+                bytes: std::fs::read(file).unwrap_or_default(),
+                path: String::new(),
+            },
+        },
+        None => ffi::ThumbnailImage {
+            bytes: thumbnail.bytes,
+            path: String::new(),
+        },
+    }
 }
 
 
@@ -245,25 +308,120 @@ fn encode(value: &str) -> String {
     out
 }
 
-struct Cache {
-    entries: HashMap<String, Option<Vec<u8>>>,
+/// One icon payload as the cache holds it, before it crosses the bridge.
+#[derive(Clone, Default)]
+struct RenderedIcon {
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: u32,
+    raw: bool,
+}
+
+impl RenderedIcon {
+    fn from_file_icon(icon: FileIcon) -> Self {
+        let bitmap = icon.bitmap;
+        Self {
+            bytes: icon.bytes,
+            width: bitmap.map_or(0, |bitmap| bitmap.width),
+            height: bitmap.map_or(0, |bitmap| bitmap.height),
+            stride: bitmap.map_or(0, |bitmap| bitmap.stride),
+            raw: bitmap.is_some(),
+        }
+    }
+
+    fn into_ffi(self) -> ffi::IconImage {
+        ffi::IconImage {
+            bytes: self.bytes,
+            width: self.width,
+            height: self.height,
+            stride: self.stride,
+            raw: self.raw,
+        }
+    }
+}
+
+/// Which budget a request draws from. Type and name answers are shared by many
+/// rows; path answers are per entry and are the ones a refresh churns through.
+#[derive(Clone, Copy)]
+enum CacheClass {
+    Shared,
+    Path,
+}
+
+/// A bounded least-recently-used map. A hit moves its key to the back, so the
+/// entry a refresh keeps asking for cannot be the next victim — which the old
+/// FIFO queue allowed, and which is what evicted hot type icons under a list of
+/// custom folder icons.
+struct Lru {
+    entries: HashMap<String, Option<RenderedIcon>>,
     order: VecDeque<String>,
+    capacity: usize,
+}
+
+impl Lru {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<&Option<RenderedIcon>> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        if let Some(position) = self.order.iter().position(|entry| entry == key) {
+            self.order.remove(position);
+        }
+        self.order.push_back(key.to_owned());
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: &str, value: Option<RenderedIcon>) {
+        if self.entries.len() >= self.capacity
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.to_owned());
+        self.entries.insert(key.to_owned(), value);
+    }
+}
+
+struct Cache {
+    shared: Lru,
+    path: Lru,
+}
+
+impl Cache {
+    fn class_mut(&mut self, class: CacheClass) -> &mut Lru {
+        match class {
+            CacheClass::Shared => &mut self.shared,
+            CacheClass::Path => &mut self.path,
+        }
+    }
 }
 
 fn cache() -> &'static Mutex<Cache> {
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| {
         Mutex::new(Cache {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
+            shared: Lru::new(SHARED_CACHE_ENTRIES),
+            path: Lru::new(PATH_CACHE_ENTRIES),
         })
-    })
+    });
+    &CACHE
 }
 
-fn cached(key: &str, produce: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+fn cached(
+    class: CacheClass,
+    key: &str,
+    produce: impl FnOnce() -> Option<RenderedIcon>,
+) -> Option<RenderedIcon> {
     {
-        let cache = cache().lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(hit) = cache.entries.get(key) {
+        let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(hit) = cache.class_mut(class).get(key) {
             return hit.clone();
         }
     }
@@ -271,19 +429,13 @@ fn cached(key: &str, produce: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8
     // Extraction runs outside the lock: a shell call can take tens of
     // milliseconds, and holding the mutex would serialize every image-loading
     // thread behind the slowest icon. Two threads may produce the same key at
-    // once; the re-check below keeps the answer (and the FIFO order) single.
+    // once; the re-check below keeps the answer (and the recency order) single.
     let value = produce();
     let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(hit) = cache.entries.get(key) {
+    if let Some(hit) = cache.class_mut(class).get(key) {
         return hit.clone();
     }
-    if cache.entries.len() >= CACHE_ENTRIES
-        && let Some(oldest) = cache.order.pop_front()
-    {
-        cache.entries.remove(&oldest);
-    }
-    cache.order.push_back(key.to_owned());
-    cache.entries.insert(key.to_owned(), value.clone());
+    cache.class_mut(class).insert(key, value.clone());
     value
 }
 
@@ -327,20 +479,81 @@ mod tests {
     fn misses_are_remembered_too() {
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let key = "test|remembered-miss";
-        assert_eq!(
-            cached(key, || {
+        assert!(
+            cached(CacheClass::Shared, key, || {
                 calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 None
-            }),
-            None
+            })
+            .is_none()
         );
-        assert_eq!(
-            cached(key, || {
+        assert!(
+            cached(CacheClass::Shared, key, || {
                 calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 None
-            }),
-            None
+            })
+            .is_none()
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// The difference between this and the FIFO queue it replaced: the entry a
+    /// listing keeps asking for is not the one a refresh evicts.
+    #[test]
+    fn a_hit_keeps_an_entry_from_being_the_eviction_victim() {
+        let mut lru = Lru::new(2);
+        lru.insert("a", None);
+        lru.insert("b", None);
+        assert!(lru.get("a").is_some());
+
+        lru.insert("c", None);
+        assert!(lru.get("a").is_some(), "the touched entry survives");
+        assert!(lru.get("b").is_none(), "the oldest untouched entry goes");
+    }
+
+    /// The two budgets are the point of the split: a directory refresh that
+    /// streams custom folder icons must not push the shared type answers out.
+    #[test]
+    fn path_churn_does_not_evict_shared_icons() {
+        let shared = "test|shared-survives-path-churn";
+        assert!(cached(CacheClass::Shared, shared, || Some(RenderedIcon::default())).is_some());
+
+        for index in 0..=PATH_CACHE_ENTRIES {
+            let key = format!("test|path-churn-{index}");
+            assert!(cached(CacheClass::Path, &key, || Some(RenderedIcon::default())).is_some());
+        }
+
+        let produced = std::sync::atomic::AtomicUsize::new(0);
+        let hit = cached(CacheClass::Shared, shared, || {
+            produced.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        });
+
+        assert!(hit.is_some(), "the shared entry is still there");
+        assert_eq!(
+            produced.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "and it was served from the cache, not produced again"
+        );
+    }
+
+    #[test]
+    fn a_raw_bitmap_carries_its_geometry_across_the_bridge() {
+        let icon = FileIcon {
+            mime: "image/rgba",
+            bytes: vec![1, 2, 3, 4],
+            bitmap: Some(dae_core::fs::icons::BitmapLayout {
+                width: 1,
+                height: 1,
+                stride: 4,
+            }),
+        };
+
+        let rendered = RenderedIcon::from_file_icon(icon).into_ffi();
+        assert!(rendered.raw);
+        assert_eq!(
+            (rendered.width, rendered.height, rendered.stride),
+            (1, 1, 4)
+        );
+        assert_eq!(rendered.bytes, vec![1, 2, 3, 4]);
     }
 }

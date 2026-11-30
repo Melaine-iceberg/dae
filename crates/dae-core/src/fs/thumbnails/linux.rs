@@ -40,9 +40,11 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -73,9 +75,10 @@ const GNOME_FAIL_DIR: &str = "gnome-thumbnail-factory";
 /// the better answer.
 const PRODUCER_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How often a bounded wait looks for an exit: long enough that a healthy
-/// producer costs a handful of polls, short enough that a hung one is reaped
-/// promptly once the deadline passes.
+/// How often the fallback wait looks for an exit. The pidfd path sleeps not at
+/// all: it is woken the moment the child exits. This interval is only what a
+/// kernel without `pidfd_open` pays, and it stays short enough that a hung
+/// producer is reaped promptly once the deadline passes.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// How far into a clip the ffmpeg fallback seeks.
@@ -271,6 +274,9 @@ struct Thumbnailer {
     /// The raw `Exec` line, placeholders still in it: the input, the output and
     /// the size change between requests, so expansion happens per request.
     exec: String,
+    /// The first word of `Exec=`, resolved once when the list is read. A `PATH`
+    /// scan per thumbnail request was the cost this field removes.
+    program: PathBuf,
     /// The `MimeType=` list, lowercased.
     mime_types: Vec<String>,
 }
@@ -341,9 +347,9 @@ fn is_executable(path: &Path) -> bool {
 /// with the same consequence — a thumbnailer installed while this app runs is
 /// picked up on the next launch.
 fn thumbnailers() -> &'static Vec<Thumbnailer> {
-    static CACHE: OnceLock<Vec<Thumbnailer>> = OnceLock::new();
+    static CACHE: LazyLock<Vec<Thumbnailer>> = LazyLock::new(read_thumbnailers);
 
-    CACHE.get_or_init(read_thumbnailers)
+    &CACHE
 }
 
 fn read_thumbnailers() -> Vec<Thumbnailer> {
@@ -435,24 +441,29 @@ fn parse_thumbnailer(text: &str) -> Option<Thumbnailer> {
     }
 
     let words = desktop_entry::split_exec(exec);
-    resolve_program(words.first()?)?;
+    let program = resolve_program(words.first()?)?;
     Some(Thumbnailer {
         exec: exec.to_owned(),
+        program,
         mime_types,
     })
 }
 
 /// What renders one file.
-enum Producer {
+enum Producer<'a> {
     /// A `.thumbnailer` entry, run by expanding its `Exec` line.
-    Thumbnailer { exec: String },
+    Thumbnailer { exec: &'a str, program: &'a Path },
     /// Nothing installed claims this type, so the frame is rendered directly.
-    Ffmpeg { program: PathBuf },
+    Ffmpeg { program: &'a Path },
 }
 
 /// The producer for a path's MIME type, or `None` when nothing installed can
 /// render it.
-fn producer_for(path: &str) -> Option<Producer> {
+///
+/// The programs are borrowed from the process-wide caches (`thumbnailers()` and
+/// `ffmpeg_program()`); a request never scans `PATH` and never clones an `Exec`
+/// line.
+fn producer_for(path: &str) -> Option<Producer<'static>> {
     let mime = mime_for(path)?;
 
     if let Some(thumbnailer) = thumbnailers()
@@ -460,7 +471,8 @@ fn producer_for(path: &str) -> Option<Producer> {
         .find(|entry| covers(&entry.mime_types, &mime))
     {
         return Some(Producer::Thumbnailer {
-            exec: thumbnailer.exec.clone(),
+            exec: &thumbnailer.exec,
+            program: &thumbnailer.program,
         });
     }
 
@@ -474,10 +486,19 @@ fn producer_for(path: &str) -> Option<Producer> {
             "image/heic" | "image/heif" | "image/avif" | "image/jxl"
         );
     if decodable {
-        return which("ffmpeg").map(|program| Producer::Ffmpeg { program });
+        return ffmpeg_program().map(|program| Producer::Ffmpeg { program });
     }
 
     None
+}
+
+/// `ffmpeg` on `PATH`, resolved once for the process. Every video without a
+/// `.thumbnailer` asks this question, and answering it used to walk `PATH` per
+/// file.
+fn ffmpeg_program() -> Option<&'static Path> {
+    static FFMPEG: LazyLock<Option<PathBuf>> = LazyLock::new(|| which("ffmpeg"));
+
+    FFMPEG.as_deref()
 }
 
 /// Types spelled out that `mime_guess` does not know, paired with the MIME name
@@ -540,14 +561,16 @@ const OCTET_STREAM: &str = "application/octet-stream";
 /// `seek` belongs to the ffmpeg fallback alone; a `.thumbnailer` decides where to
 /// start from in its own `Exec` line (`-c 0.10`, `-f`, whatever it ships).
 fn build_command(
-    producer: &Producer,
+    producer: &Producer<'_>,
     input_uri: &str,
     output: &Path,
     size: u32,
     seek: u32,
 ) -> Vec<String> {
     match producer {
-        Producer::Thumbnailer { exec } => expand_exec(exec, input_uri, output, size),
+        Producer::Thumbnailer { exec, program } => {
+            expand_exec(exec, program, input_uri, output, size)
+        }
         Producer::Ffmpeg { program } => ffmpeg_command(program, input_uri, output, size, seek),
     }
 }
@@ -559,13 +582,20 @@ fn build_command(
 /// the single argument its author wrote. Evaluating these lines through `/bin/sh`
 /// would give a path a meaning no thumbnailer spec defines, and an `Exec=` is data
 /// written by whoever packaged the handler.
-fn expand_exec(exec: &str, input_uri: &str, output: &Path, size: u32) -> Vec<String> {
+fn expand_exec(
+    exec: &str,
+    program: &Path,
+    input_uri: &str,
+    output: &Path,
+    size: u32,
+) -> Vec<String> {
     let mut arguments = Vec::new();
 
     for (index, word) in desktop_entry::split_exec(exec).into_iter().enumerate() {
-        // The program, which `Exec=` may spell as a bare name.
+        // The first word is the program already resolved when the thumbnailer
+        // list was read; only the argument words need their codes expanded.
         let argument = match index {
-            0 => resolve_program(&word).map_or(word, |path| path.display().to_string()),
+            0 => program.display().to_string(),
             _ => substitute_codes(&word, input_uri, output, size),
         };
         if !argument.is_empty() {
@@ -642,8 +672,8 @@ fn ffmpeg_command(
 /// whether the file itself is at fault.
 #[derive(Debug)]
 enum Rendered {
-    /// The staged output and the bytes it holds.
-    Frame { staged: PathBuf, bytes: Vec<u8> },
+    /// The staged output, ready to be published.
+    Frame { staged: PathBuf },
     /// Exited non-zero, could not be started, or wrote nothing usable: a property
     /// of this file, worth recording so a later pass does not retry it.
     Rejected,
@@ -668,12 +698,11 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
     let root = cache_home()?.join(THUMBNAIL_DIR);
     let entry = CacheEntry::for_path(path, size);
 
-    // Up to date, so nothing is spawned and no decoder is paid for.
-    if let Some(bytes) = read_fresh(&root.join(&entry.thumbnail), modified) {
-        return Some(Thumbnail {
-            mime: "image/png",
-            bytes,
-        });
+    // Up to date, so nothing is spawned and no decoder is paid for. The file is
+    // handed to the renderer as a path: reading it here only to copy it across
+    // the bridge would be the round trip this branch no longer pays.
+    if let Some(path) = fresh_path(&root.join(&entry.thumbnail), modified) {
+        return Some(png_file(path));
     }
 
     // Already tried since the file last changed.
@@ -704,7 +733,7 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
     }
 
     match outcome {
-        Rendered::Frame { staged, bytes } => Some(publish(&root, &entry, staged, bytes)),
+        Rendered::Frame { staged } => Some(publish(&root, &entry, staged)),
         Rendered::Rejected => {
             record_failure(&root, &entry);
             None
@@ -715,7 +744,7 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
 
 /// Runs a producer once and reads what it wrote.
 fn attempt(
-    producer: &Producer,
+    producer: &Producer<'_>,
     input_uri: &str,
     root: &Path,
     entry: &CacheEntry,
@@ -728,13 +757,14 @@ fn attempt(
     let argv = build_command(producer, input_uri, &staged, edge, seek);
 
     match run(&argv) {
-        Outcome::Succeeded => match collect(&staged) {
-            Some(bytes) => Rendered::Frame { staged, bytes },
-            None => {
+        Outcome::Succeeded => {
+            if produced_png(&staged) {
+                Rendered::Frame { staged }
+            } else {
                 let _ = std::fs::remove_file(&staged);
                 Rendered::Rejected
             }
-        },
+        }
         Outcome::Failed => {
             let _ = std::fs::remove_file(&staged);
             Rendered::Rejected
@@ -784,12 +814,20 @@ fn run(argv: &[String]) -> Outcome {
     }
 }
 
-/// Polls for an exit until [`PRODUCER_TIMEOUT`] passes.
+/// Waits for the child until [`PRODUCER_TIMEOUT`] passes.
 ///
-/// Polled rather than waited on because this runs on a render-pool thread that
-/// must not block indefinitely on a child that never exits.
-fn wait_within(child: &mut Child) -> Option<std::process::ExitStatus> {
+/// Linux wakes on a pidfd the moment the child exits, so a healthy producer
+/// costs no polling sleep at all. Kernels without `pidfd_open` (before 5.3), or
+/// a syscall refused by seccomp, fall back to the timed `try_wait` loop.
+fn wait_within(child: &mut Child) -> Option<ExitStatus> {
     let deadline = Instant::now() + PRODUCER_TIMEOUT;
+
+    #[cfg(target_os = "linux")]
+    match wait_with_pidfd(child, deadline) {
+        PidfdWait::Exited(status) => return Some(status),
+        PidfdWait::TimedOut => return None,
+        PidfdWait::Unavailable => {}
+    }
 
     loop {
         match child.try_wait() {
@@ -797,43 +835,139 @@ fn wait_within(child: &mut Child) -> Option<std::process::ExitStatus> {
             Ok(None) => {}
             Err(_) => return None,
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return None;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
     }
 }
 
-/// Reads a produced file: present, non-empty, and a PNG.
+/// What the pidfd half of [`wait_within`] concluded.
+#[cfg(target_os = "linux")]
+enum PidfdWait {
+    Exited(ExitStatus),
+    TimedOut,
+    /// No pidfd path on this kernel, or it failed in a way that leaves the child
+    /// waitable: the caller polls instead.
+    Unavailable,
+}
+
+/// Waits on the child's pidfd with `poll`, which returns as soon as the process
+/// exits rather than on the next 20 ms tick.
+#[cfg(target_os = "linux")]
+fn wait_with_pidfd(child: &mut Child, deadline: Instant) -> PidfdWait {
+    let pid = child.id();
+    // SAFETY: `pidfd_open` takes two integers and no pointers.
+    let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if descriptor < 0 {
+        // ESRCH means the child exited before the descriptor was opened;
+        // `try_wait` still has the status. Every other error (ENOSYS, EPERM from
+        // a seccomp profile) hands the wait back to the polling loop.
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return match child.try_wait() {
+                Ok(Some(status)) => PidfdWait::Exited(status),
+                _ => PidfdWait::Unavailable,
+            };
+        }
+        return PidfdWait::Unavailable;
+    }
+    // SAFETY: `pidfd_open` returned a descriptor this process owns.
+    let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor as libc::c_int) };
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return PidfdWait::TimedOut;
+        }
+        let millis = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let mut poll = libc::pollfd {
+            fd: descriptor.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialized `pollfd` is valid for the duration of the call.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready == 0 {
+            return PidfdWait::TimedOut;
+        }
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return PidfdWait::Unavailable;
+        }
+        if poll.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+            return PidfdWait::Unavailable;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return PidfdWait::Exited(status),
+            // The descriptor can become readable just before the zombie is
+            // visible to `waitpid`; the next poll is already satisfied.
+            Ok(None) => continue,
+            Err(_) => return PidfdWait::Unavailable,
+        }
+    }
+}
+
+/// Whether a produced file is a non-empty PNG.
 ///
 /// The signature check is the boundary. A handler is asked for a `.png` name and
 /// picks its encoder from that extension, but the bytes come back from a program
 /// somebody else wrote, and the protocol serves them labelled `image/png` — so a
 /// handler that ignored the extension would be a broken image in the listing
 /// rather than the miss it is here.
-fn collect(staged: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(staged).ok()?;
-    if bytes.is_empty() || !bytes.starts_with(PNG_SIGNATURE) {
-        return None;
+///
+/// Only the signature is read: the file is published as a path, so reading the
+/// whole frame here would be work the renderer repeats.
+fn produced_png(staged: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(staged) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < PNG_SIGNATURE.len() as u64 {
+        return false;
     }
-    Some(bytes)
+    let Ok(mut file) = File::open(staged) else {
+        return false;
+    };
+    let mut signature = [0u8; PNG_SIGNATURE.len()];
+    std::io::Read::read_exact(&mut file, &mut signature).is_ok() && signature == PNG_SIGNATURE
 }
 
-/// Moves a rendered thumbnail into the shared cache and hands back its bytes.
-///
-/// Renamed rather than copied, so an entry appears in the cache complete or not at
-/// all — a viewer reading the same directory concurrently never sees half a PNG.
-/// Failing to publish is not a failure to thumbnail: the cache directory may be
-/// unwritable, and the bytes in hand are still the answer the request wants.
-fn publish(root: &Path, entry: &CacheEntry, staged: PathBuf, bytes: Vec<u8>) -> Thumbnail {
-    if std::fs::rename(&staged, root.join(&entry.thumbnail)).is_err() {
-        let _ = std::fs::remove_file(&staged);
+fn png_file(path: PathBuf) -> Thumbnail {
+    Thumbnail {
+        mime: "image/png",
+        bytes: Vec::new(),
+        path: Some(path),
     }
+}
 
+fn png_bytes(bytes: Vec<u8>) -> Thumbnail {
     Thumbnail {
         mime: "image/png",
         bytes,
+        path: None,
     }
+}
+
+/// Moves a rendered thumbnail into the shared cache and hands back its path.
+///
+/// Renamed rather than copied, so an entry appears in the cache complete or not at
+/// all — a viewer reading the same directory concurrently never sees half a PNG.
+/// The renderer opens the published file itself, so the frame is never read and
+/// copied across the bridge. Failing to publish is not a failure to thumbnail:
+/// the cache directory may be unwritable, and the frame in hand is still the
+/// answer the request wants (at the cost of the one read that path avoids).
+fn publish(root: &Path, entry: &CacheEntry, staged: PathBuf) -> Thumbnail {
+    let destination = root.join(&entry.thumbnail);
+    if std::fs::rename(&staged, &destination).is_ok() {
+        return png_file(destination);
+    }
+
+    let bytes = std::fs::read(&staged).unwrap_or_default();
+    let _ = std::fs::remove_file(&staged);
+    png_bytes(bytes)
 }
 
 /// The path a producer writes to.
@@ -857,13 +991,26 @@ fn staged_output(root: &Path, entry: &CacheEntry) -> Option<PathBuf> {
 
 /// Whether `file` exists and is at least as new as its source.
 fn is_fresh(file: &Path, modified: Option<SystemTime>) -> bool {
-    let Ok(metadata) = std::fs::metadata(file) else {
-        return false;
-    };
+    fresh_metadata(file, modified).is_some()
+}
+
+fn fresh_path(file: &Path, modified: Option<SystemTime>) -> Option<PathBuf> {
+    // An empty file is a producer that died mid-write, not a thumbnail; the old
+    // read path rejected it by reading zero bytes, and the stat can do the same
+    // without the read.
+    fresh_metadata(file, modified)
+        .filter(|metadata| metadata.len() > 0)
+        .map(|_| file.to_path_buf())
+}
+
+/// The metadata of a fresh cache file, or `None` when it is missing, not a file,
+/// or older than its source.
+fn fresh_metadata(file: &Path, modified: Option<SystemTime>) -> Option<std::fs::Metadata> {
+    let metadata = std::fs::metadata(file).ok()?;
     if !metadata.is_file() {
-        return false;
+        return None;
     }
-    match (metadata.modified().ok(), modified) {
+    let fresh = match (metadata.modified().ok(), modified) {
         (Some(cached), Some(source)) => cached >= source,
         // A source that cannot be dated cannot be shown to be newer than the
         // cached copy, which is the ordinary reading of the rule — and an exotic
@@ -871,15 +1018,8 @@ fn is_fresh(file: &Path, modified: Option<SystemTime>) -> bool {
         // spawn a decoder on every scroll.
         (Some(_), None) => true,
         (None, _) => false,
-    }
-}
-
-fn read_fresh(file: &Path, modified: Option<SystemTime>) -> Option<Vec<u8>> {
-    if !is_fresh(file, modified) {
-        return None;
-    }
-    let bytes = std::fs::read(file).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
+    };
+    fresh.then_some(metadata)
 }
 
 /// Records that this file produced nothing, so the next request does not try.
@@ -1133,6 +1273,11 @@ mod tests {
         .expect("an entry with an installed handler");
 
         assert_eq!(parsed.exec, "/bin/sh -i %i -o %o -s %s -f");
+        assert_eq!(
+            parsed.program,
+            Path::new("/bin/sh"),
+            "the first word is resolved when the list is read, not per request"
+        );
         // Lowercased on the way in, because shipped files write `audio/AMR`
         // beside `video/mp4` and the lookup mime is lowercase.
         assert_eq!(parsed.mime_types, ["video/mp4", "video/quicktime"]);
@@ -1185,6 +1330,7 @@ mod tests {
         let output = Path::new("/cache/normal/out.png");
         let arguments = expand_exec(
             "/bin/sh -i %i -o %o -s %s",
+            Path::new("/bin/sh"),
             "file:///tmp/a; rm -rf / ;x.mp4",
             output,
             128,
@@ -1211,7 +1357,7 @@ mod tests {
         // `%u` is what glycin's shipped lines ask for; `%i` is the spec's.
         for code in ["%i", "%u", "%f"] {
             let line = format!("/bin/sh --input {code} --output %o");
-            let arguments = expand_exec(&line, "file:///x.mp4", output, 128);
+            let arguments = expand_exec(&line, Path::new("/bin/sh"), "file:///x.mp4", output, 128);
             assert_eq!(
                 arguments[2], "file:///x.mp4",
                 "{code} did not carry the input"
@@ -1220,7 +1366,13 @@ mod tests {
 
         // A code written into the middle of an argument still substitutes.
         assert_eq!(
-            expand_exec("/bin/sh --size=%s", "file:///x.mp4", output, 512)[1],
+            expand_exec(
+                "/bin/sh --size=%s",
+                Path::new("/bin/sh"),
+                "file:///x.mp4",
+                output,
+                512
+            )[1],
             "--size=512"
         );
         // `%%` is a literal percent, and an unknown code expands to nothing —
@@ -1229,6 +1381,7 @@ mod tests {
         assert_eq!(
             expand_exec(
                 "/bin/sh 100%% %z --size=%s --end",
+                Path::new("/bin/sh"),
                 "file:///x.mp4",
                 output,
                 128
@@ -1274,15 +1427,15 @@ mod tests {
     fn a_producer_that_ignored_the_png_extension_is_a_miss() {
         let scratch = Scratch::new("collect");
         let written = scratch.file("out.png", b"\x89PNG\r\n\x1a\nrest", SystemTime::now());
-        assert_eq!(collect(&written).expect("a png"), b"\x89PNG\r\n\x1a\nrest");
+        assert!(produced_png(&written));
 
         // A JPEG, and an empty file, are both reads of a handler that did not do
         // what it was asked — which the protocol must not serve as a PNG.
         let jpeg = scratch.file("jpeg.png", b"\xff\xd8\xff\xe0not a png", SystemTime::now());
-        assert!(collect(&jpeg).is_none());
+        assert!(!produced_png(&jpeg));
         let empty = scratch.file("empty.png", b"", SystemTime::now());
-        assert!(collect(&empty).is_none());
-        assert!(collect(&scratch.path("absent.png")).is_none());
+        assert!(!produced_png(&empty));
+        assert!(!produced_png(&scratch.path("absent.png")));
     }
 
     /// The freshness rule, which is the only invalidation a shared thumbnail
@@ -1308,10 +1461,20 @@ mod tests {
         assert!(!is_fresh(&scratch.path("absent.png"), Some(old)));
 
         assert_eq!(
-            read_fresh(&thumb, Some(old)).expect("read").as_slice(),
+            fresh_path(&thumb, Some(old)).expect("a fresh path"),
+            thumb,
+            "a hit hands back the cached file, not its bytes"
+        );
+        assert!(fresh_path(&thumb, Some(new + Duration::from_secs(1))).is_none());
+        assert_eq!(
+            std::fs::read(fresh_path(&thumb, Some(old)).expect("read")).unwrap(),
             b"pixels"
         );
-        assert!(read_fresh(&thumb, Some(new + Duration::from_secs(1))).is_none());
+
+        // A zero-byte file is a dead producer, and the path handoff must not
+        // turn it into a decode the old read path would have skipped.
+        let empty = scratch.file("empty.png", b"", new);
+        assert!(fresh_path(&empty, Some(old)).is_none());
     }
 
     #[test]
@@ -1345,6 +1508,179 @@ mod tests {
         assert!(resolve_program("dae-no-such-program-zzz").is_none());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_finished_child_is_reaped_through_its_pidfd_when_available() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .expect("spawn sh");
+
+        match wait_with_pidfd(&mut child, Instant::now() + Duration::from_secs(5)) {
+            PidfdWait::Exited(status) => assert_eq!(status.code(), Some(7)),
+            PidfdWait::TimedOut => panic!("the child did not exit within the deadline"),
+            // An old kernel or a seccomp profile; this test still owns the child.
+            PidfdWait::Unavailable => {
+                assert_eq!(child.wait().expect("reap the child").code(), Some(7));
+            }
+        }
+    }
+
+    /// Prints the costs the three changes in this section remove: the per-request
+    /// `PATH` scan, the 20 ms polling floor under a producer, and the full read
+    /// of a cache hit.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture reports_thumbnail_pipeline_costs
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints thumbnail pipeline timings against the host"]
+    fn reports_thumbnail_pipeline_costs() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let median_us = |body: &dyn Fn()| -> f64 {
+            let mut samples = Vec::with_capacity(15);
+            for _ in 0..15 {
+                let started = Instant::now();
+                body();
+                samples.push(started.elapsed().as_secs_f64() * 1e6);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        };
+
+        // Warm the process-wide list before timing the cached path.
+        let Some(producer) = producer_for("/tmp/x.mp4") else {
+            panic!("the host has no video thumbnailer for this measurement");
+        };
+
+        let resolve_us = median_us(&|| {
+            black_box(resolve_program("ffmpegthumbnailer"));
+        });
+        let command_us = median_us(&|| {
+            black_box(build_command(
+                &producer,
+                "file:///tmp/x.mp4",
+                Path::new("/tmp/out.png"),
+                128,
+                0,
+            ));
+        });
+
+        let spawn_sleeper = || {
+            Command::new("sh")
+                .args(["-c", "sleep 0.005"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sh")
+        };
+
+        let pidfd_ms = median_us(&|| {
+            let mut child = spawn_sleeper();
+            black_box(wait_within(&mut child).expect("the child exited"));
+        }) / 1e3;
+
+        let polling_ms = median_us(&|| {
+            let mut child = spawn_sleeper();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => {}
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }) / 1e3;
+
+        let scratch = Scratch::new("bench");
+        let cached = scratch.file("cached.png", &[0u8; 32 * 1024], SystemTime::now());
+        let stat_us = median_us(&|| {
+            black_box(fresh_path(&cached, Some(SystemTime::UNIX_EPOCH)));
+        });
+        let read_us = median_us(&|| {
+            black_box(std::fs::read(&cached).expect("read the cache file"));
+        });
+
+        println!();
+        println!("thumbnail pipeline on this host (median of 15)");
+        println!("  resolve a thumbnailer    {resolve_us:>8.1} us (the old per-request PATH scan)");
+        println!("  producer_for + build     {command_us:>8.1} us (both programs cached)");
+        println!("  pidfd wait (5 ms child)  {pidfd_ms:>8.2} ms");
+        println!("  polling wait (5 ms child){polling_ms:>8.2} ms");
+        println!("  cache-hit stat           {stat_us:>8.1} us");
+        println!("  cache-hit read (32 KiB)  {read_us:>8.1} us");
+    }
+
+    /// The whole chain once, against the host's real producers: generate a
+    /// clip, render it through the installed video thumbnailer, and prove both
+    /// the first publish and the following cache hit hand back the file path.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib -- --ignored --nocapture an_end_to_end_video_thumbnail_is_a_cache_path
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs ffmpeg and a video .thumbnailer on the host"]
+    fn an_end_to_end_video_thumbnail_is_a_cache_path() {
+        let Some(ffmpeg) = which("ffmpeg") else {
+            eprintln!("skipped: no ffmpeg on PATH");
+            return;
+        };
+        if producer_for("/tmp/x.mp4").is_none() {
+            eprintln!("skipped: no video thumbnailer installed");
+            return;
+        }
+
+        let scratch = Scratch::new("e2e");
+        let video = scratch.path("clip.mp4");
+        let generated = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=0.3:size=64x64:rate=10",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&video)
+            .status();
+        if !generated.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: could not generate a test video");
+            return;
+        }
+
+        let path = video.to_str().expect("a UTF-8 temp path");
+        let modified = std::fs::metadata(&video)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+
+        let first = extract(path, 128, modified).expect("the host produced a frame");
+        assert!(
+            first.bytes.is_empty(),
+            "a published frame travels as a cache path"
+        );
+        let cached = first.path.expect("a cache path");
+        assert!(cached.is_file(), "{cached:?}");
+
+        let second = extract(path, 128, modified).expect("the second request hits the cache");
+        assert_eq!(second.path.as_deref(), Some(cached.as_path()));
+        assert!(second.bytes.is_empty());
+
+        let _ = std::fs::remove_file(cached);
+        for failure in CacheEntry::for_path(path, 128)
+            .failure_paths(&cache_home().expect("a cache home").join(THUMBNAIL_DIR))
+        {
+            let _ = std::fs::remove_file(failure);
+        }
+    }
+
     /// The spawn half of the module, which nothing above touches: a producer that
     /// really runs, really writes where `%o` pointed, and really ends up at the
     /// path another application would read.
@@ -1369,15 +1705,16 @@ mod tests {
 
         let root = scratch.path("thumbnails");
         let entry = CacheEntry::for_path("/tmp/x.mp4", 256);
+        let exec = format!("{} %o", script.display());
         let producer = Producer::Thumbnailer {
-            exec: format!("{} %o", script.display()),
+            exec: &exec,
+            program: &script,
         };
 
-        let (bytes, staged) = match attempt(&producer, "file:///tmp/x.mp4", &root, &entry, 256, 0) {
-            Rendered::Frame { bytes, staged } => (bytes, staged),
+        let staged = match attempt(&producer, "file:///tmp/x.mp4", &root, &entry, 256, 0) {
+            Rendered::Frame { staged } => staged,
             _ => panic!("the stub producer ran nothing"),
         };
-        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nstub");
         // Staged inside the bucket it will be published into, and not under a name
         // a viewer would pick up.
         assert_eq!(
@@ -1393,18 +1730,27 @@ mod tests {
                 .starts_with(".dae-")
         );
 
-        publish(&root, &entry, staged.clone(), bytes);
         let published = root.join(&entry.thumbnail);
+        let thumbnail = publish(&root, &entry, staged.clone());
+        assert_eq!(
+            thumbnail.path.as_deref(),
+            Some(published.as_path()),
+            "a published frame travels as the cache path"
+        );
+        assert!(
+            thumbnail.bytes.is_empty(),
+            "the frame is not read into memory on the way out"
+        );
         assert_eq!(
             std::fs::read(&published).expect("published"),
             b"\x89PNG\r\n\x1a\nstub"
         );
         assert!(!staged.exists(), "the staged file outlived the rename");
 
-        // And the next request is a read, not a spawn.
+        // And the next request is a path handoff, not a spawn or a read.
         assert_eq!(
-            read_fresh(&published, Some(SystemTime::UNIX_EPOCH)).expect("cache hit"),
-            b"\x89PNG\r\n\x1a\nstub"
+            fresh_path(&published, Some(SystemTime::UNIX_EPOCH)).expect("cache hit"),
+            published
         );
     }
 
@@ -1421,9 +1767,11 @@ mod tests {
 
         let root = scratch.path("thumbnails");
         let entry = CacheEntry::for_path("/tmp/x.mp4", 128);
+        let exec = format!("{} %o", script.display());
         let rendered = attempt(
             &Producer::Thumbnailer {
-                exec: format!("{} %o", script.display()),
+                exec: &exec,
+                program: &script,
             },
             "file:///tmp/x.mp4",
             &root,

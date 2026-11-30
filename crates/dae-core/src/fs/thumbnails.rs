@@ -14,6 +14,7 @@
 //! `qlmanage`, which is the same generator Finder uses for PDF, video and the
 //! image formats the `image` crate cannot decode.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 /// One thumbnail a desktop produced, labelled with the type its bytes carry.
@@ -23,9 +24,15 @@ use std::time::SystemTime;
 /// `.thumbnailer` is asked for a `.png` output name and checked against its
 /// signature. A caller answers its protocol request with the pair verbatim
 /// rather than assuming one.
+///
+/// Exactly one of `bytes` and `path` is set. Linux's shared cache is a file the
+/// renderer can open itself, so a cache hit and a freshly published frame travel
+/// as a path: reading the file here only to copy it across the bridge and decode
+/// it there is the round trip this field exists to remove.
 pub struct Thumbnail {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
+    pub path: Option<PathBuf>,
 }
 
 /// Extensions with no in-process decoder that some desktop does render.
@@ -135,6 +142,7 @@ mod backend {
         .map(|bytes| Thumbnail {
             mime: "image/png",
             bytes,
+            path: None,
         })
     }
 }
@@ -171,8 +179,8 @@ mod tests {
     fn fetch_remote_reads_a_non_local_image_and_rejects_the_rest() {
         use std::io::Write as _;
 
-        let dir = std::env::temp_dir()
-            .join(format!("dae-thumbnails-remote-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dae-thumbnails-remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -208,11 +216,17 @@ mod tests {
         );
         // A format the desktop produces but the view cannot decode over the
         // wire is not worth the download.
-        assert_eq!(fetch_remote(&format!("{base}/report.pdf"), 1024 * 1024), None);
+        assert_eq!(
+            fetch_remote(&format!("{base}/report.pdf"), 1024 * 1024),
+            None
+        );
         // The byte cap answers before the first read.
         assert_eq!(fetch_remote(&format!("{base}/huge.png"), 64), None);
         // Directories and unknown members miss quietly.
         assert_eq!(fetch_remote(&format!("{base}/folder"), 1024 * 1024), None);
-        assert_eq!(fetch_remote(&format!("{base}/missing.png"), 1024 * 1024), None);
+        assert_eq!(
+            fetch_remote(&format!("{base}/missing.png"), 1024 * 1024),
+            None
+        );
     }
 }

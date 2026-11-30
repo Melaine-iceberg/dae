@@ -28,6 +28,7 @@
 #include <string>
 
 #include "dae-qt/src/icons.rs.h"
+#include "icon_image.h"
 #include "lookup.h"
 
 namespace dae_qt {
@@ -61,18 +62,15 @@ QPixmap drag_preview(const QStringList& paths, int edge)
 {
     const QString& first = paths.first();
     const QByteArray path = first.toUtf8();
-    const rust::Vec<uint8_t> bytes = dae_qt_render_file_icon(
+    const IconImage icon = dae_qt_render_file_icon(
         std::string(path.constData(), path.size()), QFileInfo(first).isDir(),
         edge, std::string());
-    if (!bytes.empty()) {
-        const QImage image = QImage::fromData(
-            reinterpret_cast<const uchar*>(bytes.data()), int(bytes.size()));
-        if (!image.isNull())
-            return QPixmap::fromImage(image);
-    }
+    const QImage image = icon_image(icon);
+    if (!image.isNull())
+        return QPixmap::fromImage(image);
 
-    const QIcon icon = QGuiApplication::windowIcon();
-    return icon.isNull() ? QPixmap() : icon.pixmap(edge, edge);
+    const QIcon appIcon = QGuiApplication::windowIcon();
+    return appIcon.isNull() ? QPixmap() : appIcon.pixmap(edge, edge);
 }
 
 /// The icon dressed for the drag: the shell icon with a dashed signal-coloured
