@@ -24,6 +24,64 @@ const THROTTLED_CHUNK_BYTES: usize = 256 * 1024;
 const PROGRESS_POLL_MIN_BYTES: u64 = 16 * 1024 * 1024;
 const PROGRESS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Attempts a filesystem-level reflink of `source` into `destination`.
+///
+/// Btrfs, XFS with reflink and bcachefs answer in one metadata-only ioctl; a
+/// filesystem without clone support fails with `EOPNOTSUPP`/`ENOTTY`/`EXDEV`
+/// and the caller falls back to the normal copy. The destination is therefore
+/// created (and truncated) here, and permissions are copied to match
+/// `std::fs::copy`; anything after a failed ioctl is overwritten by the copy.
+#[cfg(target_os = "linux")]
+fn try_clone_file(source: &Path, destination: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let Ok(source_file) = fs::File::open(source) else {
+        return false;
+    };
+    let Ok(destination_file) = fs::File::create(destination) else {
+        return false;
+    };
+
+    let clone = libc::_IOW::<libc::c_int>(0x94, 9);
+    // SAFETY: both descriptors are valid for the call. FICLONE reads the
+    // source descriptor and writes the destination file.
+    let cloned =
+        unsafe { libc::ioctl(destination_file.as_raw_fd(), clone, source_file.as_raw_fd()) } == 0;
+    if !cloned {
+        return false;
+    }
+
+    // `fs::copy` copies the source mode; a clone must not silently leave the
+    // destination with the process umask instead.
+    let Ok(metadata) = source_file.metadata() else {
+        return false;
+    };
+    fs::set_permissions(destination, metadata.permissions()).is_ok()
+}
+
+/// One advisory cache hint, best effort: `posix_fadvise` reports its failure
+/// through the return value instead of errno, and none of these hints are
+/// required for correctness.
+#[cfg(target_os = "linux")]
+fn advise_cache(file: &fs::File, advice: libc::c_int) {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: the descriptor belongs to `file` and the advice is advisory.
+    unsafe {
+        libc::posix_fadvise(file.as_raw_fd(), 0, 0, advice);
+    }
+}
+
+/// Drops clean page-cache pages for a file after a large copy. Dirty pages are
+/// written back first by the kernel; this is the best effort the plan calls
+/// for, without an `fsync` that would make the copy wait for the disk.
+#[cfg(target_os = "linux")]
+fn drop_file_cache(path: &Path) {
+    if let Ok(file) = fs::File::open(path) {
+        advise_cache(&file, libc::POSIX_FADV_DONTNEED);
+    }
+}
+
 /// Pool the bulk local tree operations run on.
 ///
 /// `par_iter` would otherwise use rayon's *global* pool — the pool directory
@@ -490,7 +548,16 @@ fn copy_entry(
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
             }
             _ => {
-                if metadata.len() >= PROGRESS_POLL_MIN_BYTES {
+                let large = metadata.len() >= PROGRESS_POLL_MIN_BYTES;
+                // A reflink is metadata-only and cannot be interrupted, but it
+                // is also instantaneous: no poller, no bytes through the page
+                // cache. A rate limit never reaches this branch.
+                #[cfg(target_os = "linux")]
+                if large && try_clone_file(source, destination) {
+                    progress.advance_by(metadata.len().max(1), source);
+                    return Ok(());
+                }
+                if large {
                     copy_file_with_progress(source, destination, progress)?;
                 } else {
                     fs::copy(source, destination)?;
@@ -581,6 +648,11 @@ fn copy_file_with_progress(
         poller.join().ok();
 
         if result.is_ok() {
+            #[cfg(target_os = "linux")]
+            {
+                drop_file_cache(source);
+                drop_file_cache(destination);
+            }
             let done = reported.load(Ordering::Relaxed);
             if expected > done {
                 progress.advance_by(expected - done, source);
@@ -607,6 +679,14 @@ fn copy_file_throttled(
     use std::io::{Seek, SeekFrom};
 
     let mut reader = fs::File::open(source)?;
+    #[cfg(target_os = "linux")]
+    let large = reader
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() >= PROGRESS_POLL_MIN_BYTES);
+    #[cfg(target_os = "linux")]
+    if large {
+        advise_cache(&reader, libc::POSIX_FADV_SEQUENTIAL);
+    }
     reader.seek(SeekFrom::Start(resumed_at))?;
     let mut writer = if resumed_at > 0 {
         let mut file = fs::OpenOptions::new()
@@ -645,6 +725,14 @@ fn copy_file_throttled(
     match outcome {
         Ok(()) => {
             writer.flush()?;
+            #[cfg(target_os = "linux")]
+            if large {
+                // The bytes passed through this process, so both files hold
+                // copy-owned pages; releasing them keeps a multi-GB transfer
+                // from evicting the explorer's dentry/inode cache.
+                advise_cache(&reader, libc::POSIX_FADV_DONTNEED);
+                advise_cache(&writer, libc::POSIX_FADV_DONTNEED);
+            }
             Ok(())
         }
         // A cancelled file is a truncated file, and it stays: the partial
@@ -1361,5 +1449,112 @@ mod tests {
         assert!(is_not_older(source - Duration::from_millis(900), source));
         // Edited since: the copy is stale and has to be written again.
         assert!(!is_not_older(source - Duration::from_secs(30), source));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reflink_clone_preserves_content_and_mode_when_supported() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // `/tmp` is often tmpfs (no reflink); the same env as the measurement
+        // test points this at a btrfs/XFS directory when one is available.
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-reflink-correctness-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+        fs::write(&source, &bytes).expect("write source");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).expect("mode");
+
+        if !try_clone_file(&source, &destination) {
+            eprintln!("filesystem does not support FICLONE; skipping");
+            return;
+        }
+
+        assert_eq!(fs::read(&destination).expect("read clone"), bytes);
+        let mode = fs::metadata(&destination)
+            .expect("clone metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o640, "the clone keeps the source mode");
+    }
+
+    /// Measurement entry point for the CoW path. On btrfs/XFS the reflink is
+    /// metadata-only; on a filesystem without clone support the test prints
+    /// that and stops. The cache-advice calls after the plain copy and the
+    /// throttled copy are visible under
+    /// `strace -e trace=ioctl,posix_fadvise`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "allocates a 256 MiB file and prints copy timings"]
+    fn reports_reflink_and_large_copy_costs() {
+        use std::time::Instant;
+
+        // Run this one on a reflink-capable filesystem:
+        // `DAE_REFLINK_BENCH_DIR=/home/me cargo test ...`.
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-reflink-bench-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let source = directory.path().join("source.bin");
+        let size = 256_u64 * 1024 * 1024;
+        let mut file = fs::File::create(&source).expect("create source");
+        // Real extents, not a sparse hole: a reflink still has to be a
+        // metadata operation over allocated data to be worth measuring.
+        let block = vec![0xa5_u8; 1024 * 1024];
+        for _ in 0..size / (1024 * 1024) {
+            file.write_all(&block).expect("fill source");
+        }
+        drop(file);
+
+        let copied = directory.path().join("copied.bin");
+        let started = Instant::now();
+        fs::copy(&source, &copied).expect("baseline copy");
+        println!("fs::copy 256 MiB: {:?}", started.elapsed());
+        fs::remove_file(&copied).expect("remove baseline");
+
+        let cloned = directory.path().join("cloned.bin");
+        let started = Instant::now();
+        let supported = try_clone_file(&source, &cloned);
+        println!(
+            "FICLONE 256 MiB: {:?} (supported: {supported})",
+            started.elapsed()
+        );
+        if supported {
+            assert_eq!(
+                fs::metadata(&cloned).expect("clone metadata").len(),
+                size,
+                "the clone has the source length"
+            );
+        }
+
+        // The plain large-file path issues DONTNEED for source and destination.
+        let progress = TestProgress::new();
+        let started = Instant::now();
+        copy_file_with_progress(&source, &copied, &progress).expect("large copy with progress");
+        println!("copy_file_with_progress 256 MiB: {:?}", started.elapsed());
+
+        // The throttled path owns the source descriptor, so it can set
+        // SEQUENTIAL and drop both files' clean pages after the loop.
+        let throttled = directory.path().join("throttled.bin");
+        let started = Instant::now();
+        copy_file_throttled(
+            &source,
+            &throttled,
+            &TransferControl::new(None),
+            &TestProgress::new(),
+            0,
+        )
+        .expect("throttled copy");
+        println!("copy_file_throttled 256 MiB: {:?}", started.elapsed());
     }
 }
