@@ -39,6 +39,8 @@ pub mod local;
 #[cfg(target_os = "macos")]
 pub mod macos_trash;
 pub mod media_meta;
+#[cfg(target_os = "linux")]
+pub(crate) mod mounts;
 pub mod occupancy;
 pub mod office;
 pub mod open_with;

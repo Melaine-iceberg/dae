@@ -182,9 +182,10 @@ pub fn accent_hex() -> String {
     accent().unwrap_or_else(|| "#2f6fdf".to_owned())
 }
 
-/// The OS accent colour, or `None` where the platform publishes none. The
-/// native watcher re-reads through here so startup and every later change
-/// share one decoder.
+/// The OS accent colour, or `None` where the platform publishes none. Startup
+/// and the native watcher share the Linux portal decoder, so a value delivered
+/// by `SettingChanged` means exactly what the same value means in a `Read`
+/// reply.
 pub(crate) fn accent() -> Option<String> {
     platform_accent()
 }
@@ -325,44 +326,65 @@ fn platform_accent() -> Option<String> {
 /// fall back on the others.
 #[cfg(target_os = "linux")]
 fn platform_accent() -> Option<String> {
-    use zbus::blocking::Connection;
+    let connection = portal::Connection::session().ok()?;
+    portal::decode(portal::read(&connection)?)
+}
+
+/// The freedesktop settings portal, shared by the one-shot read at startup and
+/// the `SettingChanged` subscription that keeps it current.
+///
+/// Both entry points decode through [`decode`] so a value delivered by the
+/// signal means exactly what the same value means in a `Read` reply.
+#[cfg(target_os = "linux")]
+pub(crate) mod portal {
+    pub(crate) use zbus::blocking::Connection;
     use zbus::zvariant::{OwnedValue, Value};
 
-    const DESKTOP: &str = "org.freedesktop.portal.Desktop";
-    const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-    const SETTINGS: &str = "org.freedesktop.portal.Settings";
-    const NAMESPACE: &str = "org.freedesktop.appearance";
-    const KEY: &str = "accent-color";
+    use super::{accent_to_hex, rgb_to_hex};
 
-    let connection = Connection::session().ok()?;
-    let reply = connection
-        .call_method(
-            Some(DESKTOP),
-            PORTAL_PATH,
-            Some(SETTINGS),
-            "Read",
-            &(NAMESPACE, KEY),
-        )
-        .ok()?;
-    let raw: OwnedValue = reply.body().deserialize().ok()?;
+    pub(crate) const DESTINATION: &str = "org.freedesktop.portal.Desktop";
+    pub(crate) const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
+    pub(crate) const INTERFACE: &str = "org.freedesktop.portal.Settings";
+    pub(crate) const NAMESPACE: &str = "org.freedesktop.appearance";
+    pub(crate) const KEY: &str = "accent-color";
 
-    // `Read` returns a variant; zbus hands that wrapper through as the body.
-    // A value that is not a variant is passed through, so this is a no-op if a
-    // future zbus strips the wrapper itself.
-    let value = match Value::from(raw) {
-        Value::Value(inner) => *inner,
-        value => value,
-    };
+    /// One `Read` of [`KEY`] over an existing connection.
+    ///
+    /// The watcher shares its long-lived connection with the initial read, so
+    /// starting the subscription costs no extra bus handshake.
+    pub(crate) fn read(connection: &Connection) -> Option<OwnedValue> {
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "Read",
+                &(NAMESPACE, KEY),
+            )
+            .ok()?;
+        reply.body().deserialize().ok()
+    }
 
-    match &value {
-        // The spec's `(ddd)`: three sRGB channels in 0…1.
-        Value::Structure(_) => {
-            let (red, green, blue) = <(f64, f64, f64)>::try_from(&value).ok()?;
-            rgb_to_hex([red, green, blue])
+    /// Decodes a `Read` reply or the value carried by `SettingChanged`.
+    pub(crate) fn decode(raw: OwnedValue) -> Option<String> {
+        // `Read` returns a variant; zbus hands that wrapper through as the
+        // body. A value that is not a variant is passed through, so this is a
+        // no-op if a future zbus strips the wrapper itself.
+        let value = match Value::from(raw) {
+            Value::Value(inner) => *inner,
+            value => value,
+        };
+
+        match &value {
+            // The spec's `(ddd)`: three sRGB channels in 0…1.
+            Value::Structure(_) => {
+                let (red, green, blue) = <(f64, f64, f64)>::try_from(&value).ok()?;
+                rgb_to_hex([red, green, blue])
+            }
+            // Some early portals answered with a 1-based palette index.
+            Value::U32(index) => accent_to_hex(*index),
+            _ => None,
         }
-        // Some early portals answered with a 1-based palette index.
-        Value::U32(index) => accent_to_hex(*index),
-        _ => None,
     }
 }
 

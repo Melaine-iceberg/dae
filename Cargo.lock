@@ -1015,6 +1015,7 @@ dependencies = [
  "cxx",
  "cxx-build",
  "dae-core",
+ "libc",
  "log",
  "percent-encoding",
  "pulldown-cmark",
