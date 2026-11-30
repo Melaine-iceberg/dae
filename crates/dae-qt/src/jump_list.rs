@@ -56,13 +56,13 @@
 //! immediately and never blocks the caller.
 
 use std::path::{Path, PathBuf};
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use std::sync::Mutex;
 
 use dae_core::fs::recents::{RecentItem, RecentSource};
 use dae_core::fs::sidebar::Favorite;
 use dae_core::types::EntryKind;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use serde::{Deserialize, Serialize};
 
 /// How many folders one group holds.
@@ -78,17 +78,19 @@ const GROUP_LIMIT: usize = 8;
 const REMOVALS_LIMIT: usize = 128;
 
 /// The document that remembers what the user deleted from the list.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const REMOVALS_FILE: &str = "jump-list.json";
 
 /// Asks for the jump list to be rebuilt.
 ///
 /// Cheap and safe to call on every navigation: the work is coalesced onto one
-/// worker that waits for the list to stop changing. A no-op off Windows, where
-/// the taskbar has no jump lists.
+/// worker that waits for the list to stop changing. On Windows it updates the
+/// taskbar jump list; on Linux it refreshes the desktop entry's quick actions.
 pub fn refresh() {
     #[cfg(windows)]
     imp::refresh();
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::refresh_actions();
 }
 
 /// Forgets that `path` was deleted from the jump list.
@@ -247,7 +249,7 @@ fn quote(argument: &str) -> String {
 /// Everything from here to [`load_recents`] exists for the Windows list only;
 /// it is compiled under `test` as well so the versioning rules can be checked
 /// on the platforms `qt-check` builds.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Removals {
     #[serde(default)]
@@ -258,12 +260,12 @@ struct Removals {
 /// from the worker while `reinclude` writes it from the thread that saved a
 /// favorite, and a lost update there would either resurrect a deleted row or
 /// hide a favorite for good.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 static REMOVALS_LOCK: Mutex<()> = Mutex::new(());
 
 /// Applies `edit` to the deletions and writes the document back when it
 /// reports a change, answering with the list as it now stands.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn update_removals(edit: impl FnOnce(&mut Vec<String>) -> bool) -> Vec<String> {
     let _guard = REMOVALS_LOCK
         .lock()
@@ -278,7 +280,7 @@ fn update_removals(edit: impl FnOnce(&mut Vec<String>) -> bool) -> Vec<String> {
 
 /// Failures are logged and dropped: a jump list that cannot remember a deletion
 /// is still a working jump list.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn write_removals(removed: &[String]) {
     let Some(path) = removals_path() else {
         return;
@@ -299,7 +301,7 @@ fn write_removals(removed: &[String]) {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn read_removals() -> Vec<String> {
     let Some(path) = removals_path() else {
         return Vec::new();
@@ -314,7 +316,7 @@ fn read_removals() -> Vec<String> {
 
 /// The deletions live beside the favorites and the recents they apply to, so a
 /// user who copies their profile gets the jump list they had.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn removals_path() -> Option<PathBuf> {
     dae_core::paths::config_dir()
         .ok()
@@ -352,7 +354,7 @@ fn forget_removal(removed: &mut Vec<String>, path: &str) -> bool {
     removed.len() != before
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn load_favorites() -> Vec<Favorite> {
     dae_core::fs::sidebar::load_favorites().unwrap_or_else(|error| {
         log::warn!(target: "dae::jump_list", "could not read the favorites: {error}");
@@ -363,7 +365,7 @@ fn load_favorites() -> Vec<Favorite> {
 /// The visible system places, in the order the sidebar's pinned section shows
 /// them. Hidden places are left out, so the taskbar menu and the sidebar do
 /// not disagree about what belongs in that section.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn load_place_paths() -> Vec<String> {
     let hidden = dae_core::fs::sidebar::load_hidden_places().unwrap_or_default();
     dae_core::fs::sidebar::system_places()
@@ -373,7 +375,7 @@ fn load_place_paths() -> Vec<String> {
         .collect()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn load_recents() -> Vec<RecentItem> {
     dae_core::fs::recents::list_recents().unwrap_or_else(|error| {
         log::warn!(target: "dae::jump_list", "could not read the recent items: {error}");
@@ -396,7 +398,7 @@ fn titles() -> (&'static str, &'static str) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn uses_english() -> bool {
+pub(crate) fn uses_english() -> bool {
     let stored = crate::appearance::stored_language();
     if stored.eq_ignore_ascii_case("en") {
         return true;

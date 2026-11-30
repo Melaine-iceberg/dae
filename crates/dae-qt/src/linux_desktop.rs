@@ -27,9 +27,30 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
+
+use dae_core::fs::recents::{RecentItem, RecentSource};
+use dae_core::fs::sidebar::{Favorite, PlaceKind, SystemPlace};
+use dae_core::types::{EntryKind, display_name_from_path};
 
 const DESKTOP_ID: &str = "dae.desktop";
 const SCHEME: &str = "x-scheme-handler/dae";
+const PINNED_LIMIT: usize = 6;
+const FREQUENT_LIMIT: usize = 4;
+const REFRESH_QUIET: Duration = Duration::from_millis(600);
+
+static REFRESH_REQUESTS: OnceLock<SyncSender<()>> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesktopAction {
+    id: String,
+    name: String,
+    localized_names: Vec<(&'static str, &'static str)>,
+    icon: &'static str,
+    argument: String,
+}
 
 pub(crate) fn ensure_registered() {
     if let Some(entry) = installed_entry() {
@@ -43,29 +64,82 @@ pub(crate) fn ensure_registered() {
         log::warn!(target: "dae::linux", "could not resolve the executable for scheme registration");
         return;
     };
+
+    if write_entry(&exe, true) {
+        set_default_handler();
+    }
+}
+
+/// Refreshes the quick-launch actions in `~/.local/share/applications/dae.desktop`.
+///
+/// Coalesced onto a single background worker with the same quiet window as the
+/// Windows jump list so rapid folder navigation writes the file once.
+pub(crate) fn refresh_actions() {
+    let sender = REFRESH_REQUESTS.get_or_init(|| {
+        let (sender, receiver) = sync_channel(1);
+        if let Err(error) = std::thread::Builder::new()
+            .name("dae-linux-desktop".to_owned())
+            .spawn(move || refresh_worker(receiver))
+        {
+            log::warn!(
+                target: "dae::linux",
+                "could not start the desktop action refresh thread: {error}"
+            );
+        }
+        sender
+    });
+
+    match sender.try_send(()) {
+        Ok(()) | Err(TrySendError::Full(())) | Err(TrySendError::Disconnected(())) => {}
+    }
+}
+
+fn refresh_worker(receiver: Receiver<()>) {
+    while receiver.recv().is_ok() {
+        loop {
+            match receiver.recv_timeout(REFRESH_QUIET) {
+                Ok(()) => continue,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+
+        if installed_entry().is_some() {
+            continue;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            continue;
+        };
+        let _ = write_entry(&exe, false);
+    }
+}
+
+fn write_entry(exe: &Path, update_mime_cache: bool) -> bool {
     let Some(applications) = applications_dir() else {
         log::warn!(target: "dae::linux", "could not locate ~/.local/share/applications");
-        return;
+        return false;
     };
 
     let entry = applications.join(DESKTOP_ID);
-    let desired = contents(&exe);
+    let actions = collect_actions();
+    let desired = contents_with_actions(exe, &actions);
     let changed = std::fs::read_to_string(&entry)
         .map(|current| current != desired)
         .unwrap_or(true);
     if changed {
-        if let Err(error) = std::fs::write(&entry, desired) {
+        if let Err(error) = dae_core::fs::atomic::write_atomic(&entry, desired.as_bytes()) {
             log::warn!(target: "dae::linux", "could not write {}: {error}", entry.display());
-            return;
+            return false;
         }
-        // The MIME cache is what desktop shells read when they resolve the
-        // handler; a missing tool is not a failed registration.
-        let _ = std::process::Command::new("update-desktop-database")
-            .arg(&applications)
-            .status();
+        if update_mime_cache {
+            // The MIME cache is what desktop shells read when they resolve the
+            // handler; a missing tool is not a failed registration.
+            let _ = std::process::Command::new("update-desktop-database")
+                .arg(&applications)
+                .status();
+        }
     }
-
-    set_default_handler();
+    true
 }
 
 /// The `dae.desktop` an installer put in one of the system data directories.
@@ -131,7 +205,12 @@ fn current_handler() -> Option<String> {
 /// `Icon` is the PNG beside the portable executable when there is one, so a
 /// desktop that never installed an icon theme still shows the application
 /// icon; otherwise the conventional `dae` theme name is used.
+#[cfg(test)]
 fn contents(exe: &Path) -> String {
+    contents_with_actions(exe, &[new_window_action()])
+}
+
+fn contents_with_actions(exe: &Path, actions: &[DesktopAction]) -> String {
     let icon = exe
         .parent()
         .map(|parent| parent.join("dae.png"))
@@ -139,7 +218,7 @@ fn contents(exe: &Path) -> String {
         .map(|icon| icon.to_string_lossy().into_owned())
         .unwrap_or_else(|| "dae".to_owned());
 
-    format!(
+    let mut out = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=dae\n\
@@ -152,19 +231,248 @@ fn contents(exe: &Path) -> String {
          MimeType={SCHEME};\n\
          StartupWMClass=dae\n",
         exec_line(exe)
-    )
+    );
+
+    if !actions.is_empty() {
+        out.push_str("Actions=");
+        for action in actions {
+            out.push_str(&action.id);
+            out.push(';');
+        }
+        out.push('\n');
+
+        for action in actions {
+            out.push_str("\n[Desktop Action ");
+            out.push_str(&action.id);
+            out.push_str("]\nName=");
+            out.push_str(&sanitize_desktop_value(&action.name));
+            out.push('\n');
+            for (locale, label) in &action.localized_names {
+                out.push_str("Name[");
+                out.push_str(locale);
+                out.push_str("]=");
+                out.push_str(&sanitize_desktop_value(label));
+                out.push('\n');
+            }
+            out.push_str("Icon=");
+            out.push_str(action.icon);
+            out.push_str("\nExec=");
+            out.push_str(&exec_with_arg(exe, &action.argument));
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+fn new_window_action() -> DesktopAction {
+    DesktopAction {
+        id: "NewWindow".to_owned(),
+        name: "New Window".to_owned(),
+        localized_names: vec![("zh_CN", "新建窗口"), ("zh_TW", "新增視窗")],
+        icon: "window-new",
+        argument: "--new-window".to_owned(),
+    }
+}
+
+fn collect_actions() -> Vec<DesktopAction> {
+    let favorites = dae_core::fs::sidebar::load_favorites().unwrap_or_default();
+    let hidden = dae_core::fs::sidebar::load_hidden_places().unwrap_or_default();
+    let mut places: Vec<SystemPlace> = dae_core::fs::sidebar::system_places()
+        .into_iter()
+        .filter(|place| !hidden.contains(&place.kind))
+        .collect();
+    places.sort_by_key(|place| place_rank(place.kind));
+    let recents = dae_core::fs::recents::list_recents().unwrap_or_default();
+    let english = crate::jump_list::uses_english();
+
+    build_actions(&favorites, &places, &recents, english)
+}
+
+fn build_actions(
+    favorites: &[Favorite],
+    places: &[SystemPlace],
+    recents: &[RecentItem],
+    english: bool,
+) -> Vec<DesktopAction> {
+    let mut actions = vec![new_window_action()];
+    let mut seen_paths: Vec<String> = Vec::new();
+    let mut pinned_count = 0usize;
+
+    let mut push_folder = |id: String, name: String, icon: &'static str, path: &str| {
+        if path.is_empty()
+            || !dae_core::fs::vfs::is_local_path(path)
+            || !Path::new(path).is_absolute()
+            || !Path::new(path).is_dir()
+        {
+            return false;
+        }
+        let normalized = normalize_path(path);
+        if seen_paths.iter().any(|existing| existing == &normalized) {
+            return false;
+        }
+        seen_paths.push(normalized);
+        actions.push(DesktopAction {
+            id,
+            name,
+            localized_names: Vec::new(),
+            icon,
+            argument: path.to_owned(),
+        });
+        true
+    };
+
+    for favorite in favorites {
+        if pinned_count >= PINNED_LIMIT {
+            break;
+        }
+        let label = if favorite.name.trim().is_empty() {
+            folder_label(&favorite.path)
+        } else {
+            favorite.name.clone()
+        };
+        if push_folder(
+            format!("Pinned{pinned_count}"),
+            label,
+            "folder",
+            &favorite.path,
+        ) {
+            pinned_count += 1;
+        }
+    }
+
+    for place in places {
+        if pinned_count >= PINNED_LIMIT {
+            break;
+        }
+        let label = place_label(place.kind, english).to_owned();
+        if push_folder(
+            format!("Pinned{pinned_count}"),
+            label,
+            place_icon(place.kind),
+            &place.path,
+        ) {
+            pinned_count += 1;
+        }
+    }
+
+    let mut frequent_count = 0usize;
+    for item in recents {
+        if frequent_count >= FREQUENT_LIMIT {
+            break;
+        }
+        if item.source != RecentSource::Visited || item.kind != EntryKind::Directory {
+            continue;
+        }
+        if push_folder(
+            format!("Recent{frequent_count}"),
+            folder_label(&item.path),
+            "folder",
+            &item.path,
+        ) {
+            frequent_count += 1;
+        }
+    }
+
+    actions
+}
+
+fn place_rank(kind: PlaceKind) -> u8 {
+    match kind {
+        PlaceKind::Home => 0,
+        PlaceKind::Desktop => 1,
+        PlaceKind::Downloads => 2,
+        PlaceKind::Documents => 3,
+        PlaceKind::Pictures => 4,
+        PlaceKind::Music => 5,
+        PlaceKind::Videos => 6,
+    }
+}
+
+fn place_label(kind: PlaceKind, english: bool) -> &'static str {
+    if english {
+        match kind {
+            PlaceKind::Home => "Home",
+            PlaceKind::Desktop => "Desktop",
+            PlaceKind::Documents => "Documents",
+            PlaceKind::Downloads => "Downloads",
+            PlaceKind::Pictures => "Pictures",
+            PlaceKind::Music => "Music",
+            PlaceKind::Videos => "Videos",
+        }
+    } else {
+        match kind {
+            PlaceKind::Home => "主文件夹",
+            PlaceKind::Desktop => "桌面",
+            PlaceKind::Documents => "文档",
+            PlaceKind::Downloads => "下载",
+            PlaceKind::Pictures => "图片",
+            PlaceKind::Music => "音乐",
+            PlaceKind::Videos => "视频",
+        }
+    }
+}
+
+fn place_icon(kind: PlaceKind) -> &'static str {
+    match kind {
+        PlaceKind::Home => "user-home",
+        PlaceKind::Desktop => "user-desktop",
+        PlaceKind::Documents => "folder-documents",
+        PlaceKind::Downloads => "folder-download",
+        PlaceKind::Pictures => "folder-pictures",
+        PlaceKind::Music => "folder-music",
+        PlaceKind::Videos => "folder-videos",
+    }
+}
+
+fn folder_label(path: &str) -> String {
+    let name = display_name_from_path(path);
+    if name.is_empty() {
+        path.to_owned()
+    } else {
+        name
+    }
+}
+
+fn normalize_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        path.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_desktop_value(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
+/// Escapes one `Exec=` argument inside double quotes per the Desktop Entry spec.
+fn escape_exec_arg(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+        .replace('%', "%%")
 }
 
 /// The `Exec=` value. `%u` is the URL or path the desktop passes to the
 /// handler; the executable is always quoted, which the Desktop Entry spec
 /// accepts even when the path has no spaces.
 fn exec_line(exe: &Path) -> String {
-    let escaped = exe
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
+    let escaped = escape_exec_arg(&exe.to_string_lossy());
     format!("\"{escaped}\" %u")
+}
+
+fn exec_with_arg(exe: &Path, arg: &str) -> String {
+    let escaped_exe = escape_exec_arg(&exe.to_string_lossy());
+    if arg.starts_with("--") {
+        format!("\"{escaped_exe}\" {arg}")
+    } else {
+        let escaped_arg = escape_exec_arg(arg);
+        format!("\"{escaped_exe}\" \"{escaped_arg}\"")
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +509,68 @@ mod tests {
         assert!(entry.contains("MimeType=x-scheme-handler/dae;"));
         assert!(entry.contains("Exec=\"/opt/dae/dae\" %u"));
         assert!(entry.contains("StartupWMClass=dae"));
+        assert!(entry.contains("Actions=NewWindow;"));
+        assert!(entry.contains("[Desktop Action NewWindow]"));
+        assert!(entry.contains("Exec=\"/opt/dae/dae\" --new-window"));
+    }
+
+    #[test]
+    fn builds_actions_from_pinned_places_and_recents_without_duplicates() {
+        let root = std::env::temp_dir().join(format!("dae-desktop-actions-{}", std::process::id()));
+        let fav_dir = root.join("projects");
+        let home_dir = root.join("home");
+        let recent_dir = root.join("downloads");
+        std::fs::create_dir_all(&fav_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::create_dir_all(&recent_dir).unwrap();
+
+        let favorites = vec![
+            Favorite {
+                name: "Projects".to_owned(),
+                path: fav_dir.to_string_lossy().into_owned(),
+            },
+            Favorite {
+                name: "Missing".to_owned(),
+                path: root.join("gone").to_string_lossy().into_owned(),
+            },
+        ];
+        let places = vec![SystemPlace {
+            kind: PlaceKind::Home,
+            path: home_dir.to_string_lossy().into_owned(),
+        }];
+        let recents = vec![
+            RecentItem {
+                path: fav_dir.to_string_lossy().into_owned(),
+                name: "projects".to_owned(),
+                kind: EntryKind::Directory,
+                source: RecentSource::Visited,
+                accessed_at: 2,
+            },
+            RecentItem {
+                path: recent_dir.to_string_lossy().into_owned(),
+                name: "downloads".to_owned(),
+                kind: EntryKind::Directory,
+                source: RecentSource::Visited,
+                accessed_at: 1,
+            },
+        ];
+
+        let actions = build_actions(&favorites, &places, &recents, false);
+        assert_eq!(actions.len(), 4);
+        assert_eq!(actions[0].id, "NewWindow");
+        assert_eq!(actions[1].id, "Pinned0");
+        assert_eq!(actions[1].name, "Projects");
+        assert_eq!(actions[2].id, "Pinned1");
+        assert_eq!(actions[2].name, "主文件夹");
+        assert_eq!(actions[3].id, "Recent0");
+        assert_eq!(actions[3].name, "downloads");
+
+        let entry = contents_with_actions(Path::new("/opt/dae/dae"), &actions);
+        assert!(entry.contains("Actions=NewWindow;Pinned0;Pinned1;Recent0;"));
+        assert!(entry.contains("[Desktop Action Pinned0]"));
+        assert!(entry.contains("[Desktop Action Recent0]"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The `.deb`/`.rpm` entry lives under `/usr/share`; finding it is what

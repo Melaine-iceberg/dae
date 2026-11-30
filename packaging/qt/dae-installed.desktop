@@ -23,3 +23,18 @@ Categories=System;FileManager;Utility;
 MimeType=inode/directory;x-scheme-handler/dae;
 Keywords=files;folders;browse;
 StartupWMClass=dae
+Actions=NewWindow;Home;
+
+[Desktop Action NewWindow]
+Name=New Window
+Name[zh_CN]=新建窗口
+Name[zh_TW]=新增視窗
+Icon=window-new
+Exec=dae --new-window
+
+[Desktop Action Home]
+Name=Home
+Name[zh_CN]=主文件夹
+Name[zh_TW]=家目錄
+Icon=user-home
+Exec=dae --home

@@ -805,14 +805,18 @@ Window {
     /// The window is brought back first, together with every tab it already
     /// had. Each target then either restores an existing tab (in any window)
     /// or becomes a new tab here; it never replaces what the user was viewing.
-    function receiveActivation(paths, reveals) {
-        if (!Shell.focusWindow(root.token)) {
-            if (root.visibility === Window.Minimized)
-                root.showNormal()
-            else if (!root.visible)
-                root.show()
-            root.raise()
-            root.requestActivate()
+    function receiveActivation(paths, reveals, newWindows) {
+        const hasTabs = (paths && paths.length > 0) || (reveals && reveals.length > 0)
+        const hasNewWindows = newWindows && newWindows.length > 0
+        if (hasTabs || !hasNewWindows) {
+            if (!Shell.focusWindow(root.token)) {
+                if (root.visibility === Window.Minimized)
+                    root.showNormal()
+                else if (!root.visible)
+                    root.show()
+                root.raise()
+                root.requestActivate()
+            }
         }
 
         if (paths) {
@@ -822,6 +826,13 @@ Window {
         if (reveals) {
             for (let index = 0; index < reveals.length; index += 1)
                 root.openRevealTarget(reveals[index])
+        }
+        if (hasNewWindows) {
+            for (let index = 0; index < newWindows.length; index += 1) {
+                const sibling = root.newWindowAt(newWindows[index])
+                if (sibling !== null)
+                    Shell.focusWindow(sibling.token)
+            }
         }
     }
 
@@ -886,8 +897,9 @@ Window {
         }
         if (!Array.isArray(reveals))
             reveals = []
-        if (paths.length > 0 || reveals.length > 0 || focusAlways)
-            root.receiveActivation(paths, reveals)
+        const newWindows = Activation.takePendingNewWindows()
+        if (paths.length > 0 || reveals.length > 0 || newWindows.length > 0 || focusAlways)
+            root.receiveActivation(paths, reveals, newWindows)
     }
 
     /// The part of a tab a session record carries. Selections are not stored:

@@ -235,12 +235,38 @@ QString Activation::takePendingReveals()
     return QLatin1Char('[') + joined + QLatin1Char(']');
 }
 
+QStringList Activation::takePendingNewWindows()
+{
+    QStringList pending;
+    pending.swap(m_pendingNewWindows);
+    return pending;
+}
+
 void Activation::enqueue(const QStringList& args, const QString& workingDirectory)
 {
     // The verb is part of the command line rather than the wire format, so a
     // launch from an older build — which forwards its argv unchanged — still
     // reaches the right pipeline.
     QStringList rest = args;
+    bool newWindow = false;
+    bool openHome = false;
+    QStringList filtered;
+    filtered.reserve(rest.size());
+    for (const QString& arg : rest) {
+        if (arg == QLatin1String("--new-window")) {
+            newWindow = true;
+            continue;
+        }
+        if (arg == QLatin1String("--home")) {
+            openHome = true;
+            continue;
+        }
+        filtered.append(arg);
+    }
+    rest = filtered;
+    if (openHome && rest.isEmpty())
+        rest.append(QDir::homePath());
+
     QString command = QStringLiteral("open");
     if (!rest.isEmpty()
         && (rest.first() == QLatin1String("open") || rest.first() == QLatin1String("reveal"))) {
@@ -273,6 +299,15 @@ void Activation::enqueue(const QStringList& args, const QString& workingDirector
     }
 
     const QStringList paths = toQStringList(dae_qt_activation_resolve(argSlice, wdStr));
+    if (newWindow) {
+        if (paths.isEmpty())
+            addPendingNewWindows(QStringList{ QString() });
+        else
+            addPendingNewWindows(paths);
+        emit activated();
+        return;
+    }
+
     addPending(paths);
     emit activated();
 }
@@ -294,6 +329,15 @@ void Activation::addPendingReveals(const QStringList& entries)
             break;
         if (!m_pendingReveals.contains(entry))
             m_pendingReveals.append(entry);
+    }
+}
+
+void Activation::addPendingNewWindows(const QStringList& paths)
+{
+    for (const QString& path : paths) {
+        if (m_pendingNewWindows.size() >= kMaxPendingPaths)
+            break;
+        m_pendingNewWindows.append(path);
     }
 }
 
@@ -389,8 +433,10 @@ bool dae_qt_activation_claim()
 
     // The first launch's arguments go through the same pipeline as forwarded
     // ones. Config has already chosen the startup tab; QML reuses that tab and
-    // adds one for every further target.
-    const QStringList initial = clientArguments();
+    // adds one for every further target. On cold start the first window already
+    // opens, so strip `--new-window` rather than spawning a duplicate window.
+    QStringList initial = clientArguments();
+    initial.removeAll(QStringLiteral("--new-window"));
     if (!initial.isEmpty())
         g_activation->enqueue(initial, QDir::currentPath());
 

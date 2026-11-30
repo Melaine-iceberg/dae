@@ -39,6 +39,10 @@ public:
     /// of `{directory, select}` objects. Empty array when nothing is pending.
     Q_INVOKABLE QString takePendingReveals();
 
+    /// The `--new-window` activations collected since the last call. Each entry
+    /// is either a resolved directory path or empty string for the default path.
+    Q_INVOKABLE QStringList takePendingNewWindows();
+
     /// Feeds a target the operating system opened for us rather than argv.
     ///
     /// macOS delivers Finder folders, documents and `dae://` URLs through
@@ -59,11 +63,13 @@ private:
     void enqueue(const QStringList& args, const QString& workingDirectory);
     void addPending(const QStringList& paths);
     void addPendingReveals(const QStringList& entries);
+    void addPendingNewWindows(const QStringList& paths);
 
     QStringList m_pending;
     /// One JSON object per reveal target, kept as text so the QML side parses
     /// the whole batch once instead of the native side parsing it at all.
     QStringList m_pendingReveals;
+    QStringList m_pendingNewWindows;
 };
 
 /// Claims the process-wide single-instance slot.
