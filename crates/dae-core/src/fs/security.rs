@@ -161,13 +161,13 @@ fn signature_native(path: &str) -> Result<FileSignature, FileSystemError> {
 /// Verifies the signature stored inside the file (or its security directory).
 #[cfg(windows)]
 fn verify_embedded(wide: &[u16]) -> Result<FileSignature, FileSystemError> {
-    use windows::core::{GUID, PCWSTR};
     use windows::Win32::Foundation::{HANDLE, HWND};
     use windows::Win32::Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
         WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_SAFER_FLAG, WTD_STATEACTION_CLOSE,
         WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
     };
+    use windows::core::{GUID, PCWSTR};
 
     let mut file_info = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -225,7 +225,6 @@ fn verify_embedded(wide: &[u16]) -> Result<FileSignature, FileSystemError> {
 /// verdict (usually `unsigned`) in place.
 #[cfg(windows)]
 fn verify_catalog(wide: &[u16]) -> Option<FileSignature> {
-    use windows::core::{GUID, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND};
     use windows::Win32::Security::Cryptography::Catalog::{
         CATALOG_INFO, CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
@@ -233,14 +232,15 @@ fn verify_catalog(wide: &[u16]) -> Option<FileSignature> {
         CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext,
     };
     use windows::Win32::Security::WinTrust::{
-        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA,
-        WINTRUST_DATA_0, WTD_CHOICE_CATALOG, WTD_REVOKE_NONE, WTD_SAFER_FLAG,
-        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
+        WTD_CHOICE_CATALOG, WTD_REVOKE_NONE, WTD_SAFER_FLAG, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
+    use windows::core::{GUID, PCWSTR};
 
     let handle = unsafe {
         CreateFileW(
@@ -259,13 +259,7 @@ fn verify_catalog(wide: &[u16]) -> Option<FileSignature> {
         let algorithm: Vec<u16> = "SHA256\0".encode_utf16().collect();
         let mut admin = 0isize;
         unsafe {
-            CryptCATAdminAcquireContext2(
-                &mut admin,
-                None,
-                PCWSTR(algorithm.as_ptr()),
-                None,
-                None,
-            )
+            CryptCATAdminAcquireContext2(&mut admin, None, PCWSTR(algorithm.as_ptr()), None, None)
         }
         .ok()?;
 
@@ -419,7 +413,10 @@ fn signer_from_state(
     if certificate.is_null() {
         return (None, None);
     }
-    (certificate_name(certificate), certificate_issuer(certificate))
+    (
+        certificate_name(certificate),
+        certificate_issuer(certificate),
+    )
 }
 
 #[cfg(windows)]
@@ -458,7 +455,9 @@ fn signature_detail(status: i32) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn certificate_name(certificate: *const windows::Win32::Security::Cryptography::CERT_CONTEXT) -> Option<String> {
+fn certificate_name(
+    certificate: *const windows::Win32::Security::Cryptography::CERT_CONTEXT,
+) -> Option<String> {
     use windows::Win32::Security::Cryptography::{
         CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW,
     };
@@ -484,9 +483,11 @@ fn certificate_name(certificate: *const windows::Win32::Security::Cryptography::
 }
 
 #[cfg(windows)]
-fn certificate_issuer(certificate: *const windows::Win32::Security::Cryptography::CERT_CONTEXT) -> Option<String> {
+fn certificate_issuer(
+    certificate: *const windows::Win32::Security::Cryptography::CERT_CONTEXT,
+) -> Option<String> {
     use windows::Win32::Security::Cryptography::{
-        CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW, CERT_NAME_ISSUER_FLAG,
+        CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW,
     };
 
     unsafe {
@@ -517,15 +518,13 @@ fn certificate_issuer(certificate: *const windows::Win32::Security::Cryptography
 
 #[cfg(windows)]
 fn acl_native(path: &str) -> Result<FileAcl, FileSystemError> {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{
-        GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GROUP_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PSID, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        ACL, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetSecurityDescriptorControl,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     };
+    use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut owner = PSID::default();
@@ -557,9 +556,9 @@ fn acl_native(path: &str) -> Result<FileAcl, FileSystemError> {
     // the self-relative descriptor the call above returned.
     let mut control = 0u16;
     let mut revision = 0u32;
-    let inheritance = unsafe {
-        GetSecurityDescriptorControl(descriptor, &mut control, &mut revision).is_ok()
-    } && (control & SE_DACL_PROTECTED.0 == 0);
+    let inheritance =
+        unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision).is_ok() }
+            && (control & SE_DACL_PROTECTED.0 == 0);
 
     let acl = FileAcl {
         owner: sid_name(owner),
@@ -580,8 +579,8 @@ fn acl_native(path: &str) -> Result<FileAcl, FileSystemError> {
 
 #[cfg(windows)]
 fn sid_name(sid: windows::Win32::Security::PSID) -> Option<String> {
-    use windows::core::PWSTR;
     use windows::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+    use windows::core::PWSTR;
 
     if sid.is_invalid() {
         return None;
@@ -668,12 +667,7 @@ fn dacl_entries(dacl: *mut windows::Win32::Security::ACL) -> Vec<AclEntry> {
         let ace_type = unsafe { *bytes };
         let ace_flags = unsafe { *bytes.add(1) };
         let mask = unsafe {
-            u32::from_le_bytes([
-                *bytes.add(4),
-                *bytes.add(5),
-                *bytes.add(6),
-                *bytes.add(7),
-            ])
+            u32::from_le_bytes([*bytes.add(4), *bytes.add(5), *bytes.add(6), *bytes.add(7)])
         };
         let sid = unsafe { PSID(bytes.add(8) as *mut core::ffi::c_void) };
         let allow = match ace_type {
@@ -702,9 +696,9 @@ fn dacl_entries(dacl: *mut windows::Win32::Security::ACL) -> Vec<AclEntry> {
 /// when it writes an entry it read earlier.
 #[cfg(windows)]
 fn sid_string(sid: windows::Win32::Security::PSID) -> Option<String> {
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::core::PWSTR;
 
     if sid.is_invalid() {
         return None;
@@ -745,8 +739,7 @@ const DELETE: u32 = 0x0001_0000;
 /// Explorer's "Modify": read, write, execute and delete, but not the rights to
 /// change permissions or take ownership.
 #[cfg(windows)]
-const FILE_MODIFY: u32 =
-    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+const FILE_MODIFY: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
 
 #[cfg(windows)]
 fn access_mask_text(mask: u32) -> String {
@@ -792,16 +785,16 @@ struct ResolvedAce {
 
 #[cfg(windows)]
 fn set_acl_native(path: &str, changes: &AclChanges) -> Result<(), FileSystemError> {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::{
-        GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSID, PSECURITY_DESCRIPTOR,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
+    use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut owner = PSID::default();
@@ -842,8 +835,18 @@ fn set_acl_native(path: &str, changes: &AclChanges) -> Result<(), FileSystemErro
             .iter()
             .position(|entry| entry.sid == sid && entry.allow == spec.allow)
         {
-            Some(index) => resolved[index] = ResolvedAce { sid, mask, allow: spec.allow },
-            None => resolved.push(ResolvedAce { sid, mask, allow: spec.allow }),
+            Some(index) => {
+                resolved[index] = ResolvedAce {
+                    sid,
+                    mask,
+                    allow: spec.allow,
+                }
+            }
+            None => resolved.push(ResolvedAce {
+                sid,
+                mask,
+                allow: spec.allow,
+            }),
         }
     }
 
@@ -855,7 +858,9 @@ fn set_acl_native(path: &str, changes: &AclChanges) -> Result<(), FileSystemErro
     } else {
         inherited_aces(dacl)
     };
-    let is_directory = std::fs::metadata(path).map(|meta| meta.is_dir()).unwrap_or(false);
+    let is_directory = std::fs::metadata(path)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false);
     let new_acl = build_dacl(&resolved, &inherited, is_directory)?;
 
     let information = DACL_SECURITY_INFORMATION
@@ -895,10 +900,10 @@ fn set_acl_native(path: &str, changes: &AclChanges) -> Result<(), FileSystemErro
 /// anything else is looked up as an account name.
 #[cfg(windows)]
 fn resolve_sid(principal: &str) -> Result<Vec<u8>, FileSystemError> {
-    use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows::Win32::Security::{GetLengthSid, LookupAccountNameW, PSID, SID_NAME_USE};
+    use windows::core::{PCWSTR, PWSTR};
 
     let principal = principal.trim();
     if principal.is_empty() {
@@ -1090,7 +1095,7 @@ fn build_dacl(
     inherit_to_children: bool,
 ) -> Result<Vec<u8>, FileSystemError> {
     use windows::Win32::Security::{
-        ACL, ACL_REVISION, ACE_FLAGS, AddAccessAllowedAceEx, AddAccessDeniedAceEx, AddAce,
+        ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddAccessDeniedAceEx, AddAce,
         CONTAINER_INHERIT_ACE, GetLengthSid, InitializeAcl, OBJECT_INHERIT_ACE, PSID,
     };
 
@@ -1143,8 +1148,16 @@ fn build_dacl(
         count += 1;
     }
     for ace in inherited {
-        unsafe { AddAce(acl, ACL_REVISION, count, ace.as_ptr() as *const _, ace.len() as u32) }
-            .map_err(fail)?;
+        unsafe {
+            AddAce(
+                acl,
+                ACL_REVISION,
+                count,
+                ace.as_ptr() as *const _,
+                ace.len() as u32,
+            )
+        }
+        .map_err(fail)?;
         count += 1;
     }
 
@@ -1193,17 +1206,29 @@ mod posix {
     pub fn read(path: &str) -> Result<FileAcl, FileSystemError> {
         let meta = std::fs::metadata(path)?;
         let mode = meta.mode();
-        let owner = accounts::user_name_by_uid(meta.uid())
-            .unwrap_or_else(|| meta.uid().to_string());
-        let group = accounts::group_name_by_gid(meta.gid())
-            .unwrap_or_else(|| meta.gid().to_string());
+        let owner =
+            accounts::user_name_by_uid(meta.uid()).unwrap_or_else(|| meta.uid().to_string());
+        let group =
+            accounts::group_name_by_gid(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
 
         let aces = match read_xattr(Path::new(path))? {
             Some(blob) => parse(&blob)?,
             None => vec![
-                Ace { tag: USER_OBJ, perm: (mode >> 6) as u16 & 7, id: UNDEFINED_ID },
-                Ace { tag: GROUP_OBJ, perm: (mode >> 3) as u16 & 7, id: UNDEFINED_ID },
-                Ace { tag: OTHER, perm: mode as u16 & 7, id: UNDEFINED_ID },
+                Ace {
+                    tag: USER_OBJ,
+                    perm: (mode >> 6) as u16 & 7,
+                    id: UNDEFINED_ID,
+                },
+                Ace {
+                    tag: GROUP_OBJ,
+                    perm: (mode >> 3) as u16 & 7,
+                    id: UNDEFINED_ID,
+                },
+                Ace {
+                    tag: OTHER,
+                    perm: mode as u16 & 7,
+                    id: UNDEFINED_ID,
+                },
             ],
         };
 
@@ -1277,12 +1302,36 @@ mod posix {
             mask |= ace.perm;
         }
 
-        let mut aces = vec![Ace { tag: USER_OBJ, perm: user_obj, id: UNDEFINED_ID }];
-        aces.extend(users.iter().map(|ace| Ace { tag: USER, perm: ace.perm, id: ace.id }));
-        aces.push(Ace { tag: GROUP_OBJ, perm: group_obj, id: UNDEFINED_ID });
-        aces.extend(groups.iter().map(|ace| Ace { tag: GROUP, perm: ace.perm, id: ace.id }));
-        aces.push(Ace { tag: MASK, perm: mask, id: UNDEFINED_ID });
-        aces.push(Ace { tag: OTHER, perm: other, id: UNDEFINED_ID });
+        let mut aces = vec![Ace {
+            tag: USER_OBJ,
+            perm: user_obj,
+            id: UNDEFINED_ID,
+        }];
+        aces.extend(users.iter().map(|ace| Ace {
+            tag: USER,
+            perm: ace.perm,
+            id: ace.id,
+        }));
+        aces.push(Ace {
+            tag: GROUP_OBJ,
+            perm: group_obj,
+            id: UNDEFINED_ID,
+        });
+        aces.extend(groups.iter().map(|ace| Ace {
+            tag: GROUP,
+            perm: ace.perm,
+            id: ace.id,
+        }));
+        aces.push(Ace {
+            tag: MASK,
+            perm: mask,
+            id: UNDEFINED_ID,
+        });
+        aces.push(Ace {
+            tag: OTHER,
+            perm: other,
+            id: UNDEFINED_ID,
+        });
 
         write_xattr(Path::new(path), &encode(&aces))
     }
@@ -1340,9 +1389,8 @@ mod posix {
         } else {
             accounts::gid_by_name(name)
         };
-        id.map(|id| (tag, id)).ok_or_else(|| {
-            FileSystemError::InvalidInput(format!("Unknown user or group: {name}"))
-        })
+        id.map(|id| (tag, id))
+            .ok_or_else(|| FileSystemError::InvalidInput(format!("Unknown user or group: {name}")))
     }
 
     fn rights_mask(rights: &str) -> Result<u16, FileSystemError> {
@@ -1487,7 +1535,10 @@ mod posix {
         let result = unsafe { libc::removexattr(cpath.as_ptr(), cname.as_ptr()) };
         if result < 0 {
             let error = std::io::Error::last_os_error();
-            if matches!(error.raw_os_error(), Some(libc::ENODATA) | Some(libc::EOPNOTSUPP)) {
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENODATA) | Some(libc::EOPNOTSUPP)
+            ) {
                 return Ok(());
             }
             return Err(error.into());
@@ -1629,7 +1680,10 @@ mod tests {
             inheritance: true,
         };
         assert!(
-            matches!(set_acl(path_str, &unknown), Err(FileSystemError::InvalidInput(_))),
+            matches!(
+                set_acl(path_str, &unknown),
+                Err(FileSystemError::InvalidInput(_))
+            ),
             "an unresolvable principal is invalid input"
         );
 
@@ -1698,7 +1752,10 @@ mod linux_tests {
             .expect("mask entry");
         assert_eq!(mask.rights_text, "rw-", "{mask:?}");
         assert!(
-            snapshot.entries.iter().any(|entry| entry.id == "owner" && !entry.editable),
+            snapshot
+                .entries
+                .iter()
+                .any(|entry| entry.id == "owner" && !entry.editable),
             "base entries stay read-only: {snapshot:?}"
         );
 
@@ -1727,7 +1784,10 @@ mod linux_tests {
             .expect("named user entry");
         assert_eq!(user.rights, "modify", "{user:?}");
 
-        let empty = AclChanges { entries: Vec::new(), inheritance: true };
+        let empty = AclChanges {
+            entries: Vec::new(),
+            inheritance: true,
+        };
         set_acl(path_str, &empty).expect("drop the extended ACL");
         let snapshot = acl(path_str).expect("read back plain mode");
         assert!(
@@ -1744,7 +1804,10 @@ mod linux_tests {
             inheritance: true,
         };
         assert!(
-            matches!(set_acl(path_str, &unknown), Err(FileSystemError::InvalidInput(_))),
+            matches!(
+                set_acl(path_str, &unknown),
+                Err(FileSystemError::InvalidInput(_))
+            ),
             "an unresolvable principal is invalid input"
         );
 

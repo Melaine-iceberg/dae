@@ -167,9 +167,7 @@ impl TransferControl {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn pause(&self) {
@@ -308,7 +306,10 @@ impl TransferControl {
 impl Inner {
     /// Adds the tokens earned since the last call, capped at one burst.
     fn refill(&mut self, rate: u64, now: Instant) {
-        let earned = now.saturating_duration_since(self.last_refill).as_secs_f64() * rate as f64;
+        let earned = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64()
+            * rate as f64;
         let capacity = (rate as f64 * BURST_SECONDS).max(1.0);
         self.tokens = (self.tokens + earned).min(capacity);
         self.last_refill = now;
@@ -333,10 +334,16 @@ mod tests {
 
         // The thread cannot pass the gate while the pause holds.
         std::thread::sleep(Duration::from_millis(60));
-        assert!(!handle.is_finished(), "the gate let a paused transfer through");
+        assert!(
+            !handle.is_finished(),
+            "the gate let a paused transfer through"
+        );
 
         control.resume();
-        assert!(handle.join().expect("gate thread"), "resume did not open it");
+        assert!(
+            handle.join().expect("gate thread"),
+            "resume did not open it"
+        );
     }
 
     #[test]

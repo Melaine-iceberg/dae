@@ -195,9 +195,7 @@ fn read_blocking(path: String, max_bytes: u32) -> Result<OfficePreview, FileSyst
             let (lines, clipped) = parse_document(&xml);
             truncated |= clipped;
             if lines.is_empty() {
-                return Err(FileSystemError::InvalidInput(
-                    "fs.office_empty".to_owned(),
-                ));
+                return Err(FileSystemError::InvalidInput("fs.office_empty".to_owned()));
             }
             vec![OfficeSection {
                 heading: String::new(),
@@ -228,10 +226,7 @@ fn read_blocking(path: String, max_bytes: u32) -> Result<OfficePreview, FileSyst
 fn read_part(archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str) -> Option<String> {
     let entry = archive.by_name(name).ok()?;
     let mut buffer = Vec::new();
-    entry
-        .take(MAX_PART_BYTES)
-        .read_to_end(&mut buffer)
-        .ok()?;
+    entry.take(MAX_PART_BYTES).read_to_end(&mut buffer).ok()?;
     Some(String::from_utf8_lossy(&buffer).into_owned())
 }
 
@@ -435,9 +430,7 @@ fn parse_document(xml: &str) -> (Vec<OfficeLine>, bool) {
                 _ => {}
             },
             Ok(Event::Text(value)) => builder.paragraph.push_str(&value),
-            Ok(Event::CData(value)) => builder
-                .paragraph
-                .push_str(&value.xml10_content()),
+            Ok(Event::CData(value)) => builder.paragraph.push_str(&value.xml10_content()),
             Ok(Event::GeneralRef(value)) => push_reference(&mut builder.paragraph, &value),
             Ok(Event::End(element)) => match element.local_name().as_ref() {
                 "p" => builder.end_paragraph(),
@@ -1044,8 +1037,14 @@ mod tests {
             relationships.get("rId3").map(String::as_str),
             Some("slides/slide10.xml")
         );
-        assert_eq!(resolve_part("ppt/", "slides/slide10.xml"), "ppt/slides/slide10.xml");
-        assert_eq!(resolve_part("xl/", "/xl/worksheets/sheet1.xml"), "xl/worksheets/sheet1.xml");
+        assert_eq!(
+            resolve_part("ppt/", "slides/slide10.xml"),
+            "ppt/slides/slide10.xml"
+        );
+        assert_eq!(
+            resolve_part("xl/", "/xl/worksheets/sheet1.xml"),
+            "xl/worksheets/sheet1.xml"
+        );
     }
 
     #[test]

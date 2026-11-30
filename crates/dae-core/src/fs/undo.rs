@@ -383,11 +383,14 @@ pub fn execute_redo(
             kind,
         } => {
             super::templates::create_from_template_at(&path, &template)?;
-            Ok((1, Some(Operation::CreateFromTemplate {
-                path,
-                template,
-                kind,
-            })))
+            Ok((
+                1,
+                Some(Operation::CreateFromTemplate {
+                    path,
+                    template,
+                    kind,
+                }),
+            ))
         }
         Operation::Duplicate { sources, .. } => {
             let created = redo_duplicate(&sources, progress)?;

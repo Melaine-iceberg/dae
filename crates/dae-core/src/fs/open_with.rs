@@ -549,8 +549,7 @@ mod windows {
     };
     use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 
-    const ACTIVATION_MANAGER_CLSID: GUID =
-        GUID::from_u128(0x45BA127D_10A8_46EA_8AB7_56EA9078943C);
+    const ACTIVATION_MANAGER_CLSID: GUID = GUID::from_u128(0x45BA127D_10A8_46EA_8AB7_56EA9078943C);
 
     /// RAII COM 套间；S_FALSE (0x1) 表示线程已有套间，此时不能反初始化。
     struct CoApartment {
@@ -627,7 +626,10 @@ mod windows {
     pub fn list_apps(path: &Path) -> Result<OpenWithChoices, FileSystemError> {
         let _apartment = CoApartment::enter()?;
         let mut apps = Vec::new();
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
         // Directories and extensionless files have no recommended-handler
         // answer; the submenu still offers the native dialog.
         if !path.is_dir() && !extension.is_empty() {
@@ -664,7 +666,10 @@ mod windows {
             ));
         }
         let _apartment = CoApartment::enter()?;
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
         // Matched against the handlers the shell itself offered, so the id from
         // the menu can only name an application this list actually showed.
         let handler = handlers(extension)?
@@ -764,20 +769,14 @@ mod windows {
         let id = read_manifest(root)
             .and_then(|manifest| application_id(&manifest, &relative))
             .ok_or_else(failed)?;
-        let manager: IApplicationActivationManager = unsafe {
-            CoCreateInstance(&ACTIVATION_MANAGER_CLSID, None, CLSCTX_ALL)
-        }
-        .map_err(|error| {
-            FileSystemError::Internal(format!("fs.open_with_launch_failed: {error}"))
-        })?;
+        let manager: IApplicationActivationManager =
+            unsafe { CoCreateInstance(&ACTIVATION_MANAGER_CLSID, None, CLSCTX_ALL) }.map_err(
+                |error| FileSystemError::Internal(format!("fs.open_with_launch_failed: {error}")),
+            )?;
         let aumid = wide(&format!("{family}!{id}"));
         let arguments = wide(&format!("\"{}\"", file.to_string_lossy()));
         unsafe {
-            manager.ActivateApplication(
-                PCWSTR(aumid.as_ptr()),
-                PCWSTR(arguments.as_ptr()),
-                AO_NONE,
-            )
+            manager.ActivateApplication(PCWSTR(aumid.as_ptr()), PCWSTR(arguments.as_ptr()), AO_NONE)
         }
         .map_err(|error| {
             FileSystemError::Internal(format!("fs.open_with_launch_failed: {error}"))
@@ -876,7 +875,10 @@ mod windows {
                 split_command("\"C:\\Program Files\\App\\app.exe\" \"C:\\a b\\c.ini\""),
                 ["C:\\Program Files\\App\\app.exe", "C:\\a b\\c.ini"]
             );
-            assert_eq!(split_command("app.exe -f \"\" x"), ["app.exe", "-f", "", "x"]);
+            assert_eq!(
+                split_command("app.exe -f \"\" x"),
+                ["app.exe", "-f", "", "x"]
+            );
         }
 
         #[test]
@@ -899,7 +901,10 @@ mod windows {
                 application_id(manifest, "Notepad\\Notepad.exe").as_deref(),
                 Some("App")
             );
-            assert_eq!(application_id(manifest, "missing.exe").as_deref(), Some("Other"));
+            assert_eq!(
+                application_id(manifest, "missing.exe").as_deref(),
+                Some("Other")
+            );
         }
     }
 }

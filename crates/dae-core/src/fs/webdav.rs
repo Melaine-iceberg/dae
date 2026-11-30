@@ -97,7 +97,11 @@ fn parse_dir(path: &str) -> Result<EntryUrl, FileSystemError> {
 fn request_url(url: &EntryUrl) -> String {
     let origin = format!(
         "{}://{}",
-        if url.scheme() == Scheme::WebDavS { "https" } else { "http" },
+        if url.scheme() == Scheme::WebDavS {
+            "https"
+        } else {
+            "http"
+        },
         url.server()
             .expect("a WebDAV path names a server")
             .authority_text()
@@ -138,16 +142,19 @@ fn parent_and_name(url: &EntryUrl) -> Result<(EntryUrl, String), FileSystemError
 /// No request is made here: a WebDAV backend holds no connection, and the
 /// path's TLS choice is only known once an operation names its own path.
 pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
-    let server = url
-        .server()
-        .expect("a WebDAV path names a server");
+    let server = url.server().expect("a WebDAV path names a server");
 
     if let Some(existing) = connections::session_for(Protocol::WebDav, &server.host, server.port) {
         return Ok(existing);
     }
 
     let backend: SharedBackend = Arc::new(WebDavBackend::connect(&server.host, server.port)?);
-    connections::store_session(Protocol::WebDav, &server.host, server.port, Arc::clone(&backend));
+    connections::store_session(
+        Protocol::WebDav,
+        &server.host,
+        server.port,
+        Arc::clone(&backend),
+    );
     Ok(backend)
 }
 
@@ -432,7 +439,8 @@ impl FileSystemBackend for WebDavBackend {
             .authenticated(http_client()?.request(custom_method("MKCOL")?, request_url(&parsed)))
             .timeout(METADATA_TIMEOUT);
         let response = self.send(request)?;
-        self.expect_success(response, &parsed.to_string()).map(|_| ())
+        self.expect_success(response, &parsed.to_string())
+            .map(|_| ())
     }
 
     fn open_read(&self, path: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
@@ -498,7 +506,8 @@ impl FileSystemBackend for WebDavBackend {
             .authenticated(http_client()?.request(reqwest::Method::DELETE, request_url(&parsed)))
             .timeout(METADATA_TIMEOUT);
         let response = self.send(request)?;
-        self.expect_success(response, &parsed.to_string()).map(|_| ())
+        self.expect_success(response, &parsed.to_string())
+            .map(|_| ())
     }
 
     fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
@@ -698,7 +707,8 @@ impl Write for WebDavWriteAdapter {
         if let Err(error) = self.send_pending() {
             return Err(error);
         }
-        self.finish().map_err(|error| io::Error::other(error.to_string()))
+        self.finish()
+            .map_err(|error| io::Error::other(error.to_string()))
     }
 }
 
@@ -752,9 +762,7 @@ fn validate_entry_name(name: &str) -> Result<(), FileSystemError> {
 }
 
 fn webdav_breadcrumbs(url: &EntryUrl) -> Vec<Breadcrumb> {
-    let server = url
-        .server()
-        .expect("a WebDAV path names a server");
+    let server = url.server().expect("a WebDAV path names a server");
     let mut breadcrumbs = vec![Breadcrumb {
         name: server.host.clone(),
         path: format!("{}://{}", url.scheme().as_str(), server.authority_text()),
@@ -1401,7 +1409,9 @@ mod webdav_tests {
                     .read_exact(&mut body[start..])
                     .expect("read the chunk body");
                 let mut crlf = [0_u8; 2];
-                reader.read_exact(&mut crlf).expect("read the chunk terminator");
+                reader
+                    .read_exact(&mut crlf)
+                    .expect("read the chunk terminator");
                 assert_eq!(&crlf, b"\r\n");
             }
 
@@ -1430,9 +1440,8 @@ mod webdav_tests {
 
     #[test]
     fn reports_the_server_status_when_an_upload_is_refused() {
-        let (port, worker) = serve_one_put(
-            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nThe disk is full",
-        );
+        let (port, worker) =
+            serve_one_put(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nThe disk is full");
         let backend = WebDavBackend::connect_with(None, None).expect("backend");
         let path = format!("webdav://127.0.0.1:{port}/file.bin");
         let mut writer = backend.open_write(&path).expect("open the upload");

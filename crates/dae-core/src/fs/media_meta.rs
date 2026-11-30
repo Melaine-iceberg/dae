@@ -1227,9 +1227,7 @@ fn read_image_exif_sync(path_string: &str) -> Result<ImageExif, FileSystemError>
         let value = value.trim();
         (!value.is_empty()).then(|| value.to_owned())
     };
-    let uint = |tag: Tag| -> Option<u32> {
-        exif.get_field(tag, In::PRIMARY)?.value.get_uint(0)
-    };
+    let uint = |tag: Tag| -> Option<u32> { exif.get_field(tag, In::PRIMARY)?.value.get_uint(0) };
 
     let make = raw(Tag::Make);
     let model = raw(Tag::Model);
@@ -1256,10 +1254,7 @@ fn read_image_exif_sync(path_string: &str) -> Result<ImageExif, FileSystemError>
         _ => None,
     };
 
-    let dimensions = match (
-        uint(Tag::PixelXDimension),
-        uint(Tag::PixelYDimension),
-    ) {
+    let dimensions = match (uint(Tag::PixelXDimension), uint(Tag::PixelYDimension)) {
         (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
         _ => None,
     };
@@ -1292,7 +1287,12 @@ fn normalize_exif_date(value: &str) -> String {
 /// One GPS coordinate in decimal degrees. The reference tag decides the sign;
 /// a missing reference leaves the value positive, which is the northern and
 /// eastern hemisphere.
-fn gps_coordinate(exif: &exif::Exif, value: exif::Tag, reference: exif::Tag, negative: u8) -> Option<f64> {
+fn gps_coordinate(
+    exif: &exif::Exif,
+    value: exif::Tag,
+    reference: exif::Tag,
+    negative: u8,
+) -> Option<f64> {
     use exif::{In, Value};
 
     let field = exif.get_field(value, In::PRIMARY)?;

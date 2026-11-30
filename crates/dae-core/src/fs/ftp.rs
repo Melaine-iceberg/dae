@@ -61,10 +61,10 @@
 
 use super::connections::{self, Protocol};
 use super::error::FileSystemError;
-use super::url::{EntryUrl, Scheme, Server};
 use super::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, NewEntryKind, entry_sort_key,
 };
+use super::url::{EntryUrl, Scheme, Server};
 use super::vfs::{FileSystemBackend, SharedBackend};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -154,7 +154,7 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
         _ => {
             return Err(FileSystemError::InvalidInput(format!(
                 "Not an FTP path: {url}"
-            )))
+            )));
         }
     };
     open_with(url, tls)
@@ -1709,8 +1709,7 @@ mod ftp_tests {
 
     #[test]
     fn parses_ftp_urls() {
-        let path =
-            parse_dir("ftp://user@nas.local:2121/pub/docs").expect("a URL with an account");
+        let path = parse_dir("ftp://user@nas.local:2121/pub/docs").expect("a URL with an account");
         let server = server_of(&path);
         assert_eq!(server.username.as_deref(), Some("user"));
         assert_eq!(server.host, "nas.local");

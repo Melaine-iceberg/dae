@@ -892,10 +892,7 @@ fn resume_offset(
     stat: &EntryStat,
 ) -> Option<u64> {
     let existing = destination_backend.stat(destination_path).ok()?;
-    if existing.kind != EntryKind::File
-        || existing.size == 0
-        || existing.size >= stat.size
-    {
+    if existing.kind != EntryKind::File || existing.size == 0 || existing.size >= stat.size {
         return None;
     }
     let partial_size = existing.size;
@@ -1928,8 +1925,7 @@ mod tests {
 
     impl Write for CountingWriter {
         fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-            self.written
-                .fetch_add(buffer.len(), AtomicOrdering::SeqCst);
+            self.written.fetch_add(buffer.len(), AtomicOrdering::SeqCst);
             Ok(buffer.len())
         }
 
@@ -1963,8 +1959,8 @@ mod tests {
     /// whether the stream loop ever consults it.
     #[test]
     fn a_paused_stream_writes_nothing_until_it_is_resumed() {
-        use crate::progress::FileOperationKind;
         use crate::fs::transfer_control::TransferControl;
+        use crate::progress::FileOperationKind;
 
         let total = STREAM_CHUNK_BYTES * 4;
         let control = std::sync::Arc::new(TransferControl::new(None));
@@ -1978,7 +1974,12 @@ mod tests {
 
         let mut reader = std::io::Cursor::new(vec![7_u8; total]);
         let handle = std::thread::spawn(move || {
-            copy_stream(&mut reader, Box::new(destination), "src/payload.bin", &progress)
+            copy_stream(
+                &mut reader,
+                Box::new(destination),
+                "src/payload.bin",
+                &progress,
+            )
         });
 
         // Long enough that an unpaused copy of 1 MiB would be finished.
@@ -2004,8 +2005,8 @@ mod tests {
     /// them measure this test instead of themselves.
     #[test]
     fn the_rate_limit_holds_the_streaming_path_to_its_budget() {
-        use crate::progress::FileOperationKind;
         use crate::fs::transfer_control::TransferControl;
+        use crate::progress::FileOperationKind;
 
         // One chunk at 512 KiB/s owes half a second; the bucket starts empty
         // and may hold at most 0.1 s of budget.
@@ -2018,8 +2019,13 @@ mod tests {
 
         let mut reader = std::io::Cursor::new(vec![3_u8; STREAM_CHUNK_BYTES]);
         let started = std::time::Instant::now();
-        copy_stream(&mut reader, Box::new(destination), "src/limited.bin", &progress)
-            .expect("limited copy");
+        copy_stream(
+            &mut reader,
+            Box::new(destination),
+            "src/limited.bin",
+            &progress,
+        )
+        .expect("limited copy");
         let elapsed = started.elapsed();
 
         assert!(

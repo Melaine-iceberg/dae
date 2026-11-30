@@ -208,7 +208,10 @@ mod tests {
         ] {
             assert!(is_local_path(path), "path should stay local: {path}");
         }
-        assert!(!is_local_path("smb://nas/share"), "a remote scheme is not local");
+        assert!(
+            !is_local_path("smb://nas/share"),
+            "a remote scheme is not local"
+        );
     }
 
     #[test]

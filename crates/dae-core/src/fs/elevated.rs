@@ -44,8 +44,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The flag the elevated child is launched with.
@@ -275,18 +275,20 @@ fn execute_job_file(path: &Path) -> Result<JobReport, FileSystemError> {
         let source = job.sources.first().ok_or_else(|| {
             FileSystemError::InvalidInput("The elevated listing has no path".to_owned())
         })?;
-        return Ok(match super::local::read_directory_sync(PathBuf::from(&source.path)) {
-            Ok(view) => JobReport {
-                outcome: Ok(()),
-                view: Some(view),
-                journal: Vec::new(),
+        return Ok(
+            match super::local::read_directory_sync(PathBuf::from(&source.path)) {
+                Ok(view) => JobReport {
+                    outcome: Ok(()),
+                    view: Some(view),
+                    journal: Vec::new(),
+                },
+                Err(error) => JobReport {
+                    outcome: Err(error),
+                    view: None,
+                    journal: Vec::new(),
+                },
             },
-            Err(error) => JobReport {
-                outcome: Err(error),
-                view: None,
-                journal: Vec::new(),
-            },
-        });
+        );
     }
 
     let (outcome, journal) = execute(&job, path);
@@ -304,7 +306,9 @@ fn is_own_job(path: &Path) -> bool {
     };
 
     match (path.parent(), directory.canonicalize()) {
-        (Some(parent), Ok(directory)) => parent.canonicalize().is_ok_and(|parent| parent == directory),
+        (Some(parent), Ok(directory)) => parent
+            .canonicalize()
+            .is_ok_and(|parent| parent == directory),
         _ => false,
     }
 }
@@ -472,7 +476,10 @@ impl FileProgressReporter {
 
 impl FileOperationProgressReporterTrait for FileProgressReporter {
     fn start(&self, total: u64) {
-        self.state.lock().expect("progress reporter lock poisoned").total = total;
+        self.state
+            .lock()
+            .expect("progress reporter lock poisoned")
+            .total = total;
         self.write(true);
     }
 
@@ -512,7 +519,9 @@ fn read_result(path: &Path) -> Result<JobReport, FileSystemError> {
     let contents = fs::read(path).map_err(|error| {
         // The child exited without writing a result: either the user dismissed
         // the elevation prompt or the child died before it could report.
-        FileSystemError::Internal(format!("The elevated operation did not report back: {error}"))
+        FileSystemError::Internal(format!(
+            "The elevated operation did not report back: {error}"
+        ))
     })?;
 
     let result: JobResult = serde_json::from_slice(&contents)
@@ -521,17 +530,13 @@ fn read_result(path: &Path) -> Result<JobReport, FileSystemError> {
     let outcome = if result.ok {
         Ok(())
     } else if result.cancelled {
-        Err(FileSystemError::Cancelled(
-            result
-                .error
-                .unwrap_or_else(|| "The elevated operation was cancelled".to_owned()),
-        ))
+        Err(FileSystemError::Cancelled(result.error.unwrap_or_else(
+            || "The elevated operation was cancelled".to_owned(),
+        )))
     } else {
-        Err(FileSystemError::Internal(
-            result
-                .error
-                .unwrap_or_else(|| "The elevated operation failed".to_owned()),
-        ))
+        Err(FileSystemError::Internal(result.error.unwrap_or_else(
+            || "The elevated operation failed".to_owned(),
+        )))
     };
     Ok(JobReport {
         outcome,
@@ -681,14 +686,12 @@ fn wait_blocking(mut waiter: Waiter) -> Result<(), FileSystemError> {
 fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
-    use windows::Win32::UI::Shell::{
-        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-    };
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
 
-    let executable = std::env::current_exe()
-        .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+    let executable =
+        std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
     let mut file: Vec<u16> = executable.as_os_str().encode_wide().collect();
     file.push(0);
@@ -730,8 +733,8 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
 
 #[cfg(target_os = "linux")]
 fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
-    let executable = std::env::current_exe()
-        .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+    let executable =
+        std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
     // `pkexec` is the polkit CLI every desktop ships; without it there is no
     // supported way to raise one process's rights from inside a session.
@@ -751,8 +754,8 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
 
 #[cfg(target_os = "macos")]
 fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
-    let executable = std::env::current_exe()
-        .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+    let executable =
+        std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
     // `quoted form of` is AppleScript's shell quoting; building the command by
     // hand would let a path with a quote break out of it.
@@ -836,7 +839,10 @@ mod tests {
             rate_limit: None,
         };
 
-        let (outcome, journal) = execute(&job, &std::env::temp_dir().join("dae-elevated-unknown.json"));
+        let (outcome, journal) = execute(
+            &job,
+            &std::env::temp_dir().join("dae-elevated-unknown.json"),
+        );
         assert!(
             matches!(outcome, Err(FileSystemError::InvalidInput(_))),
             "expected an invalid-input rejection, got {outcome:?}"
@@ -853,25 +859,16 @@ mod tests {
 
     #[test]
     fn a_failed_result_carries_the_childs_message() {
-        let path = std::env::temp_dir().join(format!(
-            "dae-elevated-result-{}.json",
-            std::process::id()
-        ));
-        fs::write(
-            &path,
-            br#"{"ok":false,"error":"Access is denied"}"#,
-        )
-        .expect("write the result");
+        let path =
+            std::env::temp_dir().join(format!("dae-elevated-result-{}.json", std::process::id()));
+        fs::write(&path, br#"{"ok":false,"error":"Access is denied"}"#).expect("write the result");
 
         let report = read_result(&path).expect("the result parses");
         let _ = fs::remove_file(&path);
 
         assert_eq!(
             report.outcome.err().map(|error| error.to_string()),
-            Some(
-                FileSystemError::Internal("Access is denied".to_owned())
-                    .to_string()
-            )
+            Some(FileSystemError::Internal("Access is denied".to_owned()).to_string())
         );
         assert!(report.journal.is_empty());
     }
@@ -881,10 +878,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "dae-elevated-{name}-{}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("dae-elevated-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("dst")).expect("scratch dirs");
             Self(dir)
@@ -959,7 +954,10 @@ mod tests {
         assert!(outcome.is_err());
         assert!(journal.is_empty());
         assert!(!std::path::Path::new(&scratch.path("dst/a.txt")).exists());
-        assert_eq!(fs::read(scratch.path("dst/b.txt")).expect("untouched"), b"old");
+        assert_eq!(
+            fs::read(scratch.path("dst/b.txt")).expect("untouched"),
+            b"old"
+        );
     }
 
     /// A failure *mid-batch* — here a file another process holds open, the

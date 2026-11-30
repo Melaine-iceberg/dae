@@ -526,10 +526,8 @@ mod tests {
     /// rewritten notes.txt is a miss and its new line shows up.
     #[test]
     fn repeat_search_answers_identically_and_tracks_changes() {
-        let root = std::env::temp_dir().join(format!(
-            "dae-content-search-repeat-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("dae-content-search-repeat-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         write_content_search_fixture(&root);
 
@@ -646,7 +644,8 @@ mod tests {
         println!("query     {query}");
         println!("files     {files}");
         println!("matched   {}", response.files.len());
-        println!("fresh     {:.2} ms  (cold cache: walk + read + one store transaction)",
+        println!(
+            "fresh     {:.2} ms  (cold cache: walk + read + one store transaction)",
             fresh as f64 / 1_000_000.0
         );
         println!(

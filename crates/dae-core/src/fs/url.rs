@@ -408,9 +408,10 @@ impl EntryUrl {
             Location::Server { segments, .. } | Location::Cloud { segments, .. } => {
                 segments.last().map(String::as_str)
             }
-            Location::Archive { target, segments } => {
-                segments.last().map(String::as_str).or_else(|| target.file_name())
-            }
+            Location::Archive { target, segments } => segments
+                .last()
+                .map(String::as_str)
+                .or_else(|| target.file_name()),
         }
     }
 }

@@ -489,8 +489,7 @@ impl JobScheduler {
                 } => {
                     let this = Arc::clone(self);
                     self.runtime.spawn(async move {
-                        let result =
-                            service::check_transfer_conflicts(sources, destination).await;
+                        let result = service::check_transfer_conflicts(sources, destination).await;
                         this.adopt_conflicts(job_id, result);
                     });
                 }
@@ -615,7 +614,11 @@ mod tests {
         let (events, spawns) = state.pump();
         assert_eq!(events.len(), MAX_SLOTS);
         assert_eq!(spawns.len(), MAX_SLOTS);
-        assert!(spawns.iter().all(|spawn| matches!(spawn, Spawn::Check { .. })));
+        assert!(
+            spawns
+                .iter()
+                .all(|spawn| matches!(spawn, Spawn::Check { .. }))
+        );
         assert!(state.queue.is_empty());
         assert_eq!(state.jobs.len(), MAX_SLOTS);
 
@@ -660,7 +663,12 @@ mod tests {
         let (events, spawns) = state.answer(2, ConflictAction::Skip, false);
         assert!(matches!(
             events[..],
-            [JobEvent::ConflictPrompt { job_id: 2, index: 1, total: 2, .. }]
+            [JobEvent::ConflictPrompt {
+                job_id: 2,
+                index: 1,
+                total: 2,
+                ..
+            }]
         ));
         assert!(spawns.is_empty());
         assert!(!state.job(1).expect("job").decisions.contains_key("C:/a"));
@@ -721,8 +729,7 @@ mod tests {
             .build()
             .expect("test runtime");
         let host = Arc::new(crate::host::testing::RecordingHost::default());
-        let scheduler =
-            JobScheduler::new(runtime.handle().clone(), host as Arc<dyn Host>);
+        let scheduler = JobScheduler::new(runtime.handle().clone(), host as Arc<dyn Host>);
         // The first four submissions take the four slots and sit in their
         // checks (this runtime is never polled); the fifth waits in the
         // queue.
@@ -781,7 +788,8 @@ mod tests {
             .build()
             .expect("test runtime");
         let host = Arc::new(RecordingHost::default());
-        let scheduler = JobScheduler::new(runtime.handle().clone(), Arc::clone(&host) as Arc<dyn Host>);
+        let scheduler =
+            JobScheduler::new(runtime.handle().clone(), Arc::clone(&host) as Arc<dyn Host>);
 
         let source = dir.join("a.txt").to_string_lossy().into_owned();
         let destination = dir.join("dst").to_string_lossy().into_owned();
@@ -852,7 +860,8 @@ mod tests {
             .build()
             .expect("test runtime");
         let host = Arc::new(RecordingHost::default());
-        let scheduler = JobScheduler::new(runtime.handle().clone(), Arc::clone(&host) as Arc<dyn Host>);
+        let scheduler =
+            JobScheduler::new(runtime.handle().clone(), Arc::clone(&host) as Arc<dyn Host>);
 
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         runtime.block_on(async {
@@ -863,7 +872,10 @@ mod tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while finished < 2 {
                 for event in host.take() {
-                    if matches!(event, Event::TransferJob(JobEvent::Finished { error: None, .. })) {
+                    if matches!(
+                        event,
+                        Event::TransferJob(JobEvent::Finished { error: None, .. })
+                    ) {
                         finished += 1;
                     }
                 }
@@ -872,8 +884,14 @@ mod tests {
             }
         });
 
-        assert_eq!(std::fs::read(dir.join("one/a.txt")).expect("copied a"), b"a");
-        assert_eq!(std::fs::read(dir.join("two/b.txt")).expect("copied b"), b"b");
+        assert_eq!(
+            std::fs::read(dir.join("one/a.txt")).expect("copied a"),
+            b"a"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("two/b.txt")).expect("copied b"),
+            b"b"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -888,7 +906,10 @@ mod tests {
             if let Some(event) = host.take().into_iter().find(|e| predicate(e)) {
                 return event;
             }
-            assert!(std::time::Instant::now() < deadline, "job event never arrived");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job event never arrived"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }

@@ -229,9 +229,7 @@ fn zip_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
         // a password for AES members before `encrypted()` could be seen.
         let entry = archive.by_index_raw(index).map_err(zip_error)?;
         if entry.encrypted() {
-            return Err(FileSystemError::InvalidInput(
-                "fs.archive_encrypted".into(),
-            ));
+            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
         }
         let raw_name = entry.name().map_err(zip_error)?;
         let segments = super::url::normalize_segments(&raw_name);
@@ -312,7 +310,11 @@ fn tar_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
         members.push(Member {
             is_dir: entry.header().entry_type().is_dir(),
             size: entry.size(),
-            modified_ms: entry.header().mtime().ok().and_then(|s| s.checked_mul(1000)),
+            modified_ms: entry
+                .header()
+                .mtime()
+                .ok()
+                .and_then(|s| s.checked_mul(1000)),
             data: MemberData::Tar { data_start },
             segments,
         });
@@ -482,10 +484,9 @@ impl FileSystemBackend for ArchiveBackend {
         }
         // No member owns the path, but members live under it: the index
         // implies the directory the archive never wrote down.
-        if members
-            .iter()
-            .any(|member| member.segments.len() > inner.len() && member.segments.starts_with(&inner))
-        {
+        if members.iter().any(|member| {
+            member.segments.len() > inner.len() && member.segments.starts_with(&inner)
+        }) {
             return Ok(EntryStat {
                 kind: EntryKind::Directory,
                 size: 0,
@@ -562,9 +563,7 @@ impl FileSystemBackend for ArchiveBackend {
         _filters: &SearchFilters,
         _is_current: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<SearchResponse, FileSystemError> {
-        Err(FileSystemError::InvalidInput(
-            "fs.search_local_only".into(),
-        ))
+        Err(FileSystemError::InvalidInput("fs.search_local_only".into()))
     }
 }
 
@@ -574,7 +573,8 @@ mod tests {
     use std::io::Write as _;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dae-archive-view-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dae-archive-view-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -583,8 +583,8 @@ mod tests {
     fn build_zip(path: &Path) {
         let file = std::fs::File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        let options =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         zip.add_directory("docs", options).unwrap();
         zip.start_file("docs/readme.txt", options).unwrap();
         zip.write_all(b"the quick brown fox").unwrap();
@@ -601,11 +601,15 @@ mod tests {
         let file = std::fs::File::create(path).unwrap();
         let mut tar = tar::Builder::new(file);
         let mut header = tar::Header::new_gnu();
-        for (name, body) in [("docs/readme.txt", b"tar member" as &[u8]), ("top.bin", b"\x00\x01")] {
+        for (name, body) in [
+            ("docs/readme.txt", b"tar member" as &[u8]),
+            ("top.bin", b"\x00\x01"),
+        ] {
             header.set_size(body.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            tar.append_data(&mut header, name, std::io::Cursor::new(body)).unwrap();
+            tar.append_data(&mut header, name, std::io::Cursor::new(body))
+                .unwrap();
         }
         tar.finish().unwrap();
     }
@@ -615,7 +619,10 @@ mod tests {
     }
 
     fn names(view: &DirectoryView) -> Vec<String> {
-        view.entries.iter().map(|entry| entry.name.clone()).collect()
+        view.entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
     }
 
     #[test]
@@ -648,13 +655,21 @@ mod tests {
         let stat = backend.stat(&deep).unwrap();
         assert_eq!(stat.kind, EntryKind::File);
         let mut text = String::new();
-        backend.open_read(&deep).unwrap().read_to_string(&mut text).unwrap();
+        backend
+            .open_read(&deep)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         assert_eq!(text, "deep");
 
         // A zip without explicit directory entries still implies them.
         let readme = format!("{docs}/readme.txt");
         let mut text = String::new();
-        backend.open_read(&readme).unwrap().read_to_string(&mut text).unwrap();
+        backend
+            .open_read(&readme)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         assert_eq!(text, "the quick brown fox");
     }
 
@@ -664,10 +679,10 @@ mod tests {
         let zip_path = dir.join("mixed.zip");
         let file = std::fs::File::create(&zip_path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        let stored =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        let deflated =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         zip.start_file("stored.bin", stored).unwrap();
         zip.write_all(&vec![9u8; 50_000]).unwrap();
         zip.start_file("deflated.bin", deflated).unwrap();
@@ -678,7 +693,11 @@ mod tests {
         for name in ["stored.bin", "deflated.bin"] {
             let path = format!("archive:{}!/{name}", zip_path.to_string_lossy());
             let mut bytes = Vec::new();
-            backend.open_read(&path).unwrap().read_to_end(&mut bytes).unwrap();
+            backend
+                .open_read(&path)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
             let expected = match name {
                 "stored.bin" => vec![9u8; 50_000],
                 _ => vec![3u8; 50_000],
@@ -700,7 +719,11 @@ mod tests {
 
         let member = format!("{root}/docs/readme.txt");
         let mut text = String::new();
-        backend.open_read(&member).unwrap().read_to_string(&mut text).unwrap();
+        backend
+            .open_read(&member)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         assert_eq!(text, "tar member");
 
         // The second read goes through the cache; a rewrite that changes the
@@ -784,7 +807,9 @@ mod tests {
         // `..` clamps at the archive root; nested archives and the `://`
         // spelling are refused.
         assert_eq!(
-            EntryUrl::parse("archive:/K:/x.zip!/../../escape").unwrap().to_string(),
+            EntryUrl::parse("archive:/K:/x.zip!/../../escape")
+                .unwrap()
+                .to_string(),
             "archive:/K:/x.zip!/escape"
         );
         assert!(EntryUrl::parse("archive:archive:/K:/x.zip!/a").is_err());
@@ -802,7 +827,10 @@ mod tests {
 
         let first = zip_index(&zip_path).unwrap();
         let second = zip_index(&zip_path).unwrap();
-        assert!(Arc::ptr_eq(&first, &second), "second zip index read hits cache");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "second zip index read hits cache"
+        );
 
         assert!(matches!(
             backend.read_dir(&format!("{root}/top.txt")),
@@ -824,7 +852,9 @@ mod tests {
         }
         let empty_root = format!("archive:{}!", empty_zip.to_string_lossy());
         let empty_backend = resolve(&empty_root);
-        let view = empty_backend.read_dir(&format!("{empty_root}/blank")).unwrap();
+        let view = empty_backend
+            .read_dir(&format!("{empty_root}/blank"))
+            .unwrap();
         assert!(view.entries.is_empty());
     }
 }

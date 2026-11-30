@@ -256,7 +256,11 @@ pub fn map_response_error(
 }
 
 fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
     let secs: u64 = value.parse().ok()?;
     Some(secs.clamp(1, MAX_RETRY_AFTER_SECS))
 }
@@ -470,14 +474,22 @@ mod tests {
     fn rate_limit_delay_honors_retry_after_and_caps_backoff() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::RETRY_AFTER, "4".parse().unwrap());
-        let hinted = map_response_error(reqwest::StatusCode::TOO_MANY_REQUESTS, &headers, "slow down");
+        let hinted = map_response_error(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &headers,
+            "slow down",
+        );
         assert_eq!(
             rate_limit_delay(&hinted, 0),
             Some(std::time::Duration::from_secs(4))
         );
 
         headers.insert(reqwest::header::RETRY_AFTER, "120".parse().unwrap());
-        let clamped = map_response_error(reqwest::StatusCode::TOO_MANY_REQUESTS, &headers, "slow down");
+        let clamped = map_response_error(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &headers,
+            "slow down",
+        );
         assert_eq!(
             rate_limit_delay(&clamped, 0),
             Some(std::time::Duration::from_secs(MAX_RETRY_AFTER_SECS))

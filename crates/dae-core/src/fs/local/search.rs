@@ -272,8 +272,8 @@ mod tests {
     /// entries and nothing below them, which is what makes the scope cheap.
     #[test]
     fn a_depth_one_search_skips_descendants() {
-        let directory = std::env::temp_dir()
-            .join(format!("dae-search-depth-test-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("dae-search-depth-test-{}", std::process::id()));
         let nested = directory.join("reports");
         fs::create_dir_all(&nested).expect("create nested directory");
         fs::write(directory.join("report-top.txt"), "top").expect("create top file");

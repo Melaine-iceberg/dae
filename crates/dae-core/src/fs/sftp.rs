@@ -346,7 +346,12 @@ async fn negotiated_rsa_hash(
     if let Some(cached) = *cached {
         return cached;
     }
-    let resolved = session.best_supported_rsa_hash().await.ok().flatten().flatten();
+    let resolved = session
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten();
     *cached = Some(resolved);
     resolved
 }
@@ -1134,6 +1139,10 @@ mod sftp_tests {
             .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
             .collect();
         assert_eq!(names, vec!["id_ed25519", "id_ecdsa", "id_rsa"]);
-        assert!(paths.iter().all(|path| path.parent() == Some(&home.join(".ssh"))));
+        assert!(
+            paths
+                .iter()
+                .all(|path| path.parent() == Some(&home.join(".ssh")))
+        );
     }
 }

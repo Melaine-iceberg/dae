@@ -271,7 +271,10 @@ mod tests {
             assert!(metadata.file_type().is_symlink());
             assert_eq!(std::fs::read_link(path).expect("read link"), *target);
         }
-        assert_eq!(std::fs::read(&created[0]).expect("read through link"), b"payload");
+        assert_eq!(
+            std::fs::read(&created[0]).expect("read through link"),
+            b"payload"
+        );
 
         // Linking the same source again grows the name instead of failing.
         let again = create_shortcuts(&sources[..1], &destination).expect("create second link");

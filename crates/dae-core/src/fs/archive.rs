@@ -439,7 +439,9 @@ impl ArchiveSink {
 
     fn add_directory(&mut self, arc_name: &str) -> Result<(), FileSystemError> {
         match self {
-            ArchiveSink::Zip { writer, options, .. } => writer
+            ArchiveSink::Zip {
+                writer, options, ..
+            } => writer
                 .add_directory(arc_name.to_owned(), *options)
                 .map_err(zip_error),
             ArchiveSink::Tar { builder } => {
@@ -478,7 +480,9 @@ impl ArchiveSink {
                     Some(password) => options.with_aes_encryption(AesMode::Aes256, password),
                     None => *options,
                 };
-                writer.start_file(arc_name.to_owned(), options).map_err(zip_error)?;
+                writer
+                    .start_file(arc_name.to_owned(), options)
+                    .map_err(zip_error)?;
                 copy_chunked(reader, writer)?;
                 Ok(())
             }

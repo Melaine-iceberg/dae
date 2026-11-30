@@ -59,9 +59,7 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
     }
 
     let account = accounts::account_by_id(&account_id).ok_or_else(|| {
-        FileSystemError::NotFound(format!(
-            "No cloud account is connected for: {account_id}"
-        ))
+        FileSystemError::NotFound(format!("No cloud account is connected for: {account_id}"))
     })?;
     let material = accounts::token_material(&account_id)?;
 
@@ -455,8 +453,7 @@ impl FileSystemBackend for CloudBackend {
         {
             return Err(FileSystemError::AlreadyExists(format!(
                 "{}/{}",
-                parsed,
-                name
+                parsed, name
             )));
         }
 
@@ -784,8 +781,8 @@ mod tests {
         );
         assert!(parsed.segments().is_empty());
 
-        let parsed = EntryUrl::parse("cloud://dropbox:a@b.io/folder-1/sub-folder")
-            .expect("nested path");
+        let parsed =
+            EntryUrl::parse("cloud://dropbox:a@b.io/folder-1/sub-folder").expect("nested path");
         assert_eq!(
             parsed.with_segments(Vec::new()).to_string(),
             "cloud://dropbox:a@b.io"
