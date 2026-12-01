@@ -81,14 +81,6 @@ const PRODUCER_TIMEOUT: Duration = Duration::from_secs(15);
 /// producer is reaped promptly once the deadline passes.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// How far into a clip the ffmpeg fallback seeks.
-///
-/// One second rather than the first frame: a clip that fades up from black — and
-/// most consumer footage — opens on a black square, which is a worse thumbnail
-/// than an icon. Past the end of a shorter file ffmpeg yields nothing, and
-/// [`extract`] then retries from the start.
-const FFMPEG_SEEK_SECONDS: u32 = 1;
-
 /// The PNG signature every produced file is checked against.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -550,31 +542,6 @@ fn mime_for(path: &str) -> Option<Cow<'_, str>> {
 /// the one no `.thumbnailer` file will ever declare.
 const OCTET_STREAM: &str = "application/octet-stream";
 
-/// The full argv for one request, program first.
-///
-/// `%i`, `%u` and `%f` all receive the input as a *URI*, which is what the spec
-/// says and what the two families of handler in use expect: an ffmpeg-based one
-/// hands the string to libavformat, which reads `file://` URLs, and glycin parses
-/// one. `%o` receives a plain *path*, because its output is written by the
-/// handler's own image encoder, which has no URL layer behind it.
-///
-/// `seek` belongs to the ffmpeg fallback alone; a `.thumbnailer` decides where to
-/// start from in its own `Exec` line (`-c 0.10`, `-f`, whatever it ships).
-fn build_command(
-    producer: &Producer<'_>,
-    input_uri: &str,
-    output: &Path,
-    size: u32,
-    seek: u32,
-) -> Vec<String> {
-    match producer {
-        Producer::Thumbnailer { exec, program } => {
-            expand_exec(exec, program, input_uri, output, size)
-        }
-        Producer::Ffmpeg { program } => ffmpeg_command(program, input_uri, output, size, seek),
-    }
-}
-
 /// Expands a `.thumbnailer` `Exec` line into argv.
 ///
 /// Not a shell: the line is split with the desktop entry's own quoting rules and
@@ -630,13 +597,25 @@ fn substitute_codes(word: &str, input_uri: &str, output: &Path, size: u32) -> St
     result
 }
 
-/// One ffmpeg invocation: `seek` seconds in, one frame, scaled to fit.
+/// The scale filter both outputs share: `decrease` rather than a bare `W:H`,
+/// which would stretch a non-square frame into the wrong aspect.
+fn scale_filter(size: u32) -> String {
+    format!("scale=w={size}:h={size}:force_original_aspect_ratio=decrease")
+}
+
+/// One ffmpeg invocation that writes two candidate frames from the same file.
+///
+/// The first output seeks a second in, past the black opening most consumer
+/// footage starts with. A clip shorter than that seek makes libavformat return
+/// nothing, so the second output decodes from frame one — in the *same*
+/// process. The retry used to be a second cold `fork+exec`, which for a
+/// sub-second clip was the dominant cost of the whole thumbnail.
 fn ffmpeg_command(
     program: &Path,
     input_uri: &str,
-    output: &Path,
+    seeked: &Path,
+    from_start: &Path,
     size: u32,
-    seek: u32,
 ) -> Vec<String> {
     let mut arguments = vec![
         program.display().to_string(),
@@ -648,23 +627,30 @@ fn ffmpeg_command(
         "-nostdin".to_owned(),
         "-y".to_owned(),
     ];
-    // Seeking *before* `-i` is the fast path: libavformat jumps to the nearest
-    // keyframe instead of decoding from the start of a multi-gigabyte clip.
-    if seek > 0 {
-        arguments.extend(["-ss".to_owned(), seek.to_string()]);
+
+    for (input, output) in [(Some("1"), seeked), (None, from_start)] {
+        // Seeking *before* `-i` is the fast path: libavformat jumps to the
+        // nearest keyframe instead of decoding from the start of a
+        // multi-gigabyte clip.
+        if let Some(seek) = input {
+            arguments.extend(["-ss".to_owned(), seek.to_owned()]);
+        }
+        let index = arguments
+            .iter()
+            .filter(|argument| *argument == "-i")
+            .count();
+        arguments.extend(["-i".to_owned(), input_uri.to_owned()]);
+        arguments.extend([
+            "-map".to_owned(),
+            format!("{index}:v"),
+            "-frames:v".to_owned(),
+            "1".to_owned(),
+            "-an".to_owned(),
+            "-vf".to_owned(),
+            scale_filter(size),
+            output.display().to_string(),
+        ]);
     }
-    arguments.extend([
-        "-i".to_owned(),
-        input_uri.to_owned(),
-        "-frames:v".to_owned(),
-        "1".to_owned(),
-        "-an".to_owned(),
-        "-vf".to_owned(),
-        // `decrease` rather than a bare `W:H`, which would stretch a non-square
-        // frame into the wrong aspect.
-        format!("scale=w={size}:h={size}:force_original_aspect_ratio=decrease"),
-        output.display().to_string(),
-    ]);
     arguments
 }
 
@@ -705,6 +691,11 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
         return Some(png_file(path));
     }
 
+    // Before the failure directories: a machine with no handler for this type
+    // has nothing to retry, and neither `fail/` path can change that. Checking
+    // them first cost two stats per scroll for every unsupported format.
+    let producer = producer_for(path)?;
+
     // Already tried since the file last changed.
     if entry
         .failure_paths(&root)
@@ -714,23 +705,8 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
         return None;
     }
 
-    let producer = producer_for(path)?;
     let input_uri = file_uri_for(path);
-    let edge = entry.bucket.edge();
-    let seek = match producer {
-        Producer::Ffmpeg { .. } => FFMPEG_SEEK_SECONDS,
-        Producer::Thumbnailer { .. } => 0,
-    };
-
-    let mut outcome = attempt(&producer, &input_uri, &root, &entry, edge, seek);
-
-    // One second is past the end of a shorter clip, and ffmpeg then exits without
-    // a frame. Its first frame is the only useful answer, so the same command runs
-    // again from the start; a `.thumbnailer` gets one attempt, because its own line
-    // already chose where to look.
-    if matches!(outcome, Rendered::Rejected) && matches!(producer, Producer::Ffmpeg { .. }) {
-        outcome = attempt(&producer, &input_uri, &root, &entry, edge, 0);
-    }
+    let outcome = attempt(&producer, &input_uri, &root, &entry, entry.bucket.edge());
 
     match outcome {
         Rendered::Frame { staged } => Some(publish(&root, &entry, staged)),
@@ -743,36 +719,72 @@ pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Op
 }
 
 /// Runs a producer once and reads what it wrote.
+///
+/// The ffmpeg fallback stages two outputs from one process: the seeked frame
+/// and, as its fallback, the first frame. A `.thumbnailer` writes exactly the
+/// one path its `%o` named.
 fn attempt(
     producer: &Producer<'_>,
     input_uri: &str,
     root: &Path,
     entry: &CacheEntry,
     edge: u32,
-    seek: u32,
 ) -> Rendered {
-    let Some(staged) = staged_output(root, entry) else {
-        return Rendered::Rejected;
-    };
-    let argv = build_command(producer, input_uri, &staged, edge, seek);
+    match producer {
+        Producer::Thumbnailer { exec, program } => {
+            let Some(staged) = staged_output(root, entry) else {
+                return Rendered::Rejected;
+            };
+            let argv = expand_exec(exec, program, input_uri, &staged, edge);
+            // A handler that exits non-zero is a miss: only a zero exit with a
+            // PNG-signature file counts, as it always has.
+            run_and_collect(&argv, vec![staged], false)
+        }
+        Producer::Ffmpeg { program } => {
+            let Some(seeked) = staged_output(root, entry) else {
+                return Rendered::Rejected;
+            };
+            let Some(from_start) = staged_output(root, entry) else {
+                let _ = std::fs::remove_file(&seeked);
+                return Rendered::Rejected;
+            };
+            let argv = ffmpeg_command(program, input_uri, &seeked, &from_start, edge);
+            // ffmpeg can exit non-zero because one of its two outputs ended up
+            // empty while the other wrote a perfectly good frame; the file
+            // signature decides.
+            run_and_collect(&argv, vec![seeked, from_start], true)
+        }
+    }
+}
 
-    match run(&argv) {
-        Outcome::Succeeded => {
-            if produced_png(&staged) {
-                Rendered::Frame { staged }
-            } else {
-                let _ = std::fs::remove_file(&staged);
-                Rendered::Rejected
-            }
-        }
-        Outcome::Failed => {
-            let _ = std::fs::remove_file(&staged);
-            Rendered::Rejected
-        }
+/// Runs `argv` and returns the first staged file that looks like a PNG.
+fn run_and_collect(argv: &[String], staged: Vec<PathBuf>, accept_failure: bool) -> Rendered {
+    let succeeded = match run(argv) {
+        Outcome::Succeeded => true,
+        Outcome::Failed => false,
         Outcome::TimedOut => {
-            let _ = std::fs::remove_file(&staged);
-            Rendered::TimedOut
+            for path in &staged {
+                let _ = std::fs::remove_file(path);
+            }
+            return Rendered::TimedOut;
         }
+    };
+    if !succeeded && !accept_failure {
+        for path in &staged {
+            let _ = std::fs::remove_file(path);
+        }
+        return Rendered::Rejected;
+    }
+
+    let chosen = staged.iter().find(|path| produced_png(path)).cloned();
+    for path in staged {
+        if chosen.as_ref() != Some(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    match chosen {
+        Some(staged) => Rendered::Frame { staged },
+        None => Rendered::Rejected,
     }
 }
 
@@ -1391,36 +1403,48 @@ mod tests {
     }
 
     #[test]
-    fn seeks_past_the_black_opening_and_scales_without_stretching() {
+    fn seeks_past_the_black_opening_and_keeps_a_start_fallback() {
         let arguments = ffmpeg_command(
             Path::new("/usr/bin/ffmpeg"),
             "file:///x.mp4",
-            Path::new("/o.png"),
+            Path::new("/seeked.png"),
+            Path::new("/start.png"),
             256,
-            1,
         );
 
+        let inputs: Vec<usize> = arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| *argument == "-i")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(inputs.len(), 2, "one process, two input instances");
         // `-ss` before `-i` is the fast keyframe seek; after it, ffmpeg decodes
         // the whole prefix to find the frame, which is the cost this avoids.
-        let seek = arguments.iter().position(|a| a == "-ss").expect("a seek");
-        let input = arguments.iter().position(|a| a == "-i").expect("an input");
-        assert!(seek < input, "the seek must precede the input");
+        let seek = arguments
+            .iter()
+            .position(|argument| argument == "-ss")
+            .expect("a seek");
+        assert!(seek < inputs[0], "the seek must precede its input");
+        assert_eq!(
+            &arguments[seek + 1..seek + 2],
+            ["1"],
+            "the first candidate is one second in"
+        );
         assert!(
+            !arguments[inputs[1]..].iter().any(|a| a == "-ss"),
+            "the fallback decodes from frame one"
+        );
+        assert_eq!(
             arguments
                 .iter()
-                .any(|a| a == "scale=w=256:h=256:force_original_aspect_ratio=decrease"),
-            "the frame has to keep its aspect: {arguments:?}"
+                .filter(|a| a.as_str() == "scale=w=256:h=256:force_original_aspect_ratio=decrease")
+                .count(),
+            2,
+            "both candidates keep their aspect: {arguments:?}"
         );
-
-        // The retry for a clip shorter than the seek starts from frame one.
-        let from_start = ffmpeg_command(
-            Path::new("/usr/bin/ffmpeg"),
-            "file:///x.mp4",
-            Path::new("/o.png"),
-            256,
-            0,
-        );
-        assert!(!from_start.iter().any(|a| a == "-ss"));
+        assert!(arguments.iter().any(|a| a == "/seeked.png"));
+        assert!(arguments.iter().any(|a| a == "/start.png"));
     }
 
     #[test]
@@ -1560,13 +1584,22 @@ mod tests {
             black_box(resolve_program("ffmpegthumbnailer"));
         });
         let command_us = median_us(&|| {
-            black_box(build_command(
-                &producer,
-                "file:///tmp/x.mp4",
-                Path::new("/tmp/out.png"),
-                128,
-                0,
-            ));
+            black_box(match &producer {
+                Producer::Thumbnailer { exec, program } => expand_exec(
+                    exec,
+                    program,
+                    "file:///tmp/x.mp4",
+                    Path::new("/tmp/out.png"),
+                    128,
+                ),
+                Producer::Ffmpeg { program } => ffmpeg_command(
+                    program,
+                    "file:///tmp/x.mp4",
+                    Path::new("/tmp/seeked.png"),
+                    Path::new("/tmp/start.png"),
+                    128,
+                ),
+            });
         });
 
         let spawn_sleeper = || {
@@ -1711,7 +1744,7 @@ mod tests {
             program: &script,
         };
 
-        let staged = match attempt(&producer, "file:///tmp/x.mp4", &root, &entry, 256, 0) {
+        let staged = match attempt(&producer, "file:///tmp/x.mp4", &root, &entry, 256) {
             Rendered::Frame { staged } => staged,
             _ => panic!("the stub producer ran nothing"),
         };
@@ -1777,7 +1810,6 @@ mod tests {
             &root,
             &entry,
             128,
-            0,
         );
         assert!(matches!(rendered, Rendered::Rejected), "got {rendered:?}");
 

@@ -46,6 +46,7 @@ pub mod ffi {
         height: u32,
         stride: u32,
         raw: bool,
+        premultiplied: bool,
     }
 
     /// A desktop-produced thumbnail: either bytes in hand, or a file the
@@ -82,6 +83,11 @@ pub mod ffi {
 
         /// The OS icon shared by extensionless executable files on Unix.
         fn dae_qt_render_executable_icon(size: i32) -> IconImage;
+
+        /// The theme's generic directory icon. Linux resolves one shared
+        /// answer for every folder without a custom icon; the other shells
+        /// answer empty and leave the per-path request in charge.
+        fn dae_qt_render_folder_icon(size: i32) -> IconImage;
 
         /// A launcher's icon name, as found in a `.desktop` entry. Linux only;
         /// the other shells key icons on a file, so this answers empty and the
@@ -129,6 +135,9 @@ pub fn register_provider(engine_ptr: usize) {
 /// shared by construction, so versioning them would turn one request per
 /// extension into one per file.
 pub(crate) fn source_for(path: &str, is_dir: bool, version: &str) -> String {
+    if is_dir && cfg!(target_os = "linux") {
+        return directory_source();
+    }
     let extension = extension_of(path);
     if is_dir || PER_FILE_EXTENSIONS.contains(&extension.as_str()) {
         format!(
@@ -165,6 +174,9 @@ pub(crate) fn source_for_entry(
     full_path: impl FnOnce() -> String,
     version: impl FnOnce() -> String,
 ) -> String {
+    if is_dir && cfg!(target_os = "linux") {
+        return directory_source();
+    }
     if !is_dir {
         let extension = extension_of(name);
         if extension.is_empty() && executable {
@@ -185,6 +197,13 @@ pub(crate) fn source_for_entry(
         u8::from(is_dir),
         encode(&version)
     )
+}
+
+/// The shared folder URL. Linux resolves the same `folder` icon for every
+/// directory without a custom `.directory` icon, so keying the answer by path
+/// would only churn the small per-path LRU with identical bitmaps.
+fn directory_source() -> String {
+    format!("image://fileicon/folder?size={DEFAULT_EDGE}")
 }
 
 /// The `image://fileicon/name/...` URL for a launcher's icon name.
@@ -227,6 +246,14 @@ fn dae_qt_render_executable_icon(size: i32) -> ffi::IconImage {
     let key = format!("exec|{size}");
     render(CacheClass::Shared, &key, || {
         dae_core::fs::icons::extract_executable_decoded(size)
+    })
+}
+
+fn dae_qt_render_folder_icon(size: i32) -> ffi::IconImage {
+    let size = clamp_edge(size);
+    let key = format!("folder|{size}");
+    render(CacheClass::Shared, &key, || {
+        dae_core::fs::icons::folder_decoded(size)
     })
 }
 
@@ -342,6 +369,7 @@ struct RenderedIcon {
     height: u32,
     stride: u32,
     raw: bool,
+    premultiplied: bool,
 }
 
 impl RenderedIcon {
@@ -353,6 +381,7 @@ impl RenderedIcon {
             height: bitmap.map_or(0, |bitmap| bitmap.height),
             stride: bitmap.map_or(0, |bitmap| bitmap.stride),
             raw: bitmap.is_some(),
+            premultiplied: bitmap.is_some_and(|bitmap| bitmap.premultiplied),
         }
     }
 
@@ -363,6 +392,7 @@ impl RenderedIcon {
             height: self.height,
             stride: self.stride,
             raw: self.raw,
+            premultiplied: self.premultiplied,
         }
     }
 }
@@ -499,8 +529,25 @@ mod tests {
 
     #[test]
     fn directories_and_shortcuts_stay_per_file() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            source_for("C:/tree/docs", true, "1-0"),
+            "image://fileicon/folder?size=36",
+            "Linux ignores the path for a directory icon, so it shares one answer"
+        );
+        #[cfg(not(target_os = "linux"))]
         assert!(source_for("C:/tree/docs", true, "1-0").contains("/path/"));
         assert!(source_for("C:/tree/app.lnk", false, "1-0").contains("/path/"));
+    }
+
+    /// A Linux directory answer must not materialize the path or its version:
+    /// the whole point of the shared URL is that a listing of ten thousand
+    /// folders never builds ten thousand keys.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_url_does_not_materialize_its_path() {
+        let url = source_for_entry("docs", true, false, || unreachable!(), || unreachable!());
+        assert_eq!(url, "image://fileicon/folder?size=36");
     }
 
     #[test]
@@ -582,11 +629,13 @@ mod tests {
                 width: 1,
                 height: 1,
                 stride: 4,
+                premultiplied: true,
             }),
         };
 
         let rendered = RenderedIcon::from_file_icon(icon).into_ffi();
         assert!(rendered.raw);
+        assert!(rendered.premultiplied);
         assert_eq!(
             (rendered.width, rendered.height, rendered.stride),
             (1, 1, 4)

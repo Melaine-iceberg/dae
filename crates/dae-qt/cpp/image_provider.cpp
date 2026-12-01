@@ -74,6 +74,21 @@ int requestedDimension(const QString& id, const QSize& requestedSize)
     return qBound(1, dimension, kMaxSize);
 }
 
+/// Whether Qt's image plugins claim this file's suffix.
+///
+/// The provider's in-process decoder is for formats a plugin can open. A PDF
+/// or a video would pay a failed plugin probe on every scroll only to fall
+/// through to the desktop producer, so those skip straight to it. An empty
+/// suffix is still probed: it could be an image with no extension, and there
+/// is nothing cheaper to decide on.
+bool qtImageReaderClaims(const QFileInfo& info)
+{
+    static const QList<QByteArray> formats =
+        QImageReader::supportedImageFormats();
+    const QByteArray suffix = info.suffix().toLower().toLatin1();
+    return suffix.isEmpty() || formats.contains(suffix);
+}
+
 } // namespace
 
 ThumbnailImageProvider::ThumbnailImageProvider()
@@ -113,10 +128,11 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     }
 
     QImage image;
-    // The in-process decode stays bounded by the byte cap. A desktop-produced
-    // thumbnail runs out of process, so the video this check would have
-    // rejected is still eligible for a first frame.
-    if (info.size() <= kMaxSourceBytes) {
+    // The in-process decode stays bounded by the byte cap, and only runs for a
+    // suffix Qt's image plugins claim. A desktop-produced thumbnail runs out of
+    // process, so the video this check would have rejected is still eligible
+    // for a first frame — through the producer, not through a doomed probe.
+    if (info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
         QImageReader reader(path);
         reader.setAutoTransform(true);
         const QSize original = reader.size();
@@ -268,6 +284,9 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
             std::string(extension.constData(), extension.size()), dimension);
     } else if (body == QStringLiteral("exec")) {
         icon = dae_qt_render_executable_icon(dimension);
+    } else if (body == QStringLiteral("folder")) {
+        // One shared answer for every directory without a custom icon.
+        icon = dae_qt_render_folder_icon(dimension);
     } else if (body.startsWith(QStringLiteral("name/"))) {
         // A freedesktop icon name, or a colon-separated list of candidates.
         const QByteArray names =

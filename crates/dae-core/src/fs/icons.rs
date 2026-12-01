@@ -25,18 +25,21 @@ pub struct FileIcon {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
     /// Set when `bytes` is a raw RGBA8 bitmap rather than an encoded file: the
-    /// pixels are `R, G, B, A` bytes, straight (not premultiplied) alpha, and
-    /// `stride` is the row length in bytes. `None` means `bytes` is a file the
-    /// renderer decodes itself.
+    /// pixels are `R, G, B, A` bytes, and `stride` is the row length in bytes.
+    /// `None` means `bytes` is a file the renderer decodes itself.
     pub bitmap: Option<BitmapLayout>,
 }
 
-/// The geometry of a raw RGBA8 bitmap.
+/// The geometry and pixel convention of a raw RGBA8 bitmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BitmapLayout {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
+    /// Whether the producer already multiplied `R`, `G` and `B` by `A`. Linux
+    /// rasterizes into this form for the Qt provider, whose scene graph blends
+    /// premultiplied and would otherwise convert every upload itself.
+    pub premultiplied: bool,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -147,6 +150,26 @@ pub fn extract_executable_decoded(size: u32) -> Option<FileIcon> {
     #[cfg(not(target_os = "linux"))]
     {
         extract_type_decoded("", size)
+    }
+}
+
+/// The theme's generic directory icon at `size`, decoded to RGBA pixels.
+///
+/// On Linux the theme search ignores the path for an ordinary directory: every
+/// folder without a custom `.directory` icon draws the same `folder` name. The
+/// shell can therefore ask for one shared answer and cache it once, instead of
+/// keying an identical bitmap by every directory in the listing. The other
+/// platforms return `None`, because there a folder's own artwork makes the
+/// answer path-dependent.
+pub fn folder_decoded(size: u32) -> Option<FileIcon> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::extract_folder_decoded(size)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = size;
+        None
     }
 }
 

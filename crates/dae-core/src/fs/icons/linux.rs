@@ -35,7 +35,7 @@ use super::{BitmapLayout, FileIcon};
 use crate::xdg::{config_roots, data_roots, home_dir};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// How far the `Inherits=` walk goes. Real chains are two or three deep; this
 /// is the cycle guard, not a working limit.
@@ -44,6 +44,13 @@ const MAX_INHERITANCE_DEPTH: usize = 24;
 /// Where a theme with no setting points looks. What GNOME ships, and what
 /// `hicolor` falls through to anyway.
 const DEFAULT_ICON_THEME: &str = "Adwaita";
+
+/// The names an ordinary directory resolves through, best first.
+///
+/// No path participates: a directory without a custom `.directory` icon draws
+/// this exact list on every desktop, which is what lets the shell share one
+/// cached bitmap for every folder in a listing.
+const FOLDER_ICON_NAMES: &[&str] = &["folder", "inode-directory", "text-x-generic", "unknown"];
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -107,6 +114,16 @@ pub(super) fn extract_executable_decoded(size: u32) -> Option<FileIcon> {
     let names = type_icon_names("", true);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     lookup(&names, &["mimetypes", "places"], size, IconOutput::Decoded)
+}
+
+/// The shared directory icon at `size`, decoded to RGBA.
+pub(super) fn extract_folder_decoded(size: u32) -> Option<FileIcon> {
+    lookup(
+        FOLDER_ICON_NAMES,
+        &["places", "mimetypes"],
+        size,
+        IconOutput::Decoded,
+    )
 }
 
 fn extract_type_with(extension: &str, size: u32, output: IconOutput) -> Option<FileIcon> {
@@ -190,9 +207,10 @@ fn icon_names_for(path: &Path, is_dir: bool) -> Vec<String> {
     // A symlinked folder is listed as its own kind but drawn with the plain
     // folder icon, so it belongs on the directory side of this branch.
     if is_dir {
-        return ["folder", "inode-directory", "text-x-generic", "unknown"]
-            .map(String::from)
-            .to_vec();
+        return FOLDER_ICON_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
     }
 
     let extension = extension_of(path);
@@ -334,27 +352,67 @@ fn icon_index() -> &'static IconIndex {
 }
 
 impl IconIndex {
-    /// Whether `directory` exists, without probing every child.
-    fn directory_exists(&self, directory: &Path) -> bool {
-        let mut directories = self.lock();
-        !matches!(
-            directories
-                .entry(directory.to_owned())
-                .or_insert_with(|| list_directory(directory)),
-            DirectoryFiles::Missing
-        )
+    /// The candidates for `name` under `base`-relative directories, in the
+    /// order `directories_for` ranked them.
+    ///
+    /// The whole search runs under one lock, rather than taking the lock once
+    /// per candidate filename: the old shape locked twice per directory for a
+    /// name no theme ships, which is the common answer. `directories` and
+    /// `order` come from the parsed theme, so nothing here allocates a
+    /// candidate name. The returned list is empty only for a miss; a present
+    /// SVG and PNG can both be returned, so a corrupt first file still falls
+    /// through to the other extension exactly as the old per-candidate loop
+    /// did.
+    fn find(
+        &self,
+        base: &Path,
+        directories: &[Directory],
+        order: &[u32],
+        name: &str,
+    ) -> Vec<PathBuf> {
+        let mut listings = self.lock();
+        if !directory_exists(&mut listings, base) {
+            return Vec::new();
+        }
+
+        let mut directory = PathBuf::with_capacity(base.as_os_str().len() + 32);
+        let mut candidates = Vec::new();
+        for &index in order {
+            let relative = &directories[index as usize].relative;
+            directory.clear();
+            directory.push(base);
+            directory.push(&**relative);
+            if !directory_exists(&mut listings, &directory) {
+                continue;
+            }
+            let Some(files) = listings.get(&directory) else {
+                continue;
+            };
+            for extension in ["svg", "png"] {
+                if files.contains_parts(name, extension) {
+                    candidates.push(directory.join(format!("{name}.{extension}")));
+                }
+            }
+        }
+        candidates
     }
 
-    /// Whether `file_name` was in `directory` when it was listed.
-    ///
-    /// `true` for an unreadable directory: the caller then tries the file and
-    /// keeps the old behaviour for a case the inventory cannot answer.
-    fn contains(&self, directory: &Path, file_name: &str) -> bool {
-        let mut directories = self.lock();
-        directories
-            .entry(directory.to_owned())
-            .or_insert_with(|| list_directory(directory))
-            .contains(file_name)
+    /// The plain-name fallback: one directory, no theme context.
+    fn find_in_directory(&self, directory: &Path, name: &str) -> Vec<PathBuf> {
+        let mut listings = self.lock();
+        if !directory_exists(&mut listings, directory) {
+            return Vec::new();
+        }
+        let Some(files) = listings.get(directory) else {
+            return Vec::new();
+        };
+        let mut candidates = Vec::new();
+        for extension in ["svg", "png"] {
+            if files.contains_parts(name, extension) {
+                candidates.push(directory.join(format!("{name}.{extension}")));
+            }
+        }
+        candidates
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, DirectoryFiles>> {
@@ -364,10 +422,40 @@ impl IconIndex {
     }
 }
 
+/// Whether `directory` has a cached listing, listing it on first use. `false`
+/// means the directory is known to be absent.
+fn directory_exists(listings: &mut HashMap<PathBuf, DirectoryFiles>, directory: &Path) -> bool {
+    if let Some(files) = listings.get(directory) {
+        return !matches!(files, DirectoryFiles::Missing);
+    }
+    let files = list_directory(directory);
+    let missing = matches!(files, DirectoryFiles::Missing);
+    listings.insert(directory.to_owned(), files);
+    !missing
+}
+
 impl DirectoryFiles {
-    fn contains(&self, file_name: &str) -> bool {
+    /// Whether `name.extension` is present. The common candidate is assembled
+    /// on the stack, so a miss — the answer for almost every name a theme does
+    /// not ship — allocates nothing.
+    fn contains_parts(&self, name: &str, extension: &str) -> bool {
         match self {
-            Self::Listed(files) => files.contains(file_name),
+            Self::Listed(files) => {
+                const STACK: usize = 256;
+                let total = name.len() + 1 + extension.len();
+                if total < STACK {
+                    let mut buffer = [0u8; STACK];
+                    buffer[..name.len()].copy_from_slice(name.as_bytes());
+                    buffer[name.len()] = b'.';
+                    buffer[name.len() + 1..total].copy_from_slice(extension.as_bytes());
+                    match std::str::from_utf8(&buffer[..total]) {
+                        Ok(candidate) => files.contains(candidate),
+                        Err(_) => false,
+                    }
+                } else {
+                    files.contains(format!("{name}.{extension}").as_str())
+                }
+            }
             Self::Missing => false,
             Self::Unreadable => true,
         }
@@ -410,26 +498,20 @@ fn lookup(names: &[&str], contexts: &[&str], size: u32, output: IconOutput) -> O
         }
 
         for theme in chain {
+            // The ranked directory list is cached per (contexts, size); this is
+            // the same ordering a fresh filter+sort would produce, without
+            // rebuilding it for every name and every request size.
+            let Some(order) = theme.directories_for(contexts, size) else {
+                continue;
+            };
             for root in &index.roots {
                 let base = root.join("icons").join(&theme.name);
                 // A theme usually lives in one root; skipping the roots that do
                 // not carry it is one cached `read_dir` per name rather than a
                 // failed probe per directory.
-                if !index.directory_exists(&base) {
-                    continue;
-                }
-
-                for directory in theme.directories_for(contexts, size) {
-                    let directory = base.join(directory);
-                    for extension in ["svg", "png"] {
-                        let file_name = format!("{name}.{extension}");
-                        if !index.contains(&directory, &file_name) {
-                            continue;
-                        }
-                        let candidate = directory.join(&file_name);
-                        if let Some(icon) = read_icon_file(&candidate, size, output) {
-                            return Some(icon);
-                        }
+                for candidate in index.find(&base, &theme.directories, &order, name) {
+                    if let Some(icon) = read_icon_file(&candidate, size, output) {
+                        return Some(icon);
                     }
                 }
             }
@@ -438,17 +520,9 @@ fn lookup(names: &[&str], contexts: &[&str], size: u32, output: IconOutput) -> O
         // Last resort for this name, and the one place the theme structure is
         // bypassed: packages that never installed a themed icon drop a file into
         // `/usr/share/pixmaps`.
-        let pixmaps = Path::new("/usr/share/pixmaps");
-        if index.directory_exists(pixmaps) {
-            for extension in ["svg", "png"] {
-                let file_name = format!("{name}.{extension}");
-                if !index.contains(pixmaps, &file_name) {
-                    continue;
-                }
-                let candidate = pixmaps.join(&file_name);
-                if let Some(icon) = read_icon_file(&candidate, size, output) {
-                    return Some(icon);
-                }
+        for candidate in index.find_in_directory(Path::new("/usr/share/pixmaps"), name) {
+            if let Some(icon) = read_icon_file(&candidate, size, output) {
+                return Some(icon);
             }
         }
     }
@@ -460,6 +534,30 @@ fn lookup(names: &[&str], contexts: &[&str], size: u32, output: IconOutput) -> O
 struct Theme {
     name: String,
     directories: Vec<Directory>,
+    /// The ranked lists already computed for this theme, keyed by the context
+    /// list and the requested edge. Lookups ask for the same few combinations
+    /// (places for folders, mimetypes for types, both at the provider's
+    /// clamped edge), so this holds a handful of entries.
+    ordered: Mutex<Vec<OrderedDirectories>>,
+}
+
+/// One cached [`Theme::directories_for`] answer.
+struct OrderedDirectories {
+    contexts: Vec<Box<str>>,
+    size: u32,
+    /// Indices into [`Theme::directories`].
+    order: Arc<Vec<u32>>,
+}
+
+impl OrderedDirectories {
+    fn matches(&self, contexts: &[&str], size: u32) -> bool {
+        self.size == size
+            && self
+                .contexts
+                .iter()
+                .map(|context| &**context)
+                .eq(contexts.iter().copied())
+    }
 }
 
 /// One `Directories=` entry, e.g. `48x48/places`.
@@ -472,21 +570,44 @@ struct Directory {
 }
 
 impl Theme {
-    /// This theme's directories for one of `contexts`, best-fitting `size`
-    /// first. Empty when the theme has nothing to offer for that context.
-    fn directories_for(&self, contexts: &[&str], size: u32) -> Vec<&str> {
-        // Sorted into a `Vec` rather than returned as an iterator: the ordering
-        // needs a container to live in, and it is a handful of entries.
-        let mut matched: Vec<&Directory> = self
+    /// Indices into [`Theme::directories`] for one of `contexts`, best-fitting
+    /// `size` first. `None` when the theme has nothing for that context.
+    ///
+    /// Cached rather than re-filtered and re-sorted per lookup: the old shape
+    /// allocated a `Vec`, sorted it and allocated a second `Vec` of references
+    /// for every name × theme × root it visited.
+    fn directories_for(&self, contexts: &[&str], size: u32) -> Option<Arc<Vec<u32>>> {
+        let mut cache = self
+            .ordered
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = cache.iter().find(|entry| entry.matches(contexts, size)) {
+            return Some(Arc::clone(&entry.order));
+        }
+
+        let mut matched: Vec<u32> = self
             .directories
             .iter()
-            .filter(|directory| contexts.contains(&&*directory.context))
+            .enumerate()
+            .filter(|(_, directory)| contexts.contains(&&*directory.context))
+            .map(|(index, _)| index as u32)
             .collect();
-        matched.sort_by_key(|directory| directory.rank_for(size));
-        matched
-            .into_iter()
-            .map(|directory| &*directory.relative)
-            .collect()
+        if matched.is_empty() {
+            return None;
+        }
+        matched.sort_unstable_by_key(|&index| self.directories[index as usize].rank_for(size));
+
+        let order = Arc::new(matched);
+        // Bounded because a hostile caller could ask for every edge in the
+        // clamp range; the re-computation past the bound is still cheap.
+        if cache.len() < 32 {
+            cache.push(OrderedDirectories {
+                contexts: contexts.iter().map(|context| Box::from(*context)).collect(),
+                size,
+                order: Arc::clone(&order),
+            });
+        }
+        Some(order)
     }
 }
 
@@ -648,6 +769,7 @@ fn parse_theme(name: &str, text: &str) -> ReadTheme {
                 })
             })
             .collect(),
+        ordered: Mutex::new(Vec::new()),
     };
 
     ReadTheme { theme, inherits }
@@ -832,17 +954,52 @@ fn rasterize_svg(path: &Path, size: u32, output: IconOutput) -> Option<FileIcon>
                 return None;
             }
 
+            // gdk-pixbuf stores straight RGBA, and Qt's scene graph blends
+            // premultiplied. Multiplying here, during the copy into the bridge
+            // buffer, removes a per-pixel conversion from every texture upload
+            // and leaves one pixel format to reason about across the FFI.
+            let mut bytes = pixels.to_vec();
+            premultiply(&mut bytes, width, height, stride);
+
             Some(FileIcon {
                 // Not a wire MIME type: the bitmap layout is the signal, and
                 // this string only keeps the field meaningful in a debugger.
                 mime: "image/rgba",
-                bytes: pixels.to_vec(),
+                bytes,
                 bitmap: Some(BitmapLayout {
                     width,
                     height,
                     stride,
+                    premultiplied: true,
                 }),
             })
+        }
+    }
+}
+
+/// Multiplies each RGB channel by its alpha, in place.
+///
+/// The stride can exceed `width * 4`; the row padding is left untouched, which
+/// is what the layout's `stride` promises.
+#[cfg(target_os = "linux")]
+fn premultiply(bytes: &mut [u8], width: u32, height: u32, stride: u32) {
+    let row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+        .unwrap_or(0);
+    let stride = usize::try_from(stride).unwrap_or(0);
+    if row_bytes == 0 || stride < row_bytes || stride == 0 {
+        return;
+    }
+    for row in bytes.chunks_exact_mut(stride).take(height as usize) {
+        for pixel in row[..row_bytes].as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            if alpha == 255 {
+                continue;
+            }
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+            }
         }
     }
 }
@@ -940,13 +1097,24 @@ Type=Fixed
     #[test]
     fn only_offers_directories_for_the_requested_context() {
         let ReadTheme { theme, .. } = parse_theme("Test", INDEX);
+        let relatives = |contexts: &[&str], size| {
+            theme
+                .directories_for(contexts, size)
+                .map(|order| {
+                    order
+                        .iter()
+                        .map(|&index| &*theme.directories[index as usize].relative)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
 
-        assert_eq!(theme.directories_for(&["places"], 22), vec!["48x48/places"]);
+        assert_eq!(relatives(&["places"], 22), vec!["48x48/places"]);
         assert_eq!(
-            theme.directories_for(&["mimetypes", "places"], 22),
+            relatives(&["mimetypes", "places"], 22),
             vec!["scalable/mimetypes", "48x48/places"]
         );
-        assert!(theme.directories_for(&["filesystems"], 22).is_empty());
+        assert!(relatives(&["filesystems"], 22).is_empty());
     }
 
     /// The context an application icon's directory declares is `Applications`,
@@ -956,12 +1124,17 @@ Type=Fixed
     #[test]
     fn an_application_icon_lives_under_the_applications_context() {
         let ReadTheme { theme, .. } = parse_theme("Test", INDEX);
+        let contexts = &["applications"];
+        let order = theme
+            .directories_for(contexts, 16)
+            .expect("the applications directory");
+        let relatives: Vec<&str> = order
+            .iter()
+            .map(|&index| &*theme.directories[index as usize].relative)
+            .collect();
 
-        assert_eq!(
-            theme.directories_for(&["applications"], 16),
-            vec!["16x16/apps"]
-        );
-        assert!(theme.directories_for(&["apps"], 16).is_empty());
+        assert_eq!(relatives, vec!["16x16/apps"]);
+        assert!(theme.directories_for(&["apps"], 16).is_none());
     }
 
     #[test]
@@ -1123,14 +1296,20 @@ Type=Fixed
             roots: Vec::new(),
             directories: Mutex::new(HashMap::new()),
         };
-        assert!(index.contains(&directory, "present.svg"));
-        assert!(!index.contains(&directory, "absent.svg"));
-        assert!(index.directory_exists(&directory));
-        assert!(!index.directory_exists(&directory.join("no-such-subdirectory")));
+        assert_eq!(
+            index.find_in_directory(&directory, "present"),
+            vec![directory.join("present.svg")]
+        );
+        assert!(index.find_in_directory(&directory, "absent").is_empty());
+        assert!(
+            index
+                .find_in_directory(&directory.join("no-such-subdirectory"), "present")
+                .is_empty()
+        );
 
         std::fs::write(directory.join("later.svg"), b"<svg/>").expect("write a second file");
         assert!(
-            !index.contains(&directory, "later.svg"),
+            index.find_in_directory(&directory, "later").is_empty(),
             "the answer comes from the listing the index holds, not from the disk"
         );
 
@@ -1165,6 +1344,10 @@ Type=Fixed
             .expect("the decoded form carries its geometry");
         assert_eq!((layout.width, layout.height), (32, 32));
         assert!(layout.stride >= layout.width * 4);
+        assert!(
+            layout.premultiplied,
+            "the provider is told the pixels are ready for premultiplied blending"
+        );
         assert_eq!(
             decoded.bytes.len(),
             (layout.stride * layout.height) as usize,
@@ -1178,6 +1361,28 @@ Type=Fixed
     fn splits_index_lists_without_leaving_blanks() {
         assert_eq!(split_list("a, b ,,c"), vec!["a", "b", "c"]);
         assert!(split_list("").is_empty());
+    }
+
+    /// Premultiplication leaves alpha alone, rounds rather than truncates, and
+    /// does not touch a row's padding bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn multiplies_colour_by_alpha_without_touching_the_padding() {
+        let mut pixels = vec![
+            200, 100, 50, 128, // half alpha
+            10, 20, 30, 255, // opaque
+            9, 9, 9, 0, // transparent
+            7, 7, 7, 7, // padding byte of the row
+        ];
+        premultiply(&mut pixels, 3, 1, 16);
+
+        assert!(pixels[0].abs_diff(100) <= 1);
+        assert!(pixels[1].abs_diff(50) <= 1);
+        assert!(pixels[2].abs_diff(25) <= 1);
+        assert_eq!(pixels[3], 128, "alpha is not premultiplied");
+        assert_eq!(&pixels[4..8], &[10, 20, 30, 255]);
+        assert_eq!(&pixels[8..12], &[0, 0, 0, 0]);
+        assert_eq!(pixels[12], 7, "the row padding is left as it was");
     }
 
     /// Prints what an icon request costs against the host's theme: the search
@@ -1217,6 +1422,14 @@ Type=Fixed
             "the host theme must resolve a pdf icon for this measurement"
         );
 
+        let started = Instant::now();
+        let folder = extract_folder_decoded(36);
+        let folder_cold_ms = started.elapsed().as_secs_f64() * 1e3;
+        assert!(
+            folder.is_some(),
+            "the host theme must resolve a folder icon for this measurement"
+        );
+
         println!();
         println!("icon pipeline on this host (median of 15 calls)");
         println!("  first pdf call  {cold_ms:>8.3} ms (theme chain/index + loader init)");
@@ -1229,6 +1442,13 @@ Type=Fixed
                     36,
                     IconOutput::Encoded,
                 ));
+            })
+        );
+        println!("  folder cold     {folder_cold_ms:>8.3} ms (shared directory icon, raw pixels)");
+        println!(
+            "  folder decoded  {:>8.3} ms (the same shared icon on a warm index)",
+            median_ms(&|| {
+                std::hint::black_box(extract_folder_decoded(36));
             })
         );
         println!(

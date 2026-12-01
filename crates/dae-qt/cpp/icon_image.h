@@ -20,9 +20,12 @@ inline QImage icon_image(const IconImage& icon)
     if (icon.raw) {
         if (icon.width == 0 || icon.height == 0 || icon.stride == 0)
             return {};
+        const QImage::Format format = icon.premultiplied
+            ? QImage::Format_RGBA8888_Premultiplied
+            : QImage::Format_RGBA8888;
         const QImage borrowed(reinterpret_cast<const uchar*>(icon.bytes.data()),
                               int(icon.width), int(icon.height), int(icon.stride),
-                              QImage::Format_RGBA8888);
+                              format);
         if (borrowed.isNull())
             return {};
         // `bytes` belongs to the bridge value, which dies at the end of this
