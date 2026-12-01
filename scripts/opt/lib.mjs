@@ -386,9 +386,66 @@ export function warnOnLlvmMismatch(profdataBinary) {
   }
 }
 
-/** The two properties BOLT needs and the release profile removes: emitted
- *  relocations, and an intact symbol table. */
-export const boltLinkFlags = ["-C", "link-arg=-Wl,--emit-relocs"];
+const isExecutable = (file) => {
+  if (!file || !existsSync(file)) return false;
+  const stat = statSync(file);
+  return stat.isFile() && (IS_WINDOWS || (stat.mode & 0o111) !== 0);
+};
+
+/** Whether the linker `-fuse-ld=lld` would actually resolve to a version we
+ *  can trust.
+ *
+ *  The flag takes a linker *name*, not a path, so the compiler driver looks up
+ *  `ld.lld` on PATH. Checking that binary — the one the driver will run — is
+ *  the only way to know the LLVM major. lld's relocation and section handling
+ *  changes with LLVM, and `-Wl,--emit-relocs` output is exactly what BOLT
+ *  consumes, so a mismatched lld is a worse default than GNU ld: it may link,
+ *  fold or discard relocations differently from the tool that will read them.
+ *  `DAE_LLD=0` suppresses this flag only; it cannot override a linker another
+ *  build script (cxx-qt's `qt-build-utils`) chooses on its own. */
+export function lldLinker() {
+  if (!IS_LINUX) return { usable: false, reason: "not Linux" };
+  if (process.env.DAE_LLD === "0" || process.env.DAE_LLD === "false") {
+    return { usable: false, disabled: true, reason: "DAE_LLD disabled it" };
+  }
+  const binary = which("ld.lld");
+  if (!binary) return { usable: false, reason: "ld.lld is not on PATH (install lld)" };
+  const rustcLlvm = rustcLlvmVersion();
+  if (!rustcLlvm) return { usable: false, reason: "could not read rustc's LLVM version" };
+  const { stdout } = run(binary, ["--version"], { capture: true, quiet: true, allowFailure: true });
+  const match = /LLD\s+(\d+)\.(\d+)\.(\d+)/.exec(stdout ?? "");
+  if (!match) return { usable: false, reason: `${binary} did not report an LLD version` };
+  const rustcMajor = rustcLlvm.split(".")[0];
+  const version = `${match[1]}.${match[2]}.${match[3]}`;
+  if (rustcMajor !== match[1]) {
+    return {
+      usable: false,
+      reason: `${binary} is LLD ${version} but rustc is LLVM ${rustcLlvm}; install an lld from the same LLVM major`,
+    };
+  }
+  return { usable: true, path: binary, version };
+}
+
+/** `-fuse-ld=lld` when a same-LLVM lld is on PATH; nothing otherwise, leaving
+ *  the choice to the compiler default or another build script. The fallback is
+ *  deliberate: lld is an optimisation of the BOLT build, never a requirement
+ *  for it, and the GCC on these runners accepts `-fuse-ld=lld`. */
+export function lldLinkFlags() {
+  const lld = lldLinker();
+  if (!lld.usable) {
+    if (!lld.disabled) warn(`not adding -fuse-ld=lld: ${lld.reason}`);
+    return [];
+  }
+  say(`linking with ${lld.path} (LLD ${lld.version}, same LLVM major as rustc)`);
+  return ["-C", "link-arg=-fuse-ld=lld"];
+}
+
+/** The properties BOLT needs and the release profile removes: emitted
+ *  relocations, and an intact symbol table. The lld half is separate because a
+ *  version mismatch must fall back to GNU ld instead of failing the build. */
+export function boltLinkFlags() {
+  return [...lldLinkFlags(), "-C", "link-arg=-Wl,--emit-relocs"];
+}
 
 /**
  * Extra `-C` flags for a `-Cprofile-use` build.
@@ -405,6 +462,38 @@ export const PROFILE_USE_ARGS = process.env.DAE_PGO_WARN_MISSING
   : [];
 
 /**
+ * The LLVM major a clang-family compiler reports, or `null` when it is not
+ * clang. Dividing `clang++-23` from `clang++` matters: distro packages usually
+ * install only the versioned binary, and the plain symlink can lag behind.
+ */
+const clangMajor = (compiler) => {
+  const { stdout } = run(compiler, ["--version"], { capture: true, quiet: true, allowFailure: true });
+  const match = /clang version (\d+)\./.exec(stdout ?? "");
+  return match ? Number(match[1]) : null;
+};
+
+/** A clang++ whose LLVM major matches rustc's, preferring a versioned binary
+ *  over the unversioned symlink. */
+function matchingClang() {
+  const rustcLlvm = rustcLlvmVersion();
+  if (!rustcLlvm) return null;
+  const major = Number(rustcLlvm.split(".")[0]);
+  const candidates = [];
+  for (const name of [`clang++-${major}`, "clang++"]) {
+    const found = which(name);
+    if (found) candidates.push(found);
+  }
+  for (const root of ["/usr/lib", "/usr/local/lib"]) {
+    candidates.push(path.join(root, `llvm-${major}`, "bin", "clang++"));
+  }
+  for (const candidate of [...new Set(candidates)]) {
+    if (!isExecutable(candidate)) continue;
+    if (clangMajor(candidate) === major) return { path: candidate, major };
+  }
+  return null;
+}
+
+/**
  * The C++ compiler the profiled builds should use.
  *
  * `crates/dae-qt/build.rs` and `apps/dae/build.rs` only add the LLVM profile
@@ -412,29 +501,51 @@ export const PROFILE_USE_ARGS = process.env.DAE_PGO_WARN_MISSING
  * rustc's (`llvm-profdata` cannot merge GCC/MSVC data, and profraw is
  * versioned). Linux defaults to GCC, so a profiled build would silently leave
  * the whole C++ bridge — cxx-qt glue, `qml_cache_init.cpp` and the QML AOT
- * units — out of the profile. Selecting clang here makes the two halves share
- * one profile; a missing or mismatched clang keeps the old behaviour and the
- * build script's warning explains why. An explicit `CXX` always wins.
+ * units — out of the profile. The search below prefers `clang++-<major>` and
+ * `/usr/lib/llvm-<major>/bin/clang++` over whatever `clang++` points at, so a
+ * machine with several LLVM releases installed cannot pick the wrong half of
+ * the profile by PATH order. A missing or mismatched clang keeps the old
+ * behaviour and the build script's warning explains why. An explicit `CXX`
+ * always wins; it is only checked, never overridden.
  */
 export function profiledCxxEnv() {
   if (!IS_LINUX) return {};
-  if (process.env.CXX) return {};
-  const clang = which("clang++");
-  if (!clang) return {};
   const rustcLlvm = rustcLlvmVersion();
-  const { stdout } = run(clang, ["--version"], { capture: true, quiet: true, allowFailure: true });
-  const match = /clang version (\d+)\./.exec(stdout ?? "");
-  if (!rustcLlvm || !match) return {};
-  const rustcMajor = rustcLlvm.split(".")[0];
-  if (rustcMajor !== match[1]) {
+  if (!rustcLlvm) return {};
+  const rustcMajor = Number(rustcLlvm.split(".")[0]);
+
+  if (process.env.CXX) {
+    const major = clangMajor(process.env.CXX);
+    if (major === null) {
+      warn(
+        `CXX=${process.env.CXX} does not report a clang version; the C++ bridge will be ` +
+          "left out of the profile by its build script",
+      );
+    } else if (major !== rustcMajor) {
+      warn(
+        `CXX=${process.env.CXX} is clang/LLVM ${major} but rustc is LLVM ${rustcMajor}; ` +
+          "the C++ bridge will be left out of the profile",
+      );
+    }
+    return {};
+  }
+
+  const clang = matchingClang();
+  if (!clang) {
     warn(
-      `clang++ is LLVM ${match[1]} but rustc is LLVM ${rustcMajor}; the C++ bridge stays ` +
-        "out of the profile (set CXX to a matching clang++ to include it)",
+      `no clang++ for LLVM ${rustcMajor} found (tried clang++-${rustcMajor}, clang++, ` +
+        `/usr/lib/llvm-${rustcMajor}/bin/clang++); the C++ bridge stays out of the profile`,
     );
     return {};
   }
-  const cc = which("clang");
-  return { CXX: clang, ...(cc ? { CC: cc } : {}) };
+  const ccDir = path.dirname(clang.path);
+  const ccCandidates = [
+    path.join(ccDir, IS_WINDOWS ? "clang.exe" : "clang"),
+    which(`clang-${rustcMajor}`),
+    which("clang"),
+  ].filter(isExecutable);
+  const cc = ccCandidates.find((candidate) => clangMajor(candidate) === rustcMajor);
+  return { CXX: clang.path, ...(cc ? { CC: cc } : {}) };
 }
 
 // ---------------------------------------------------------------------------

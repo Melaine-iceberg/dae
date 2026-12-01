@@ -30,6 +30,7 @@ import {
   perfDir,
   prepareCorpus,
   profiledCxxEnv,
+  lldLinker,
   qtDir,
   repoRoot,
   resetProfileDirectory,
@@ -62,7 +63,10 @@ Options
                     DAE_PERF_SHELL=qt.
   --bolt            also link with --emit-relocs and keep symbols, i.e. the
                     input LLVM BOLT needs (see scripts/opt/bolt.mjs). Linux only:
-                    the flag is a GNU ld flag and BOLT only rewrites ELF.
+                    the flag is a GNU ld flag and BOLT only rewrites ELF. When
+                    ld.lld reports the same LLVM major as rustc, the link also
+                    gets -fuse-ld=lld (DAE_LLD=0 opts out; a mismatch falls back
+                    to GNU ld with a warning).
   --seconds N       training run length for \`train\` (default 45)
   --target TRIPLE   cross build, as in \`cargo build --target\`; also where the
                     produced binary is looked for (macOS aarch64 on CI)
@@ -239,7 +243,7 @@ function build({ bolt, bundle, target }) {
     );
   }
   const env = {
-    ...rustflagsEnv([...(bolt ? boltLinkFlags : []), ...useFlags()]),
+    ...rustflagsEnv([...(bolt ? boltLinkFlags() : []), ...useFlags()]),
     ...cxxProfileEnv("use"),
   };
   // The release profile strips, which removes exactly what BOLT reads. The
@@ -259,7 +263,7 @@ function flags({ bolt }) {
   // stdout is appended to $GITHUB_ENV by the workflow, so it must contain
   // nothing but assignments; the diagnostics from rustflagsEnv go to stderr.
   warnBoltPlatform(bolt);
-  const extra = [...(bolt ? boltLinkFlags : []), ...(existsSync(pgoProfilePath) ? useFlags() : [])];
+  const extra = [...(bolt ? boltLinkFlags() : []), ...(existsSync(pgoProfilePath) ? useFlags() : [])];
   if (!existsSync(pgoProfilePath)) {
     warn(
       `no merged profile at ${path.relative(repoRoot, pgoProfilePath)}: ` +
@@ -328,6 +332,25 @@ function status() {
   for (const tool of ["llvm-profdata", "llvm-bolt", "merge-fdata", "perf2bolt"]) {
     const found = findLlvmTool(tool, { required: false });
     say(`${tool.padEnd(14)} ${found ? `${found} (${toolVersion(found)})` : "not found"}`);
+  }
+  // The BOLT build only adds its own lld flag when the LLVM major matches; the
+  // status line mirrors that decision so a surprising link does not take
+  // another fat-LTO build to diagnose. (qt-build-utils may still choose lld.)
+  if (IS_LINUX) {
+    const lld = lldLinker();
+    say(
+      `${"ld.lld".padEnd(14)} ${
+        lld.usable
+          ? `${lld.path} (LLD ${lld.version}, usable)`
+          : `${lld.reason}${lld.disabled ? "" : " — this script will not add -fuse-ld=lld"}`
+      }`,
+    );
+    const compiler = profiledCxxEnv();
+    say(
+      `${"C++ profile".padEnd(14)} ${
+        compiler.CXX ?? "no matching clang++ (C++ bridge stays out of the profile)"
+      }`,
+    );
   }
   step("artifacts");
   describeArtifacts();

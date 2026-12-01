@@ -1,5 +1,19 @@
 # PGO 与 BOLT：编译期和后链接的两种优化
 
+> **2026-12-01 更新：Linux lld 选择与 A/B 闭环（P3）。** `--bolt` 构建现在显式带
+> `-fuse-ld=lld`（`scripts/opt/lib.mjs::lldLinkFlags()`），并在链接前检查 PATH 上的
+> `ld.lld` 与 rustc 是同一 LLVM 主版本；不匹配时只警告，不添加这个 flag，让
+> `cxx-qt` 的 `qt-build-utils` 或编译器默认值决定（上游仍可能自己选 lld/gold/mold）。
+> 实测同一份 PGO profile 的 `--bolt` 重链接：
+> **GNU ld.bfd 136.6 s → LLD 23.1.5 117.2 s（−14.2%）**。需要先说明：`qt-build-utils`
+> 在本机已经会自动选 lld，所以这不是「默认从 bfd 换成 lld」的收益，而是把既有选择
+> 变成显式、可校验，并让 CI 在没有 `lld` 包装器时也能落到同一版本。
+> `profiledCxxEnv()` 同时改为优先找 `clang++-<rustc LLVM major>` 与
+> `/usr/lib/llvm-<major>/bin/clang++`，C++ 桥不再取决于 `clang++` 符号链接指向哪一份。
+> BOLT 的 `-dyno-stats` 与 `DAE_STARTUP_PERF=1` A/B 见 §9：训练负载上动态指令数
+> **−1.4%**、总分支 **−6.6%**，但启动三个标记的中位差都在 ±1.6 ms 内、小于组内散布，
+> **没有可测的启动收益**。
+>
 > **状态：已接入，A/B 已测（2026-11-18）：脚本化训练负载下无可测收益。** 两个壳都接上了：
 > `qt`（`apps/dae`，cxx-qt 桥）与已退役的 Tauri 腿的脚本同源。本地流程（Windows）与
 > `release.yml` 都覆盖，Linux 额外带 LLVM BOLT；每一步都有降级路径。
@@ -8,7 +22,7 @@
 > `WORKER_SORT_MIN_ROWS` 迫使完成重排执行；QML 驱动在 `DAE_PERF_TRAIN_QUIT_MS` 存在时
 > 滚动列表/网格、搜索并切换视图。Linux 的 `CXX` 由 `profiledCxxEnv` 自动选与 rustc
 > 同 LLVM 主版本的 `clang++`，C++ 桥与 QML AOT 单元进入同一份 profile。旧 A/B 的
-> 结论（没有正数）仍然有效：**新负载尚未重跑 A/B**。验证数据见
+> 结论（没有正数）仍然有效。验证数据见
 > [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4。
 >
 > **A/B 的数字（Windows x64，Ryzen 9 7940H，K: ReFS，同一份工作区代码，两两交替采样）：**
@@ -41,6 +55,7 @@
 | `scripts/opt/pgo.mjs` | 分阶段 PGO（instrument / merge / build） |
 | `scripts/opt/bolt.mjs` | BOLT（instrument / collect / merge / optimize） |
 | `scripts/opt/post-link.mjs` | `beforeBundleCommand` 钩子，BOLT 的接线点 |
+| `scripts/install-llvm.sh` | GitHub Actions 上安装与 rustc 同 LLVM 主版本的 clang/lld/BOLT |
 | `src-tauri/tauri.perf.conf.json` | 只被 CI 的 Tauri Linux 腿 `--config` 加进去 |
 | `src-tauri/src/lib.rs` | Tauri 的训练退出钩子（见 §3） |
 | `apps/dae/Cargo.toml`、`apps/dae/src/main.rs` | `perf-train` feature 与 Qt 的训练退出钩子（见 §3） |
@@ -90,6 +105,31 @@ sudo apt install llvm-bolt        # Ubuntu 25.04+、Debian 13+、Fedora 42+
 `bun run perf:pgo:status`（或 `perf:pgo:qt:status`）会列出版本、产物大小、以及目标二进制
 能不能被 BOLT 处理。
 
+BOLT 构建还要求 `ld.lld` 与 rustc 同 LLVM 主版本（`lld` 包，二进制名 `ld.lld`）：
+
+```bash
+sudo apt install lld clang        # Ubuntu/Debian；版本需与 rustc 的 LLVM 主版本一致
+```
+
+`--bolt` 构建会检查 PATH 上的 `ld.lld --version`。主版本一致才加
+`-C link-arg=-fuse-ld=lld`；否则打印 `not adding -fuse-ld=lld: …`，不添加这个
+flag，`build`/`flags` 仍能完成。注意这只控制本脚本：`cxx-qt` 的 `qt-build-utils`
+仍可能按自己的探测选择 lld。要固定最终链接器，显式用 `RUSTFLAGS` 指定
+（`-fuse-ld=bfd` 会同时让 `qt-build-utils` 让路）。`perf:pgo:status` 会把这次构建
+会选的 `ld.lld` 路径/版本和 C++ profile 编译器一起打印出来。
+
+**GitHub Actions 的版本现实：** `ubuntu-26.04` 镜像（20261129 构建）预装
+Clang 20.1.8 / 21.1.8 / 22.1.2，Ubuntu 26.04 仓库最高 LLVM 22（默认 21），
+而 rustc 1.100.1 是 LLVM 23.1.5。CI 因此通过 `scripts/install-llvm.sh 23` 从
+apt.llvm.org 安装 `clang-23` / `lld-23` / `bolt-23` / `libclang-rt-23-dev`，并把
+`ld.lld`、`lld`、`llvm-bolt`、`merge-fdata`、`perf2bolt` 的未版本化名链接到
+`/usr/local/bin`（先于 `/usr/bin`）。这样 `profiledCxxEnv()` 能找到 `clang++-23`，
+`lldLinker()` 能拿到 LLD 23，`findLlvmTool("llvm-bolt")` 也拿到 BOLT 23。
+`release.yml` 的安装是尽力而为：镜像不可达时回退发行版 BOLT，发布仍继续（C++ 半可能
+不进 profile）；`perf-check.yml` 不带回退，专门让这条链路的失败变红。该安装脚本已在
+`ubuntu-base-26.04` chroot 中实跑通过（`ld.lld`/`llvm-bolt` 23.1.7，`clang++-23` 23.1.7，
+`libclang_rt.profile-x86_64.a` 就位）。
+
 ### 2.1 C++ 半：cxx-qt 桥里能被优化的只有这一小块
 
 Qt 本体是预编译 DLL/dylib，PGO 动不到；启动路径上属于本项目的 C++ 只有 cxx-qt 生成的
@@ -107,10 +147,13 @@ MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本�
 
 - macOS（Qt 用的就是 clang，且版本与 rustc 一致时）：C++ 桥也进 profile；
 - Windows（MSVC）：C++ 桥不进 profile，只有 Rust 侧被优化；
-- Linux：`scripts/opt/lib.mjs::profiledCxxEnv` 在 `CXX` 未显式设置时自动选与 rustc
-  同 LLVM 主版本的 `clang++`（找不到或版本不一致才回落 GCC，并由构建脚本警告）。
-  `pgo.mjs flags` 也会把 `CXX`/`CC` 写进 `$GITHUB_ENV`，所以 CI 的正式产物同样覆盖
-  C++ 半。想固定另一份 clang，显式导出 `CXX` 即可。
+- Linux：`scripts/opt/lib.mjs::profiledCxxEnv` 在 `CXX` 未显式设置时，按
+  `clang++-<rustc LLVM major>`、`clang++`、`/usr/lib/llvm-<major>/bin/clang++`
+  （以及 `/usr/local/lib`）的顺序找第一份主版本匹配的 clang++，不再只看 PATH 上
+  `clang++` 符号链接指向的版本。显式 `CXX` 仍然优先，脚本只检查并警告版本不一致，
+  不会覆盖它。找不到匹配的 clang 时才回落 GCC，并由构建脚本警告。
+  `pgo.mjs flags` 也会把选中的 `CXX`/`CC` 写进 `$GITHUB_ENV`，所以 CI 的正式产物同样覆盖
+  C++ 半。
 
 这不是「少接了一半」，而是「另一半的工具链不支持同一份 profile」。Qt 本体无论哪种
 情况都不会被优化。
@@ -289,8 +332,12 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
   清空一次 `raw/`，所以目录里留下的只可能是训练那次。（实测一次构建就留下 70 个。）
 - **release 构建必须带 `tauri.release.conf.json`。** 不带时 `plugins.updater` 是 `null`，
   updater 插件在初始化时 panic，app 连窗口都出不来。脚本已默认带上这份 overlay。
-- **`lto = "fat"` + `--emit-relocs`。** 一般可用；如果 `llvm-bolt` 报错说找不到重定位目标，
-  改用 lld 链接（`-C link-arg=-fuse-ld=lld`，CI 需要装 `lld`），本仓库暂未这样做。
+- **`lto = "fat"` + `--emit-relocs` 与 lld。** `qt-build-utils` 在本机本来就会给
+  Qt 链接加 `-fuse-ld=lld`（没有 lld 时退 gold/mold），所以 `--bolt` 构建此前也常是
+  lld 链接；P3 把它改成显式 flag 并加 LLVM 主版本检查（§2、§9）。`llvm-bolt` 能正常
+  消费 lld 的 `--emit-relocs` 输出，实测没有「找不到重定位目标」的问题。若遇到，
+  先用 `perf:pgo:status` 确认 `ld.lld` 版本；`RUSTFLAGS='-C link-arg=-fuse-ld=bfd'`
+  可以强制 bfd 做对照。
 - **BOLT 版本不等于 rustc 的 LLVM 版本**（Ubuntu 26.04 上 `llvm-bolt` 是 21，rustc 是 23）。
   BOLT 读的是 ELF，不要求版本一致，只是新版本对个别段的处理更全；失败就降级。
 - **`.perf/` 是产物，不要提交。** 已在 `.gitignore` 里。
@@ -347,10 +394,9 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
 
 ## 8. 还没做
 
-- **新训练负载还没有做 A/B。** 2026-11-18 的 A/B（文首）用的是只覆盖守卫通过路径的
-  旧语料，完成重排反而慢 3.5%；2026-11-30 已把语料改成 2,600 条自然序名、并加入
-  滚动/搜索/视图切换，本地 profile 已覆盖 `start_worker_sort`（见 §6），但**没有重新跑
-  两份二进制的 A/B**。在拿到正数之前，仍然不要引用这份 PGO 宣称收益。
+- **PGO/BOLT 的收益仍不是启动时间。** 2026-12-01 已用新的自然序语料重跑 A/B（§9）：
+  启动三个标记与完成重排都在噪声内，BOLT 只在 `-dyno-stats` 的训练负载上给出
+  −1.4% 动态指令数。不要引用这份 profile 宣称启动或排序收益。
 - **没有把本地训练的 profdata 接进 CI。** 现在 CI 自己练，覆盖率比旧语料高，但仍低于
   真实使用。
 
@@ -376,3 +422,92 @@ DAE_LOG=debug <exe> K:/dae-listing-bench/huge-natural   # 各 5 次，读
 # %LOCALAPPDATA%/com.melaine.dae/logs/dae.log 的
 # "re-sort: 119990 rows, sort … ms, permute … ms, reset … ms"
 ```
+
+## 9. 2026-12-01 Linux lld / BOLT / A/B 实测（P3）
+
+环境：Ryzen 9 7940H / 38 GB / CachyOS 7.3.6；rustc 1.100.1（LLVM 23.1.5），
+clang/clang++ 23.1.5、`ld.lld` 23.1.5、GNU ld.bfd 2.47、`llvm-bolt` 23.1.5，
+系统 Qt 6.12.1，`QT_QPA_PLATFORM=offscreen`。同一份工作区、同一个 `.perf/pgo/dae.profdata`。
+训练 profile：94,036 个函数 / 32,720,440 次计数 / 24.3 MiB；`llvm-profdata show --covered`
+里有 200 个 C++ 桥符号（31 个 `dae_qt$cxxbridge…` + 169 个 `_ZN6dae_qt…`），说明
+`profiledCxxEnv()` 选中的 clang++ 23 与 Rust 半确实进了同一份 profile。
+
+### 9.1 链接器：bfd vs lld（同一份 `--bolt` flags）
+
+两次构建只差最终链接器；其余都是 `-Cprofile-use`、`-Wl,--emit-relocs`、
+`CARGO_PROFILE_RELEASE_STRIP=false`，且先各自完成一次冷构建，再
+`touch apps/dae/src/main.rs` 只重做 dae-app 的 fat-LTO + 链接（下表是这次重链接的墙钟）：
+
+| 链接器 | 复现 flag | 重链接耗时 | 产物 |
+|---|---|---:|---:|
+| GNU ld.bfd 2.47 | `RUSTFLAGS='-C link-arg=-fuse-ld=bfd' DAE_LLD=0` | 136.6 s | 180.1 MiB |
+| LLD 23.1.5 | `bun scripts/opt/pgo.mjs build --qt --bolt` | **117.2 s** | 179.0 MiB |
+
+−14.2%。`strace -f -e execve` 确认最终链接分别 exec 了 `/usr/bin/ld.bfd` 与
+`/usr/bin/ld.lld`；两者产物都有 `.rela.text` 和 `.symtab`，`llvm-bolt` 都能消费
+（§9.2 的输入就是 lld 产物）。完整冷构建分别是 232 s / 229 s——编译占大头，链接器差异
+在这个口径里被稀释，报数据时不要混用。
+
+需要保留的上下文：`cxx-qt` 的 `qt-build-utils` 在本机本来就会自动加 `-fuse-ld=lld`
+（它检查 `CARGO_ENCODED_RUSTFLAGS` 里有没有 `-fuse-ld`，没有就按 `lld`→`gold`→`mold` 探测）。
+所以这 −14.2% 不是「本仓库把默认链接器从 bfd 换成了 lld」的收益，而是 **bfd 与 lld 在同一
+BOLT 构建上的差距**。P3 实际改动是把选择显式化、校验 `ld.lld` 与 rustc 同为 LLVM 23，
+并让没有 `lld` 包装器、只有 `ld.lld` 的环境也能用上它。
+
+### 9.2 BOLT `-dyno-stats`
+
+输入是 §9.1 的 lld PGO 产物；BOLT 插桩跑 60 s 训练负载（每 5 s dump），
+`merge-fdata` 得到 16.6 MiB fdata，优化用完整 pass 集：
+
+| 指标 | 优化前 | 优化后 | 变化 |
+|---|---:|---:|---:|
+| 执行指令数 | 401,249,771 | 395,619,775 | **−1.4%** |
+| 总分支 | 55,618,410 | 51,927,200 | **−6.6%** |
+| 已 taken 分支 | 23,614,334 | 9,504,191 | **−59.8%** |
+| 函数调用 / 间接调用 / PLT | 10,681,514 / 4,829,472 / 926,538 | 不变 | = |
+
+布局侧：ICF 折叠 425 / 48,805 个函数；基本块重排影响 3,017 个函数（占已 profile 的
+74.53%）；冷热拆分分出 1.56 MB hot / 2.31 MB cold。这些是训练负载（2,600 行自然序目录、
+滚动/搜索/视图切换）上的动态计数，不是启动时间。
+
+### 9.3 启动时间线（`DAE_STARTUP_PERF=1`）
+
+4 份二进制、7 轮交替、每轮打开 `.perf/corpus/huge-natural`，取中位（ms）：
+
+| 二进制 | `first-frame` | `qml-root-completed` | `qml-first-list` |
+|---|---:|---:|---:|
+| 基线（plain release） | 151.01 | 115.33 | 154.93 |
+| PGO（lld） | 149.79 | 114.27 | 153.33 |
+| PGO + BOLT | 150.80 | 114.95 | 154.03 |
+| PGO（bfd，链接器对照） | 151.07 | 116.12 | 154.82 |
+
+组内散布比组间差大一个量级：基线 `first-frame` 149.64–163.05 ms，PGO(lld)
+148.78–161.47 ms，PGO+BOLT 148.71–157.74 ms。三个标记的中位差都在 ±1.6 ms 内，
+**没有可测的启动收益**；这与 Windows 文首的结论一致——启动时间线由 Qt 初始化、字体
+数据库和 QML 实例化主导，不是 IR PGO / BOLT 重排能动的部分。
+
+### 9.4 完成重排（2600 行自然序目录）
+
+同样交替 7 轮，读 debug 日志的 `re-sort: 2600 rows, sort … ms, permute … ms, reset … ms`
+首行，取中位：
+
+| 二进制 | `sort` | `permute` | `reset` |
+|---|---:|---:|---:|
+| 基线 | 1.4 ms（1.1–1.5） | 0.0 ms | 14.1 ms（14.0–14.8） |
+| PGO（lld） | 1.4 ms（1.3–1.6） | 0.0 ms | 14.5 ms（14.1–18.6） |
+| PGO + BOLT | 1.4 ms（1.2–1.5） | 0.0 ms | 13.9 ms（13.8–14.6） |
+
+2,600 行的排序段只有 1.4 ms，本身就在计时噪声里；没有可判读的 PGO/BOLT 差异。
+Windows 那次 119,990 行的 3.5% 退化来自旧语料没覆盖完成重排；新语料已覆盖
+`DirectoryListModel::start_worker_sort`，但在这台机器的 2,600 行规模上仍看不出收益。
+
+### 9.5 结论
+
+- `--bolt` 构建显式使用与 rustc 同 LLVM 主版本的 lld；不匹配时脚本不添加该 flag
+  （上游 `qt-build-utils` 仍可能自己选 lld/gold/mold）。这是版本护栏，不是新的默认值。
+- bfd → lld 的 BOLT 重链接在这台机器上快 14.2%，BOLT 能正常读 lld 的 `--emit-relocs`。
+- BOLT 在训练负载上减少 1.4% 动态指令、6.6% 分支；启动与 2,600 行重排都没有可测收益。
+  维持既有结论：**不宣称 PGO/BOLT 让 dae 更快**，只保留管线与每次发布前的
+  `-dyno-stats` / 启动 A/B 作为回归信号。
+- CI 方面 `release.yml` 与 `perf-check.yml` 现在安装 `clang` 与 `lld`；版本不匹配时
+  `pgo.mjs` 会打印回退原因，仍能产出普通 PGO/BOLT 构建。

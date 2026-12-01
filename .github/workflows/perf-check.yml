@@ -56,6 +56,13 @@ jobs:
             libdbus-1-dev libfontconfig1-dev libfreetype6-dev libssl-dev \
             libsecret-1-dev xvfb
 
+      # The C++ bridge is only profiled when clang's LLVM major matches rustc's.
+      # Ubuntu 26.04's archive stops at LLVM 22, so take 23 from apt.llvm.org.
+      # Not best-effort here: this workflow exists to fail when the training
+      # profile silently loses half of its inputs.
+      - name: Install LLVM 23 (matching rustc)
+        run: bash scripts/install-llvm.sh 23
+
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.1"
@@ -121,6 +128,24 @@ jobs:
           # resets the shell's own timer.
           TRAIN_SECONDS: ${{ inputs.seconds }}
         run: bun scripts/opt/pgo.mjs train --seconds "${TRAIN_SECONDS:-45}" --qt
+
+      # The installer is only useful if the selection code actually picks it.
+      # This fails on a runner where `ld.lld` or `clang++` resolved to the
+      # distro's LLVM 21/22 instead of /usr/local/bin (LLVM 23).
+      - name: Confirm the BOLT flags select LLVM 23
+        shell: bash
+        run: |
+          env_file="$RUNNER_TEMP/pgo.env"
+          bun scripts/opt/pgo.mjs flags --qt --bolt > "$env_file"
+          cat "$env_file"
+          grep -q -- '-fuse-ld=lld' "$env_file" || {
+            echo "::error title=lld 23 not selected::CARGO_ENCODED_RUSTFLAGS has no -fuse-ld=lld"
+            exit 1
+          }
+          grep -q '^CXX=.*clang++-23$' "$env_file" || {
+            echo "::error title=clang++ 23 not selected::the C++ bridge would not join the profile"
+            exit 1
+          }
 
       # Separates the two ways this can fail, which the training log alone cannot
       # tell apart: with the feature compiled in, a missing `flushed` line means

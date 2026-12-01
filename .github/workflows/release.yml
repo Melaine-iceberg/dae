@@ -344,14 +344,23 @@ jobs:
             libsecret-1-dev patchelf zip unzip xvfb \
             rpm cpio
 
-      # BOLT is optional by design: `post-link` skips it loudly on a runner
-      # without the package, rather than failing a release over an
-      # optimisation.
-      - name: Install LLVM BOLT (Linux, optional)
-        if: matrix.platform == 'ubuntu-26.04'
+      # The PGO C++ half and the BOLT build both need the LLVM major rustc
+      # uses. Ubuntu 26.04 ships at most LLVM 22, while rustc 1.100 is LLVM 23,
+      # so install 23 from apt.llvm.org instead of inheriting the image's
+      # clang/lld. Best-effort like the rest of the optimiser path: if the
+      # mirror is unavailable, fall back to the distro BOLT so the release
+      # still ships (the Rust half keeps its PGO; the C++ bridge may be left
+      # out). `perf-check.yml` runs the same installer without the fallback,
+      # where it is allowed to be red.
+      - name: Install LLVM 23 (Linux)
+        if: matrix.platform == 'ubuntu-26.04' && (github.event_name != 'workflow_dispatch' || inputs.perf)
+        shell: bash
         run: |
-          sudo apt-get install -y llvm-bolt || \
-            echo "::warning title=BOLT unavailable::llvm-bolt is not packaged for this runner; the Qt release will ship a PGO-only binary"
+          if ! bash scripts/install-llvm.sh 23; then
+            echo "::warning title=LLVM 23 unavailable::PGO/BOLT falls back to the distro LLVM; the C++ bridge may not be profiled"
+            sudo apt-get install -y llvm-bolt || \
+              echo "::warning title=BOLT unavailable::llvm-bolt is not packaged for this runner; the Qt release will ship a PGO-only binary"
+          fi
 
       # The same Qt version as the local development instructions. cxx-qt
       # picks qmake up from PATH; QT_ROOT_DIR is used by the deployment steps.
