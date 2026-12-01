@@ -103,12 +103,55 @@ fn collect_system_places(candidates: [(PlaceKind, Option<PathBuf>); 7]) -> Vec<S
 /// Root paths of the mounted local volumes, in the order the sidebar shows
 /// them. "Search all volumes" walks these; a remote backend is never included,
 /// because name search has no remote implementation.
+///
+/// Linux answers from the mount table alone. It used to go through
+/// [`list_disks_sync`], which also asks UDisks2 for every unmounted device and
+/// resolves udev labels — work that cannot change the set of *mounted* roots.
+/// Only block-device-backed mounts count (`/dev/…` `fs_spec`): the document
+/// portal, gvfs and other FUSE mounts are not storage this shell searches.
+/// The filesystem is the unit, so the several subvolume mounts of one btrfs
+/// filesystem (`/`, `/home`, `/var/cache`, …) collapse to the shallowest one,
+/// exactly as [`collapse_duplicate_mounts`] does for the sidebar list.
 pub fn volume_roots() -> Vec<String> {
-    list_disks_sync()
-        .into_iter()
-        .filter(|volume| volume.is_mounted && !volume.mount_point.is_empty())
-        .map(|volume| volume.mount_point)
-        .collect()
+    #[cfg(target_os = "linux")]
+    {
+        let mut mounts: Vec<_> = super::mounts::table()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|mount| {
+                mount.device.starts_with("/dev/") && is_visible_file_system(&mount.file_system)
+            })
+            .collect();
+        mounts.sort_by_key(|mount| mount.mount_point.components().count());
+
+        let mut seen = std::collections::HashSet::with_capacity(mounts.len());
+        mounts
+            .into_iter()
+            .filter(|mount| seen.insert(mount.device.clone()))
+            .map(|mount| path_to_string(&mount.mount_point))
+            .collect()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        list_disks_sync()
+            .into_iter()
+            .filter(|volume| volume.is_mounted && !volume.mount_point.is_empty())
+            .map(|volume| volume.mount_point)
+            .collect()
+    }
+}
+
+/// The mounted filesystems as a comparable key.
+///
+/// The Linux mount watcher asks this after every `/proc/self/mountinfo` event:
+/// it must change when something is mounted, unmounted or renamed, and must not
+/// touch UDisks2, the udev label directory or `sysinfo` — the refresh the
+/// watcher triggers does that work once. Device, mount point and filesystem
+/// type are the fields a mount event moves.
+#[cfg(target_os = "linux")]
+pub fn mount_signature() -> Vec<(String, String, String)> {
+    super::mounts::signature()
 }
 
 /// See `commands::list_disks` for the contract; this half is engine-free.
@@ -283,120 +326,66 @@ pub fn disk_signature() -> Vec<(String, String, String, u64)> {
     signature
 }
 
-/// A block device that is present but not mounted, read from `lsblk`.
+/// A block device that is present but not mounted.
 ///
-/// `lsblk` is util-linux's view of the same udev database GNOME's file manager
-/// gets through udisks, and it already carries the label and filesystem type,
-/// so no second probe is needed. The command runs only when the sidebar lists
-/// volumes — at startup and after a device or mount event — never on a timer.
+/// The mount table only knows mounted filesystems, so a Windows partition on a
+/// dual-boot machine and a freshly inserted USB stick are invisible until
+/// something mounts them. UDisks2 — the daemon GNOME Files and every other
+/// udisks-aware file manager asks — already holds that database: one
+/// `GetManagedObjects` across the process-wide system-bus connection replaces
+/// the `lsblk --json` fork and its JSON parse.
 #[cfg(target_os = "linux")]
 fn unmounted_volumes() -> Vec<DiskVolume> {
-    let output = match std::process::Command::new("lsblk")
-        .args([
-            "--json",
-            "--bytes",
-            "--output",
-            "NAME,PATH,TYPE,FSTYPE,LABEL,SIZE,RM,MOUNTPOINT,PARTTYPE",
-        ])
-        .output()
-    {
-        Ok(output) if output.status.success() => output,
-        Ok(output) => {
-            log::debug!(
-                target: "dae::volumes",
-                "lsblk exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-            return Vec::new();
-        }
-        Err(error) => {
-            log::debug!(target: "dae::volumes", "lsblk unavailable: {error}");
-            return Vec::new();
-        }
-    };
-
-    unmounted_from_lsblk(&output.stdout)
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Deserialize)]
-struct LsblkOutput {
-    blockdevices: Vec<LsblkNode>,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Deserialize)]
-struct LsblkNode {
-    #[serde(default)]
-    path: String,
-    #[serde(rename = "type", default)]
-    kind: String,
-    #[serde(default)]
-    fstype: Option<String>,
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-    #[serde(default, rename = "rm")]
-    removable: bool,
-    #[serde(default)]
-    mountpoint: Option<String>,
-    #[serde(default)]
-    parttype: Option<String>,
-    #[serde(default)]
-    children: Vec<LsblkNode>,
-}
-
-#[cfg(target_os = "linux")]
-fn unmounted_from_lsblk(json: &[u8]) -> Vec<DiskVolume> {
-    let Ok(output) = serde_json::from_slice::<LsblkOutput>(json) else {
+    let Some(blocks) = super::udisks::block_devices() else {
+        // No system bus or no udisksd: the sidebar still lists what is
+        // mounted. Logged at debug because a machine without the daemon would
+        // otherwise repeat this line on every refresh.
+        log::debug!(target: "dae::volumes", "udisks2 is unavailable; unmounted volumes are unknown");
         return Vec::new();
     };
 
-    let mut volumes = Vec::new();
-    for node in &output.blockdevices {
-        collect_unmounted(node, &mut volumes);
-    }
-    volumes
+    blocks.iter().filter_map(unmounted_volume).collect()
 }
 
 #[cfg(target_os = "linux")]
-fn collect_unmounted(node: &LsblkNode, volumes: &mut Vec<DiskVolume>) {
-    let file_system = node.fstype.as_deref().unwrap_or_default().trim();
-    let mounted = node
-        .mountpoint
-        .as_deref()
-        .is_some_and(|point| !point.is_empty());
-
-    if !mounted && is_unmounted_volume(node, file_system) {
-        volumes.push(DiskVolume {
-            mount_point: String::new(),
-            name: node.label.clone().unwrap_or_default(),
-            file_system: file_system.to_owned(),
-            total_bytes: node.size.unwrap_or(0),
-            available_bytes: 0,
-            is_removable: node.removable,
-            device: node.path.clone(),
-            is_mounted: false,
-        });
+fn unmounted_volume(block: &super::udisks::BlockDevice) -> Option<DiskVolume> {
+    // `IdUsage` is udisks' own classification: only "filesystem" means the
+    // device carries user data. Swap, LUKS/LVM members and partition tables
+    // are "other"/"crypto"/"raid" and have nothing a file manager can open.
+    if block.id_usage != "filesystem" || !block.mount_points.is_empty() || block.hint_ignore {
+        return None;
+    }
+    // Loop devices are squashfs images (snaps, AppImages) mounted elsewhere or
+    // not at all; the kernel's own device list is not user storage.
+    if block.device.starts_with("/dev/loop") {
+        return None;
+    }
+    if !is_user_volume(&block.id_type, block.partition_type.as_deref()) {
+        return None;
     }
 
-    // A whole disk has no filesystem of its own; its partitions do.
-    for child in &node.children {
-        collect_unmounted(child, volumes);
-    }
+    Some(DiskVolume {
+        mount_point: String::new(),
+        name: block.label.clone(),
+        file_system: block.id_type.trim().to_owned(),
+        total_bytes: block.size,
+        available_bytes: 0,
+        is_removable: block.removable,
+        device: block.device.clone(),
+        is_mounted: false,
+    })
 }
 
-/// Whether an unmounted node is a volume a file manager should offer.
+/// Whether a filesystem a device carries is one a file manager should offer.
 ///
 /// A partition with no filesystem has nothing to open. Container formats
 /// (LUKS, LVM, mdraid) are reached through their opened mapping, and the
-/// EFI/recovery partitions are firmware and installer storage rather than
-/// user volumes.
+/// EFI/recovery partitions are firmware and installer storage rather than user
+/// volumes.
 #[cfg(target_os = "linux")]
-fn is_unmounted_volume(node: &LsblkNode, file_system: &str) -> bool {
-    if file_system.is_empty() || node.kind == "loop" || !is_visible_file_system(file_system) {
+fn is_user_volume(file_system: &str, partition_type: Option<&str>) -> bool {
+    let file_system = file_system.trim();
+    if file_system.is_empty() || !is_visible_file_system(file_system) {
         return false;
     }
 
@@ -425,10 +414,10 @@ fn is_unmounted_volume(node: &LsblkNode, file_system: &str) -> bool {
         "21686148-6449-6e6f-744e-656564454649", // BIOS boot
         "e3c9e316-0b5c-4db8-817d-f92df00215ae", // Microsoft reserved
     ];
-    !node.parttype.as_deref().is_some_and(|parttype| {
+    !partition_type.is_some_and(|partition_type| {
         SYSTEM_PARTITIONS
             .iter()
-            .any(|system| parttype.eq_ignore_ascii_case(system))
+            .any(|system| partition_type.eq_ignore_ascii_case(system))
     })
 }
 
@@ -827,41 +816,140 @@ mod tests {
     /// partition, Microsoft reserved space, the Windows volume and its recovery
     /// partition, with nothing mounted. Only the Windows volume is user storage.
     /// A USB stick formatted without a partition table and a LUKS container
-    /// round out the tree.
+    /// round out the list. (UDisks2 reports the same devices `lsblk` did; the
+    /// test pins the filter, not the transport.)
     #[cfg(target_os = "linux")]
     #[test]
     fn lists_unmounted_user_volumes_and_skips_system_partitions() {
-        let json = br#"{
-          "blockdevices": [
-            {"path":"/dev/zram0","type":"disk","fstype":"swap","label":"zram0",
-             "size":1000,"rm":false,"mountpoint":"[SWAP]","parttype":null},
-            {"path":"/dev/nvme0n1","type":"disk","fstype":null,"label":null,
-             "size":1000,"rm":false,"mountpoint":null,"parttype":null,"children":[
-              {"path":"/dev/nvme0n1p1","type":"part","fstype":"vfat","label":null,
-               "size":200,"rm":false,"mountpoint":null,
-               "parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b"},
-              {"path":"/dev/nvme0n1p2","type":"part","fstype":null,"label":null,
-               "size":16,"rm":false,"mountpoint":null,
-               "parttype":"e3c9e316-0b5c-4db8-817d-f92df00215ae"},
-              {"path":"/dev/nvme0n1p3","type":"part","fstype":"ntfs","label":null,
-               "size":510000,"rm":false,"mountpoint":null,
-               "parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"},
-              {"path":"/dev/nvme0n1p4","type":"part","fstype":"ntfs","label":"Recovery",
-               "size":1000,"rm":false,"mountpoint":null,
-               "parttype":"de94bba4-06d1-4d40-a16a-bfd50179d6ac"}
-            ]},
-            {"path":"/dev/sda","type":"disk","fstype":"exfat","label":"TUF C:",
-             "size":32000,"rm":true,"mountpoint":null,"parttype":null},
-            {"path":"/dev/sdb1","type":"part","fstype":"crypto_LUKS","label":null,
-             "size":9000,"rm":false,"mountpoint":null,"parttype":null},
-            {"path":"/dev/sdc1","type":"part","fstype":"ext4","label":"Data",
-             "size":4000,"rm":false,"mountpoint":"/mnt/data","parttype":null},
-            {"path":"/dev/loop0","type":"loop","fstype":"squashfs","label":null,
-             "size":100,"rm":false,"mountpoint":null,"parttype":null}
-          ]
-        }"#;
+        use crate::fs::udisks::BlockDevice;
 
-        let volumes = unmounted_from_lsblk(json);
+        fn block(
+            device: &str,
+            label: &str,
+            file_system: &str,
+            usage: &str,
+            size: u64,
+            removable: bool,
+            mount_points: &[&str],
+            partition_type: Option<&str>,
+        ) -> BlockDevice {
+            BlockDevice {
+                object_path: zbus::zvariant::OwnedObjectPath::try_from(
+                    "/org/freedesktop/UDisks2/block_devices/test".to_owned(),
+                )
+                .unwrap(),
+                device: device.to_owned(),
+                preferred_device: String::new(),
+                id_type: file_system.to_owned(),
+                id_usage: usage.to_owned(),
+                label: label.to_owned(),
+                size,
+                drive: None,
+                removable,
+                mount_points: mount_points
+                    .iter()
+                    .map(|point| (*point).to_owned())
+                    .collect(),
+                partition_type: partition_type.map(str::to_owned),
+                hint_ignore: false,
+            }
+        }
+
+        let blocks = [
+            block(
+                "/dev/zram0",
+                "zram0",
+                "swap",
+                "other",
+                1000,
+                false,
+                &[],
+                None,
+            ),
+            block("/dev/nvme0n1", "", "", "", 1000, false, &[], None),
+            block(
+                "/dev/nvme0n1p1",
+                "",
+                "vfat",
+                "filesystem",
+                200,
+                false,
+                &[],
+                Some("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),
+            ),
+            block(
+                "/dev/nvme0n1p2",
+                "",
+                "",
+                "",
+                16,
+                false,
+                &[],
+                Some("e3c9e316-0b5c-4db8-817d-f92df00215ae"),
+            ),
+            block(
+                "/dev/nvme0n1p3",
+                "",
+                "ntfs",
+                "filesystem",
+                510_000,
+                false,
+                &[],
+                Some("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"),
+            ),
+            block(
+                "/dev/nvme0n1p4",
+                "Recovery",
+                "ntfs",
+                "filesystem",
+                1000,
+                false,
+                &[],
+                Some("de94bba4-06d1-4d40-a16a-bfd50179d6ac"),
+            ),
+            block(
+                "/dev/sda",
+                "TUF C:",
+                "exfat",
+                "filesystem",
+                32_000,
+                true,
+                &[],
+                None,
+            ),
+            block(
+                "/dev/sdb1",
+                "",
+                "crypto_LUKS",
+                "crypto",
+                9000,
+                false,
+                &[],
+                None,
+            ),
+            block(
+                "/dev/sdc1",
+                "Data",
+                "ext4",
+                "filesystem",
+                4000,
+                false,
+                &["/mnt/data"],
+                None,
+            ),
+            block(
+                "/dev/loop0",
+                "",
+                "squashfs",
+                "filesystem",
+                100,
+                false,
+                &[],
+                None,
+            ),
+        ];
+
+        let volumes: Vec<DiskVolume> = blocks.iter().filter_map(unmounted_volume).collect();
 
         assert_eq!(volumes.len(), 2);
         assert_eq!(volumes[0].device, "/dev/nvme0n1p3");
@@ -875,10 +963,34 @@ mod tests {
         assert_eq!(volumes[1].available_bytes, 0);
     }
 
+    /// A device udisks hides from its own file-manager consumers must stay
+    /// hidden here too, even when it carries a readable filesystem.
     #[cfg(target_os = "linux")]
     #[test]
-    fn malformed_lsblk_output_lists_no_volumes() {
-        assert!(unmounted_from_lsblk(b"not json").is_empty());
+    fn skips_devices_udisks_asks_to_ignore() {
+        use crate::fs::udisks::BlockDevice;
+
+        let mut block = BlockDevice {
+            object_path: zbus::zvariant::OwnedObjectPath::try_from(
+                "/org/freedesktop/UDisks2/block_devices/test".to_owned(),
+            )
+            .unwrap(),
+            device: "/dev/sdd1".to_owned(),
+            preferred_device: String::new(),
+            id_type: "ext4".to_owned(),
+            id_usage: "filesystem".to_owned(),
+            label: String::new(),
+            size: 1,
+            drive: None,
+            removable: false,
+            mount_points: Vec::new(),
+            partition_type: None,
+            hint_ignore: true,
+        };
+
+        assert!(unmounted_volume(&block).is_none());
+        block.hint_ignore = false;
+        assert!(unmounted_volume(&block).is_some());
     }
 
     /// A BitLocker volume labelled `TUF C: 2026/9/26` reaches udev's directory

@@ -141,3 +141,19 @@ poll 会立刻返回，随后重新计算签名即可看到变化；若发生在
   含义一致。
 - Windows 与 macOS 行为不变；新增的 `libc` 依赖只在
   `cfg(target_os = "linux")` 下引入。
+
+## 2026-12-01 更新：P0 之后的三处变化
+
+上述测量与事件通道本身仍然成立；本轮只替换了每次事件之后的工作与设备通道：
+
+1. **挂载事件的签名**：`start_mount_watch` 不再调用
+   `sidebar::disk_signature()`（`sysinfo` + udev 标签 + 未挂载卷）。它比较新的
+   `sidebar::mount_signature()`——只读 `/proc/self/mounts` 并取设备 / 挂载点 /
+   文件系统三元组。整张卷表由被唤醒的 `SidebarModel::refresh()` 构建一次，消除
+   同一变化周期里 `lsblk`/UDisks2 的重复查询。
+2. **设备插拔**：`/dev/disk` 的递归 inotify watch 已删除，改为订阅系统总线上
+   `org.freedesktop.UDisks2` 的 `InterfacesAdded` / `InterfacesRemoved`；事件仍
+   合批 250 ms 后通知一次。没有自读回环，也没有每个 udev 链接目录一个 watch。
+3. **D-Bus 握手**：启动强调色读取、强调色信号 watcher 与
+   `org.freedesktop.FileManager1` 揭示共用 `platform::portal::session()` 的一条
+   会话总线连接；连接失效后重拨。空闲期仍为 0 次 connect。

@@ -65,6 +65,8 @@ pub mod thumbnails;
 pub mod transfer;
 pub mod transfer_control;
 pub mod trash_view;
+#[cfg(target_os = "linux")]
+pub mod udisks;
 pub mod undo;
 pub mod url;
 pub mod vfs;

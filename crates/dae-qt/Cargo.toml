@@ -78,12 +78,11 @@ core-foundation = "0.10.1"
 # every Linux desktop. The blocking API keeps the signal watcher free of a
 # second async runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The freedesktop settings portal and udisks2 are D-Bus services; one blocking
+# client covers the accent signal, the volume actions and the device watcher.
 zbus = "5"
 # `poll(2)` on `/proc/self/mountinfo` is how the sidebar learns about mounts.
 libc = "0.2"
-# udev writes `/dev/disk/by-*` when a device is inserted or removed; the mount
-# table only moves when one of those devices is mounted.
-notify = "8.2.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [

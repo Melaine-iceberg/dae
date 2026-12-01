@@ -1003,6 +1003,7 @@ dependencies = [
  "trash-core",
  "url",
  "windows",
+ "zbus",
  "zip",
 ]
 
@@ -1018,7 +1019,6 @@ dependencies = [
  "dae-core",
  "libc",
  "log",
- "notify",
  "percent-encoding",
  "pulldown-cmark",
  "qtbridge",

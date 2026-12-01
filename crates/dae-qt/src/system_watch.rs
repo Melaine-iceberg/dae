@@ -169,7 +169,7 @@ fn accent_signal_loop(thread: Arc<QThreadHandle<Workspace>>) {
 #[cfg(target_os = "linux")]
 fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
     use zbus::MatchRule;
-    use zbus::blocking::{Connection, MessageIterator};
+    use zbus::blocking::MessageIterator;
     use zbus::message::Type;
 
     use crate::platform::portal;
@@ -178,8 +178,12 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
     let mut warned = false;
 
     loop {
+        // The startup accent read and this subscription share one connection:
+        // the process pays for a single session-bus handshake, and the rule
+        // is installed on a connection whose match table already exists.
         let subscribed = (|| {
-            let connection = Connection::session()?;
+            let connection = portal::session()
+                .ok_or_else(|| zbus::Error::Failure("no session bus".to_owned()))?;
             let rule = MatchRule::builder()
                 .msg_type(Type::Signal)
                 .sender(portal::DESTINATION)?
@@ -240,7 +244,8 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
             on_accent(accent);
         }
 
-        // The bus or the portal went away; reconnect rather than go silent.
+        // The bus or the portal went away; redial rather than go silent.
+        portal::forget();
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }
@@ -284,11 +289,12 @@ fn start_volume_poll() {
 /// Since Linux 2.6.30 `/proc/self/mountinfo` reports `POLLPRI | POLLERR` when
 /// the mount namespace changes, and the event stays pending on that open file
 /// until it is reopened. Each wakeup therefore closes and reopens the file,
-/// then compares [`dae_core::fs::sidebar::disk_signature`] — the same value
-/// the sidebar would get from a re-list — before queuing a refresh. The probe
-/// inside the kernel is a wait queue, so an idle desktop costs one blocked
-/// thread and no syscalls; the expensive `sysinfo` + udev-label walk runs only
-/// when something was actually mounted, unmounted or renamed.
+/// then compares [`dae_core::fs::sidebar::mount_signature`] — device, mount
+/// point and filesystem type from `/proc/self/mounts` — before queuing a
+/// refresh. The probe inside the kernel is a wait queue, so an idle desktop
+/// costs one blocked thread and no syscalls; the full sidebar walk (`sysinfo`,
+/// UDisks2 and the udev label directory) runs once, in the refresh itself,
+/// and not a second time to decide whether anything changed.
 ///
 /// The signature is taken *after* the open: a mount that lands between the two
 /// makes the first `poll()` return immediately, which is exactly the change
@@ -303,7 +309,7 @@ fn start_mount_watch() {
         .spawn(move || {
             use std::os::fd::AsRawFd;
 
-            let mut last: Option<Vec<(String, String, String, u64)>> = None;
+            let mut last: Option<Vec<(String, String, String)>> = None;
             loop {
                 let file = match std::fs::File::open("/proc/self/mountinfo") {
                     Ok(file) => file,
@@ -317,7 +323,7 @@ fn start_mount_watch() {
                     }
                 };
 
-                let now = dae_core::fs::sidebar::disk_signature();
+                let now = dae_core::fs::sidebar::mount_signature();
                 let changed = last.as_ref().is_some_and(|last| *last != now);
                 last = Some(now);
                 if changed {
@@ -353,24 +359,17 @@ fn start_mount_watch() {
 ///
 /// The mount table only moves when a device is mounted, so an unmounted USB
 /// stick or a Windows partition on a dual-boot disk never wakes the mount
-/// watcher above. udev writes one symlink per filesystem and per partition
-/// table entry under `/dev/disk`; watching that tree catches the insertion
-/// and the removal. One insertion produces a burst of links, so the events
-/// are coalesced before the sidebar is asked to re-list once.
-/// Whether a `/dev/disk` event describes the device set changing.
+/// watcher above. UDisks2 announces every object it creates and destroys on
+/// the system bus, so subscribing to its `ObjectManager` replaces the
+/// recursive inotify watch on `/dev/disk`: no watch per udev symlink
+/// directory, no access-event loop from our own label reads, and an insertion
+/// is reported even when nothing mounts.
 ///
-/// `notify` subscribes to `IN_OPEN`, and listing volumes opens
-/// `/dev/disk/by-*` (`lsblk` and the label lookup). Forwarding those would
-/// make every refresh trigger the next one, which the sidebar shows as a tree
-/// that keeps reloading.
-#[cfg(target_os = "linux")]
-fn is_volume_change(event: &notify::Event) -> bool {
-    !event.kind.is_access()
-}
-
+/// One insertion produces `InterfacesAdded` for the drive, the block device,
+/// the partition and the filesystem within a few milliseconds; the queued
+/// events are coalesced before the sidebar is asked to re-list once.
 #[cfg(target_os = "linux")]
 fn start_device_watch() {
-    use notify::Watcher;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -381,28 +380,13 @@ fn start_device_watch() {
         .name("dae-device-watch".to_owned())
         .spawn(move || {
             let (sender, receiver) = mpsc::channel();
-            let mut watcher = match notify::recommended_watcher(
-                move |event: notify::Result<notify::Event>| {
-                    let Ok(event) = event else {
-                        return;
-                    };
-                    if !is_volume_change(&event) {
-                        return;
-                    }
-                    let _ = sender.send(());
-                },
-            ) {
-                Ok(watcher) => watcher,
-                Err(error) => {
-                    log::warn!(target: "dae::watch", "device watcher unavailable: {error}");
-                    return;
-                }
-            };
-            if let Err(error) = watcher.watch(
-                std::path::Path::new("/dev/disk"),
-                notify::RecursiveMode::Recursive,
-            ) {
-                log::warn!(target: "dae::watch", "cannot watch /dev/disk: {error}");
+            // The signal block lives on its own thread so this one can wait
+            // with a timeout; `MessageIterator` has no timed receive.
+            if let Err(error) = std::thread::Builder::new()
+                .name("dae-device-signals".to_owned())
+                .spawn(move || listen_for_device_changes(sender))
+            {
+                log::warn!(target: "dae::watch", "failed to start device signal watcher: {error}");
                 return;
             }
             loop {
@@ -415,6 +399,73 @@ fn start_device_watch() {
         })
     {
         log::warn!(target: "dae::watch", "failed to start device watcher: {error}");
+    }
+}
+
+/// Blocks on the system bus and reports every udisks object announcement.
+///
+/// `InterfacesAdded` and `InterfacesRemoved` are the only members of
+/// `org.freedesktop.DBus.ObjectManager` on the daemon's manager path, so one
+/// match rule without a member filter covers both. A missing system bus or a
+/// stopped udisksd is normal on minimal systems and may come back; the loop
+/// retries with a two-second backoff and logs only the first failure of a
+/// streak.
+#[cfg(target_os = "linux")]
+fn listen_for_device_changes(sender: std::sync::mpsc::Sender<()>) {
+    use zbus::MatchRule;
+    use zbus::blocking::MessageIterator;
+    use zbus::message::Type;
+
+    const UDISKS: &str = "org.freedesktop.UDisks2";
+    const MANAGER_PATH: &str = "/org/freedesktop/UDisks2";
+    const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
+
+    let mut warned = false;
+    loop {
+        let subscribed = (|| {
+            // The same connection the sidebar's volume query uses: one system
+            // bus handshake for the whole process.
+            let connection = dae_core::fs::udisks::system_connection()
+                .ok_or_else(|| zbus::Error::Failure("no system bus".to_owned()))?;
+            let rule = MatchRule::builder()
+                .msg_type(Type::Signal)
+                .sender(UDISKS)?
+                .path(MANAGER_PATH)?
+                .interface(OBJECT_MANAGER)?
+                .build();
+            let signals = MessageIterator::for_match_rule(rule, &connection, Some(64))?;
+            Ok::<_, zbus::Error>((connection, signals))
+        })();
+
+        let (_connection, mut signals) = match subscribed {
+            Ok(subscribed) => {
+                warned = false;
+                subscribed
+            }
+            Err(error) => {
+                if !warned {
+                    log::warn!(
+                        target: "dae::watch",
+                        "udisks2 device signals unavailable, retrying: {error}"
+                    );
+                    warned = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
+            }
+        };
+
+        for message in &mut signals {
+            if message.is_err() {
+                break;
+            }
+            if sender.send(()).is_err() {
+                return;
+            }
+        }
+
+        // The bus or the daemon went away; reconnect rather than go silent.
+        std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }
 
@@ -827,8 +878,6 @@ mod tests {
     use zbus::blocking::Connection;
     use zbus::zvariant::Value;
 
-    use super::is_volume_change;
-
     /// A private session bus, so the test never reads or writes the user's
     /// desktop accent. The minimal configuration carries no `<servicedir>`,
     /// so the bus cannot activate the real portal behind the mock's back.
@@ -917,6 +966,10 @@ mod tests {
             eprintln!("dbus-daemon unavailable; skipping");
             return;
         };
+        // The watcher now shares the process-wide session connection, which an
+        // earlier test may have dialed to the real bus before the environment
+        // pointed at this one.
+        crate::platform::portal::forget();
 
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -974,17 +1027,6 @@ mod tests {
         assert_eq!(accent.as_deref(), Some("#3a944a"));
 
         drop(bus);
-    }
-
-    #[test]
-    fn reading_dev_disk_is_not_a_volume_change() {
-        use notify::event::{AccessKind, AccessMode, CreateKind, EventKind};
-
-        let opened = notify::Event::new(EventKind::Access(AccessKind::Open(AccessMode::Read)));
-        let created = notify::Event::new(EventKind::Create(CreateKind::File));
-
-        assert!(!is_volume_change(&opened));
-        assert!(is_volume_change(&created));
     }
 
     /// What one turn of the retired two-second loops cost on this machine:

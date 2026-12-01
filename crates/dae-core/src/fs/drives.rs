@@ -8,7 +8,8 @@
 //! exposes two kinds of function:
 //!
 //! * **Actions we perform** — eject, unmount, mount — through the platform's
-//!   own tooling (`IOCTL_STORAGE_EJECT_MEDIA`, `udisksctl`, `diskutil`).
+//!   own tooling (`IOCTL_STORAGE_EJECT_MEDIA`, the UDisks2 D-Bus interface,
+//!   `diskutil`).
 //! * **System entry points** — the format dialog and Storage Sense — where the
 //!   only work is starting the right program.
 //!
@@ -344,32 +345,34 @@ fn summarize_bde(output: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn eject_native(mount_point: &str) -> Result<(), FileSystemError> {
-    unmount_native(mount_point)?;
+    // Resolve before unmounting: the device is what the drive needs, and the
+    // mount table loses the mount point the moment the unmount lands.
     let device = mount_device(mount_point).unwrap_or_else(|| mount_point.to_owned());
+    unmount_native(mount_point)?;
+
+    if super::udisks::available() {
+        return super::udisks::eject(&device)
+            .map_err(|error| FileSystemError::Internal(format!("udisks2 eject failed: {error}")));
+    }
     if which("eject").is_some() {
         return run("eject", &[&device])
             .map(|_| ())
             .map_err(|error| tool_error("eject", error));
     }
-    if which("gio").is_some() {
-        return run("gio", &["mount", "-e", &device])
-            .map(|_| ())
-            .map_err(|error| tool_error("gio mount -e", error));
-    }
     Err(FileSystemError::Unsupported(
-        "No eject tool is installed (eject or gio)".to_owned(),
+        "No eject mechanism is available (udisks2 or eject)".to_owned(),
     ))
 }
 
 #[cfg(target_os = "linux")]
 fn unmount_native(mount_point: &str) -> Result<(), FileSystemError> {
-    let device = mount_device(mount_point).ok_or_else(|| {
-        FileSystemError::InvalidInput(format!("Could not find the device behind {mount_point}"))
-    })?;
-    if which("udisksctl").is_some() {
-        return run("udisksctl", &["unmount", "-b", &device])
-            .map(|_| ())
-            .map_err(|error| tool_error("udisksctl unmount", error));
+    if super::udisks::available() {
+        // udisks performs the privileged unmount, flushes the filesystem and
+        // updates its own object database; `udisksctl unmount` was the same
+        // call through a child process.
+        return super::udisks::unmount(mount_point).map_err(|error| {
+            FileSystemError::Internal(format!("udisks2 unmount failed: {error}"))
+        });
     }
     run("umount", &[mount_point])
         .map(|_| ())
@@ -386,48 +389,20 @@ fn mount_native(target: &str) -> Result<String, FileSystemError> {
         mount_device(target).unwrap_or_else(|| target.to_owned())
     };
 
-    if which("udisksctl").is_some() {
-        let output = run("udisksctl", &["mount", "-b", &device])
-            .map_err(|error| tool_error("udisksctl mount", error))?;
-        // `udisksctl` prints "Mounted /dev/sda1 at /run/media/…."; the mount
-        // table is the fallback for a translated or changed message. If both
-        // fail, a device target reports no path rather than a device node the
-        // shell would try to open as a folder.
-        let mount_point = udisks_mount_point(&output).or_else(|| {
-            super::mounts::mount_point_for_device(&device)
-                .map(|path| path.to_string_lossy().into_owned())
-        });
-        return Ok(mount_point.unwrap_or_else(|| {
-            if target.starts_with("/dev/") {
-                String::new()
-            } else {
-                target.to_owned()
-            }
-        }));
+    if super::udisks::available() {
+        // The reply is the mount point UDisks chose (`/run/media/<user>/<label>`),
+        // so the old `Mounted … at …` stdout parse is gone with the process.
+        return super::udisks::mount(&device)
+            .map_err(|error| FileSystemError::Internal(format!("udisks2 mount failed: {error}")));
     }
 
     if target.starts_with("/dev/") {
         return Err(FileSystemError::Unsupported(
-            "udisksctl is not installed, so the volume cannot be mounted without root".to_owned(),
+            "udisks2 is not available, so the volume cannot be mounted without root".to_owned(),
         ));
     }
     run("mount", &[target]).map_err(|error| tool_error("mount", error))?;
     Ok(target.to_owned())
-}
-
-/// Reads the mount path out of `udisksctl mount`'s reply line.
-#[cfg(target_os = "linux")]
-fn udisks_mount_point(output: &str) -> Option<String> {
-    output.lines().rev().find_map(|line| {
-        // The device path has no spaces, so the first " at " is the separator
-        // even when the mount point itself contains that word.
-        let (_, mount) = line.split_once(" at ")?;
-        let mount = mount.trim();
-        // The reply ends in one period; strip that terminator so the path can
-        // be opened. A dot inside the mount point is untouched.
-        let mount = mount.strip_suffix('.').unwrap_or(mount);
-        (!mount.is_empty()).then(|| mount.to_owned())
-    })
 }
 
 #[cfg(target_os = "linux")]
@@ -652,17 +627,6 @@ mod tests {
     fn a_non_drive_path_is_rejected_before_starting_a_process() {
         let error = eject("C:/Users").expect_err("not a volume");
         assert!(matches!(error, FileSystemError::InvalidInput(_)));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn reads_the_mount_point_from_udisks_output() {
-        assert_eq!(
-            udisks_mount_point("Mounted /dev/sda1 at /run/media/me/TUF C: 2026/9/26."),
-            Some("/run/media/me/TUF C: 2026/9/26".to_owned())
-        );
-        assert_eq!(udisks_mount_point("not a mount reply"), None);
-        assert_eq!(udisks_mount_point("Mounted /dev/sda1 at .\n"), None);
     }
 
     #[cfg(target_os = "linux")]

@@ -9,21 +9,65 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+/// One line of the mount table, with every escaped field decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mount {
+    /// The `fs_spec` column: a device node, a mapper path or `tmpfs`/`none`.
+    pub device: String,
+    pub mount_point: PathBuf,
+    pub file_system: String,
+}
+
+/// Every entry in `/proc/self/mounts`, falling back to `/etc/mtab`.
+pub(crate) fn table() -> std::io::Result<Vec<Mount>> {
+    let bytes = fs::read("/proc/self/mounts").or_else(|_| fs::read("/etc/mtab"))?;
+    Ok(parse_table(&bytes))
+}
+
+/// The mount set as a comparable, order-independent key.
+///
+/// One tuple per line: device, mount point and filesystem type. Free space and
+/// inode counters are deliberately absent — an ordinary write must not look
+/// like a mount change.
+pub(crate) fn signature() -> Vec<(String, String, String)> {
+    let mut signature: Vec<_> = table()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mount| {
+            (
+                mount.device,
+                mount.mount_point.to_string_lossy().into_owned(),
+                mount.file_system,
+            )
+        })
+        .collect();
+    signature.sort();
+    signature
+}
+
+fn parse_table(bytes: &[u8]) -> Vec<Mount> {
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            let mut fields = line
+                .split(|byte| byte.is_ascii_whitespace())
+                .filter(|field| !field.is_empty());
+            let device = unescape_mount_point(fields.next()?);
+            let mount_point = unescape_mount_point(fields.next()?);
+            let file_system = unescape_mount_point(fields.next()?);
+            Some(Mount {
+                device: String::from_utf8_lossy(&device).into_owned(),
+                mount_point: PathBuf::from(OsString::from_vec(mount_point)),
+                file_system: String::from_utf8_lossy(&file_system).into_owned(),
+            })
+        })
+        .collect()
+}
+
 /// Mount points from `/proc/self/mounts`, falling back to `/etc/mtab`.
 pub(crate) fn points() -> std::io::Result<Vec<PathBuf>> {
     let bytes = fs::read("/proc/self/mounts").or_else(|_| fs::read("/etc/mtab"))?;
     Ok(parse(&bytes))
-}
-
-/// The mount point currently backing `device`, or `None` when unmounted.
-///
-/// The device field is unescaped like the mount point: a loop device or a
-/// network path can arrive with `\040` in place of a space.
-pub(crate) fn mount_point_for_device(device: &str) -> Option<PathBuf> {
-    let bytes = fs::read("/proc/self/mounts")
-        .or_else(|_| fs::read("/etc/mtab"))
-        .ok()?;
-    parse_device_mount(&bytes, device.as_bytes())
 }
 
 /// The device backing `mount_point`, or `None` when no matching mount exists.
@@ -51,18 +95,6 @@ fn parse_mount_device(bytes: &[u8], mount_point: &str) -> Option<String> {
         let mount = fields.next()?;
         (unescape_mount_point(mount).as_slice() == wanted)
             .then(|| String::from_utf8_lossy(&unescape_mount_point(source)).into_owned())
-    })
-}
-
-fn parse_device_mount(bytes: &[u8], device: &[u8]) -> Option<PathBuf> {
-    bytes.split(|byte| *byte == b'\n').find_map(|line| {
-        let mut fields = line
-            .split(|byte| byte.is_ascii_whitespace())
-            .filter(|field| !field.is_empty());
-        let source = fields.next()?;
-        let mount = fields.next()?;
-        (unescape_mount_point(source).as_slice() == device)
-            .then(|| PathBuf::from(OsString::from_vec(unescape_mount_point(mount))))
     })
 }
 
@@ -106,6 +138,34 @@ fn unescape_mount_point(field: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// The table carries the device and filesystem type the sidebar's search
+    /// roots and the mount watcher's signature need, with the same unescaping
+    /// the mount-point-only path does.
+    #[test]
+    fn parses_device_mount_point_and_file_system() {
+        let mounts = parse_table(
+            b"/dev/sda1 /mnt/with\\040space ext4 rw 0 0\n\
+              /dev/nvme0n1p2 / btrfs rw,subvol=/@ 0 0\n\
+              broken-line\n",
+        );
+
+        assert_eq!(
+            mounts,
+            vec![
+                Mount {
+                    device: "/dev/sda1".to_owned(),
+                    mount_point: PathBuf::from("/mnt/with space"),
+                    file_system: "ext4".to_owned(),
+                },
+                Mount {
+                    device: "/dev/nvme0n1p2".to_owned(),
+                    mount_point: PathBuf::from("/"),
+                    file_system: "btrfs".to_owned(),
+                },
+            ]
+        );
+    }
+
     #[test]
     fn decodes_escaped_whitespace_and_backslashes() {
         let mounts = parse(
@@ -126,18 +186,6 @@ mod tests {
     #[test]
     fn skips_lines_without_a_mount_field() {
         assert!(parse(b"\n/dev/sda1\n").is_empty());
-    }
-
-    #[test]
-    fn finds_the_mount_point_of_a_device() {
-        let mounts = b"/dev/sda1 /mnt/with\\040space ext4 rw 0 0\n\
-                       /dev/sdb1 /mnt/plain ext4 rw 0 0\n";
-
-        assert_eq!(
-            parse_device_mount(mounts, b"/dev/sda1"),
-            Some(PathBuf::from("/mnt/with space"))
-        );
-        assert_eq!(parse_device_mount(mounts, b"/dev/sdz1"), None);
     }
 
     #[test]

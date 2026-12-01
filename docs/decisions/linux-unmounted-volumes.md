@@ -49,3 +49,23 @@ GNOME Files 没有这两个问题，因为它向 udisks 要设备列表，而不
   D-Bus `ObjectManager`，并用它的 `InterfacesAdded/Removed` 信号代替 udev 监听。
 - 需要支持 BitLocker 密码输入、只读挂载或文件系统修复：这些属于 udisks 的挂载选项，
   现在的 `Mount` 调用没有暴露它们。
+
+## 2026-12-01 更新：`lsblk` 已替换为 UDisks2
+
+P0 第二项把上文第 1/3/4 条的传输层换掉了，过滤规则与交互不变：
+
+- **列举**：`crates/dae-core/src/fs/udisks.rs` 通过进程级系统总线连接调用
+  `org.freedesktop.DBus.ObjectManager.GetManagedObjects`，从 Block / Filesystem /
+  Partition / Drive 属性直接构造 `DiskVolume`；`lsblk --json` 子进程与 JSON 解析
+  删除。`IdUsage == "filesystem"` 取代了「有 fstype」判断，容器格式（LUKS/LVM/
+  mdraid）由 udisks 自身的分类排除。
+- **挂载/卸载/弹出**：`fs::drives` 的 Linux 动作直接调用 `Filesystem.Mount` /
+  `Filesystem.Unmount` / `Drive.Eject`；`which("udisksctl")` 与回复行解析删除。
+  系统总线不可达时才回退 `umount`/`mount`/`eject`。
+- **事件**：递归 `/dev/disk` inotify 改为订阅 udisks2 的
+  `InterfacesAdded`/`InterfacesRemoved`，不再有自读 `/dev/disk/by-*` 造成的
+  access 事件回环；见 [`linux-system-events.md`](linux-system-events.md) 同日更新。
+- **验证**：真实机器上未挂载的 `/dev/nvme0n1p3`（ntfs）仍出现在卷表；EFI、MSR、
+  恢复分区、LUKS、loop 与已挂载卷的过滤由 `fs::sidebar` 单测覆盖。
+
+因此「何时重新考虑」的第一条（沙箱里看不到 `/dev/disk` 或 `lsblk`）已是当前实现。

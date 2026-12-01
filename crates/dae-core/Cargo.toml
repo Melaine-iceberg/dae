@@ -158,6 +158,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # this crate.
 gdk-pixbuf = "0.18"
 gio = "0.18"
+# `fs::udisks` reads the block-device database from udisks2 over the system bus
+# instead of forking `lsblk`, and mounts/unmounts/ejects through the same
+# interface instead of `udisksctl`. The blocking API keeps the sidebar's
+# synchronous refresh a plain call.
+zbus = "5"
 # The theme lookup names mimetype icons; the Linux module is also compiled
 # under `cfg(test)` on other hosts so its rules can be tested there.
 mime_guess = "2"
