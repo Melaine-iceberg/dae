@@ -486,7 +486,13 @@ F2、Delete、Shift+Delete、Ctrl+C/X/V、Ctrl+A、F5、Backspace、Enter；
   Windows 注册 `dae.folder` ProgID、`Directory\OpenWithProgids`、右键
   「Open with dae」并读 `Directory\UserChoice` 判断是否已生效；Linux 写
   `~/.local/share/applications/dae-folder.desktop` 后调 `xdg-mime`，并只从
-  `mimeapps.list` 删自己那一行；macOS 用 LaunchServices 的
+  `mimeapps.list` 删自己那一行；同时写用户级
+  `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service` 并实现
+  `org.freedesktop.FileManager1`（`ShowItems`/`ShowFolders`/`ShowItemProperties`），
+  否则 Zed、Chrome 和 portal 的「在文件管理器中显示」仍会落到 Nautilus；
+  `unset` 同时删掉服务文件并释放总线名字。状态判断还会校验 `Exec`/`TryExec`
+  指向的程序仍存在，与 GLib 丢弃失效 desktop entry 的行为一致；macOS 用
+  LaunchServices 的
   `LSSetDefaultRoleHandlerForContentType("public.folder")`，`unset` 交给系统。
   `packaging/qt/Info.plist` 因此新增 `CFBundleDocumentTypes`（`public.folder`，
   `Alternate`），否则 LaunchServices 不把 dae 认作候选。

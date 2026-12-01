@@ -212,7 +212,7 @@ mod desktop {
     /// silently skipped in favour of a browser fallback. Keep the common path
     /// unquoted so that parser can launch dae; quote only when the path really
     /// needs it.
-    fn exec_program(exe: &str) -> String {
+    pub(super) fn exec_program(exe: &str) -> String {
         let needs_quotes = exe
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | '%'));
@@ -226,6 +226,121 @@ mod desktop {
             .replace('`', "\\`")
             .replace('%', "%%");
         format!("\"{escaped}\"")
+    }
+
+    /// Whether GLib would still consider the desktop entry runnable.
+    ///
+    /// GLib drops an entry whose `TryExec` (when present) or `Exec` program
+    /// cannot be found. A portable registration stores an absolute path, so a
+    /// rebuilt or deleted binary silently stops being the default even though
+    /// `mimeapps.list` still names the entry. Reading the same two keys here
+    /// keeps the settings page from reporting that stale state as "default".
+    pub(super) fn entry_is_usable(path: &std::path::Path) -> bool {
+        std::fs::read_to_string(path).is_ok_and(|contents| contents_are_usable(&contents))
+    }
+
+    fn contents_are_usable(contents: &str) -> bool {
+        let mut in_entry = false;
+        let mut exec = None;
+        let mut try_exec = None;
+        for line in contents.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') {
+                in_entry = line == "[Desktop Entry]";
+                continue;
+            }
+            if !in_entry {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "Exec" => exec = Some(value.trim()),
+                "TryExec" => try_exec = Some(value.trim()),
+                _ => {}
+            }
+        }
+
+        if let Some(try_exec) = try_exec
+            && !parse_exec_program(try_exec).is_some_and(|program| program_exists(&program))
+        {
+            return false;
+        }
+        // `Exec=` doubles a literal percent (`%%`) because `%` starts a field
+        // code; `TryExec=` does not. Undo the escape before checking the path.
+        exec.and_then(parse_exec_program)
+            .map(|program| program.replace("%%", "%"))
+            .is_some_and(|program| program_exists(&program))
+    }
+
+    /// The first token of an `Exec=` value, unquoted and unescaped.
+    ///
+    /// Only the program matters for the existence check; field codes and
+    /// arguments are irrelevant. The Desktop Entry spec quotes a program whose
+    /// path contains spaces, which is the one form `dae` writes.
+    fn parse_exec_program(exec: &str) -> Option<String> {
+        let exec = exec.trim_start();
+        if let Some(rest) = exec.strip_prefix('"') {
+            let mut program = String::new();
+            let mut chars = rest.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => return Some(program),
+                    '\\' => match chars.next()? {
+                        '\\' => program.push('\\'),
+                        '"' => program.push('"'),
+                        '$' => program.push('$'),
+                        '`' => program.push('`'),
+                        other => {
+                            program.push('\\');
+                            program.push(other);
+                        }
+                    },
+                    _ => program.push(c),
+                }
+            }
+            return None;
+        }
+        exec.split_whitespace()
+            .next()
+            .filter(|program| !program.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn program_exists(program: &str) -> bool {
+        if program.is_empty() {
+            return false;
+        }
+        let path = std::path::Path::new(program);
+        if path.is_absolute() || program.contains('/') || program.contains('\\') {
+            return is_executable(path);
+        }
+        std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths)
+                .any(|directory| is_executable(&directory.join(program)))
+        })
+    }
+
+    fn is_executable(path: &std::path::Path) -> bool {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
     }
 
     /// Removes `inode/directory=dae-folder.desktop` and
@@ -354,25 +469,47 @@ mod linux {
         PathBuf::from(home).join(".config/mimeapps.list")
     }
 
-    fn query_default() -> String {
-        Command::new("xdg-mime")
-            .args(["query", "default", MIME])
-            .output()
-            .ok()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-            .unwrap_or_default()
+    /// The handler `mimeapps.list` currently routes `inode/directory` to.
+    ///
+    /// Read in process: `xdg-mime query default` is a shell script that runs a
+    /// second tool, and this answer decides whether a launch has to register
+    /// anything at all.
+    fn query_default() -> Option<String> {
+        crate::linux_desktop::default_handler(MIME)
     }
 
     fn status_now() -> DefaultManagerStatus {
         let current = query_default();
-        let has_installed = crate::linux_desktop::installed_entry().is_some();
-        let is_default = current == DESKTOP_ID || (has_installed && current == INSTALLED_DESKTOP_ID);
+        let installed = crate::linux_desktop::installed_entry();
+        let installed_usable = installed
+            .as_deref()
+            .is_some_and(desktop::entry_is_usable);
+        let is_default = match current.as_deref() {
+            Some(DESKTOP_ID) => desktop::entry_is_usable(&desktop_path()),
+            Some(INSTALLED_DESKTOP_ID) => installed_usable,
+            _ => false,
+        };
+        let names_dae = current
+            .as_deref()
+            .is_some_and(|id| id == DESKTOP_ID || id == INSTALLED_DESKTOP_ID);
         DefaultManagerStatus {
             supported: true,
             is_default,
-            is_registered: is_default || has_installed || desktop_path().exists(),
-            detail: None,
+            is_registered: is_default || installed.is_some() || desktop_path().exists(),
+            // The mime database still names dae, but the executable the entry
+            // points at is gone. GLib drops such an entry, so reporting
+            // "default" would be a lie; `set` rewrites the entry.
+            detail: (!is_default && names_dae)
+                .then(|| "default_manager.stale_handler".to_owned()),
         }
+    }
+
+    /// The packaged entry, if its `Exec`/`TryExec` still resolves. A portable
+    /// build must not migrate to an entry whose daemon disappeared with an
+    /// uninstall; it writes its own entry instead.
+    fn installed_entry_usable() -> Option<PathBuf> {
+        crate::linux_desktop::installed_entry()
+            .filter(|entry| desktop::entry_is_usable(entry))
     }
 
     pub fn status() -> Result<DefaultManagerStatus, FileSystemError> {
@@ -384,53 +521,94 @@ mod linux {
     /// touched; this never registers dae.
     pub fn refresh() {
         let path = desktop_path();
-        if crate::linux_desktop::installed_entry().is_some() {
+        if installed_entry_usable().is_some() {
             // The packaged entry already declares `inode/directory`. If an old
             // portable folder entry is left behind, migrate the default and
-            // remove the duplicate file.
-            if query_default() == DESKTOP_ID {
-                let _ = Command::new("xdg-mime")
+            // remove the duplicate file. Do not remove it when the migration
+            // failed: `mimeapps.list` would still name an entry that no longer
+            // exists, and every GIO caller would fall back to another app.
+            let migrated = if query_default().as_deref() == Some(DESKTOP_ID) {
+                match Command::new("xdg-mime")
                     .args(["default", INSTALLED_DESKTOP_ID, MIME])
-                    .status();
-            }
-            if path.exists() {
+                    .status()
+                {
+                    Ok(status) if status.success() => true,
+                    Ok(status) => {
+                        log::warn!(
+                            target: "dae::default_manager",
+                            "could not migrate the default to {INSTALLED_DESKTOP_ID}: {status}"
+                        );
+                        false
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            target: "dae::default_manager",
+                            "could not run xdg-mime for {INSTALLED_DESKTOP_ID}: {error}"
+                        );
+                        false
+                    }
+                }
+            } else {
+                true
+            };
+            if migrated && path.exists() {
                 let _ = fs::remove_file(&path);
                 let _ = Command::new("update-desktop-database")
                     .arg(applications_dir())
                     .status();
             }
-            return;
+        } else if let Ok(existing) = fs::read_to_string(&path) {
+            if let Ok(exe) = current_exe() {
+                crate::linux_desktop::ensure_icons_installed();
+                let icon = crate::linux_desktop::icon_value(&exe);
+                let desired = desktop::contents(&exe.to_string_lossy(), &icon);
+                if existing != desired {
+                    match fs::write(&path, desired) {
+                        Ok(()) => {
+                            let _ = Command::new("update-desktop-database")
+                                .arg(applications_dir())
+                                .status();
+                        }
+                        Err(error) => log::warn!(
+                            target: "dae::default_manager",
+                            "could not repair {}: {error}",
+                            path.display()
+                        ),
+                    }
+                }
+            }
         }
 
-        let Ok(existing) = fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(exe) = current_exe() else {
-            return;
-        };
-        crate::linux_desktop::ensure_icons_installed();
-        let icon = crate::linux_desktop::icon_value(&exe);
-        let desired = desktop::contents(&exe.to_string_lossy(), &icon);
-        if existing == desired {
-            return;
-        }
-        match fs::write(&path, desired) {
-            Ok(()) => {
-                let _ = Command::new("update-desktop-database")
-                    .arg(applications_dir())
-                    .status();
+        // The MIME association and FileManager1 are independent surfaces: the
+        // portal and most IDEs look at the bus name, not `inode/directory`.
+        // Reconcile the activation file with the association after the repair
+        // above so a build whose executable moved becomes the service again on
+        // the next launch.
+        if status_now().is_default {
+            match current_exe() {
+                Ok(exe) => {
+                    if let Err(error) = crate::file_manager1::install_activation(&exe) {
+                        log::warn!(
+                            target: "dae::default_manager",
+                            "could not write the FileManager1 activation file: {error}"
+                        );
+                    }
+                }
+                Err(error) => log::warn!(
+                    target: "dae::default_manager",
+                    "could not resolve the executable for FileManager1: {error}"
+                ),
             }
-            Err(error) => log::warn!(
-                target: "dae::default_manager",
-                "could not repair {}: {error}",
-                path.display()
-            ),
+            crate::file_manager1::acquire();
+        } else {
+            crate::file_manager1::remove_activation();
+            crate::file_manager1::release();
         }
     }
 
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
         let dir = applications_dir();
-        let target_id = if crate::linux_desktop::installed_entry().is_some() {
+        let target_id = if installed_entry_usable().is_some() {
             // System package already ships `/usr/share/applications/dae.desktop`
             // with `MimeType=inode/directory;`; don't create a duplicate file.
             let _ = fs::remove_file(desktop_path());
@@ -465,12 +643,28 @@ mod linux {
         }
         // Best-effort cache refresh; a missing tool is not a failed set.
         let _ = Command::new("update-desktop-database").arg(&dir).status();
+
+        // The MIME association covers `xdg-open`/portals that fall back to it;
+        // the activation file and the bus name cover `FileManager1` callers.
+        // Neither is part of the set's success: a session without D-Bus still
+        // has a working folder association.
+        if let Ok(exe) = current_exe() {
+            if let Err(error) = crate::file_manager1::install_activation(&exe) {
+                log::warn!(
+                    target: "dae::default_manager",
+                    "could not write the FileManager1 activation file: {error}"
+                );
+            }
+        }
+        crate::file_manager1::acquire();
         Ok(status_now())
     }
 
     pub fn unset() -> Result<DefaultManagerStatus, FileSystemError> {
         let _ = fs::remove_file(desktop_path());
         strip_mimeapps_entry();
+        crate::file_manager1::remove_activation();
+        crate::file_manager1::release();
         let _ = Command::new("update-desktop-database")
             .arg(applications_dir())
             .status();
@@ -927,5 +1121,69 @@ mod tests {
         assert!(!stripped.contains("inode/directory=dae-folder.desktop"));
         assert!(!stripped.contains("inode/directory=dae.desktop"));
         assert!(stripped.contains("image/png=viewer.desktop"));
+    }
+
+    /// A portable registration stores an absolute path. A build that moved or
+    /// was deleted is exactly the state where `xdg-mime` still answers dae
+    /// while GLib drops the entry and picks another handler.
+    #[test]
+    fn a_desktop_entry_with_a_missing_program_is_not_usable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let entry = dir.path().join("dae-folder.desktop");
+        let exe = std::env::current_exe().expect("test executable");
+        let exec = desktop::exec_program(&exe.to_string_lossy());
+
+        std::fs::write(
+            &entry,
+            format!("[Desktop Entry]\nExec={exec} %f\nMimeType=inode/directory;\n"),
+        )
+        .expect("write usable entry");
+        assert!(desktop::entry_is_usable(&entry));
+
+        std::fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nExec={} %f\nMimeType=inode/directory;\n",
+                exe.with_extension("missing").display()
+            ),
+        )
+        .expect("write stale entry");
+        assert!(!desktop::entry_is_usable(&entry));
+    }
+
+    /// `TryExec` is the other key GLib checks before it considers an entry.
+    #[test]
+    fn a_missing_try_exec_makes_the_entry_unusable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let entry = dir.path().join("dae.desktop");
+        let exe = std::env::current_exe().expect("test executable");
+        let exec = desktop::exec_program(&exe.to_string_lossy());
+
+        std::fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nTryExec={}\nExec={exec} %f\n",
+                exe.with_extension("missing").display()
+            ),
+        )
+        .expect("write entry");
+        assert!(!desktop::entry_is_usable(&entry));
+    }
+
+    /// A literal `%` is doubled by the desktop-entry writer; the usability
+    /// check has to undo that before it looks for the program.
+    #[test]
+    fn a_percent_in_the_executable_path_round_trips() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let exe = dir.path().join("dae%test");
+        std::fs::copy(std::env::current_exe().expect("test executable"), &exe)
+            .expect("copy executable");
+        let exec = desktop::exec_program(&exe.to_string_lossy());
+        assert!(exec.contains("%%"));
+
+        let entry = dir.path().join("dae-folder.desktop");
+        std::fs::write(&entry, format!("[Desktop Entry]\nExec={exec} %f\n"))
+            .expect("write entry");
+        assert!(desktop::entry_is_usable(&entry));
     }
 }

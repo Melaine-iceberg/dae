@@ -264,12 +264,135 @@ fn applications_dir() -> Option<PathBuf> {
 }
 
 fn current_handler() -> Option<String> {
-    let output = std::process::Command::new("xdg-mime")
-        .args(["query", "default", SCHEME])
-        .output()
-        .ok()?;
-    let handler = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!handler.is_empty()).then_some(handler)
+    default_handler(SCHEME)
+}
+
+/// The handler the freedesktop MIME database routes `mime` to.
+///
+/// `xdg-mime query default` is a `/bin/sh` script that detects the desktop and
+/// runs `gio`, `kmimetypefinder` or `mimeopen` behind the scenes; every one of
+/// those is a process. The answer it prints is the first `[Default Applications]`
+/// entry for the type in the `mimeapps.list` chain the MIME Applications spec
+/// defines, so reading that chain directly gives the same answer without a
+/// child process — and works where `xdg-mime` is not installed at all.
+///
+/// The order is the spec's: `$XDG_CONFIG_HOME/<desktop>-mimeapps.list`,
+/// `$XDG_CONFIG_HOME/mimeapps.list`, the same two in each `$XDG_CONFIG_DIRS`
+/// directory, then the same pairs under `$XDG_DATA_HOME/applications` and each
+/// `$XDG_DATA_DIRS` directory. A file that names the type with an empty value
+/// means "no default" and stops the search; a file that does not name it is
+/// skipped.
+pub(crate) fn default_handler(mime: &str) -> Option<String> {
+    for path in mimeapps_files() {
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(handler) = default_in(&contents, mime) {
+            return handler;
+        }
+    }
+    None
+}
+
+fn mimeapps_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let desktops = current_desktops();
+
+    if let Some(config) = config_home() {
+        for desktop in &desktops {
+            files.push(config.join(format!("{desktop}-mimeapps.list")));
+        }
+        files.push(config.join("mimeapps.list"));
+    }
+    for config in config_dirs() {
+        for desktop in &desktops {
+            files.push(config.join(format!("{desktop}-mimeapps.list")));
+        }
+        files.push(config.join("mimeapps.list"));
+    }
+
+    let mut data_dirs: Vec<PathBuf> = data_home_dir().into_iter().collect();
+    data_dirs.extend(
+        std::env::var("XDG_DATA_DIRS")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned())
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
+    );
+    for data in data_dirs {
+        let applications = data.join("applications");
+        for desktop in &desktops {
+            files.push(applications.join(format!("{desktop}-mimeapps.list")));
+        }
+        files.push(applications.join("mimeapps.list"));
+    }
+
+    files
+}
+
+fn config_home() -> Option<PathBuf> {
+    if let Ok(config_home) = std::env::var("XDG_CONFIG_HOME")
+        && !config_home.is_empty()
+    {
+        return Some(PathBuf::from(config_home));
+    }
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(home).join(".config"))
+}
+
+fn config_dirs() -> Vec<PathBuf> {
+    std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".to_owned())
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list of desktop names; a
+/// `<desktop>-mimeapps.list` overrides the plain file for each of them.
+fn current_desktops() -> Vec<String> {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|desktop| !desktop.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `[Default Applications]` answer for `mime` in one document.
+///
+/// `Some(None)` means the document names the type and leaves it unset, which
+/// the spec treats as "no default" — the caller must not look further.
+fn default_in(contents: &str, mime: &str) -> Option<Option<String>> {
+    let mut in_defaults = false;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_defaults = line[1..line.len() - 1].trim().eq_ignore_ascii_case("Default Applications");
+            continue;
+        }
+        if !in_defaults {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case(mime) {
+            continue;
+        }
+        let handler = value
+            .split(';')
+            .map(str::trim)
+            .find(|id| !id.is_empty())
+            .map(str::to_owned);
+        return Some(handler);
+    }
+    None
 }
 
 /// The desktop entry written for the running executable.
@@ -714,5 +837,42 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The MIME Applications spec's `[Default Applications]` lookup: the first
+    /// id of the semicolon list is the handler, and only the `Default
+    /// Applications` group counts (an `Added Associations` row is not a
+    /// default).
+    #[test]
+    fn reads_the_default_application_from_the_mimeapps_group() {
+        let document = "\
+[Default Applications]
+inode/directory=dae.desktop;
+x-scheme-handler/dae=other.desktop;dae.desktop;
+text/plain=;
+
+[Added Associations]
+x-scheme-handler/dae=dae.desktop;
+";
+        assert_eq!(
+            default_in(document, "x-scheme-handler/dae"),
+            Some(Some("other.desktop".to_owned()))
+        );
+        assert_eq!(default_in(document, "inode/directory"), Some(Some("dae.desktop".to_owned())));
+        // A named-but-empty row means "no default" and must stop the search.
+        assert_eq!(default_in(document, "text/plain"), Some(None));
+        // A type the document does not name lets the next file answer.
+        assert_eq!(default_in(document, "image/png"), None);
+    }
+
+    /// A file written on a Windows dual-boot has CRLF line ends and spaces
+    /// around the `=`; both have to parse exactly like the desktop's own files.
+    #[test]
+    fn tolerates_whitespace_and_crlf() {
+        let document = "[Default Applications]\r\n  x-scheme-handler/dae = dae.desktop ;\r\n";
+        assert_eq!(
+            default_in(document, "x-scheme-handler/dae"),
+            Some(Some("dae.desktop".to_owned()))
+        );
     }
 }

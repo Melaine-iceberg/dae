@@ -43,6 +43,10 @@ pub mod activation;
 pub mod appearance;
 pub mod config;
 mod default_manager;
+/// The `org.freedesktop.FileManager1` service that makes "show in file
+/// manager" callers (Zed, Chrome, the portal) land in dae on Linux.
+#[cfg(target_os = "linux")]
+mod file_manager1;
 /// The elevated child's entry point, re-exported for `apps/dae`'s `main`:
 /// `dae-app` links this crate rather than the core, and the branch that runs an
 /// elevated job has to answer before Qt exists, so it cannot live in a QObject.

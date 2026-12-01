@@ -121,7 +121,11 @@ qt.qpa.plugin: Could not find the Qt platform plugin "xcb" in ""
 [`packaging/qt/dae-installed.desktop`](../packaging/qt/dae-installed.desktop)，与
 便携 zip 里的 `dae.desktop` 不是同一个文件：便携版只承载 `dae://`，安装版还声明
 `MimeType=inode/directory`，让 dae 出现在「打开方式」里，但**不会**因此变成默认
-文件管理器 —— 那是设置页里的显式动作（`default_manager`）。
+文件管理器 —— 那是设置页里的显式动作（`default_manager`）。`set` 除了写
+`mimeapps.list`，还会写用户级
+`~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service` 并占用
+`org.freedesktop.FileManager1`；这份文件不随包安装，避免与 Nautilus 的系统
+`/usr/share/dbus-1/services` 条目在打包层冲突。`unset` 删除它并释放名字。
 
 因为系统里已经有这份条目，`linux_desktop::ensure_registered` 在安装版上**不再写**
 `~/.local/share/applications/dae.desktop`（只在 `$XDG_DATA_DIRS` 里找不到时才写），

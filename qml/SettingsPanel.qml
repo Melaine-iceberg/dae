@@ -490,6 +490,8 @@ FocusScope {
             return qsTr("Windows 需要你在系统设置的「默认应用」页确认 dae。")
         case "macOS does not allow apps to remove their default status. Choose another app in Finder settings.":
             return qsTr("macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。")
+        case "The registered file manager entry is out of date. Set dae as the default again.":
+            return qsTr("已注册的文件管理器入口已失效，请重新设为默认。")
         default: return text
         }
     }

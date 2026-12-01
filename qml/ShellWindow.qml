@@ -924,7 +924,8 @@ Window {
     /// A `dae reveal` target: show the directory with one entry selected, the
     /// way a shell's "show in folder" does. The tab rules are the open ones —
     /// restore a tab that already shows the directory, in any window, else add
-    /// one here — and the selection waits for the row to stream in.
+    /// one here — and the selection waits for the row to stream in. A target
+    /// from `FileManager1.ShowItemProperties` also opens the inspector.
     function openRevealTarget(entry) {
         if (!entry || !entry.directory)
             return
@@ -935,6 +936,8 @@ Window {
             if (existingWindow !== null) {
                 existingWindow.activeIndex = existing.index
                 existingWindow.revealSelection(entry.select)
+                if (entry.properties)
+                    existingWindow.openInspectorFor(entry.select)
                 Shell.focusWindow(existingWindow.token)
                 return
             }
@@ -942,7 +945,19 @@ Window {
 
         root.addTab(entry.directory)
         root.revealSelection(entry.select)
+        if (entry.properties)
+            root.openInspectorFor(entry.select)
         Workspace.recordRecent(entry.directory, true, false)
+    }
+
+    /// Shows the inspector for a path that the activation pipeline named
+    /// before its row necessarily arrived. `Inspector.showPaths` reads the
+    /// path itself, so the selection does not have to resolve first.
+    function openInspectorFor(path) {
+        if (!path)
+            return
+        root.inspectorVisible = true
+        inspector.showPaths([path])
     }
 
     function revealSelection(select) {

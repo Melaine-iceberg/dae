@@ -183,6 +183,9 @@ pub(crate) fn default_manager_detail(code: &str) -> &'static str {
         "default_manager.cannot_unset_macos" => {
             "macOS does not allow apps to remove their default status. Choose another app in Finder settings."
         }
+        "default_manager.stale_handler" => {
+            "The registered file manager entry is out of date. Set dae as the default again."
+        }
         _ => "",
     }
 }
@@ -287,6 +290,10 @@ mod tests {
         assert_eq!(
             default_manager_detail("default_manager.finish_in_system_settings"),
             "Confirm dae on the Default apps page in Windows Settings."
+        );
+        assert_eq!(
+            default_manager_detail("default_manager.stale_handler"),
+            "The registered file manager entry is out of date. Set dae as the default again."
         );
         assert_eq!(default_manager_detail("unknown"), "");
     }

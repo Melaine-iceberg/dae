@@ -12,15 +12,19 @@
 #include <QObject>
 #include <QStringList>
 
+#include "rust/cxx.h"
+
 namespace dae_qt {
 
 class ActivationServer;
 
 /// Collects the directories named by a second launch.
 ///
-/// A leading `open` or `reveal` argument names the verb instead of a path:
-/// `reveal` buffers `{directory, select}` pairs for QML to show with the entry
-/// selected, everything else keeps the plain open-a-directory behaviour.
+/// A leading `open`, `reveal`, `select` or `properties` argument names the verb
+/// instead of a path: `reveal` buffers `{directory, select}` pairs for QML to
+/// show with the entry selected, `select` always targets the entry in its
+/// parent, and `properties` also opens the inspector. Everything else keeps
+/// the plain open-a-directory behaviour.
 ///
 /// QML listens to `activated()` and pulls through `takePending()`. The pending
 /// list is what makes a launch that arrives while the first window is still
@@ -51,6 +55,16 @@ public:
     /// directory and an unknown path is dropped.
     void forwardExternal(const QString& target);
 
+    /// Queues a command line produced by the FileManager1 service.
+    ///
+    /// The D-Bus executor thread reaches this through `QMetaObject::invokeMethod`,
+    /// so it runs on the thread that owns this object. It is public because the
+    /// free C++ bridge function that receives the D-Bus call is not a friend.
+    void enqueueExternal(const QStringList& args, const QString& workingDirectory)
+    {
+        enqueue(args, workingDirectory);
+    }
+
 signals:
     /// Emitted for every forwarded launch, including one that carried no
     /// openable path. QML then only brings the running window forward.
@@ -79,6 +93,13 @@ private:
 /// its arguments to the owner and returns false, so `main` exits before
 /// creating an engine or a window.
 bool dae_qt_activation_claim();
+
+/// The C++ half of the Rust bridge used by the FileManager1 service.
+///
+/// Implemented in `activation.cpp`; the declaration lives here because cxx
+/// includes this header for the generated bridge.
+void dae_qt_activation_enqueue(
+    rust::Slice<const rust::String> args, rust::Str workingDirectory);
 
 } // namespace dae_qt
 

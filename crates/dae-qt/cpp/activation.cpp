@@ -10,6 +10,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QMetaObject>
 #include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
@@ -130,6 +131,35 @@ bool forwardToOwner(const QString& key, const QStringList& args,
 }
 
 } // namespace
+
+/// The C++ half of the Rust bridge used by the FileManager1 service.
+///
+/// zbus dispatches on its own executor thread. Qt objects belong to the GUI
+/// thread, so the strings are copied and the actual enqueue is posted as a
+/// queued call; the pending lists are then mutated only on the owning thread.
+void dae_qt_activation_enqueue(
+    rust::Slice<const rust::String> args, rust::Str workingDirectory)
+{
+    if (!g_activation)
+        return;
+
+    QStringList list;
+    list.reserve(static_cast<qsizetype>(args.size()));
+    for (const auto& arg : args) {
+        list.append(QString::fromUtf8(
+            arg.data(), static_cast<qsizetype>(arg.size())));
+    }
+    const QString directory = QString::fromUtf8(
+        workingDirectory.data(), static_cast<qsizetype>(workingDirectory.size()));
+
+    QMetaObject::invokeMethod(
+        g_activation,
+        [list, directory]() {
+            if (g_activation)
+                g_activation->enqueueExternal(list, directory);
+        },
+        Qt::QueuedConnection);
+}
 
 class ActivationServer final : public QObject
 {
@@ -261,6 +291,11 @@ void Activation::enqueue(const QStringList& args, const QString& workingDirector
             openHome = true;
             continue;
         }
+        // The D-Bus activation file starts dae with this marker. It has no
+        // path meaning; the queued FileManager1 method call carries the target.
+        if (arg == QLatin1String("--file-manager1")) {
+            continue;
+        }
         filtered.append(arg);
     }
     rest = filtered;
@@ -269,7 +304,10 @@ void Activation::enqueue(const QStringList& args, const QString& workingDirector
 
     QString command = QStringLiteral("open");
     if (!rest.isEmpty()
-        && (rest.first() == QLatin1String("open") || rest.first() == QLatin1String("reveal"))) {
+        && (rest.first() == QLatin1String("open")
+            || rest.first() == QLatin1String("reveal")
+            || rest.first() == QLatin1String("select")
+            || rest.first() == QLatin1String("properties"))) {
         command = rest.takeFirst();
     }
 
@@ -294,6 +332,15 @@ void Activation::enqueue(const QStringList& args, const QString& workingDirector
 
     if (command == QLatin1String("reveal")) {
         addPendingReveals(toQStringList(dae_qt_activation_resolve_reveals(argSlice, wdStr)));
+        emit activated();
+        return;
+    }
+
+    if (command == QLatin1String("select") || command == QLatin1String("properties")) {
+        const auto resolved = command == QLatin1String("select")
+            ? dae_qt_activation_resolve_selects(argSlice, wdStr)
+            : dae_qt_activation_resolve_properties(argSlice, wdStr);
+        addPendingReveals(toQStringList(resolved));
         emit activated();
         return;
     }

@@ -20,9 +20,13 @@
 //!
 //! The first argument may name a verb instead of a path: `dae reveal <path>`
 //! opens the parent directory with the named entry selected, the way a shell
-//! "show in folder" does. `dae open …` and a bare path list keep the plain
-//! behaviour. A folder literally called `open` or `reveal` must be spelled
-//! `./open` or as an absolute path, like any subcommand-style command line.
+//! "show in folder" does. `select` is the same idea but selects a directory in
+//! its parent instead of entering it, which is what `org.freedesktop.FileManager1`
+//! `ShowItems` specifies; `properties` selects the entry and opens the
+//! inspector. `dae open …` and a bare path list keep the plain behaviour. A
+//! folder literally called `open`, `reveal`, `select` or `properties` must be
+//! spelled `./open` or as an absolute path, like any subcommand-style command
+//! line.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -42,6 +46,13 @@ pub mod ffi {
         include!("macos_menu.h");
         #[namespace = "dae_qt"]
         fn dae_qt_install_macos_menu();
+
+        /// Queues a command line from a thread other than Qt's. The native
+        /// side posts it to the `Activation` singleton and returns without
+        /// touching the pending lists, so the FileManager1 service can call
+        /// this from the D-Bus executor thread.
+        #[namespace = "dae_qt"]
+        fn dae_qt_activation_enqueue(args: &[String], working_directory: &str);
     }
 
     #[namespace = "dae_qt"]
@@ -60,7 +71,40 @@ pub mod ffi {
             args: &[String],
             working_directory: &str,
         ) -> Vec<String>;
+
+        /// `select`: the target is selected in its parent, even when it is a
+        /// directory. This is the shape `FileManager1.ShowItems` needs.
+        fn dae_qt_activation_resolve_selects(
+            args: &[String],
+            working_directory: &str,
+        ) -> Vec<String>;
+
+        /// `properties`: a `select` that also asks the shell to open the
+        /// inspector for the selected entry.
+        fn dae_qt_activation_resolve_properties(
+            args: &[String],
+            working_directory: &str,
+        ) -> Vec<String>;
     }
+}
+
+/// Queues a command line without going through the single-instance socket.
+///
+/// The FileManager1 service runs in the shell process, so its D-Bus methods
+/// hand the same `open`/`select`/`properties` spells to the native activation
+/// pipeline directly. The native side posts the call to the Qt thread; this
+/// function is safe from the D-Bus executor thread and must not be called with
+/// the Qt event loop stopped.
+#[allow(dead_code)]
+pub(crate) fn enqueue_external(command: &str, paths: &[String]) {
+    let mut args = Vec::with_capacity(paths.len() + 1);
+    args.push(command.to_owned());
+    args.extend(paths.iter().cloned());
+    let working_directory = std::env::current_dir()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    ffi::dae_qt_activation_enqueue(&args, &working_directory);
 }
 
 /// Claims the process-wide single-instance slot.
@@ -173,19 +217,51 @@ fn dae_qt_activation_resolve(args: &[String], working_directory: &str) -> Vec<St
 /// One `reveal` target: the directory to show and the row to select in it, as
 /// the entry's full path — the listing matches rows by path, not by name. An
 /// empty `select` means the directory itself was named, so nothing is selected.
+/// `properties` is only serialized when true, so the two-field JSON the other
+/// callers already parse keeps its shape.
 #[derive(serde::Serialize)]
 struct RevealTarget {
     directory: String,
     select: String,
+    #[serde(skip_serializing_if = "is_false")]
+    properties: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn dae_qt_activation_resolve_reveals(args: &[String], working_directory: &str) -> Vec<String> {
+    serialize_targets(reveal_target_for_arg, args, working_directory)
+}
+
+fn dae_qt_activation_resolve_selects(args: &[String], working_directory: &str) -> Vec<String> {
+    serialize_targets(
+        |arg, base| select_target_for_arg(arg, base, false),
+        args,
+        working_directory,
+    )
+}
+
+fn dae_qt_activation_resolve_properties(args: &[String], working_directory: &str) -> Vec<String> {
+    serialize_targets(
+        |arg, base| select_target_for_arg(arg, base, true),
+        args,
+        working_directory,
+    )
+}
+
+fn serialize_targets(
+    mut resolve: impl FnMut(&OsStr, &Path) -> Option<RevealTarget>,
+    args: &[String],
+    working_directory: &str,
+) -> Vec<String> {
     let base = base_directory(working_directory);
 
     let mut seen = Vec::new();
     let mut resolved = Vec::new();
     for text in args {
-        let Some(target) = reveal_target_for_arg(OsStr::new(text), &base) else {
+        let Some(target) = resolve(OsStr::new(text), &base) else {
             continue;
         };
         let key = (target.directory.clone(), target.select.clone());
@@ -222,6 +298,7 @@ fn reveal_target_for_arg(arg: &OsStr, base: &Path) -> Option<RevealTarget> {
             return parse_open_directory(text, base).map(|path| RevealTarget {
                 directory: native_spelling(path).to_string_lossy().into_owned(),
                 select: String::new(),
+                properties: false,
             });
         }
     }
@@ -231,6 +308,7 @@ fn reveal_target_for_arg(arg: &OsStr, base: &Path) -> Option<RevealTarget> {
         return Some(RevealTarget {
             directory: candidate.to_string_lossy().into_owned(),
             select: String::new(),
+            properties: false,
         });
     }
     if candidate.is_file() {
@@ -240,9 +318,28 @@ fn reveal_target_for_arg(arg: &OsStr, base: &Path) -> Option<RevealTarget> {
         return Some(RevealTarget {
             directory: parent.to_string_lossy().into_owned(),
             select: candidate.to_string_lossy().into_owned(),
+            properties: false,
         });
     }
     None
+}
+
+/// Selects the target in its parent, whatever its kind. `FileManager1.ShowItems`
+/// is specified this way: `file:///etc` shows `/` with `etc` highlighted, not
+/// the contents of `/etc`; `ShowFolders` is the verb that enters a folder.
+fn select_target_for_arg(arg: &OsStr, base: &Path, properties: bool) -> Option<RevealTarget> {
+    let candidate = native_spelling(candidate_path(&PathBuf::from(arg), base));
+    if !candidate.exists() {
+        return None;
+    }
+    let parent = candidate
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())?;
+    Some(RevealTarget {
+        directory: parent.to_string_lossy().into_owned(),
+        select: candidate.to_string_lossy().into_owned(),
+        properties,
+    })
 }
 
 fn looks_like_deep_link(text: &str) -> bool {
@@ -610,8 +707,22 @@ mod tests {
 
     fn reveals(args: &[&str], base: &Path) -> Vec<serde_json::Value> {
         let list: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        let resolved =
-            dae_qt_activation_resolve_reveals(&list, base.to_string_lossy().as_ref());
+        parse_targets(
+            dae_qt_activation_resolve_reveals(&list, base.to_string_lossy().as_ref()),
+        )
+    }
+
+    fn selects(args: &[&str], base: &Path, properties: bool) -> Vec<serde_json::Value> {
+        let list: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let resolved = if properties {
+            dae_qt_activation_resolve_properties(&list, base.to_string_lossy().as_ref())
+        } else {
+            dae_qt_activation_resolve_selects(&list, base.to_string_lossy().as_ref())
+        };
+        parse_targets(resolved)
+    }
+
+    fn parse_targets(resolved: Vec<String>) -> Vec<serde_json::Value> {
         let mut joined = String::from("[");
         for (index, entry) in resolved.iter().enumerate() {
             if index > 0 {
@@ -620,7 +731,39 @@ mod tests {
             joined.push_str(entry);
         }
         joined.push(']');
-        serde_json::from_str(&joined).expect("reveal resolver emits a JSON array")
+        serde_json::from_str(&joined).expect("activation resolver emits a JSON array")
+    }
+
+    #[test]
+    fn a_selection_targets_the_parent_even_for_a_directory() {
+        let temp = TempDir::new("select-dir");
+        let child = temp.path().join("child");
+        std::fs::create_dir_all(&child).expect("create child directory");
+
+        let entries = selects(&[child.to_string_lossy().as_ref()], temp.path(), false);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0]["directory"],
+            temp.path().to_string_lossy().as_ref()
+        );
+        assert_eq!(entries[0]["select"], child.to_string_lossy().as_ref());
+        assert!(entries[0].get("properties").is_none());
+    }
+
+    #[test]
+    fn a_properties_selection_asks_for_the_inspector() {
+        let temp = TempDir::new("select-properties");
+        let file = temp.path().join("notes.txt");
+        std::fs::write(&file, b"x").expect("write temp file");
+
+        let entries = selects(
+            &[file.to_string_lossy().as_ref(), "missing.txt"],
+            temp.path(),
+            true,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["select"], file.to_string_lossy().as_ref());
+        assert_eq!(entries[0]["properties"], true);
     }
 
     #[test]
