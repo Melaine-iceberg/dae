@@ -303,6 +303,7 @@ fn directory_entry(
         size: member.filter(|_| !directory).map(|member| member.size),
         hidden: name.starts_with('.'),
         read_only: false,
+        broken_link: None,
     })
 }
 

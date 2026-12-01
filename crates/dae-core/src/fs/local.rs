@@ -12,6 +12,8 @@ pub(crate) mod search;
 
 #[cfg(target_os = "linux")]
 mod linux_directory;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_dir;
 #[cfg(windows)]
 mod windows_directory;
 

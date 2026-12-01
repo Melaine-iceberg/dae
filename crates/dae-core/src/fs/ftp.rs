@@ -1014,6 +1014,7 @@ impl FileSystemBackend for FtpBackend {
                 size: (entry.kind == EntryKind::File).then(|| entry.size.unwrap_or(0)),
                 hidden: entry.name.starts_with('.'),
                 read_only: entry.read_only,
+                broken_link: None,
             });
         }
         if skipped > 0 {

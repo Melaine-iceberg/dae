@@ -9,7 +9,10 @@ use super::error::FileSystemError;
 use super::types::path_to_string;
 use super::url::Scheme;
 use super::vfs;
+#[cfg(not(target_os = "linux"))]
 use ignore::{WalkBuilder, WalkState};
+#[cfg(target_os = "linux")]
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
@@ -26,7 +29,9 @@ const SIZE_PROGRESS_INTERVAL_MS: u64 = 250;
 /// to the parallel walker. The parallel pool costs ~4 ms to start (measured on
 /// a 16-thread machine), while a serial entry costs well under a microsecond,
 /// so every small folder is cheaper without it; this bound keeps the detour a
-/// large tree pays below that fixed cost.
+/// large tree pays below that fixed cost. On Linux the parallel arm reads one
+/// `getdents64` batch per directory and stats its files relative to the open
+/// descriptor, so a single wide directory is no longer a serial bottleneck.
 const SERIAL_ENTRY_LIMIT: u64 = 512;
 
 /// Live scans keyed by operation id, so navigating away can stop a scan.
@@ -133,11 +138,10 @@ pub fn measure_directory(directory: &Path, cancelled: &AtomicBool) -> u64 {
 /// Walks `directory` and sums the bytes of every regular file, reporting the
 /// running total to `progress` after each counted file.
 ///
-/// Small trees are summed on the calling thread: `ignore` splits *directories*
-/// across threads, never the entries inside one, so a folder that fits in
-/// [`SERIAL_ENTRY_LIMIT`] entries gains nothing from a pool that costs ~4 ms to
-/// start. A larger tree restarts under the parallel walker, so the serial
-/// attempt is the only extra work it pays.
+/// Small trees are summed on the calling thread, because a pool costs ~4 ms to
+/// start and a folder that fits in [`SERIAL_ENTRY_LIMIT`] entries cannot repay
+/// it. A larger tree restarts under the parallel walker, so the serial attempt
+/// is the only extra work it pays.
 ///
 /// Returns the final total; a pre-set or mid-walk `cancelled` flag stops the
 /// traversal early (the returned sum is then partial).
@@ -146,11 +150,63 @@ pub(super) fn walk_directory_size(
     cancelled: &AtomicBool,
     progress: &(dyn Fn(u64) + Send + Sync),
 ) -> u64 {
-    if let Some((total, reported)) = walk_small_tree(directory, cancelled) {
-        // Replayed only once the serial walk owns the answer: a partial total
-        // from an attempt that handed the tree to the parallel walker must not
-        // reach the UI, and the progress contract is one report per counted
-        // file either way.
+    #[cfg(target_os = "linux")]
+    {
+        walk_directory_size_linux(directory, cancelled, progress)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some((total, reported)) = walk_small_tree(directory, cancelled) {
+            // Replayed only once the serial walk owns the answer: a partial
+            // total from an attempt that handed the tree to the parallel
+            // walker must not reach the UI, and the progress contract is one
+            // report per counted file either way.
+            for current in reported {
+                progress(current);
+            }
+            return total;
+        }
+
+        let total = AtomicU64::new(0);
+
+        size_builder(directory).build_parallel().run(|| {
+            Box::new(|result| {
+                if cancelled.load(AtomicOrdering::Relaxed) {
+                    return WalkState::Quit;
+                }
+
+                if let Ok(entry) = result
+                    && entry
+                        .file_type()
+                        .is_some_and(|file_type| file_type.is_file())
+                    && let Ok(metadata) = entry.metadata()
+                {
+                    let length = metadata.len();
+                    let current = total.fetch_add(length, AtomicOrdering::Relaxed) + length;
+                    progress(current);
+                }
+
+                WalkState::Continue
+            })
+        });
+
+        total.load(AtomicOrdering::Relaxed)
+    }
+}
+
+/// Linux sums a directory with one descriptor per level and `d_type` from
+/// `getdents64`: a wide directory hands its batch of names to rayon, and each
+/// worker asks `statx(dirfd, name)` — the descriptor is shared, so no thread
+/// resolves a full path. The serial small-tree attempt stays because a pool
+/// costs milliseconds a few hundred files cannot repay.
+#[cfg(target_os = "linux")]
+fn walk_directory_size_linux(
+    directory: &Path,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(u64) + Send + Sync),
+) -> u64 {
+    if let Some((total, reported)) = walk_small_tree_fd(directory, cancelled) {
         for current in reported {
             progress(current);
         }
@@ -158,33 +214,127 @@ pub(super) fn walk_directory_size(
     }
 
     let total = AtomicU64::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(12);
+    let Ok(pool) = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|index| format!("dae-dir-size-{index}"))
+        .build()
+    else {
+        return 0;
+    };
 
-    size_builder(directory).build_parallel().run(|| {
-        Box::new(|result| {
-            if cancelled.load(AtomicOrdering::Relaxed) {
-                return WalkState::Quit;
-            }
-
-            if let Ok(entry) = result
-                && entry
-                    .file_type()
-                    .is_some_and(|file_type| file_type.is_file())
-                && let Ok(metadata) = entry.metadata()
-            {
-                let length = metadata.len();
-                let current = total.fetch_add(length, AtomicOrdering::Relaxed) + length;
-                progress(current);
-            }
-
-            WalkState::Continue
-        })
+    pool.install(|| {
+        if let Ok(directory) = crate::fs::local::linux_dir::Dir::open(directory) {
+            sum_tree_at(directory.fd(), cancelled, progress, &total);
+        }
     });
-
     total.load(AtomicOrdering::Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+fn sum_tree_at(
+    directory: std::os::fd::RawFd,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(u64) + Send + Sync),
+    total: &AtomicU64,
+) {
+    use crate::fs::local::linux_dir;
+
+    if cancelled.load(AtomicOrdering::Relaxed) {
+        return;
+    }
+    let Ok(entries) = linux_dir::entries(directory) else {
+        return;
+    };
+
+    entries.par_iter().for_each(|entry| {
+        if cancelled.load(AtomicOrdering::Relaxed) {
+            return;
+        }
+        match entry.kind(directory) {
+            Ok(linux_dir::Kind::Directory) => {
+                if let Ok(child) = linux_dir::open_dir_at(directory, entry.name()) {
+                    sum_tree_at(child.fd(), cancelled, progress, total);
+                }
+            }
+            Ok(linux_dir::Kind::File) => {
+                if let Ok(stat) = linux_dir::statx_size_at(directory, entry.name()) {
+                    let length = stat.stx_size;
+                    let current = total.fetch_add(length, AtomicOrdering::Relaxed) + length;
+                    progress(current);
+                }
+            }
+            // Symlinks are never followed; special files have no byte total.
+            _ => {}
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn walk_small_tree_fd(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec<u64>)> {
+    let directory = crate::fs::local::linux_dir::Dir::open(directory).ok()?;
+    let mut total = 0u64;
+    let mut visited = 0u64;
+    let mut reported = Vec::new();
+    if sum_small_at(
+        directory.fd(),
+        cancelled,
+        &mut visited,
+        &mut total,
+        &mut reported,
+    ) {
+        Some((total, reported))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sum_small_at(
+    directory: std::os::fd::RawFd,
+    cancelled: &AtomicBool,
+    visited: &mut u64,
+    total: &mut u64,
+    reported: &mut Vec<u64>,
+) -> bool {
+    use crate::fs::local::linux_dir;
+
+    let Ok(entries) = linux_dir::entries(directory) else {
+        return true;
+    };
+    for entry in &entries {
+        if cancelled.load(AtomicOrdering::Relaxed) {
+            return true;
+        }
+        *visited += 1;
+        if *visited > SERIAL_ENTRY_LIMIT {
+            return false;
+        }
+        match entry.kind(directory) {
+            Ok(linux_dir::Kind::Directory) => {
+                if let Ok(child) = linux_dir::open_dir_at(directory, entry.name())
+                    && !sum_small_at(child.fd(), cancelled, visited, total, reported)
+                {
+                    return false;
+                }
+            }
+            Ok(linux_dir::Kind::File) => {
+                if let Ok(stat) = linux_dir::statx_size_at(directory, entry.name()) {
+                    *total += stat.stx_size;
+                    reported.push(*total);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The options every size walk uses: everything the shell would count, no
 /// standard ignore filters, and symlinks never followed.
+#[cfg(not(target_os = "linux"))]
 fn size_builder(directory: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(directory);
     builder
@@ -199,6 +349,7 @@ fn size_builder(directory: &Path) -> WalkBuilder {
 /// caller replays through `progress` once this arm owns the answer. `None`
 /// means the tree is larger and the caller has to restart it under the
 /// parallel walker, discarding the partial total reached here.
+#[cfg(not(target_os = "linux"))]
 fn walk_small_tree(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec<u64>)> {
     let mut total = 0u64;
     let mut visited = 0u64;

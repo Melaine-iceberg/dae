@@ -428,6 +428,7 @@ impl FileSystemBackend for SmbBackend {
                     // The smb2 crate exposes no DOS attributes; stay neutral.
                     hidden: false,
                     read_only: false,
+                    broken_link: None,
                 })
                 .collect::<Vec<_>>(),
             Some(share) => {
@@ -457,6 +458,7 @@ impl FileSystemBackend for SmbBackend {
                         },
                         hidden: false,
                         read_only: false,
+                        broken_link: None,
                     })
                     .collect::<Vec<_>>()
             }

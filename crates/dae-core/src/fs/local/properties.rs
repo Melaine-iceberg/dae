@@ -12,7 +12,11 @@ use crate::fs::types::{
     EntryKind, FileProperties, PlatformProperties, PropertyChanges, RecursivePropertyUpdateOutcome,
     display_name_from_path, path_to_string,
 };
+#[cfg(target_os = "linux")]
+use std::ffi::CStr;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::fd::RawFd;
 use std::path::Path;
 
 #[cfg(unix)]
@@ -100,46 +104,54 @@ pub fn apply_properties_recursive(
         return Ok(outcome);
     }
 
-    let total = count_walkable_entries(root)?;
-    progress.start(total);
-
-    let mut directories = vec![root.to_path_buf()];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        // Entries under an unreadable directory were never included in
-        // `total`, so there is nothing to advance for them either.
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(_) => {
-                    outcome.failed += 1;
-                    progress.advance(&path);
-                    continue;
-                }
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-
-            if file_type.is_dir() {
-                stack.push(path.clone());
-                directories.push(path);
-            } else {
-                process_entry(&path, &plan, progress, &mut outcome);
-            }
-        }
+    #[cfg(target_os = "linux")]
+    {
+        apply_properties_linux(root, &plan, progress, &mut outcome)?;
     }
 
-    // Reversing discovery order puts every directory after all of its
-    // descendants, which is what keeps a POSIX mode without the owner execute
-    // bit from stranding the entries still inside.
-    for dir in directories.into_iter().rev() {
-        process_entry(&dir, &plan, progress, &mut outcome);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let total = count_walkable_entries(root)?;
+        progress.start(total);
+
+        let mut directories = vec![root.to_path_buf()];
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            // Entries under an unreadable directory were never included in
+            // `total`, so there is nothing to advance for them either.
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(_) => {
+                        outcome.failed += 1;
+                        progress.advance(&path);
+                        continue;
+                    }
+                };
+                if file_type.is_symlink() {
+                    continue;
+                }
+
+                if file_type.is_dir() {
+                    stack.push(path.clone());
+                    directories.push(path);
+                } else {
+                    process_entry(&path, &plan, progress, &mut outcome);
+                }
+            }
+        }
+
+        // Reversing discovery order puts every directory after all of its
+        // descendants, which is what keeps a POSIX mode without the owner
+        // execute bit from stranding the entries still inside.
+        for dir in directories.into_iter().rev() {
+            process_entry(&dir, &plan, progress, &mut outcome);
+        }
     }
 
     if outcome.updated == 0 && outcome.failed > 0 {
@@ -152,9 +164,91 @@ pub fn apply_properties_recursive(
     Ok(outcome)
 }
 
+/// Linux applies and descends in the same walk. Applying a directory after its
+/// children is still guaranteed — the recursion applies the child before
+/// returning — but the walk no longer stats and re-reads the whole tree once
+/// just to learn the progress denominator. The final `start` publishes the
+/// count that was discovered; the UI shows an indeterminate label meanwhile.
+#[cfg(target_os = "linux")]
+fn apply_properties_linux(
+    root: &Path,
+    plan: &PropertyPlan,
+    progress: &dyn FileOperationProgressReporterTrait,
+    outcome: &mut RecursivePropertyUpdateOutcome,
+) -> Result<(), FileSystemError> {
+    progress.start(0);
+
+    // A root that cannot be opened or listed still receives the change
+    // itself, exactly as the old walk did.
+    if let Ok(directory) = super::linux_dir::Dir::open(root)
+        && let Ok(entries) = super::linux_dir::entries(directory.fd())
+    {
+        for entry in &entries {
+            let child = super::linux_dir::child_path(root, entry.name());
+            apply_properties_child(directory.fd(), entry, &child, plan, progress, outcome);
+        }
+    }
+
+    // The root is applied last, after everything beneath it.
+    progress.begin_entry(root);
+    match plan.apply(root) {
+        Ok(()) => outcome.updated += 1,
+        Err(_) => outcome.failed += 1,
+    }
+    progress.advance(root);
+
+    // `start` with the discovered count leaves the reporter's total equal to
+    // what this operation actually advanced.
+    progress.start(outcome.updated + outcome.failed);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_properties_child(
+    parent: RawFd,
+    entry: &super::linux_dir::Entry,
+    display: &Path,
+    plan: &PropertyPlan,
+    progress: &dyn FileOperationProgressReporterTrait,
+    outcome: &mut RecursivePropertyUpdateOutcome,
+) {
+    let kind = match entry.kind(parent) {
+        Ok(kind) => kind,
+        Err(_) => {
+            outcome.failed += 1;
+            progress.advance(display);
+            return;
+        }
+    };
+    if kind == super::linux_dir::Kind::Symlink {
+        return;
+    }
+
+    progress.begin_entry(display);
+    if kind == super::linux_dir::Kind::Directory
+        && let Ok(directory) = super::linux_dir::open_dir_at(parent, entry.name())
+    {
+        // An unreadable directory has no children to apply, but the directory
+        // itself is still an entry the caller asked to change.
+        if let Ok(children) = super::linux_dir::entries(directory.fd()) {
+            for child in &children {
+                let path = super::linux_dir::child_path(display, child.name());
+                apply_properties_child(directory.fd(), child, &path, plan, progress, outcome);
+            }
+        }
+    }
+
+    match plan.apply_at(parent, entry.name()) {
+        Ok(()) => outcome.updated += 1,
+        Err(_) => outcome.failed += 1,
+    }
+    progress.advance(display);
+}
+
 /// Counts the entries a recursive walk reaches: `root` itself plus every
 /// non-symlink beneath it. Unreadable directories stop the descent but their
 /// unreadable-ness is only discovered when applying, mirroring that walk.
+#[cfg(not(target_os = "linux"))]
 fn count_walkable_entries(root: &Path) -> Result<u64, FileSystemError> {
     let mut total = 1u64;
     let mut is_root = true;
@@ -190,6 +284,7 @@ fn count_walkable_entries(root: &Path) -> Result<u64, FileSystemError> {
     Ok(total)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn process_entry(
     path: &Path,
     plan: &PropertyPlan,
@@ -242,6 +337,20 @@ impl PropertyPlan {
 
     fn is_empty(&self) -> bool {
         self.mode.is_none() && self.uid.is_none() && self.gid.is_none()
+    }
+
+    /// Applies the plan to one child through its parent descriptor. The
+    /// symlink-following variants are deliberately unused: the walk skips
+    /// symlinks, so this only ever names a file, directory or special entry.
+    #[cfg(target_os = "linux")]
+    fn apply_at(&self, directory: RawFd, name: &CStr) -> std::io::Result<()> {
+        if let Some(mode) = self.mode {
+            super::linux_dir::chmod_at(directory, name, mode & 0o7777)?;
+        }
+        if self.uid.is_some() || self.gid.is_some() {
+            super::linux_dir::chown_at(directory, name, self.uid, self.gid)?;
+        }
+        Ok(())
     }
 
     fn apply(&self, path: &Path) -> std::io::Result<()> {
@@ -765,6 +874,51 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// Measurement entry point for the single-pass recursive property walk.
+    /// The fixture is wide and two levels deep; the mode is executable so the
+    /// cleanup can still descend.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "builds a deep/wide tree and prints the recursive chmod cost"]
+    fn reports_recursive_property_cost() {
+        use std::time::Instant;
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-properties-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture root");
+        for top in 0..16 {
+            for middle in 0..8 {
+                let parent = directory.join(format!("d{top:02}/m{middle:02}"));
+                fs::create_dir_all(&parent).expect("create a nested directory");
+                for file in 0..8 {
+                    fs::write(parent.join(format!("f{file:02}.txt")), b"x").expect("write a file");
+                }
+            }
+        }
+
+        let progress = TestProgress::new();
+        let started = Instant::now();
+        let outcome = apply_properties_recursive(
+            &directory,
+            &PropertyChanges {
+                mode: Some(0o755),
+                ..Default::default()
+            },
+            &progress,
+        )
+        .expect("recursive chmod");
+        println!(
+            "chmod {} entries: {:?} (updated {}, failed {})",
+            outcome.updated + outcome.failed,
+            started.elapsed(),
+            outcome.updated,
+            outcome.failed
+        );
+
+        fs::remove_dir_all(directory).expect("remove the fixture");
     }
 
     /// The walk must not follow symlinks: chmod/chown and SetFileAttributesW

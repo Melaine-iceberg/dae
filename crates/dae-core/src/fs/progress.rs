@@ -142,7 +142,11 @@ impl FileOperationProgressReporterTrait for FileOperationProgressReporter {
         let is_done = {
             let mut state = self.state.lock().expect("progress reporter lock poisoned");
             state.completed = state.completed.saturating_add(units);
-            state.completed >= state.total
+            // A zero total means the operation has not discovered its size
+            // yet (the recursive property walk, a trash purge still listing
+            // the bin). Treating every advance as "done" would bypass the
+            // throttle and emit one event per entry.
+            state.total > 0 && state.completed >= state.total
         };
         self.emit(Some(path), is_done);
     }

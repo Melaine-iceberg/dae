@@ -7,6 +7,8 @@ use crate::fs::types::{
 use crate::host::{Event as UiEvent, Host};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -372,6 +374,7 @@ fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
 /// patch from the name a watcher reported — so a patched row is spelled exactly
 /// like the row it replaces. That is what lets the frontend match the two up by
 /// name instead of re-reading the directory to find out.
+#[cfg(not(target_os = "linux"))]
 fn entry_from(name: String, path: PathBuf, metadata: fs::Metadata) -> DirectoryEntry {
     // The row carries its whole spelling rather than hanging off a base: this is
     // one child whose path the caller already built, and a patch has no packet
@@ -394,23 +397,73 @@ pub fn stat_named_children(
     directory: &Path,
     names: Vec<String>,
 ) -> Result<Vec<Option<DirectoryEntry>>, FileSystemError> {
-    let stat_one = |name: &str| -> Result<Option<DirectoryEntry>, FileSystemError> {
-        let path = directory.join(name);
+    #[cfg(target_os = "linux")]
+    {
+        stat_named_children_linux(directory, names)
+    }
 
-        // `symlink_metadata`, not `metadata`: the listing this patches was read
-        // through `DirEntry::metadata()`, which does not follow the link either,
-        // so a symlink has to keep reporting as one.
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
+    #[cfg(not(target_os = "linux"))]
+    {
+        let stat_one = |name: &str| -> Result<Option<DirectoryEntry>, FileSystemError> {
+            let path = directory.join(name);
+
+            // `symlink_metadata`, not `metadata`: the listing this patches was read
+            // through `DirEntry::metadata()`, which does not follow the link either,
+            // so a symlink has to keep reporting as one.
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(FileSystemError::Io(error.to_string())),
+            };
+
+            Ok(Some(entry_from(name.to_owned(), path, metadata)))
+        };
+
+        // The same split the listing uses: a burst that touches thousands of
+        // names is exactly the batch worth spreading over threads.
+        let results: Vec<Result<Option<DirectoryEntry>, FileSystemError>> =
+            if batch_is_worth_splitting(names.len()) {
+                names.into_par_iter().map(|name| stat_one(&name)).collect()
+            } else {
+                names.iter().map(|name| stat_one(name)).collect()
+            };
+
+        results.into_iter().collect()
+    }
+}
+
+/// Linux stats the requested names through one directory descriptor.
+///
+/// The watcher patch path used to spell `directory.join(name)` and call
+/// `symlink_metadata` for every name, then the Qt model statted each symlink
+/// again by full path to decide whether it was broken. One `openat` plus one
+/// `statx(dirfd, name)` per name answers both questions, and the row carries
+/// the `broken_link` answer so the model does not repeat it.
+#[cfg(target_os = "linux")]
+fn stat_named_children_linux(
+    directory: &Path,
+    names: Vec<String>,
+) -> Result<Vec<Option<DirectoryEntry>>, FileSystemError> {
+    let directory_handle = super::linux_dir::Dir::open(directory)?;
+    let raw = directory_handle.fd();
+
+    let stat_one = |name: &str| -> Result<Option<DirectoryEntry>, FileSystemError> {
+        let cname = CString::new(name.as_bytes())
+            .map_err(|_| FileSystemError::InvalidInput("The name contains a NUL byte".into()))?;
+        let stat = match super::linux_directory::statx_named(raw, &cname) {
+            Ok(stat) => stat,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(FileSystemError::Io(error.to_string())),
         };
 
-        Ok(Some(entry_from(name.to_owned(), path, metadata)))
+        let is_symlink = u32::from(stat.stx_mode) & libc::S_IFMT == libc::S_IFLNK;
+        let broken_link =
+            is_symlink.then(|| !super::linux_directory::link_target_resolves(raw, &cname));
+        let mut row = super::linux_directory::row_from_stat(name.as_bytes(), &stat, broken_link);
+        row.path = Some(path_to_string(&directory.join(name)));
+        Ok(Some(row.into_entry("")))
     };
 
-    // The same split the listing uses: a burst that touches thousands of names
-    // is exactly the batch worth spreading over threads.
     let results: Vec<Result<Option<DirectoryEntry>, FileSystemError>> =
         if batch_is_worth_splitting(names.len()) {
             names.into_par_iter().map(|name| stat_one(&name)).collect()
@@ -765,6 +818,13 @@ mod tests {
         fs::create_dir_all(&nested).expect("create nested directory");
         fs::write(directory.join("plain.txt"), "plain").expect("create file");
         fs::write(directory.join("改名的.txt"), "unicode name").expect("create unicode file");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("plain.txt", directory.join("link.txt"))
+                .expect("create a working link");
+            std::os::unix::fs::symlink("gone.txt", directory.join("broken.txt"))
+                .expect("create a broken link");
+        }
 
         let canonical = canonical_path(&directory).expect("canonicalize the test directory");
         let listed = read_directory_sync(canonical.clone())
@@ -795,6 +855,14 @@ mod tests {
             assert_eq!(entry.modified_at, original.modified_at);
             assert_eq!(entry.hidden, original.hidden);
             assert_eq!(entry.read_only, original.read_only);
+            #[cfg(unix)]
+            assert_eq!(
+                entry.broken_link,
+                (name == "link.txt")
+                    .then_some(false)
+                    .or_else(|| { (name == "broken.txt").then_some(true) }),
+                "the patch carries the link answer instead of making the model stat again"
+            );
         }
 
         // The name that is gone answers `None`, which is the one answer that

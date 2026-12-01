@@ -42,6 +42,10 @@ pub struct DirectoryEntry {
     /// Read-only marker. Directories report the raw flag too; the UI only
     /// badges files because the DOS READONLY bit on folders is vestigial.
     pub read_only: bool,
+    /// Whether a symlink's target resolves, when the producer checked. `None`
+    /// means the row did not carry an answer and the consumer may check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_link: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -508,6 +512,7 @@ mod tests {
                 size: None,
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "alpha".into(),
@@ -519,6 +524,7 @@ mod tests {
                 size: None,
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "Beta".into(),
@@ -530,6 +536,7 @@ mod tests {
                 size: None,
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             },
         ];
 

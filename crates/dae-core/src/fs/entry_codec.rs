@@ -260,6 +260,7 @@ impl ListingRow {
             size: self.size,
             hidden: self.hidden,
             read_only: self.read_only,
+            broken_link: self.broken_link,
         }
     }
 }
@@ -650,6 +651,7 @@ impl<'a> Packet<'a> {
             size: self.size(index),
             hidden: self.is_hidden(index),
             read_only: self.is_read_only(index),
+            broken_link: None,
         })
     }
 
@@ -743,6 +745,7 @@ mod tests {
             size: Some(4_096),
             hidden: false,
             read_only: false,
+            broken_link: None,
         }
     }
 
@@ -797,6 +800,7 @@ mod tests {
                 size: None,
                 hidden: true,
                 read_only: false,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "🦀-emoji".to_owned(),
@@ -808,6 +812,7 @@ mod tests {
                 size: Some(0),
                 hidden: false,
                 read_only: true,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "e\u{301}combining".to_owned(),
@@ -819,6 +824,7 @@ mod tests {
                 size: Some(u64::MAX),
                 hidden: true,
                 read_only: true,
+                broken_link: None,
             },
             entry("", EntryKind::File),
             entry("a\tb\nc", EntryKind::File),
@@ -971,6 +977,7 @@ mod tests {
             size: None,
             hidden: false,
             read_only: false,
+            broken_link: None,
         };
 
         let buffer = pack_entries(std::slice::from_ref(&entry));
@@ -996,6 +1003,7 @@ mod tests {
             size: Some(0),
             hidden: false,
             read_only: false,
+            broken_link: None,
         };
 
         let buffer = pack_entries(std::slice::from_ref(&entry));
@@ -1442,6 +1450,7 @@ mod tests {
                     size: (index % 11 != 3).then_some(index as u64 * 37),
                     hidden: index % 23 == 0,
                     read_only: index % 31 == 0,
+                    broken_link: None,
                 }
             })
             .collect()
@@ -1467,6 +1476,7 @@ mod tests {
                 size: None,
                 hidden: true,
                 read_only: false,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "🦀".to_owned(),
@@ -1478,6 +1488,7 @@ mod tests {
                 size: Some(0),
                 hidden: false,
                 read_only: true,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: "e\u{301}".to_owned(),
@@ -1489,6 +1500,7 @@ mod tests {
                 size: Some(u64::MAX),
                 hidden: true,
                 read_only: true,
+                broken_link: None,
             },
             DirectoryEntry {
                 name: String::new(),
@@ -1500,6 +1512,7 @@ mod tests {
                 size: None,
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             },
         ]);
 

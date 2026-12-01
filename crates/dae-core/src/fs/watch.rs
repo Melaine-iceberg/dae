@@ -311,6 +311,7 @@ mod tests {
             size: Some(10),
             hidden: false,
             read_only: false,
+            broken_link: None,
         }
     }
 

@@ -409,6 +409,7 @@ impl FileSystemBackend for CloudBackend {
                 size: (child.kind == EntryKind::File).then_some(child.size),
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             })
             .collect();
         entries.sort_by_cached_key(entry_sort_key);

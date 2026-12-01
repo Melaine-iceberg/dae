@@ -237,6 +237,7 @@ impl SftpBackend {
                     size: (kind == EntryKind::File).then(|| attrs.size.unwrap_or(0)),
                     hidden: name.starts_with('.'),
                     read_only: attrs.permissions.is_some_and(|mode| mode & 0o200 == 0),
+                    broken_link: None,
                 }
             })
             .collect::<Vec<_>>();

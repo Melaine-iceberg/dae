@@ -8,9 +8,15 @@ use crate::fs::types::{
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::ffi::{CStr, CString};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::RawFd;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -18,11 +24,44 @@ use std::sync::OnceLock;
 /// `fs::copy`. Same 256 KiB the cross-backend stream uses.
 const THROTTLED_CHUNK_BYTES: usize = 256 * 1024;
 
+/// One `copy_file_range(2)` request. The kernel copies across filesystem
+/// extents and may return less; a chunk this size keeps one call comfortably
+/// below the usual `/proc/sys/fs/copy_file_range` caps.
+#[cfg(target_os = "linux")]
+const COPY_RANGE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
 /// Files at least this large report progress by polling the destination while
 /// `fs::copy` runs. Smaller files finish between two frames, so an extra
 /// thread per file would buy nothing; a large one is where the bar is watched.
+/// The Linux fast path above no longer polls — it reports each copied chunk —
+/// but the advisory-cache and throttled paths still use the threshold.
 const PROGRESS_POLL_MIN_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(not(target_os = "linux"))]
 const PROGRESS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// File-system pairs where `FICLONE` already failed. A copy of a whole
+/// directory otherwise pays one doomed ioctl per file; the pair is what
+/// decides, because the answer is a property of the two mounts.
+#[cfg(target_os = "linux")]
+fn clone_cache() -> &'static std::sync::Mutex<HashSet<(u64, u64)>> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashSet<(u64, u64)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+    &CACHE
+}
+
+/// One `FICLONE` on two already-open descriptors.
+#[cfg(target_os = "linux")]
+fn clone_fds(source: &fs::File, destination: &fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let clone = libc::_IOW::<libc::c_int>(0x94, 9);
+    // SAFETY: both descriptors are valid for the call. FICLONE reads the
+    // source descriptor and writes the destination file.
+    if unsafe { libc::ioctl(destination.as_raw_fd(), clone, source.as_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    Err(std::io::Error::last_os_error())
+}
 
 /// Attempts a filesystem-level reflink of `source` into `destination`.
 ///
@@ -31,23 +70,15 @@ const PROGRESS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 /// and the caller falls back to the normal copy. The destination is therefore
 /// created (and truncated) here, and permissions are copied to match
 /// `std::fs::copy`; anything after a failed ioctl is overwritten by the copy.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn try_clone_file(source: &Path, destination: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-
     let Ok(source_file) = fs::File::open(source) else {
         return false;
     };
     let Ok(destination_file) = fs::File::create(destination) else {
         return false;
     };
-
-    let clone = libc::_IOW::<libc::c_int>(0x94, 9);
-    // SAFETY: both descriptors are valid for the call. FICLONE reads the
-    // source descriptor and writes the destination file.
-    let cloned =
-        unsafe { libc::ioctl(destination_file.as_raw_fd(), clone, source_file.as_raw_fd()) } == 0;
-    if !cloned {
+    if clone_fds(&source_file, &destination_file).is_err() {
         return false;
     }
 
@@ -56,8 +87,53 @@ fn try_clone_file(source: &Path, destination: &Path) -> bool {
     let Ok(metadata) = source_file.metadata() else {
         return false;
     };
-    fs::set_permissions(destination, metadata.permissions()).is_ok()
+    destination_file
+        .set_permissions(metadata.permissions())
+        .is_ok()
 }
+
+// Test hook: make the clone attempt skip so the `copy_file_range` fallback is
+// exercised on a host whose file system happens to support reflinks.
+#[cfg(all(target_os = "linux", test))]
+thread_local! {
+    static FORCE_COPY_RANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `source` and `destination` hold copies on the same file system and the
+/// kernel clone ioctl is not known to be unsupported for that pair.
+#[cfg(target_os = "linux")]
+fn clone_supported(source_dev: u64, destination: &fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    #[cfg(test)]
+    if FORCE_COPY_RANGE.with(|force| force.get()) {
+        return false;
+    }
+
+    let Ok(destination) = destination.metadata() else {
+        return false;
+    };
+    let key = (source_dev, destination.dev());
+    if key.0 != key.1 {
+        return false;
+    }
+    !clone_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&key)
+}
+
+/// The offset type `libc::copy_file_range` takes. glibc's prototype uses
+/// `off64_t`; musl's uses `off_t`. Both are 64-bit on the targets this crate
+/// builds for, but the pointer types differ, so the alias follows the libc.
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_env = "musl", target_env = "ohos"))
+))]
+type CopyOffset = libc::off64_t;
+
+#[cfg(all(target_os = "linux", any(target_env = "musl", target_env = "ohos")))]
+type CopyOffset = libc::off_t;
 
 /// One advisory cache hint, best effort: `posix_fadvise` reports its failure
 /// through the return value instead of errno, and none of these hints are
@@ -72,14 +148,150 @@ fn advise_cache(file: &fs::File, advice: libc::c_int) {
     }
 }
 
-/// Drops clean page-cache pages for a file after a large copy. Dirty pages are
-/// written back first by the kernel; this is the best effort the plan calls
-/// for, without an `fsync` that would make the copy wait for the disk.
+/// Copies one regular file through one source and one destination descriptor.
+///
+/// Every size tries `FICLONE` first — a small file is exactly where a
+/// metadata-only clone saves the most, and the negative cache keeps a
+/// filesystem that answered "no" from paying the ioctl again. The fallback
+/// stays on the same two descriptors and reports each `copy_file_range(2)`
+/// chunk, so there is no 50 ms poller thread and no reopen of either file for
+/// the final page-cache advice.
 #[cfg(target_os = "linux")]
-fn drop_file_cache(path: &Path) {
-    if let Ok(file) = fs::File::open(path) {
-        advise_cache(&file, libc::POSIX_FADV_DONTNEED);
+fn copy_file_fast(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    let source_file = fs::File::open(source)?;
+    let expected = metadata.len();
+    let target = expected.max(1);
+    let destination_file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(destination)?;
+
+    if clone_supported(metadata.dev(), &destination_file) {
+        match clone_fds(&source_file, &destination_file) {
+            Ok(()) => {
+                destination_file.set_permissions(metadata.permissions())?;
+                progress.advance_by(target, source);
+                return Ok(());
+            }
+            Err(error) => {
+                // A transient failure (ENOSPC, EIO) must not poison the pair;
+                // a semantic refusal will repeat for every file on the mounts.
+                if matches!(
+                    error.raw_os_error(),
+                    Some(
+                        libc::EOPNOTSUPP | libc::ENOTTY | libc::EXDEV | libc::EINVAL | libc::EPERM
+                    )
+                ) && let Ok(destination_meta) = destination_file.metadata()
+                {
+                    clone_cache()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert((metadata.dev(), destination_meta.dev()));
+                }
+            }
+        }
     }
+    // The failed ioctl left the destination's contents unspecified; the byte
+    // copy starts from an empty file.
+    destination_file.set_len(0)?;
+
+    let large = expected >= PROGRESS_POLL_MIN_BYTES;
+    if large {
+        advise_cache(&source_file, libc::POSIX_FADV_SEQUENTIAL);
+    }
+
+    let mut reported = 0u64;
+    let mut offset_in: CopyOffset = 0;
+    let mut offset_out: CopyOffset = 0;
+    let mut fallback = false;
+    while reported < target {
+        let chunk = usize::try_from((target - reported).min(COPY_RANGE_CHUNK_BYTES as u64))
+            .unwrap_or(COPY_RANGE_CHUNK_BYTES);
+        // SAFETY: both descriptors are live, the offsets are live out-params,
+        // and the length is bounded by the remaining bytes of the source.
+        let copied = unsafe {
+            libc::copy_file_range(
+                source_file.as_raw_fd(),
+                &mut offset_in,
+                destination_file.as_raw_fd(),
+                &mut offset_out,
+                chunk,
+                0,
+            )
+        };
+        if copied > 0 {
+            reported += copied as u64;
+            progress.advance_by(copied as u64, source);
+            continue;
+        }
+        if copied == 0 {
+            // The source ended before its metadata said it would.
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
+        ) {
+            // Some file systems implement the syscall but reject the copy
+            // (cross-device, sendfile-less FUSE, seccomp). Read/write through
+            // the same descriptors, from the offsets already reached.
+            fallback = true;
+            break;
+        }
+        return Err(error.into());
+    }
+
+    if fallback {
+        let mut buffer = vec![0u8; THROTTLED_CHUNK_BYTES];
+        loop {
+            let remaining = target - reported;
+            if remaining == 0 {
+                break;
+            }
+            let want = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+            let read = source_file.read_at(&mut buffer[..want], offset_in as u64)?;
+            if read == 0 {
+                break;
+            }
+            let mut written = 0;
+            while written < read {
+                let count = destination_file
+                    .write_at(&buffer[written..read], offset_out as u64 + written as u64)?;
+                if count == 0 {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+                }
+                written += count;
+            }
+            offset_in += read as CopyOffset;
+            offset_out += read as CopyOffset;
+            reported += read as u64;
+            progress.advance_by(read as u64, source);
+        }
+    }
+
+    if reported < target {
+        progress.advance_by(target - reported, source);
+    }
+    destination_file.set_permissions(metadata.permissions())?;
+
+    if large {
+        advise_cache(&source_file, libc::POSIX_FADV_DONTNEED);
+        advise_cache(&destination_file, libc::POSIX_FADV_DONTNEED);
+    }
+    Ok(())
 }
 
 /// Pool the bulk local tree operations run on.
@@ -484,6 +696,7 @@ fn count_transfer_units(path: &Path) -> Result<u64, FileSystemError> {
     Ok(1 + child_units.iter().sum::<u64>())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
@@ -497,6 +710,36 @@ fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
         .collect::<Result<_, _>>()?;
 
     Ok(1 + child_units.iter().sum::<u64>())
+}
+
+/// Linux counts through the directory descriptor the delete will use: one
+/// `getdents64` window per directory, `d_type` instead of a `stat` per child,
+/// and no full path built for anything but progress.
+#[cfg(target_os = "linux")]
+fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Ok(1);
+    }
+
+    let directory = super::linux_dir::Dir::open(path)?;
+    let mut total = 1u64;
+    count_tree_at(directory.fd(), &mut total)?;
+    Ok(total)
+}
+
+#[cfg(target_os = "linux")]
+fn count_tree_at(directory: RawFd, total: &mut u64) -> std::io::Result<()> {
+    super::linux_dir::for_each_entry(directory, |name, d_type| {
+        *total += 1;
+        if super::linux_dir::resolved_kind(directory, name, d_type)?
+            == super::linux_dir::Kind::Directory
+        {
+            let child = super::linux_dir::open_dir_at(directory, name)?;
+            count_tree_at(child.fd(), total)?;
+        }
+        Ok(())
+    })
 }
 
 fn read_child_paths(directory: &Path) -> Result<Vec<(PathBuf, OsString)>, FileSystemError> {
@@ -548,20 +791,22 @@ fn copy_entry(
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
             }
             _ => {
-                let large = metadata.len() >= PROGRESS_POLL_MIN_BYTES;
-                // A reflink is metadata-only and cannot be interrupted, but it
-                // is also instantaneous: no poller, no bytes through the page
-                // cache. A rate limit never reaches this branch.
                 #[cfg(target_os = "linux")]
-                if large && try_clone_file(source, destination) {
-                    progress.advance_by(metadata.len().max(1), source);
-                    return Ok(());
+                {
+                    // One fd pair for the clone, the fallback copy, progress
+                    // and the cache advice. Rate-limited copies took the
+                    // branch above; they need the bytes through this process.
+                    copy_file_fast(source, destination, &metadata, progress)?;
                 }
-                if large {
-                    copy_file_with_progress(source, destination, progress)?;
-                } else {
-                    fs::copy(source, destination)?;
-                    progress.advance_by(metadata.len().max(1), source);
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let large = metadata.len() >= PROGRESS_POLL_MIN_BYTES;
+                    if large {
+                        copy_file_with_progress(source, destination, progress)?;
+                    } else {
+                        fs::copy(source, destination)?;
+                        progress.advance_by(metadata.len().max(1), source);
+                    }
                 }
             }
         }
@@ -614,6 +859,10 @@ pub(crate) fn copy_entry_unreported(
 /// delta, which is all a percentage needs; the final size is reported once
 /// after the copy returns so a poll that missed the last chunk cannot leave
 /// the bar short.
+///
+/// Linux does not use this: `copy_file_fast` holds the descriptors and reports
+/// each `copy_file_range` chunk, so it needs no poller and no reopen.
+#[cfg(not(target_os = "linux"))]
 fn copy_file_with_progress(
     source: &Path,
     destination: &Path,
@@ -648,11 +897,6 @@ fn copy_file_with_progress(
         poller.join().ok();
 
         if result.is_ok() {
-            #[cfg(target_os = "linux")]
-            {
-                drop_file_cache(source);
-                drop_file_cache(destination);
-            }
             let done = reported.load(Ordering::Relaxed);
             if expected > done {
                 progress.advance_by(expected - done, source);
@@ -881,6 +1125,7 @@ fn remove_entry(path: &Path) -> Result<(), FileSystemError> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn delete_entry(
     path: &Path,
     progress: &dyn FileOperationProgressReporterTrait,
@@ -909,6 +1154,72 @@ fn delete_entry(
     }
 
     progress.advance(path);
+    Ok(())
+}
+
+/// Linux deletes through one descriptor per directory: `d_type` decides
+/// `unlinkat` without a `stat`, and only `DT_UNKNOWN` asks `statx`. Every
+/// child's full path is built for progress reporting, never for a syscall.
+#[cfg(target_os = "linux")]
+fn delete_entry(
+    path: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    if let Some(control) = progress.control() {
+        control.gate()?;
+    }
+
+    let metadata = fs::symlink_metadata(path)?;
+    progress.begin_entry(path);
+
+    let parent = path.parent().ok_or_else(|| {
+        FileSystemError::InvalidInput("The root of a volume cannot be deleted".into())
+    })?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| FileSystemError::InvalidInput("The path has no file name".into()))?;
+    let name = CString::new(name.as_bytes())
+        .map_err(|_| FileSystemError::InvalidInput("The path contains a NUL byte".into()))?;
+    let directory = super::linux_dir::Dir::open(parent)?;
+
+    if metadata.is_dir() {
+        delete_directory_at(directory.fd(), &name, path, progress)?;
+    } else {
+        super::linux_dir::unlink_at(directory.fd(), &name, false)?;
+    }
+
+    progress.advance(path);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn delete_directory_at(
+    parent: RawFd,
+    name: &CStr,
+    display: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    let directory = super::linux_dir::open_dir_at(parent, name)?;
+    let entries = super::linux_dir::entries(directory.fd())?;
+
+    entries.par_iter().try_for_each(|entry| {
+        let child = super::linux_dir::child_path(display, entry.name());
+        progress.begin_entry(&child);
+
+        match entry.kind(directory.fd())? {
+            super::linux_dir::Kind::Directory => {
+                delete_directory_at(directory.fd(), entry.name(), &child, progress)?;
+            }
+            _ => {
+                super::linux_dir::unlink_at(directory.fd(), entry.name(), false)?;
+            }
+        }
+
+        progress.advance(&child);
+        Ok::<(), FileSystemError>(())
+    })?;
+
+    super::linux_dir::unlink_at(parent, name, true)?;
     Ok(())
 }
 
@@ -1485,6 +1796,90 @@ mod tests {
         assert_eq!(mode, 0o640, "the clone keeps the source mode");
     }
 
+    /// A host whose `/tmp` supports reflinks never reaches the fallback in
+    /// the other copy tests, so force it once and prove the byte-for-byte
+    /// result and the progress accounting of `copy_file_range`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_copy_file_range_fallback_writes_every_byte() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-copy-range-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture directory");
+        let source = directory.join("source.bin");
+        let destination = directory.join("destination.bin");
+        let bytes: Vec<u8> = (0..5 * 1024 * 1024 + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        fs::write(&source, &bytes).expect("write source");
+
+        let progress = TestProgress::new();
+        progress.start(bytes.len() as u64);
+        let metadata = fs::metadata(&source).expect("source metadata");
+        copy_file_fast(&source, &destination, &metadata, &progress).expect("fallback copy");
+
+        assert_eq!(fs::read(&destination).expect("read copy"), bytes);
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            bytes.len() as u64,
+            "the fallback reports every byte it copied"
+        );
+
+        fs::remove_dir_all(directory).expect("remove the fixture");
+    }
+
+    /// Measurement entry point for the descriptor-relative delete: a deep,
+    /// wide fixture whose count and delete both go through `openat`/
+    /// `getdents64`/`unlinkat`. Run the test under
+    /// `strace -f -c -e trace=openat,getdents64,unlinkat,newfstatat,statx`
+    /// to see that no child is reached by its full path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "builds a deep/wide tree and prints count/delete timings"]
+    fn reports_recursive_delete_costs() {
+        use std::time::Instant;
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-delete-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture root");
+        for top in 0..16 {
+            for middle in 0..8 {
+                let parent = directory.join(format!("d{top:02}/m{middle:02}"));
+                fs::create_dir_all(&parent).expect("create a nested directory");
+                for file in 0..8 {
+                    fs::write(parent.join(format!("f{file:02}.txt")), b"x").expect("write a file");
+                }
+            }
+        }
+
+        let started = Instant::now();
+        let total = count_entry_units(&directory).expect("count the tree");
+        let counted = started.elapsed();
+
+        let progress = TestProgress::new();
+        progress.start(total);
+        let started = Instant::now();
+        transfer_pool()
+            .install(|| delete_entry(&directory, &progress))
+            .expect("delete the tree");
+        let deleted = started.elapsed();
+
+        println!("count {total} entries: {counted:?}");
+        println!("delete {total} entries: {deleted:?}");
+        assert!(!directory.exists());
+    }
+
     /// Measurement entry point for the CoW path. On btrfs/XFS the reflink is
     /// metadata-only; on a filesystem without clone support the test prints
     /// that and stops. The cache-advice calls after the plain copy and the
@@ -1537,11 +1932,13 @@ mod tests {
             );
         }
 
-        // The plain large-file path issues DONTNEED for source and destination.
+        // The plain large-file path issues DONTNEED for source and destination
+        // on the descriptors it already holds.
         let progress = TestProgress::new();
+        let metadata = fs::metadata(&source).expect("source metadata");
         let started = Instant::now();
-        copy_file_with_progress(&source, &copied, &progress).expect("large copy with progress");
-        println!("copy_file_with_progress 256 MiB: {:?}", started.elapsed());
+        copy_file_fast(&source, &copied, &metadata, &progress).expect("large copy with progress");
+        println!("copy_file_fast 256 MiB: {:?}", started.elapsed());
 
         // The throttled path owns the source descriptor, so it can set
         // SEQUENTIAL and drop both files' clean pages after the loop.

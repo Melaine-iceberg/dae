@@ -278,7 +278,9 @@ impl StoredRow {
             hidden: entry.hidden,
             read_only: entry.read_only,
             executable: false,
-            broken_link: link_is_broken(entry.kind, &entry.path),
+            broken_link: entry
+                .broken_link
+                .unwrap_or_else(|| link_is_broken(entry.kind, &entry.path)),
             selected: false,
             group_label: String::new(),
             group_rank: 0,
@@ -4626,6 +4628,7 @@ mod tests {
             size: Some(2_048),
             hidden: true,
             read_only: true,
+            broken_link: None,
         }
     }
 

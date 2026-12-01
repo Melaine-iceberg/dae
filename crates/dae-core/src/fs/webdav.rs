@@ -346,6 +346,7 @@ impl FileSystemBackend for WebDavBackend {
                 // the only hidden marker and the UI applies that itself.
                 hidden: false,
                 read_only: false,
+                broken_link: None,
             });
         }
 

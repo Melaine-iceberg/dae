@@ -82,6 +82,10 @@ pub struct LinuxDirectoryEntries {
     /// The kernel reported the end of the directory (or an error this walk
     /// treats as one), so no further refill is attempted.
     exhausted: bool,
+    /// Offsets of the records in the current window. Reused across
+    /// `take_rows` calls so a steady listing does not allocate a small `Vec`
+    /// per batch.
+    names: Vec<(usize, usize)>,
 }
 
 impl LinuxDirectoryEntries {
@@ -119,6 +123,7 @@ impl LinuxDirectoryEntries {
             filled: 0,
             position: 0,
             exhausted: false,
+            names: Vec::new(),
         })
     }
 
@@ -157,10 +162,13 @@ impl LinuxDirectoryEntries {
                 }
             }
 
-            let names = self.names_in_window(count - rows.len());
+            let mut names = std::mem::take(&mut self.names);
+            names.clear();
+            self.names_in_window(&mut names, count - rows.len());
             if names.is_empty() {
                 // The window held no complete record, and `names_in_window`
                 // marked the walk exhausted; the next loop reports it.
+                self.names = names;
                 continue;
             }
 
@@ -173,6 +181,7 @@ impl LinuxDirectoryEntries {
             } else {
                 names.iter().filter_map(build).collect()
             };
+            self.names = names;
             rows.extend(batch);
         }
 
@@ -214,9 +223,7 @@ impl LinuxDirectoryEntries {
     /// two `getdents64` results — so a short or malformed record means the buffer
     /// is not what `getdents64` wrote. Ending the walk there keeps that from
     /// spinning over the same bytes.
-    fn names_in_window(&mut self, limit: usize) -> Vec<(usize, usize)> {
-        let mut names = Vec::new();
-
+    fn names_in_window(&mut self, names: &mut Vec<(usize, usize)>, limit: usize) {
         while self.position < self.filled && names.len() < limit {
             let start = self.position;
             let remaining = self.filled - start;
@@ -251,8 +258,6 @@ impl LinuxDirectoryEntries {
 
             names.push((start + DIRENT_HEADER_BYTES, name_len));
         }
-
-        names
     }
 
     fn end_walk(&mut self) {
@@ -273,11 +278,18 @@ fn row_for(
     // `names_in_window` found this record's terminator, so the NUL is part of
     // the window; `statx` reads the name through it.
     let name = CStr::from_bytes_with_nul(&buffer[name_start..=name_start + name_len]).ok()?;
+    let stat = statx_named(directory, name).ok()?;
+    let broken_link = (kind_of_mode(stat.stx_mode) == EntryKind::Symlink)
+        .then(|| !link_target_resolves(directory, name));
+    Some(row_from_stat(name_bytes, &stat, broken_link))
+}
 
+/// `statx` for one child of an open directory: the same request `std`'s
+/// `DirEntry::metadata` makes on Linux/glibc.
+pub(super) fn statx_named(directory: RawFd, name: &CStr) -> std::io::Result<libc::statx> {
     let mut stat: libc::statx = unsafe { std::mem::zeroed() };
-    // The same request `std`'s `DirEntry::metadata` makes on Linux/glibc.
-    // SAFETY: `name` is NUL-terminated and lives in `buffer`, which outlives the
-    // call; `stat` is a correctly-sized out-parameter.
+    // SAFETY: `name` is NUL-terminated and outlives the call; `stat` is a
+    // correctly-sized out-parameter.
     let status = unsafe {
         libc::statx(
             directory,
@@ -287,27 +299,34 @@ fn row_for(
             &mut stat,
         )
     };
-    if status != 0 {
-        // Same answer as `DirEntry::metadata().ok()?`: the entry is skipped.
-        return None;
+    if status == 0 {
+        Ok(stat)
+    } else {
+        Err(std::io::Error::last_os_error())
     }
+}
 
+/// Builds the listing row shared by the directory walk and the watcher patch,
+/// so the two cannot disagree about a field.
+pub(super) fn row_from_stat(
+    name_bytes: &[u8],
+    stat: &libc::statx,
+    broken_link: Option<bool>,
+) -> ListingRow {
     let kind = kind_of_mode(stat.stx_mode);
-    let broken_link = (kind == EntryKind::Symlink).then(|| !link_target_resolves(directory, name));
-
     let size = (kind == EntryKind::File).then_some(stat.stx_size);
     let modified_at = if stat.stx_mask & libc::STATX_MTIME != 0 {
         timestamp_millis(&stat.stx_mtime)
     } else {
         None
     };
-    let (created_at, created_fallback) = created_fields(&stat);
+    let (created_at, created_fallback) = created_fields(stat);
     let read_only = stat.stx_mask & libc::STATX_MODE != 0 && u32::from(stat.stx_mode) & 0o200 == 0;
     let executable = kind == EntryKind::File
         && stat.stx_mask & libc::STATX_MODE != 0
         && u32::from(stat.stx_mode) & 0o111 != 0;
 
-    Some(ListingRow {
+    ListingRow {
         name: String::from_utf8_lossy(name_bytes).into_owned(),
         // A child of the directory being listed: the packet names the base once.
         path: None,
@@ -320,7 +339,7 @@ fn row_for(
         read_only,
         executable,
         broken_link,
-    })
+    }
 }
 
 /// Whether a symlink's target resolves — the answer `link_is_broken` computed by
@@ -329,7 +348,7 @@ fn row_for(
 ///
 /// Any error counts as broken, exactly as `.is_err()` did: a target that cannot
 /// be reached is not a link the UI should present as working.
-fn link_target_resolves(directory: RawFd, name: &CStr) -> bool {
+pub(super) fn link_target_resolves(directory: RawFd, name: &CStr) -> bool {
     let mut target: libc::statx = unsafe { std::mem::zeroed() };
     // SAFETY: same contract as the `statx` above; no `AT_SYMLINK_NOFOLLOW`, so
     // the link itself is followed.
