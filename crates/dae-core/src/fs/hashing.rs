@@ -25,6 +25,11 @@ const HASH_PROGRESS_INTERVAL_MS: u64 = 200;
 /// One mebibyte per read keeps the digest loop fast without over-buffering.
 const HASH_CHUNK_SIZE: usize = 1024 * 1024;
 
+/// Files at least this large get the same sequential/dont-need advice as the
+/// large-copy path: hashing a disk image must not evict the explorer's cache.
+#[cfg(target_os = "linux")]
+const HASH_ADVICE_MIN_BYTES: u64 = 16 * 1024 * 1024;
+
 pub use crate::hashing::FileHashDigests;
 
 /// Live hash runs keyed by operation id, so closing the dialog stops a run.
@@ -184,6 +189,17 @@ pub(super) fn hash_file(
     let mut file = File::open(path)?;
     let total_bytes = file.metadata()?.len();
 
+    #[cfg(target_os = "linux")]
+    let advised = total_bytes >= HASH_ADVICE_MIN_BYTES;
+    #[cfg(target_os = "linux")]
+    if advised {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor belongs to `file`; the advice is advisory.
+        unsafe {
+            libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+        }
+    }
+
     let mut md5 = md5::Md5::new();
     let mut sha1 = sha1::Sha1::new();
     let mut sha256 = sha2::Sha256::new();
@@ -192,6 +208,14 @@ pub(super) fn hash_file(
 
     loop {
         if cancelled.load(AtomicOrdering::Relaxed) {
+            #[cfg(target_os = "linux")]
+            if advised {
+                use std::os::fd::AsRawFd;
+                // SAFETY: same descriptor, advisory advice.
+                unsafe {
+                    libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+                }
+            }
             return Ok(None);
         }
 
@@ -205,6 +229,15 @@ pub(super) fn hash_file(
         sha256.update(&buffer[..count]);
         bytes_read += count as u64;
         progress(bytes_read, total_bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    if advised {
+        use std::os::fd::AsRawFd;
+        // SAFETY: same descriptor, advisory advice.
+        unsafe {
+            libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+        }
     }
 
     Ok(Some(FileHashDigests {

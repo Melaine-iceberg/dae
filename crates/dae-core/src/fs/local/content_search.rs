@@ -6,7 +6,7 @@ use crate::fs::types::{
 };
 use grep_matcher::Matcher as _;
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, SearcherBuilder};
+use grep_searcher::{BinaryDetection, MmapChoice, SearcherBuilder};
 use ignore::types::TypesBuilder;
 use ignore::{WalkBuilder, WalkState};
 use std::fs;
@@ -42,9 +42,21 @@ pub struct ContentSearchParams<'a> {
 /// A function so the measurement harness prices exactly the searcher the search
 /// uses instead of a copy of its configuration.
 fn build_searcher() -> grep_searcher::Searcher {
+    // The P2 scope is Linux; other platforms keep the safe read path.
+    #[cfg(not(target_os = "linux"))]
+    let mmap = MmapChoice::never();
+    // SAFETY: every file handed to this searcher passed the regular-file and
+    // `MAX_FILE_BYTES` checks in the walk, and `MmapChoice::auto` still falls
+    // back to `read` when a mapping is not advantageous or cannot be made.
+    // The remaining contract is the usual mmap one: another process
+    // truncating the file mid-search can fault. That is the same trade
+    // ripgrep ships for local code search, and the size cap bounds the map.
+    #[cfg(target_os = "linux")]
+    let mmap = unsafe { MmapChoice::auto() };
     SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(0))
         .line_number(true)
+        .memory_map(mmap)
         .build()
 }
 

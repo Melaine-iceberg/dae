@@ -18,8 +18,9 @@
 use super::store::{Entry, Store};
 use crate::fs::local::ALWAYS_IGNORED;
 use crate::types::{display_name_from_path, path_to_string};
+#[cfg(target_os = "linux")]
+use ignore::WalkBuilder;
 use ignore::overrides::{Override, OverrideBuilder};
-use ignore::{WalkBuilder, WalkState};
 #[cfg(target_os = "linux")]
 use notify::event::CreateKind;
 use notify::event::{EventKind, ModifyKind, RenameMode};
@@ -27,12 +28,10 @@ use notify::{Event, RecursiveMode, Watcher};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 /// Rows buffered by a crawl worker before it commits one transaction.
@@ -50,8 +49,9 @@ const COALESCE_LIMIT: usize = 1_024;
 
 /// Crawl-then-watch on one thread: the whole index lifetime for `root`.
 ///
-/// The watcher arms after the crawl so the two never race the same tree;
-/// events that arrive mid-crawl are answered by the crawl's own upserts.
+/// The crawl arms each directory immediately before reading it, so the
+/// watcher and the index see one tree in one pass: a change is in the snapshot
+/// or in the event queue, never in the gap between two traversals.
 pub fn start(store: Store, root: String) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let should_clear = watch(&store, &root);
@@ -62,71 +62,118 @@ pub fn start(store: Store, root: String) -> JoinHandle<()> {
 }
 
 /// One-shot parallel crawl of an already-canonicalized `root`.
-fn crawl(store: &Store, root: &str) {
+///
+/// `armer` makes the crawl the *only* traversal of the tree: each directory is
+/// handed to the watcher immediately before its entries are read, so a change
+/// is either in the listing (before the read) or in the event queue (after the
+/// watch) and no window can miss both. The old shape walked the whole tree once
+/// to mount watches and again to fill the index, the first pass single-threaded.
+///
+/// The walk itself is deliberately small: `ignore`'s parallel walker reads a
+/// directory before yielding its entry to the visitor, so arming there would
+/// leave exactly the race above. This reproduces the walk it replaced —
+/// `standard_filters(false)`, no symlink following, only [`ALWAYS_IGNORED`] —
+/// while keeping the arm-before-read order.
+fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Option<notify::Error> {
     let root_path = match dunce::canonicalize(root) {
         Ok(path) => path,
         Err(error) => {
             log::warn!("Unable to canonicalize {root} for the file index: {error}");
-            return;
+            return None;
         }
     };
     let root = path_to_string(&root_path);
+    let overrides = crawl_overrides(&root_path);
 
-    let mut builder = WalkBuilder::new(&root_path);
-    // The same walk a name search of this root would make, so the index
-    // covers precisely what that search would have visited.
-    builder.standard_filters(false).follow_links(false);
-    // Unbounded: the index is a volume's memory, not one folder's view.
-    if let Some(overrides) = crawl_overrides(&root_path) {
-        builder.overrides(overrides);
-    }
-
-    // One shared buffer: every worker pushes, and whichever worker's push
-    // fills the batch commits it. Locking per entry is the crawl's only
-    // cross-thread cost, and it is well under a stat per entry.
     let buffered = Arc::new(Mutex::new(Vec::with_capacity(UPSERT_BATCH)));
-    {
-        let store = store.clone();
-        let buffered = Arc::clone(&buffered);
-        let root = root.clone();
+    let work = CrawlWork::new(root_path);
+    let aborted = AtomicBool::new(false);
+    let abort_error: Mutex<Option<notify::Error>> = Mutex::new(None);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(12);
 
-        builder.build_parallel().run(move || {
-            let store = store.clone();
-            let buffered = Arc::clone(&buffered);
-            let root = root.clone();
-
-            Box::new(move |result| {
-                let entry = match result {
-                    Ok(entry) => entry,
-                    // An unreadable entry says nothing about its siblings;
-                    // the index is better off with the rest of the tree.
-                    Err(_) => return WalkState::Continue,
-                };
-                // The root itself is the `roots` row, not an entry: it has
-                // no containing directory, and `covered_roots` already
-                // answers "is this root usable".
-                if entry.depth() == 0 {
-                    return WalkState::Continue;
-                }
-                let Some(file_type) = entry.file_type() else {
-                    return WalkState::Continue;
-                };
-
-                let path = path_to_string(entry.path());
-                let batch = {
-                    let mut buffered = buffered.lock().expect("file index batch lock poisoned");
-                    buffered.push(entry_from_path(&path, file_type.is_dir()));
-                    if buffered.len() >= UPSERT_BATCH {
-                        std::mem::take(&mut *buffered)
-                    } else {
-                        Vec::new()
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(directory) = work.next() {
+                    if aborted.load(Ordering::Relaxed) {
+                        work.finish();
+                        continue;
                     }
-                };
-                upsert_batch(&store, &root, batch);
 
-                WalkState::Continue
-            })
-        });
+                    // Watch first, then read: the one ordering that makes the
+                    // crawl's snapshot and the event queue overlap instead of
+                    // leaving a gap.
+                    if let Some(armer) = armer {
+                        let mut backend = armer.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Err(error) = backend.arm_directory(&directory)
+                            && matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
+                        {
+                            aborted.store(true, Ordering::Relaxed);
+                            *abort_error
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                            work.clear();
+                        }
+                    }
+                    if aborted.load(Ordering::Relaxed) {
+                        work.finish();
+                        continue;
+                    }
+
+                    let Ok(entries) = fs::read_dir(&directory) else {
+                        work.finish();
+                        continue;
+                    };
+                    let mut subdirectories = Vec::new();
+                    for entry in entries.flatten() {
+                        let Ok(file_type) = entry.file_type() else {
+                            continue;
+                        };
+                        let is_dir = file_type.is_dir();
+                        let path = entry.path();
+                        if overrides
+                            .as_ref()
+                            .is_some_and(|overrides| overrides.matched(&path, is_dir).is_ignore())
+                        {
+                            continue;
+                        }
+
+                        // The root itself is the `roots` row, not an entry: it
+                        // has no containing directory and `covered_roots`
+                        // already answers "is this root usable". This walker
+                        // starts at the root's children, so every row here is
+                        // a real entry.
+                        let path_string = path_to_string(&path);
+                        let batch = {
+                            let mut buffered =
+                                buffered.lock().expect("file index batch lock poisoned");
+                            buffered.push(entry_from_path(&path_string, is_dir));
+                            if buffered.len() >= UPSERT_BATCH {
+                                std::mem::take(&mut *buffered)
+                            } else {
+                                Vec::new()
+                            }
+                        };
+                        upsert_batch(store, &root, batch);
+
+                        if is_dir {
+                            subdirectories.push(path);
+                        }
+                    }
+                    work.push(subdirectories);
+                    work.finish();
+                }
+            });
+        }
+    });
+
+    if let Some(error) = abort_error
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return Some(error);
     }
 
     let remaining = std::mem::take(&mut *buffered.lock().expect("file index batch lock poisoned"));
@@ -134,6 +181,81 @@ fn crawl(store: &Store, root: &str) {
 
     if let Err(error) = store.mark_root(&root, true) {
         log::warn!("Unable to mark {root} covered in the file index: {error}");
+    }
+    None
+}
+
+/// Work-stealing-free directory queue for the crawl: directories popped in
+/// LIFO order by whichever worker is free, and the walk is finished when no
+/// worker is active and no directory is queued.
+struct CrawlWork {
+    queue: Mutex<CrawlQueue>,
+    wake: Condvar,
+}
+
+struct CrawlQueue {
+    directories: Vec<PathBuf>,
+    active: usize,
+    done: bool,
+}
+
+impl CrawlWork {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            queue: Mutex::new(CrawlQueue {
+                directories: vec![root],
+                active: 0,
+                done: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn next(&self) -> Option<PathBuf> {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            if queue.done {
+                return None;
+            }
+            if let Some(directory) = queue.directories.pop() {
+                queue.active += 1;
+                return Some(directory);
+            }
+            if queue.active == 0 {
+                queue.done = true;
+                self.wake.notify_all();
+                return None;
+            }
+            queue = self
+                .wake
+                .wait(queue)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    fn push(&self, directories: Vec<PathBuf>) {
+        if directories.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        queue.directories.extend(directories);
+        self.wake.notify_all();
+    }
+
+    fn finish(&self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        queue.active = queue.active.saturating_sub(1);
+        if queue.active == 0 && queue.directories.is_empty() {
+            queue.done = true;
+        }
+        self.wake.notify_all();
+    }
+
+    /// Drops queued work after the OS watch limit makes the crawl pointless.
+    fn clear(&self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        queue.directories.clear();
+        self.wake.notify_all();
     }
 }
 
@@ -191,7 +313,10 @@ fn arm_backend(
         // than a panicking watcher thread.
         let _ = sender.send(result);
     })?;
-    let backend = WatchBackend::arm(watcher, root_path)?;
+    // The Linux tree is mounted by `crawl` as it visits directories, so this
+    // does not walk the tree. The other platforms mount their recursive watch
+    // here, which is a single call and no traversal.
+    let backend = WatchBackend::new(watcher, root_path)?;
     Ok((backend, receiver))
 }
 
@@ -224,7 +349,10 @@ where
         notify::Error,
     >,
 {
-    let (mut backend, mut receiver) = match arm(root_path) {
+    // The backend is created unarmed on Linux; `crawl` mounts each directory
+    // immediately before reading it, so this thread blocks on the crawl and
+    // every directory change is either in the snapshot or in the event queue.
+    let (initial, mut receiver) = match arm(root_path) {
         Ok(armed) => armed,
         Err(error) => {
             uncover_root(store, root);
@@ -232,10 +360,18 @@ where
             return !matches!(error.kind, notify::ErrorKind::MaxFilesWatch);
         }
     };
-
-    // Arm before crawling so changes happening during the initial walk queue
-    // into `receiver`, and never advertise coverage if watches couldn't arm.
-    crawl(store, root);
+    let armer = Mutex::new(initial);
+    if let Some(error) = crawl(store, root, Some(&armer)) {
+        // The partial index is unusable without complete watch coverage, and
+        // leaving its rows behind would let a later crawl inherit stale names.
+        let _ = store.forget_root(root);
+        uncover_root(store, root);
+        log::warn!("Unable to watch {root} for index updates: {error}");
+        return false;
+    }
+    let mut backend = armer
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     loop {
         let mut rename_from = None;
@@ -296,7 +432,16 @@ where
         }
         match arm(root_path) {
             Ok((next_backend, next_receiver)) => {
-                backend = next_backend;
+                let next_armer = Mutex::new(next_backend);
+                if let Some(error) = crawl(store, root, Some(&next_armer)) {
+                    let _ = store.forget_root(root);
+                    uncover_root(store, root);
+                    log::warn!("Unable to re-arm watcher on {root} after overflow: {error}");
+                    return false;
+                }
+                backend = next_armer
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 receiver = next_receiver;
             }
             Err(error) => {
@@ -305,7 +450,6 @@ where
                 return !matches!(error.kind, notify::ErrorKind::MaxFilesWatch);
             }
         }
-        crawl(store, root);
     }
 }
 
@@ -324,22 +468,50 @@ struct WatchBackend {
 }
 
 impl WatchBackend {
-    fn arm(watcher: notify::RecommendedWatcher, root: &Path) -> notify::Result<Self> {
+    /// A backend that owns the watcher but has not mounted the Linux tree yet.
+    ///
+    /// [`crawl`] mounts each directory immediately before reading it, so the
+    /// initial walk is also the only walk. The other platforms have no tree to
+    /// mount: their watcher is recursive and arms the root in one call.
+    fn new(watcher: notify::RecommendedWatcher, root: &Path) -> notify::Result<Self> {
         #[cfg(target_os = "linux")]
         {
-            let mut watcher = watcher;
-            let mut tree = LinuxWatchTree {
-                watched: HashSet::new(),
-                overrides: crawl_overrides(root),
-            };
-            tree.mount(&mut watcher, root)?;
-            Ok(Self { watcher, tree })
+            Ok(Self {
+                watcher,
+                tree: LinuxWatchTree {
+                    watched: HashSet::new(),
+                    overrides: crawl_overrides(root),
+                },
+            })
         }
         #[cfg(not(target_os = "linux"))]
         {
             let mut watcher = watcher;
             watcher.watch(root, RecursiveMode::Recursive)?;
             Ok(Self { watcher })
+        }
+    }
+
+    /// A fully mounted backend, for tests and callers that are not running the
+    /// crawl. Production uses [`Self::new`] plus `crawl`.
+    #[cfg(test)]
+    fn arm(watcher: notify::RecommendedWatcher, root: &Path) -> notify::Result<Self> {
+        let mut backend = Self::new(watcher, root)?;
+        #[cfg(target_os = "linux")]
+        backend.tree.mount(&mut backend.watcher, root)?;
+        Ok(backend)
+    }
+
+    /// Mounts one directory the crawl is about to read.
+    fn arm_directory(&mut self, directory: &Path) -> notify::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.tree.mount_one(&mut self.watcher, directory)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = directory;
+            Ok(())
         }
     }
 
@@ -405,28 +577,44 @@ impl LinuxWatchTree {
         }
 
         for directory in directories_to_watch(target, self.overrides.as_ref()) {
-            if !self.watched.insert(directory.clone()) {
-                continue;
-            }
-            if let Err(error) = watcher.watch(&directory, RecursiveMode::NonRecursive) {
-                self.watched.remove(&directory);
-                log::warn!(
-                    "Unable to watch {} for index updates: {error}",
-                    directory.display()
-                );
-                if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-                    return Err(error);
-                }
+            if let Err(error) = self.mount_one(watcher, &directory)
+                && matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
+            {
+                return Err(error);
             }
         }
 
         Ok(())
     }
 
+    /// Mounts one directory and records it in the watch set.
+    fn mount_one(
+        &mut self,
+        watcher: &mut notify::RecommendedWatcher,
+        directory: &Path,
+    ) -> notify::Result<()> {
+        if !self.watched.insert(directory.to_owned()) {
+            return Ok(());
+        }
+        if let Err(error) = watcher.watch(directory, RecursiveMode::NonRecursive) {
+            self.watched.remove(directory);
+            log::warn!(
+                "Unable to watch {} for index updates: {error}",
+                directory.display()
+            );
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Keeps the watch set aligned with a change that can add or remove a
     /// directory subtree. Runs before the event reaches the store, so a
     /// directory that arrived is watched before its next change is reported.
-    fn follow(&mut self, watcher: &mut notify::RecommendedWatcher, event: &Event) -> notify::Result<()> {
+    fn follow(
+        &mut self,
+        watcher: &mut notify::RecommendedWatcher,
+        event: &Event,
+    ) -> notify::Result<()> {
         match &event.kind {
             EventKind::Create(CreateKind::Folder) => {
                 for path in &event.paths {
@@ -758,7 +946,7 @@ mod tests {
 
         let store = super::Store::open(db.path()).expect("open the store");
         let reader = store.clone();
-        crawl(&store, &root);
+        crawl(&store, &root, None);
 
         let note = path_to_string(&root_path.join("sub").join("note.txt"));
         assert_eq!(reader.query("note", &[root.clone()], 10), vec![note]);
@@ -768,6 +956,62 @@ mod tests {
         assert!(reader.query("dep", &[root.clone()], 10).is_empty());
         // The crawl's whole point: the root is now usable without a walk.
         assert!(reader.covered_roots().contains(&root));
+    }
+
+    /// The crawl is the only walk now: every directory it reads is watched
+    /// first, and the ignored trees are neither read nor watched. If the old
+    /// pre-walk were still running, the watch set would be the same — what
+    /// this pins is that `crawl` itself populated it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_crawl_mounts_watches_as_it_walks() {
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+
+        fs::create_dir_all(root_path.join("keep/nested")).expect("create kept directories");
+        fs::create_dir_all(root_path.join(".git/objects")).expect("create ignored .git");
+        fs::create_dir_all(root_path.join("node_modules/deep")).expect("create ignored modules");
+        fs::write(root_path.join("keep/nested/note.txt"), b"x").expect("write a kept file");
+        fs::write(root_path.join("node_modules/deep/dep.js"), b"x").expect("write an ignored file");
+
+        let store = super::Store::open(db.path()).expect("open the store");
+        let watcher = notify::recommended_watcher(|_| {}).expect("create a watcher");
+        let armer = std::sync::Mutex::new(
+            super::WatchBackend::new(watcher, &root_path).expect("prepare the backend"),
+        );
+
+        assert!(super::crawl(&store, &root, Some(&armer)).is_none());
+        let backend = armer
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        assert!(backend.tree.watched.contains(&root_path));
+        assert!(backend.tree.watched.contains(&root_path.join("keep")));
+        assert!(
+            backend
+                .tree
+                .watched
+                .contains(&root_path.join("keep/nested"))
+        );
+        assert!(
+            !backend
+                .tree
+                .watched
+                .iter()
+                .any(|path| path.starts_with(root_path.join(".git")))
+        );
+        assert!(
+            !backend
+                .tree
+                .watched
+                .iter()
+                .any(|path| path.starts_with(root_path.join("node_modules")))
+        );
+
+        assert_eq!(store.query("note", &[root.clone()], 10).len(), 1);
+        assert!(store.query("dep", &[root], 10).is_empty());
     }
 
     #[test]
@@ -781,7 +1025,7 @@ mod tests {
         fs::write(root_path.join("dir").join("file.txt"), b"").expect("write dir/file.txt");
 
         let store = super::Store::open(db.path()).expect("open the store");
-        crawl(&store, &root);
+        crawl(&store, &root, None);
 
         let mut rename_from = None;
 
@@ -871,7 +1115,7 @@ mod tests {
         let root = path_to_string(&root_path);
 
         let store = super::Store::open(db.path()).expect("open the store");
-        crawl(&store, &root);
+        crawl(&store, &root, None);
 
         let (sender, receiver) = mpsc::channel();
         let watcher = notify::recommended_watcher(move |result| {
@@ -1115,6 +1359,67 @@ mod tests {
             visited + ignored,
             "recursive mode watches the ignored trees too"
         );
+    }
+
+    /// Measures what deleting the separate watch walk removes: the single-pass
+    /// crawl does the full tree once, where the old shape first walked every
+    /// directory just to mount watches.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture --test-threads=1 reports_single_pass_crawl
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints cold-crawl timings for a synthetic tree"]
+    fn reports_single_pass_crawl() {
+        use std::time::Instant;
+
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+
+        for directory in 0..40 {
+            for nested in 0..5 {
+                let directory = root_path.join(format!("src-{directory:02}/sub-{nested}"));
+                fs::create_dir_all(&directory).expect("create a directory");
+                for file in 0..10 {
+                    fs::write(directory.join(format!("file-{file:02}.txt")), b"x")
+                        .expect("write a file");
+                }
+            }
+        }
+        for ignored in 0..2_000 {
+            fs::create_dir_all(root_path.join(format!("node_modules/dep-{ignored:04}/dist")))
+                .expect("create an ignored directory");
+        }
+
+        let overrides = super::crawl_overrides(&root_path);
+        let started = Instant::now();
+        let watched = super::directories_to_watch(&root_path, overrides.as_ref());
+        let watch_walk = started.elapsed();
+
+        let store = super::Store::open(db.path()).expect("open the store");
+        let started = Instant::now();
+        assert!(super::crawl(&store, &root, None).is_none());
+        let crawl = started.elapsed();
+
+        let db2 = tempfile::tempdir().expect("create the second db dir");
+        let store2 = super::Store::open(db2.path()).expect("open the second store");
+        let watcher = notify::recommended_watcher(|_| {}).expect("create a watcher");
+        let armer = std::sync::Mutex::new(
+            super::WatchBackend::new(watcher, &root_path).expect("prepare the backend"),
+        );
+        let started = Instant::now();
+        assert!(super::crawl(&store2, &root, Some(&armer)).is_none());
+        let armed = started.elapsed();
+
+        println!(
+            "removed watch walk: {watch_walk:?} ({} directories)",
+            watched.len()
+        );
+        println!("single-pass crawl (index only): {crawl:?}");
+        println!("single-pass crawl (inline watches): {armed:?}");
     }
 
     #[test]
