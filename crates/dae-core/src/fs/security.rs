@@ -1464,7 +1464,31 @@ mod posix {
 
     fn read_xattr(path: &Path) -> Result<Option<Vec<u8>>, FileSystemError> {
         let (cpath, cname) = names(path)?;
+        // Same shape as the tag stream reader: an ACL is 4 bytes of header
+        // plus 8 per entry, so every real one fits the stack buffer and costs
+        // a single syscall. Only a 30+ entry ACL takes the size query.
+        const STACK: usize = 512;
+        let mut stack = [0u8; STACK];
         loop {
+            let read = unsafe {
+                libc::getxattr(
+                    cpath.as_ptr(),
+                    cname.as_ptr(),
+                    stack.as_mut_ptr().cast(),
+                    stack.len(),
+                )
+            };
+            if read >= 0 {
+                return Ok(Some(stack[..read as usize].to_vec()));
+            }
+            let error = std::io::Error::last_os_error();
+            if absent(&error) {
+                return Ok(None);
+            }
+            if error.raw_os_error() != Some(libc::ERANGE) {
+                return Err(error.into());
+            }
+
             let size =
                 unsafe { libc::getxattr(cpath.as_ptr(), cname.as_ptr(), std::ptr::null_mut(), 0) };
             if size < 0 {

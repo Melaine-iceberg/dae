@@ -42,15 +42,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DEFINITIONS_FILE: &str = "tags.toml";
 const INDEX_DIR: &str = "tags-index";
 
-/// The xattr / ADS name the ids are stored under. Namespaced with `dae` on
-/// every platform: Linux has no shared tag convention and inventing one would
-/// only collide with tools that do.
+/// The alternate-data-stream name the ids are stored under on Windows. The
+/// Unix name lives beside its syscall wrapper in [`sys::name`], where it is a
+/// `&'static CStr` rather than a string that would be re-allocated per file.
 #[cfg(windows)]
 const STREAM_NAME: &str = "dae.tags";
-#[cfg(target_os = "macos")]
-const STREAM_NAME: &str = "com.dae.tags";
-#[cfg(all(unix, not(target_os = "macos")))]
-const STREAM_NAME: &str = "user.dae.tags";
 
 /// One tag a user can assign. `id` is stable across renames; `name` and
 /// `color` are what the UI shows.
@@ -377,30 +373,87 @@ impl TagStore {
     /// not inherit the old tags. A miss whose identity matches an entry under
     /// another path is adopted under the new path: that is a rename made
     /// outside dae, and identity is what survives it.
+    ///
+    /// A listing calls this with a whole viewport of paths, almost all of them
+    /// untagged and sharing a directory. The batch therefore caches the volume
+    /// answer per parent, reuses one path buffer for `getxattr`, and builds a
+    /// `file_id -> key` map once per shard. An untagged file on a volume that
+    /// carries no identified entries pays one `getxattr` and no `stat`.
     pub fn tags_for(&self, paths: &[String]) -> Vec<EntryTags> {
         let mut shard_cache: HashMap<PathBuf, IndexShard> = HashMap::new();
+        let mut parents: HashMap<&str, (PathBuf, bool)> = HashMap::new();
+        let mut shard_identities: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+        let mut stream_buffer = StreamBuffer::new();
         let mut answers = Vec::with_capacity(paths.len());
+
         for path in paths {
-            let shard_path = shard_path(&self.config_dir, &self.volume_key(path));
+            let parent = Path::new(path)
+                .parent()
+                .and_then(Path::to_str)
+                .unwrap_or(path);
+            let (shard_path, stream_possible) = parents.entry(parent).or_insert_with(|| {
+                (
+                    shard_path(&self.config_dir, &self.volume_key(path)),
+                    self.file_store_possible(path),
+                )
+            });
+
+            if !shard_cache.contains_key(shard_path) {
+                shard_cache.insert(
+                    shard_path.clone(),
+                    read_shard(shard_path).unwrap_or_default(),
+                );
+            }
             let shard = shard_cache
-                .entry(shard_path.clone())
-                .or_insert_with(|| read_shard(&shard_path).unwrap_or_default());
-            let key = index_key(path);
-            if let Some(entry) = shard.entries.get(&key) {
-                let replaced = match (&entry.file_id, file_identity(path)) {
-                    (Some(stored), Some(current)) => stored != &current,
-                    _ => false,
-                };
+                .get_mut(shard_path)
+                .expect("just inserted the shard");
+
+            // An empty shard has no entry to hit and no identity to recover.
+            // Skip the key so the common untagged listing allocates nothing
+            // here; the stream on the file is still worth reading, because a
+            // file copied from another machine carries its tags with it.
+            if shard.entries.is_empty() {
+                if *stream_possible
+                    && let Ok(Some(ids)) = read_stream_buffered(path, &mut stream_buffer)
+                    && !ids.is_empty()
+                {
+                    answers.push(EntryTags {
+                        path: path.clone(),
+                        tag_ids: ids,
+                        source: stream_source(),
+                    });
+                    continue;
+                }
+                answers.push(EntryTags {
+                    path: path.clone(),
+                    tag_ids: Vec::new(),
+                    source: TagSource::Index,
+                });
+                continue;
+            }
+
+            let key = index_key_ref(path);
+
+            if let Some(entry) = shard.entries.get(key.as_ref()) {
+                // Only a stored identity can be contradicted by the current
+                // one; an untagged entry (or one from a remote backend) must
+                // not pay this `stat`.
+                let replaced = entry
+                    .file_id
+                    .as_ref()
+                    .is_some_and(|stored| file_identity(path).is_some_and(|now| &now != stored));
                 if !replaced {
                     answers.push(EntryTags {
                         path: path.clone(),
                         tag_ids: entry.tag_ids.clone(),
-                        source: self.stored_source(path),
+                        source: stream_source_if(*stream_possible),
                     });
                     continue;
                 }
             }
-            if let Ok(Some(ids)) = read_stream(path)
+
+            if *stream_possible
+                && let Ok(Some(ids)) = read_stream_buffered(path, &mut stream_buffer)
                 && !ids.is_empty()
             {
                 answers.push(EntryTags {
@@ -410,21 +463,37 @@ impl TagStore {
                 });
                 continue;
             }
-            if let Some(identity) = file_identity(path)
-                && let Some((old_key, mut entry)) = shard
-                    .entries
-                    .iter()
-                    .find(|(other, entry)| {
-                        *other != &key && entry.file_id.as_deref() == Some(identity.as_str())
-                    })
-                    .map(|(other, entry)| (other.clone(), entry.clone()))
+
+            // Rename recovery is the only reason to stat an unindexed path,
+            // and it needs an identified entry to match. Build the map once per
+            // shard rather than scanning every entry for every file.
+            let identities = shard_identities
+                .entry(shard_path.clone())
+                .or_insert_with(|| {
+                    shard
+                        .entries
+                        .iter()
+                        .filter_map(|(key, entry)| {
+                            entry.file_id.as_ref().map(|id| (id.clone(), key.clone()))
+                        })
+                        .collect()
+                });
+            let recovered = if identities.is_empty() {
+                None
+            } else {
+                file_identity(path).filter(|identity| identities.contains_key(identity.as_str()))
+            };
+            if let Some(identity) = recovered
+                && let Some(old_key) = identities.remove(identity.as_str())
+                && let Some(mut entry) = shard.entries.remove(&old_key)
             {
-                shard.entries.remove(&old_key);
                 entry.path = path.clone();
-                entry.file_id = Some(identity);
+                entry.file_id = Some(identity.clone());
                 let ids = entry.tag_ids.clone();
-                shard.entries.insert(key, entry);
-                if let Err(error) = write_shard(&shard_path, shard) {
+                let owned_key = key.into_owned();
+                shard.entries.insert(owned_key.clone(), entry);
+                identities.insert(identity, owned_key);
+                if let Err(error) = write_shard(shard_path, shard) {
                     log::warn!(
                         target: "dae::tags",
                         "could not move a renamed entry to {path}: {error}"
@@ -433,10 +502,11 @@ impl TagStore {
                 answers.push(EntryTags {
                     path: path.clone(),
                     tag_ids: ids,
-                    source: self.stored_source(path),
+                    source: stream_source_if(*stream_possible),
                 });
                 continue;
             }
+
             answers.push(EntryTags {
                 path: path.clone(),
                 tag_ids: Vec::new(),
@@ -1013,10 +1083,17 @@ fn unique_id(name: &str, existing: &[TagDefinition]) -> String {
 /// The folded key an index entry is stored under: case-insensitive on the
 /// platforms whose file systems are (Windows, macOS), verbatim elsewhere.
 fn index_key(path: &str) -> String {
+    index_key_ref(path).into_owned()
+}
+
+/// [`index_key`] without the copy on a case-sensitive platform. The read path
+/// hashes this for every file in a listing, and copying the path just to look
+/// it up would be one allocation no tag answer needed.
+fn index_key_ref(path: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(any(windows, target_os = "macos")) {
-        path.to_lowercase()
+        std::borrow::Cow::Owned(path.to_lowercase())
     } else {
-        path.to_owned()
+        std::borrow::Cow::Borrowed(path)
     }
 }
 
@@ -1319,17 +1396,6 @@ impl TagStore {
         }
         supported
     }
-
-    /// Where an index hit's tags are *also* stored. The index is authoritative,
-    /// but the UI reports the stronger claim only when the file itself can hold
-    /// them.
-    fn stored_source(&self, path: &str) -> TagSource {
-        if self.file_store_possible(path) {
-            stream_source()
-        } else {
-            TagSource::Index
-        }
-    }
 }
 
 fn stream_source() -> TagSource {
@@ -1340,6 +1406,17 @@ fn stream_source() -> TagSource {
     #[cfg(not(windows))]
     {
         TagSource::Xattr
+    }
+}
+
+/// The source to report for an index hit: the stream only when the volume can
+/// actually carry it. The volume answer is cached once per parent directory by
+/// [`TagStore::tags_for`], so this does not re-probe per file.
+fn stream_source_if(possible: bool) -> TagSource {
+    if possible {
+        stream_source()
+    } else {
+        TagSource::Index
     }
 }
 
@@ -1369,13 +1446,45 @@ fn read_stream(path: &str) -> Result<Option<Vec<String>>, FileSystemError> {
 /// size-query plus heap path.
 #[cfg(unix)]
 fn read_stream(path: &str) -> Result<Option<Vec<String>>, FileSystemError> {
-    let Some(path) = sys::path_cstring(path) else {
+    let mut buffer = StreamBuffer::new();
+    read_stream_buffered(path, &mut buffer)
+}
+
+/// The reusable buffer a batch read keeps across files. Only Unix has a
+/// syscall-shaped name to encode; Windows opens `path:stream` through `std`.
+#[cfg(unix)]
+type StreamBuffer = sys::PathBuffer;
+
+#[cfg(windows)]
+struct StreamBuffer;
+
+#[cfg(windows)]
+impl StreamBuffer {
+    fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(unix)]
+fn read_stream_buffered(
+    path: &str,
+    buffer: &mut StreamBuffer,
+) -> Result<Option<Vec<String>>, FileSystemError> {
+    let Some(path) = buffer.path(path) else {
         return Ok(None);
     };
-    let ids = sys::read(&path, &sys::name(), |bytes| {
+    let ids = sys::read(path, sys::name(), |bytes| {
         serde_json::from_slice::<Vec<String>>(bytes).ok()
     })?;
     Ok(ids.flatten())
+}
+
+#[cfg(windows)]
+fn read_stream_buffered(
+    path: &str,
+    _buffer: &mut StreamBuffer,
+) -> Result<Option<Vec<String>>, FileSystemError> {
+    read_stream(path)
 }
 
 fn remove_stream(path: &str) -> Result<(), FileSystemError> {
@@ -1415,16 +1524,47 @@ fn remove_stream_bytes(path: &str) -> Result<(), FileSystemError> {
 
 #[cfg(unix)]
 mod sys {
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    pub fn name() -> CString {
-        CString::new(super::STREAM_NAME).expect("stream name has no NUL")
+    /// The attribute name every read and write uses.
+    ///
+    /// A `&'static CStr` rather than a freshly allocated `CString`: the hot
+    /// path asks once per file, and the name never changes for the life of the
+    /// process.
+    #[cfg(target_os = "macos")]
+    pub fn name() -> &'static CStr {
+        c"com.dae.tags"
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn name() -> &'static CStr {
+        c"user.dae.tags"
     }
 
     pub fn path_cstring(path: &str) -> Option<CString> {
         CString::new(Path::new(path).as_os_str().as_bytes()).ok()
+    }
+
+    /// A reusable NUL-terminated path, so a batch of `getxattr` reads does not
+    /// allocate one `CString` per file.
+    pub struct PathBuffer {
+        bytes: Vec<u8>,
+    }
+
+    impl PathBuffer {
+        pub fn new() -> Self {
+            Self { bytes: Vec::new() }
+        }
+
+        /// Overwrites the buffer with `path` and returns it as a `CStr`.
+        pub fn path(&mut self, path: &str) -> Option<&CStr> {
+            self.bytes.clear();
+            self.bytes.extend_from_slice(path.as_bytes());
+            self.bytes.push(0);
+            CStr::from_bytes_with_nul(&self.bytes).ok()
+        }
     }
 
     /// Reads `name` and decodes it through `decode`.
@@ -1436,8 +1576,8 @@ mod sys {
     ///
     /// `None` means the attribute does not exist; `Err` is anything else.
     pub fn read<T>(
-        path: &CString,
-        name: &CString,
+        path: &CStr,
+        name: &CStr,
         decode: impl FnOnce(&[u8]) -> T,
     ) -> std::io::Result<Option<T>> {
         const STACK: usize = 512;
@@ -1481,7 +1621,7 @@ mod sys {
 
     /// Apple's libc takes the resource-fork position and the options word;
     /// the other Unixes take neither. The two calls must stay separate.
-    fn read_into(path: &CString, name: &CString, buffer: &mut [u8]) -> isize {
+    fn read_into(path: &CStr, name: &CStr, buffer: &mut [u8]) -> isize {
         #[cfg(target_os = "macos")]
         unsafe {
             libc::getxattr(
@@ -1504,7 +1644,7 @@ mod sys {
         }
     }
 
-    fn value_size(path: &CString, name: &CString) -> isize {
+    fn value_size(path: &CStr, name: &CStr) -> isize {
         #[cfg(target_os = "macos")]
         unsafe {
             libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0)
@@ -1515,7 +1655,7 @@ mod sys {
         }
     }
 
-    pub fn set(path: &CString, name: &CString, value: &[u8]) -> std::io::Result<()> {
+    pub fn set(path: &CStr, name: &CStr, value: &[u8]) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         let result = unsafe {
             libc::setxattr(
@@ -1543,7 +1683,7 @@ mod sys {
         Ok(())
     }
 
-    pub fn remove(path: &CString, name: &CString) -> std::io::Result<()> {
+    pub fn remove(path: &CStr, name: &CStr) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         let result = unsafe { libc::removexattr(path.as_ptr(), name.as_ptr(), 0) };
         #[cfg(not(target_os = "macos"))]
@@ -1577,7 +1717,7 @@ mod sys {
 fn write_stream_bytes(path: &str, bytes: &[u8]) -> Result<(), FileSystemError> {
     let path = sys::path_cstring(path)
         .ok_or_else(|| FileSystemError::InvalidInput("path is not valid UTF-8".to_owned()))?;
-    sys::set(&path, &sys::name(), bytes)?;
+    sys::set(&path, sys::name(), bytes)?;
     Ok(())
 }
 
@@ -1586,7 +1726,7 @@ fn remove_stream_bytes(path: &str) -> Result<(), FileSystemError> {
     let Some(path) = sys::path_cstring(path) else {
         return Ok(());
     };
-    sys::remove(&path, &sys::name())?;
+    sys::remove(&path, sys::name())?;
     Ok(())
 }
 
@@ -2141,6 +2281,42 @@ name = "Nameless"
         }
         println!("large stream: {:?} for 1,000 reads", started.elapsed());
         remove_stream(&path).expect("remove stream");
+    }
+
+    /// Measurement entry point for the common listing shape: a directory of
+    /// files with no tags and an empty shard. The batch should need no `stat`
+    /// and no per-file key allocation; this prints what it does cost.
+    #[test]
+    #[ignore = "prints tags_for batch timings for an untagged directory"]
+    fn reports_untagged_batch_cost() {
+        use std::time::Instant;
+
+        let (dir, store, _file) = fixture();
+        let listing = dir.path().join("listing");
+        std::fs::create_dir_all(&listing).expect("listing directory");
+        let mut paths = Vec::with_capacity(1_024);
+        for index in 0..1_024 {
+            let path = listing.join(format!("file-{index:04}.txt"));
+            std::fs::write(&path, b"x").expect("fixture file");
+            paths.push(path.to_string_lossy().into_owned());
+        }
+
+        let warm = store.tags_for(&paths);
+        assert_eq!(warm.len(), paths.len());
+        assert!(warm.iter().all(|entry| entry.tag_ids.is_empty()));
+
+        let started = Instant::now();
+        const ROUNDS: u32 = 10;
+        for _ in 0..ROUNDS {
+            let answers = store.tags_for(&paths);
+            assert_eq!(answers.len(), paths.len());
+        }
+        let elapsed = started.elapsed() / ROUNDS;
+        println!(
+            "tags_for {} untagged files: {elapsed:?}/batch ({:.3} µs/file, empty shard)",
+            paths.len(),
+            elapsed.as_secs_f64() * 1e6 / paths.len() as f64
+        );
     }
 
     /// The single `/` shard grows with every tagged file on the machine; a
