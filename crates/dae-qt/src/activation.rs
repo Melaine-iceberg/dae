@@ -134,17 +134,11 @@ pub fn claim() -> bool {
         log::warn!(target: "dae::activation", "could not register dae:// URL scheme: {error}");
     }
 
-    // A registration made by an earlier version embeds that version's absolute
-    // path. Repair it before the first window appears: after an MSIX upgrade
-    // the old directory is gone, and an Explorer "open with" that fails is
-    // indistinguishable from a broken install.
-    crate::default_manager::refresh();
-
-    // A portable Linux build has no installer to put dae.desktop in place; the
-    // scheme handler is registered from the running executable instead, the
-    // same way Windows rewrites its registry command on every launch.
-    #[cfg(target_os = "linux")]
-    crate::linux_desktop::ensure_registered();
+    // The desktop-registration repairs run from [`after_first_frame`]: they
+    // read and write `mimeapps.list`, the generated `.desktop` entry and the
+    // icon theme, and on an unpackaged build that used to mean several
+    // `xdg-mime`/`update-desktop-database` subprocesses in front of the first
+    // frame. Nothing here needs the answer.
 
     // QGuiApplication has no menu bar; macOS needs one for Cmd+Q, About,
     // Services and the Window menu. Qt's own NSView answers the edit
@@ -153,6 +147,40 @@ pub fn claim() -> bool {
     ffi::dae_qt_install_macos_menu();
 
     true
+}
+
+/// Repairs the desktop integration once the shell is on screen.
+///
+/// Called from the C++ first-frame hook (`dae_qt_after_first_frame`, defined in
+/// `window.rs`), never from the window-creation path. Everything below can
+/// spawn a process — `xdg-mime`, `update-desktop-database`,
+/// `gtk-update-icon-cache` — or rewrite a file the desktop indexes, and none of
+/// that may compete with the first frame.
+///
+/// Windows repairs the absolute command an earlier version wrote into the
+/// registry: after an MSIX upgrade the old directory is gone, and an Explorer
+/// "open with" that fails is indistinguishable from a broken install. A
+/// portable Linux build has no installer to put `dae.desktop` in place, so it
+/// is written and registered from the running executable instead.
+pub fn after_first_frame() {
+    if let Err(error) = std::thread::Builder::new()
+        .name("dae-desktop".to_owned())
+        .spawn(|| {
+            // The taskbar jump list (Windows) and the desktop entry's quick
+            // actions (Linux) come from the same two documents; both are
+            // rebuilt on navigation, so the first build can happen here.
+            crate::jump_list::refresh();
+            crate::default_manager::refresh();
+
+            #[cfg(target_os = "linux")]
+            crate::linux_desktop::ensure_registered();
+        })
+    {
+        log::warn!(
+            target: "dae::activation",
+            "could not start the desktop registration worker: {error}"
+        );
+    }
 }
 
 /// Where a launch target came from. The status line names the source so a

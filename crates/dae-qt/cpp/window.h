@@ -193,6 +193,12 @@ inline void dae_qt_hide_placeholder()
 }
 
 
+/// Runs the desktop-registration repairs (`.desktop` entry, `mimeapps.list`,
+/// serialized icons) that must not compete with the first frame. Defined in
+/// Rust (`crates/dae-qt/src/window.rs`) as a plain `extern "C"` symbol: a cxx
+/// bridge item would need this header to include its own generated wrapper.
+extern "C" void dae_qt_after_first_frame();
+
 /// Hooks the first `frameSwapped` of the main window. `frameSwapped` can be
 /// emitted from the render thread, so the lambda is queued back to the window's
 /// (GUI) thread; the few hundred microseconds that adds are noise next to the
@@ -218,6 +224,14 @@ inline void dae_qt_watch_first_frame(std::size_t enginePtr)
         QObject::connect(
             window, &QQuickWindow::frameSwapped, window, [] {
                 dae_qt_hide_placeholder();
+                // Once per process, and independent of `DAE_STARTUP_PERF`:
+                // the desktop repairs are deferred for every launch, not only
+                // the profiled one.
+                static bool desktop_work_started = false;
+                if (!desktop_work_started) {
+                    desktop_work_started = true;
+                    dae_qt_after_first_frame();
+                }
                 if (!dae_qt_startup_timing)
                     return;
                 static bool seen = false;
@@ -1051,12 +1065,20 @@ inline WaylandBackgroundEffect& wayland_background_effect()
         wl_display_roundtrip_queue(effect.display, queue);
 
         if (effect.manager) {
+            // The manager advertises one capability, blur, and a compositor
+            // that binds it without that capability is not a real
+            // configuration. Taking it optimistically is what keeps the
+            // alpha-buffer decision (`alpha_buffer_needed`, made before the
+            // first window) to a single blocking roundtrip: the bind request
+            // is flushed only after this roundtrip returns, so a second one
+            // would exist solely to read back what was just assumed. The
+            // capability event is still delivered to the listener below on
+            // Qt's own dispatch, and corrects the flag if some compositor
+            // disagrees.
+            effect.blur = true;
             wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(effect.manager), queue);
             ext_background_effect_manager_v1_add_listener(effect.manager, &manager_listener,
                                                           &effect);
-            // The capabilities event is sent on bind; one more roundtrip
-            // settles it before the first window asks for a material.
-            wl_display_roundtrip_queue(effect.display, queue);
             // Capability changes are rare but not one-shot; they have to reach
             // the listener through Qt's own dispatch once this queue is gone.
             wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(effect.manager), nullptr);

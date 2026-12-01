@@ -95,6 +95,22 @@ pub async fn open_with_app(
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+/// Hands `path` to the handler the desktop routes its type to.
+///
+/// `gio open` was a child process that asked glib the same question and then
+/// waited to be reaped before the session-open returned. `AppInfo` is the API
+/// behind it: glib resolves the `.desktop` entry, expands `Exec`, performs the
+/// startup-notification handshake and reaps the launched application itself.
+/// Linux only; the other shells reach their own handler through the Qt bridge.
+#[cfg(target_os = "linux")]
+pub fn launch_default(path: &Path) -> Result<(), FileSystemError> {
+    use gio::prelude::*;
+
+    let uri = gio::File::for_path(path).uri().to_string();
+    gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
+        .map_err(|error| FileSystemError::Internal(format!("fs.open_default_failed: {error}")))
+}
+
 fn list_apps(path: &Path) -> Result<OpenWithChoices, FileSystemError> {
     #[cfg(target_os = "macos")]
     return macos::list_apps(path);

@@ -121,22 +121,20 @@ pub fn open_path(path: &str) -> Result<(), String> {
 
 /// Opens a local path on a freedesktop system.
 ///
-/// `gio` resolves the file's MIME handler directly and reports whether the
-/// launch was started. `xdg-open` is the fallback for minimal systems, but its
-/// "generic" path tries browsers when the desktop is unknown — on a niri/Wayland
-/// session that is a stderr full of missing browser names and a failure, even
-/// when the folder handler exists. Prefer the handler that knows the MIME
-/// database.
+/// Linux goes through glib in process: `gio::AppInfo` resolves the file's MIME
+/// handler, expands the entry's `Exec` line and reaps the child, which is what
+/// `gio open` did as a second process — plus a synchronous wait for that
+/// process to exit before the click returned.
+///
+/// `xdg-open` is the fallback for minimal systems, but its "generic" path tries
+/// browsers when the desktop is unknown — on a niri/Wayland session that is a
+/// stderr full of missing browser names and a failure, even when the folder
+/// handler exists.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn open_with_desktop_handler(path: &str) -> Result<(), String> {
-    match std::process::Command::new("gio")
-        .args(["open", path])
-        .output()
-    {
-        Ok(output) if output.status.success() => return Ok(()),
-        // A missing `gio` is expected on minimal systems; a refused launch is
-        // the fallback's turn either way.
-        _ => {}
+    #[cfg(target_os = "linux")]
+    if dae_core::fs::open_with::launch_default(Path::new(path)).is_ok() {
+        return Ok(());
     }
 
     std::process::Command::new("xdg-open")
@@ -216,7 +214,7 @@ fn reveal_via_file_manager1(target: &Path) -> bool {
     let Ok(uri) = url::Url::from_file_path(&absolute) else {
         return false;
     };
-    let Ok(connection) = portal::Connection::session() else {
+    let Some(connection) = portal::session() else {
         return false;
     };
     let method = if absolute.is_dir() {
@@ -385,7 +383,7 @@ fn platform_accent() -> Option<String> {
 /// fall back on the others.
 #[cfg(target_os = "linux")]
 fn platform_accent() -> Option<String> {
-    let connection = portal::Connection::session().ok()?;
+    let connection = portal::session()?;
     portal::decode(portal::read(&connection)?)
 }
 
@@ -396,6 +394,8 @@ fn platform_accent() -> Option<String> {
 /// signal means exactly what the same value means in a `Read` reply.
 #[cfg(target_os = "linux")]
 pub(crate) mod portal {
+    use std::sync::Mutex;
+
     pub(crate) use zbus::blocking::Connection;
     use zbus::zvariant::{OwnedValue, Value};
 
@@ -406,6 +406,31 @@ pub(crate) mod portal {
     pub(crate) const INTERFACE: &str = "org.freedesktop.portal.Settings";
     pub(crate) const NAMESPACE: &str = "org.freedesktop.appearance";
     pub(crate) const KEY: &str = "accent-color";
+
+    /// The process-wide session-bus connection.
+    ///
+    /// The startup accent read, the `FileManager1` reveal and the accent
+    /// signal watcher all use this one handshake instead of dialing the bus
+    /// again per call. A connection the peer closed is replaced on the next
+    /// call; [`forget`] drops it after a transport-level failure so the retry
+    /// path is a redial rather than a permanently dead socket.
+    static SESSION: Mutex<Option<Connection>> = Mutex::new(None);
+
+    pub(crate) fn session() -> Option<Connection> {
+        let mut cached = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(connection) = cached.as_ref()
+            && !connection.is_closed()
+        {
+            return Some(connection.clone());
+        }
+        let connection = Connection::session().ok()?;
+        *cached = Some(connection.clone());
+        Some(connection)
+    }
+
+    pub(crate) fn forget() {
+        *SESSION.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
 
     /// One `Read` of [`KEY`] over an existing connection.
     ///

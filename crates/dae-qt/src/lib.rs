@@ -155,10 +155,10 @@ pub fn init() {
     // the first listing, not when the preferences singleton is first touched.
     preferences::apply_process_wide_preferences();
     window::startup_mark("settings");
-    // The taskbar's right-click menu shows the sidebar's pinned favorites and
-    // the recent folders as separate groups. The first write happens on a
-    // worker shortly after this returns, so nothing here waits on the shell.
-    jump_list::refresh();
+    // The taskbar's right-click menu (Windows) and the desktop entry's quick
+    // actions (Linux) are rebuilt from the pinned favorites and recent folders
+    // by `activation::after_first_frame`: the worker writes after a quiet
+    // window anyway, and on Linux the write can spawn `update-desktop-database`.
     terminal::register_item();
     window::startup_mark("terminal");
 }

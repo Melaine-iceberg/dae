@@ -100,10 +100,12 @@ fn install_icons_in(data_home: &Path) {
     for &(size, bytes) in USER_HICOLOR_ICONS {
         let apps_dir = hicolor.join(size).join("apps");
         let target = apps_dir.join("dae.png");
-        let matches = std::fs::read(&target)
-            .map(|existing| existing == bytes)
-            .unwrap_or(false);
-        if matches {
+        // The icons are embedded in this binary, so a size mismatch is how an
+        // upgrade shows up; reading every PNG back just to compare bytes put
+        // three whole-file reads in front of the first frame on an unpackaged
+        // launch. A same-size rewrite would be cosmetically identical anyway.
+        let current = std::fs::metadata(&target).ok().map(|metadata| metadata.len());
+        if current == Some(bytes.len() as u64) {
             continue;
         }
         if let Err(error) = std::fs::create_dir_all(&apps_dir)

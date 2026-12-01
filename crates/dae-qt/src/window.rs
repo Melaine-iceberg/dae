@@ -520,6 +520,18 @@ pub fn set_ui_font(family: &str) {
     ffi::dae_qt_set_ui_font(family);
 }
 
+/// The C++ first-frame hook's Rust half.
+///
+/// `window.h`'s `dae_qt_watch_first_frame` calls this once, from the main
+/// window's first `frameSwapped`, so the desktop-registration repairs can run
+/// after the shell is on screen instead of in front of it. It is a plain
+/// `extern "C"` symbol rather than a cxx bridge item because `window.h` cannot
+/// include the bridge header that would declare one.
+#[unsafe(no_mangle)]
+pub extern "C" fn dae_qt_after_first_frame() {
+    crate::activation::after_first_frame();
+}
+
 /// Starts the process-relative clock used by `DAE_STARTUP_PERF=1`.
 pub fn startup_begin() {
     ffi::dae_qt_startup_begin();

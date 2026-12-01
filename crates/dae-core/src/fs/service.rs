@@ -985,11 +985,7 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
 fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemError> {
     use std::process::{Command, Stdio};
 
-    fn spawn(
-        program: &str,
-        extra_args: &[String],
-        directory: &std::path::Path,
-    ) -> Result<(), std::io::Error> {
+    fn spawn(program: &str, extra_args: &[String], directory: &Path) -> Result<(), std::io::Error> {
         let mut command = Command::new(program);
         let mut child = command
             .args(extra_args)
@@ -1006,27 +1002,65 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
         Ok(())
     }
 
-    let dir = directory.to_string_lossy().into_owned();
-    let mut programs: Vec<String> = Vec::new();
+    /// Tries one configured terminal command.
+    ///
+    /// `tried` dedupes by program, so a terminal named by both `$TERMINAL` and
+    /// the fixed list is spawned (and fails) once. The spawn is the probe: a
+    /// command that is not installed returns `ENOENT` here, which is exactly
+    /// the case the desktop settings are read for.
+    fn attempt(
+        entry: &str,
+        directory: &Path,
+        directory_text: &str,
+        tried: &mut Vec<String>,
+    ) -> bool {
+        let Some((program, mut args)) = split_terminal_command(entry) else {
+            return false;
+        };
+        if tried.iter().any(|known| known == &program) {
+            return false;
+        }
+        args.extend(terminal_args(&program, directory_text));
+        let spawned = spawn(&program, &args, directory).is_ok();
+        tried.push(program);
+        spawned
+    }
 
-    // An explicit override wins over every desktop setting.
-    if let Ok(terminal) = std::env::var("TERMINAL") {
-        consider_terminal(&mut programs, &terminal);
+    let dir = directory.to_string_lossy().into_owned();
+    let mut tried: Vec<String> = Vec::new();
+
+    // An explicit override wins over every desktop setting, and when it works
+    // nothing else is probed: the GNOME setting below is read by a `gsettings`
+    // process, and KDE's by a file, but neither belongs in front of a spawn
+    // that already succeeded.
+    if let Ok(terminal) = std::env::var("TERMINAL")
+        && attempt(&terminal, directory, &dir, &mut tried)
+    {
+        return Ok(());
     }
     // The cross-desktop default-terminal spec; when installed it already knows
-    // the user's choice and the desktop-specific storage.
-    consider_terminal(&mut programs, "xdg-terminal-exec");
+    // the user's choice and the desktop-specific storage, so it is the last
+    // chance to answer without reading any desktop configuration.
+    if attempt("xdg-terminal-exec", directory, &dir, &mut tried) {
+        return Ok(());
+    }
     // GNOME and most GTK desktops keep the terminal here. The key is old but
     // still present on current GNOME, and niri users commonly set it too.
-    if let Some(terminal) = gnome_default_terminal() {
-        consider_terminal(&mut programs, &terminal);
+    if let Some(terminal) = gnome_default_terminal()
+        && attempt(&terminal, directory, &dir, &mut tried)
+    {
+        return Ok(());
     }
-    // Plasma keeps its own setting in kdeglobals.
-    if let Some(terminal) = kde_default_terminal() {
-        consider_terminal(&mut programs, &terminal);
+    // Plasma keeps its own setting in kdeglobals, read as a file rather than
+    // through the kreadconfig6/kreadconfig5 tools.
+    if let Some(terminal) = kde_default_terminal()
+        && attempt(&terminal, directory, &dir, &mut tried)
+    {
+        return Ok(());
     }
-    consider_terminal(&mut programs, "x-terminal-emulator");
-
+    if attempt("x-terminal-emulator", directory, &dir, &mut tried) {
+        return Ok(());
+    }
     // Last resort: a fixed list of common emulators. Terminals without a
     // working-directory flag inherit `directory` through `current_dir`.
     for program in [
@@ -1043,15 +1077,7 @@ fn open_system_terminal(directory: &std::path::Path) -> Result<(), FileSystemErr
         "foot",
         "xterm",
     ] {
-        consider_terminal(&mut programs, program);
-    }
-
-    for entry in &programs {
-        let Some((program, mut args)) = split_terminal_command(entry) else {
-            continue;
-        };
-        args.extend(terminal_args(&program, &dir));
-        if spawn(&program, &args, directory).is_ok() {
+        if attempt(program, directory, &dir, &mut tried) {
             return Ok(());
         }
     }
@@ -1100,17 +1126,13 @@ fn split_terminal_command(command: &str) -> Option<(String, Vec<String>)> {
     Some((program, iter.collect()))
 }
 
-#[cfg(target_os = "linux")]
-fn consider_terminal(programs: &mut Vec<String>, terminal: &str) {
-    let terminal = terminal.trim();
-    if !terminal.is_empty() && !programs.iter().any(|known| known == terminal) {
-        programs.push(terminal.to_owned());
-    }
-}
-
 /// Reads GNOME's configured terminal. `gsettings` prints a quoted GVariant
 /// string (`'ghostty'`); a missing schema, no session bus or a failed read all
 /// mean "no answer", not an error, so the caller can try the next source.
+///
+/// This is the only probe here that has to fork a tool: the value lives in
+/// dconf's binary database, which has no stable format to read directly. It is
+/// reached only after `$TERMINAL` and `xdg-terminal-exec` both failed to start.
 #[cfg(target_os = "linux")]
 fn gnome_default_terminal() -> Option<String> {
     let output = std::process::Command::new("gsettings")
@@ -1129,30 +1151,57 @@ fn gnome_default_terminal() -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// Reads Plasma's configured terminal. KDE 5 and 6 both ship `kreadconfig`;
-/// the key has been `Terminal` for a long time and some versions also write
-/// `TerminalApplication`.
+/// Reads Plasma's configured terminal out of `kdeglobals`.
+///
+/// `kreadconfig6`/`kreadconfig5` are the documented readers, but each call is
+/// a process and this one used to run four times on the way to a terminal
+/// (two tools × two keys). `kdeglobals` is a plain INI document; `[General]`
+/// carries `TerminalApplication` (KDE 5.3+) and the older `Terminal`.
 #[cfg(target_os = "linux")]
 fn kde_default_terminal() -> Option<String> {
-    for tool in ["kreadconfig6", "kreadconfig5"] {
-        for key in ["Terminal", "TerminalApplication"] {
-            let Ok(output) = std::process::Command::new(tool)
-                .args(["--file", "kdeglobals", "--group", "General", "--key", key])
-                .output()
-            else {
-                continue;
-            };
-            if !output.status.success() {
-                continue;
-            }
-            let value = String::from_utf8_lossy(&output.stdout);
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(value.to_owned());
-            }
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    let contents = std::fs::read_to_string(config_home.join("kdeglobals")).ok()?;
+
+    for key in ["TerminalApplication", "Terminal"] {
+        if let Some(value) = ini_value(&contents, "General", key) {
+            return Some(value);
         }
     }
     None
+}
+
+/// One `key=value` from `[group]` in an INI document.
+///
+/// A later duplicate wins, as KDE's own parser does: KDE rewrites the value by
+/// appending it to the group. Group and key names are matched
+/// case-insensitively, and an empty value counts as "not configured".
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn ini_value(contents: &str, group: &str, key: &str) -> Option<String> {
+    let mut in_group = false;
+    let mut found = None;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_group = line[1..line.len() - 1].trim().eq_ignore_ascii_case(group);
+            continue;
+        }
+        if !in_group {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case(key) {
+            continue;
+        }
+        let value = value.trim();
+        found = (!value.is_empty()).then(|| value.to_owned());
+    }
+    found
 }
 
 /// The working-directory flag each known terminal understands. A configured
@@ -1257,7 +1306,7 @@ fn is_pure_local(sources: &[TransferSource], destination: &str) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::{split_terminal_command, terminal_args};
+    use super::{ini_value, split_terminal_command, terminal_args};
 
     #[test]
     fn terminal_command_splits_program_and_extra_flags() {
@@ -1270,6 +1319,37 @@ mod tests {
             Some(("/opt/My Terminal/term".to_owned(), vec!["-e".to_owned()]))
         );
         assert_eq!(split_terminal_command("   "), None);
+    }
+
+    /// `kdeglobals` is read directly now; the group must be `[General]`, the
+    /// key order prefers `TerminalApplication`, and an empty value is "unset".
+    #[test]
+    fn reads_the_kde_terminal_from_kdeglobals() {
+        let document = "\
+[General]
+Terminal=konsole
+TerminalApplication=ghostty
+[KDE]
+Terminal=ignored
+";
+        assert_eq!(
+            ini_value(document, "General", "TerminalApplication").as_deref(),
+            Some("ghostty")
+        );
+        assert_eq!(
+            ini_value(document, "General", "Terminal").as_deref(),
+            Some("konsole")
+        );
+        // Other groups do not answer for `[General]`.
+        assert_eq!(
+            ini_value("[KDE]\nTerminal=xterm\n", "General", "Terminal"),
+            None
+        );
+        // A trailing empty value means the group's last word is "unset".
+        assert_eq!(
+            ini_value("[General]\nTerminal=\n", "General", "Terminal"),
+            None
+        );
     }
 
     #[test]
