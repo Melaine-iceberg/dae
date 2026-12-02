@@ -58,9 +58,13 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    // Cargo has used both `<profile>/build/<pkg>-<hash>/out` and
+    // `<profile>/build/<pkg>/<hash>/out`; a fixed ancestor count breaks on the
+    // other. `build/` always sits directly below the profile directory.
     let profile_dir = out_dir
         .ancestors()
-        .nth(3)
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(|build| build.parent())
         .expect("cargo profile directory")
         .to_path_buf();
     for dir in [profile_dir.clone(), profile_dir.join("deps")] {
