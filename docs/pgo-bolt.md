@@ -160,7 +160,9 @@ MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本�
 - Windows：`profiledCxxEnv` 在 `CXX` 未显式设置时，按 PATH 上的 `clang-cl`、
   `C:\Program Files\LLVM\bin\clang-cl.exe`、`DAE_LLVM_DIR` 的顺序找一份与 rustc 同 LLVM
   主版本的 clang-cl。clang-cl 使用 MSVC ABI 和同一套 Qt MSVC 导入库，cxx-qt 桥与 QML AOT
-  因此能和 Rust 进同一份 `.profdata`（2026-12-02 实测，见 §10）。找不到匹配的 clang-cl 时
+  因此能和 Rust 进同一份 `.profdata`（2026-12-02 实测，见 §10）。`release.yml` 的 Windows
+  Qt 腿会在训练前下载 LLVM 23.1.7 并把 `bin` 放进 `GITHUB_PATH`，所以正式发布的 C++ 半也
+  进 profile；Tauri 腿没有 cxx-qt 桥，不受影响。找不到匹配的 clang-cl 时
   保持 MSVC `cl.exe`，C++ 半不进 profile。注意 rustup 的 `llvm-profdata` 在 Windows 上
   可能不带 zlib，读不了 clang 写出的压缩 profraw；`pgo.mjs merge` 会回退到 PATH 上同
   LLVM 主版本的 `llvm-profdata`（也可用 `DAE_LLVM_PROFDATA` 显式指定）；
@@ -291,7 +293,11 @@ BOLT 只认 **ELF**（x86-64 / AArch64）。Windows 是 PE/COFF、macOS 是 Mach
 ## 5. CI 是怎么接的
 
 `release.yml` 的 **`build`（Tauri）与 `qt` 两条矩阵都跑标准两阶段 PGO**，Linux 额外多一层
-BOLT：
+BOLT。Qt 的两条腿在训练前都会装一份与 rustc 同 LLVM 主版本的 clang：Linux 用
+`scripts/install-llvm.sh 23`；Windows 下载官方 LLVM 23.1.7 的 `clang+llvm-…tar.xz` 到
+`%RUNNER_TEMP%\llvm-23.1.7`，解压后把 `bin` 追加到 `GITHUB_PATH`，所以 clang-cl 编译的
+cxx-qt 桥与 QML AOT 会和 Rust 进同一份 profile。安装是 best-effort：下载或版本检查失败
+只发 `::warning title=Windows clang-cl unavailable::`，训练与发布继续，C++ 半退回 MSVC。
 
 1. `bun scripts/opt/pgo.mjs train --seconds 45 --target <triple> [--qt]`：插桩构建 → 启动 app、
    打开生成的 `huge-natural` 语料（2,600 条非定宽名）并跑 45 秒（Linux 无 DISPLAY 时套

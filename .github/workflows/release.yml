@@ -476,6 +476,47 @@ jobs:
         if: matrix.platform == 'windows-latest'
         uses: microsoft/setup-WinAppCli@v0.2
 
+      # The Windows C++ bridge joins the Rust profile only when clang's LLVM
+      # major matches rustc's. windows-latest does not ship clang-cl, so install
+      # the official LLVM 23 archive and put it on PATH before PGO training.
+      # Qt stays MSVC-built: clang-cl targets the MSVC ABI and links the same
+      # Qt import libraries. Best-effort like the Linux leg — if the download
+      # or the version check fails, warn and let PGO continue with MSVC, so a
+      # missing optimiser input never blocks a release.
+      - name: Install LLVM 23 (Windows, clang-cl)
+        if: matrix.platform == 'windows-latest' && (github.event_name != 'workflow_dispatch' || inputs.perf)
+        shell: pwsh
+        env:
+          LLVM_VERSION: "23.1.7"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP "llvm-$env:LLVM_VERSION"
+          $clangCl = Join-Path $root 'bin\clang-cl.exe'
+          try {
+            $rustcMajor = ((& rustc -vV | Select-String '^LLVM version:').Line -split '\s+')[2].Split('.')[0]
+            if (-not (Test-Path $clangCl)) {
+              $archive = Join-Path $env:RUNNER_TEMP "llvm-$env:LLVM_VERSION.tar.xz"
+              $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/clang%2Bllvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc.tar.xz"
+              & "$env:SystemRoot\System32\curl.exe" -fsSL --retry 3 --retry-all-errors -o $archive $url
+              if ($LASTEXITCODE -ne 0) { throw "curl exited with $LASTEXITCODE" }
+              New-Item -ItemType Directory -Force -Path $root | Out-Null
+              # System bsdtar reads xz; --strip-components drops the archive's
+              # clang+llvm-... top directory.
+              & "$env:SystemRoot\System32\tar.exe" -xJf $archive -C $root --strip-components=1
+              if ($LASTEXITCODE -ne 0) { throw "tar exited with $LASTEXITCODE" }
+              Remove-Item -Force $archive
+            }
+            $clangMajor = ((& $clangCl --version | Select-Object -First 1) -split '\s+')[2].Split('.')[0]
+            if ($clangMajor -ne $rustcMajor) {
+              throw "clang-cl is LLVM $clangMajor but rustc is LLVM $rustcMajor"
+            }
+            "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+            Write-Host "clang-cl $(& $clangCl --version | Select-Object -First 1) on PATH"
+          } catch {
+            Write-Host "::warning title=Windows clang-cl unavailable::$($_.Exception.Message); the C++ bridge stays out of the PGO profile"
+          }
+
       # --- LLVM IR PGO ---------------------------------------------------
       # The Qt shell gets the same two-stage flow as the Tauri legs: an
       # instrumented build is trained on a generated corpus, merged, and the

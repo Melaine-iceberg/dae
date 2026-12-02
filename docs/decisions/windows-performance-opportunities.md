@@ -372,6 +372,7 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 
 - 官方 LLVM 23.1.7 的 `clang-cl` / `lld-link` 与 rustc 同为 LLVM 23；clang-cl 目标 `x86_64-pc-windows-msvc`，与 Qt 6.12.1 的 MSVC 预编译 DLL 使用同一 ABI 与导入库。cxx-qt 桥、`cpp/` 桥接与 QML AOT 单元编译、训练、merge、`-Cprofile-use` 构建和应用启动全部通过。
 - 代码：`scripts/opt/lib.mjs::profiledCxxEnv` 在 Windows 按 PATH → `C:\Program Files\LLVM\bin` → `DAE_LLVM_DIR` 查找同 LLVM 主版本的 `clang-cl`；`crates/dae-qt/build.rs` 与 `apps/dae/build.rs` 接受 `is_like_clang_cl()`；`pgo.mjs status` 在 Windows 也打印 C++ profile 选择。
+- CI：`release.yml` 的 Windows Qt 腿在 PGO 训练前下载官方 LLVM 23.1.7 的 `clang+llvm-…tar.xz`，解压到 `%RUNNER_TEMP%\llvm-23.1.7` 并把 `bin` 加入 `GITHUB_PATH`；安装失败只发 warning，训练回退 MSVC，不阻塞发布。
 - 合并：clang 23 的 C++ 插桩写压缩 profraw，rustup 的 `llvm-profdata`（未带 zlib）拒绝读取；`pgo.mjs merge` 现在检测该错误并回退到 PATH 上同 LLVM 主版本的 `llvm-profdata`。
 - 实测：C++ 半进 profile 后 `Total functions` **49,001 → 85,908**，profdata 13.6 → 23.1 MiB，`--covered` 中有 3,859 个 MSVC 修饰名（含 `dae_qt` 桥与 QML AOT）；迁移后二进制 120,000 行 `sort` 43.0 → 34.8 ms（−19.1%，两组不重叠），启动仍平线。
 - 已知无害告警：生成的 QML cache loader 在 profile-use 时报 `function control flow change detected (hash mismatch) [-Wbackend-plugin]`，因训练与正式构建的 QML 单元不同，计数被丢弃。
