@@ -852,6 +852,7 @@ Item {
             clip: true
             focus: false
             model: results
+            reuseItems: true
             boundsBehavior: Flickable.StopAtBounds
             cacheBuffer: 200
 
@@ -895,7 +896,20 @@ Item {
                 width: list.width
                 height: Theme.controlXl
 
+                property bool reusing: false
                 readonly property bool current: list.currentIndex === row.index
+
+                ListView.onPooled: {
+                    row.reusing = true
+                    paletteRowRipple.release()
+                }
+                ListView.onReused: {
+                    row.reusing = true
+                    Qt.callLater(function () {
+                        if (row !== null)
+                            row.reusing = false
+                    })
+                }
 
                 /// The chord is already drawn in the row, but it is text; the
                 /// description carries it to a reader that never sees the plate.
@@ -924,7 +938,7 @@ Item {
                         : (rowMouse.containsMouse ? Theme.hover : "transparent")
 
                     Behavior on color {
-                        enabled: Theme.motion
+                        enabled: Theme.motion && !row.reusing
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
 

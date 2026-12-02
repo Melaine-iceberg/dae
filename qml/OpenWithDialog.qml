@@ -255,6 +255,8 @@ FocusScope {
                     visible: apps.loaded && apps.error === ""
                     model: apps
                     clip: true
+                    reuseItems: true
+                    cacheBuffer: 400
                     spacing: 1
                     boundsBehavior: Flickable.StopAtBounds
                     focus: true

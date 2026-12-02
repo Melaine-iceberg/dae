@@ -575,6 +575,8 @@ FocusScope {
                     anchors.margins: 4
                     model: root.planItems
                     clip: true
+                    reuseItems: true
+                    cacheBuffer: 400
                     spacing: 1
                     boundsBehavior: Flickable.StopAtBounds
 

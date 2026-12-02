@@ -982,6 +982,7 @@ Item {
             anchors.topMargin: 32
             height: Math.min(contentHeight, 3 * 32)
             clip: true
+            reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: root.discovered
@@ -1106,6 +1107,7 @@ Item {
             anchors.topMargin: 32
             height: Math.min(contentHeight, 4 * 32)
             clip: true
+            reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: savedArea.savedSearches
@@ -1258,6 +1260,7 @@ Item {
             anchors.topMargin: 32
             height: Math.min(contentHeight, 6 * 32)
             clip: true
+            reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: tagsArea.tags

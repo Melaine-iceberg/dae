@@ -10,6 +10,7 @@ Rectangle {
     /// "quiet" (cancel/outlined), "primary" (filled), "danger" (filled error).
     property string tone: "quiet"
     property bool focused: false
+    property bool reusing: false
 
     signal clicked()
 
@@ -42,7 +43,7 @@ Rectangle {
     }
 
     Behavior on color {
-        enabled: Theme.motion
+        enabled: Theme.motion && !root.reusing
         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
     }
 

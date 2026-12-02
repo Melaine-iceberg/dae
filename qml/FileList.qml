@@ -2211,6 +2211,28 @@ Item {
                 /// A cut row stays legible but reads as pending (§7.1.7).
                 opacity: row.isCut ? 0.4 : 1
 
+                property bool reusing: false
+                property bool pooled: false
+
+                ListView.onPooled: {
+                    row.pooled = true
+                    row.reusing = true
+                    cellToolTip.hide()
+                    if (row.editing)
+                        root.cancelRename()
+                    if (renameInput.activeFocus)
+                        renameInput.focus = false
+                    renameInput.text = ""
+                }
+                ListView.onReused: {
+                    row.pooled = false
+                    row.reusing = true
+                    Qt.callLater(function () {
+                        if (row !== null)
+                            row.reusing = false
+                    })
+                }
+
                 readonly property bool dropTarget: root.dropTargetPath !== ""
                     && row.isDir && row.filePath === root.dropTargetPath
                 /// §10.4: this row's name cell is the field. The flag is the
@@ -2348,7 +2370,7 @@ Item {
                         : (rowHover.containsMouse ? Theme.hover : "transparent")
 
                     Behavior on color {
-                        enabled: Theme.motion
+                        enabled: Theme.motion && !row.reusing
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
                 }
@@ -2366,7 +2388,7 @@ Item {
                     visible: row.flash || opacity > 0
                     Accessible.ignored: true
                     Behavior on opacity {
-                        enabled: Theme.motion
+                        enabled: Theme.motion && !row.reusing
                         OpacityAnimator {
                             duration: Theme.motionEffects
                             easing.type: Theme.motionEaseEffects
@@ -2537,8 +2559,8 @@ Item {
                     width: 12
                     height: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    active: row.measuring
-                    visible: row.measuring
+                    active: row.measuring && !row.pooled
+                    visible: active
                     Accessible.ignored: true
 
                     sourceComponent: Shape {
@@ -3059,7 +3081,8 @@ Item {
                         /// the way a file manager's rename always has; Escape
                         /// is the one gesture that discards it.
                         onActiveFocusChanged: {
-                            if (!activeFocus && row.editing && root.renamePath !== "")
+                            if (!activeFocus && !row.pooled && row.visible
+                                    && row.editing && root.renamePath !== "")
                                 root.commitRename()
                         }
 

@@ -2486,6 +2486,8 @@ FocusScope {
                     width: content.width - 48
                     height: content.height - 256
                     clip: true
+                    reuseItems: true
+                    cacheBuffer: 320
                     model: parent.tags
                     spacing: 2
 
@@ -2497,6 +2499,12 @@ FocusScope {
                         height: Theme.controlLg
                         radius: Theme.radiusSm
                         color: "transparent"
+
+                        ListView.onPooled: {
+                            if (nameInput.activeFocus)
+                                nameInput.focus = false
+                        }
+                        ListView.onReused: nameInput.text = tagRow.modelData.name
 
                         Rectangle {
                             x: 0

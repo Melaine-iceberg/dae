@@ -348,6 +348,8 @@ FocusScope {
                     anchors.margins: 4
                     model: browser
                     clip: true
+                    reuseItems: true
+                    cacheBuffer: 400
                     spacing: 1
                     boundsBehavior: Flickable.StopAtBounds
 

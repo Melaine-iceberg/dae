@@ -205,6 +205,8 @@ Dialog {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         clip: true
+        reuseItems: true
+        cacheBuffer: 320
         model: root.holders
         boundsBehavior: Flickable.StopAtBounds
         spacing: 2
@@ -218,8 +220,18 @@ Dialog {
             width: holderList.width
             height: 44
 
+            property bool reusing: false
             readonly property int pid: Number(modelData.pid)
             readonly property string processName: String(modelData.name)
+
+            ListView.onPooled: holderRow.reusing = true
+            ListView.onReused: {
+                holderRow.reusing = true
+                Qt.callLater(function () {
+                    if (holderRow !== null)
+                        holderRow.reusing = false
+                })
+            }
 
             Rectangle {
                 anchors.fill: parent
@@ -258,6 +270,7 @@ Dialog {
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
+                reusing: holderRow.reusing
                 label: root.confirmingPid === holderRow.pid
                     ? qsTr("确认结束") : qsTr("结束进程")
                 tone: root.confirmingPid === holderRow.pid ? "danger" : "quiet"

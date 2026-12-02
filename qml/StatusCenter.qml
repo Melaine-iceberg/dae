@@ -192,6 +192,8 @@ Item {
             anchors.margins: 8
             anchors.topMargin: 0
             clip: true
+            reuseItems: true
+            cacheBuffer: 400
             model: root.records
             spacing: 1
 

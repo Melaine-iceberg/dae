@@ -775,11 +775,20 @@ Item {
                 property real dragStartY: 0
                 property var dragPaths: []
 
-                function prepareDrag(mouse) {
+                function resetDrag() {
                     clickSuppressed = false
                     dragArmed = false
                     dragStarted = false
+                    dragStartX = 0
+                    dragStartY = 0
                     dragPaths = []
+                }
+
+                ListView.onPooled: row.resetDrag()
+                ListView.onReused: row.resetDrag()
+
+                function prepareDrag(mouse) {
+                    resetDrag()
                     if (pane.tab === null || pane.listing.remote)
                         return
                     const wasSelected = row.selected

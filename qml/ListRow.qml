@@ -29,6 +29,20 @@ Item {
     /// Set by an owner that handles a drag: the release that follows must not
     /// also count as a click.
     property bool clickSuppressed: false
+    property bool reusing: false
+
+    ListView.onPooled: {
+        row.reusing = true
+        row.clickSuppressed = false
+    }
+    ListView.onReused: {
+        row.reusing = true
+        row.clickSuppressed = false
+        Qt.callLater(function () {
+            if (row !== null)
+                row.reusing = false
+        })
+    }
 
     property int rowHeight: Theme.rowSpacious
     property int contentInset: 8
@@ -111,7 +125,7 @@ Item {
         Accessible.ignored: true
 
         Behavior on color {
-            enabled: Theme.motion
+            enabled: Theme.motion && !row.reusing
             ColorAnimation {
                 duration: Theme.motionFast
                 easing.type: Theme.motionEaseEffects
@@ -133,7 +147,7 @@ Item {
         Accessible.ignored: true
 
         Behavior on opacity {
-            enabled: Theme.motion
+            enabled: Theme.motion && !row.reusing
             OpacityAnimator {
                 duration: Theme.motionEffects
                 easing.type: Theme.motionEaseEffects

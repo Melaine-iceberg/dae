@@ -501,6 +501,8 @@ Item {
                 height: root.listHeight
                 visible: height > 0
                 clip: true
+                reuseItems: true
+                cacheBuffer: 400
                 boundsBehavior: Flickable.StopAtBounds
                 model: root.branchRows()
 

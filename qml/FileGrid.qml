@@ -328,6 +328,8 @@ Item {
         /// them, and the buffer keeps a few rows of them warm above and below.
         reuseItems: true
         cacheBuffer: 1200
+        onContentYChanged: tileToolTip.hide()
+        onContentXChanged: tileToolTip.hide()
         /// The grid is the startup surface when the session opens in grid
         /// mode; the detail list marks the same stage when it is showing.
         onContentHeightChanged: if (count > 0 && contentHeight > 0)
@@ -363,6 +365,12 @@ Item {
             readonly property bool hasThumbnail: cell.thumbnailSource !== ""
             readonly property bool showImage: cell.hasThumbnail
                 && thumbImage.status === Image.Ready
+
+            GridView.onPooled: {
+                tileToolTip.hide()
+                hover.resetDrag()
+            }
+            GridView.onReused: hover.resetDrag()
 
             /// A tile is one row of the grid to a reader, even though it has
             /// two lines of its own: the name is the name, and press opens the
@@ -565,11 +573,17 @@ Item {
                 property var dragPaths: []
                 property bool suppressClick: false
 
-                function prepareDrag(mouse) {
-                    suppressClick = false
+                function resetDrag() {
                     dragArmed = false
                     dragStarted = false
+                    dragStartX = 0
+                    dragStartY = 0
                     dragPaths = []
+                    suppressClick = false
+                }
+
+                function prepareDrag(mouse) {
+                    resetDrag()
                     if (root.model === null || root.model.remote)
                         return
                     const selected = cell.selected
