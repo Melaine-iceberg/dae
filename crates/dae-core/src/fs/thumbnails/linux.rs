@@ -952,6 +952,7 @@ fn png_file(path: PathBuf) -> Thumbnail {
         mime: "image/png",
         bytes: Vec::new(),
         path: Some(path),
+        bitmap: None,
     }
 }
 
@@ -960,6 +961,7 @@ fn png_bytes(bytes: Vec<u8>) -> Thumbnail {
         mime: "image/png",
         bytes,
         path: None,
+        bitmap: None,
     }
 }
 

@@ -175,9 +175,16 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
                                      Qt::SmoothTransformation);
             }
         } else if (!thumbnail.bytes.empty()) {
-            image = QImage::fromData(
-                reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
-                int(thumbnail.bytes.size()));
+            if (thumbnail.raw) {
+                image = dae_qt::raw_image(
+                    reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
+                    thumbnail.width, thumbnail.height, thumbnail.stride,
+                    thumbnail.premultiplied);
+            } else {
+                image = QImage::fromData(
+                    reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
+                    int(thumbnail.bytes.size()));
+            }
         }
     }
 
@@ -310,6 +317,12 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
     }
 
     QImage image = icon_image(icon);
+    // The shared generic folder glyph is one system 32 px bitmap; the URL can
+    // be requested at any device size. Scale it once here, where the provider
+    // caches the answer, rather than in the list delegate.
+    if (!image.isNull() && body == QStringLiteral("folder") && image.width() != dimension)
+        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
     if (image.isNull() && daeIcon) {
         // A portable build ships `dae.png` beside the executable and an
         // installed one puts it in hicolor; neither is guaranteed in a

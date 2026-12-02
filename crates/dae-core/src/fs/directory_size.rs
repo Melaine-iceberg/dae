@@ -9,7 +9,7 @@ use super::error::FileSystemError;
 use super::types::path_to_string;
 use super::url::Scheme;
 use super::vfs;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use ignore::{WalkBuilder, WalkState};
 #[cfg(target_os = "linux")]
 use rayon::prelude::*;
@@ -155,7 +155,12 @@ pub(super) fn walk_directory_size(
         walk_directory_size_linux(directory, cancelled, progress)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        walk_directory_size_windows(directory, cancelled, progress)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         if let Some((total, reported)) = walk_small_tree(directory, cancelled) {
             // Replayed only once the serial walk owns the answer: a partial
@@ -334,7 +339,7 @@ fn sum_small_at(
 
 /// The options every size walk uses: everything the shell would count, no
 /// standard ignore filters, and symlinks never followed.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn size_builder(directory: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(directory);
     builder
@@ -349,7 +354,7 @@ fn size_builder(directory: &Path) -> WalkBuilder {
 /// caller replays through `progress` once this arm owns the answer. `None`
 /// means the tree is larger and the caller has to restart it under the
 /// parallel walker, discarding the partial total reached here.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn walk_small_tree(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec<u64>)> {
     let mut total = 0u64;
     let mut visited = 0u64;
@@ -377,6 +382,179 @@ fn walk_small_tree(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec
     }
 
     Some((total, reported))
+}
+
+/// Windows sums a tree with the shared find walk: one `FindFirstFileExW`
+/// batch per directory, and sizes and kinds straight out of the
+/// `WIN32_FIND_DATAW` the OS already filled — no `stat` per file. Small trees
+/// keep the serial attempt for the same reason the other platforms do; a large
+/// one spreads whole directories across threads, so a single wide directory is
+/// still one thread's work.
+#[cfg(windows)]
+fn walk_directory_size_windows(
+    directory: &Path,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(u64) + Send + Sync),
+) -> u64 {
+    use crate::fs::local::windows_find::FindEntries;
+
+    if let Some((total, reported)) = walk_small_tree_windows(directory, cancelled) {
+        for current in reported {
+            progress(current);
+        }
+        return total;
+    }
+
+    let total = AtomicU64::new(0);
+    let work = SizeWork::new(directory);
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(directory) = work.next(cancelled) {
+                    let mut children = Vec::new();
+                    if let Ok(mut entries) = FindEntries::open(&directory) {
+                        while let Some(entry) = entries.next_entry() {
+                            if cancelled.load(AtomicOrdering::Relaxed) {
+                                break;
+                            }
+                            if entry.is_symlink() {
+                                continue;
+                            }
+                            if entry.is_directory() {
+                                children.push(directory.join(entry.name()));
+                            } else {
+                                let length = entry.size();
+                                let current =
+                                    total.fetch_add(length, AtomicOrdering::Relaxed) + length;
+                                progress(current);
+                            }
+                        }
+                    }
+                    work.finish(children);
+                }
+            });
+        }
+    });
+
+    total.load(AtomicOrdering::Relaxed)
+}
+
+/// Sums a Windows tree on the calling thread while it stays within
+/// [`SERIAL_ENTRY_LIMIT`] entries, buffering the running totals the caller
+/// replays once this arm owns the answer.
+#[cfg(windows)]
+fn walk_small_tree_windows(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec<u64>)> {
+    use crate::fs::local::windows_find::FindEntries;
+
+    let mut total = 0u64;
+    let mut visited = 0u64;
+    let mut reported = Vec::new();
+    let mut stack = vec![directory.to_path_buf()];
+
+    while let Some(directory) = stack.pop() {
+        if cancelled.load(AtomicOrdering::Relaxed) {
+            return Some((total, reported));
+        }
+
+        let Ok(mut entries) = FindEntries::open(&directory) else {
+            continue;
+        };
+
+        while let Some(entry) = entries.next_entry() {
+            if cancelled.load(AtomicOrdering::Relaxed) {
+                return Some((total, reported));
+            }
+
+            visited += 1;
+            if visited > SERIAL_ENTRY_LIMIT {
+                return None;
+            }
+
+            if entry.is_symlink() {
+                continue;
+            }
+            if entry.is_directory() {
+                stack.push(directory.join(entry.name()));
+            } else {
+                total += entry.size();
+                reported.push(total);
+            }
+        }
+    }
+
+    Some((total, reported))
+}
+
+/// The directory queue the Windows size walk shares between its threads: LIFO
+/// for a warm page cache, finished when nothing is queued and no thread is
+/// still walking a directory it popped.
+#[cfg(windows)]
+struct SizeWork {
+    queue: std::sync::Mutex<SizeQueue>,
+    wake: std::sync::Condvar,
+}
+
+#[cfg(windows)]
+struct SizeQueue {
+    directories: Vec<PathBuf>,
+    active: usize,
+    done: bool,
+}
+
+#[cfg(windows)]
+impl SizeWork {
+    fn new(root: &Path) -> Self {
+        Self {
+            queue: std::sync::Mutex::new(SizeQueue {
+                directories: vec![root.to_path_buf()],
+                active: 0,
+                done: false,
+            }),
+            wake: std::sync::Condvar::new(),
+        }
+    }
+
+    fn next(&self, cancelled: &AtomicBool) -> Option<PathBuf> {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+
+        loop {
+            if queue.done || cancelled.load(AtomicOrdering::Relaxed) {
+                queue.done = true;
+                queue.directories.clear();
+                self.wake.notify_all();
+                return None;
+            }
+            if let Some(directory) = queue.directories.pop() {
+                queue.active += 1;
+                return Some(directory);
+            }
+            if queue.active == 0 {
+                queue.done = true;
+                self.wake.notify_all();
+                return None;
+            }
+
+            queue = self
+                .wake
+                .wait(queue)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    fn finish(&self, children: Vec<PathBuf>) {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        queue.active -= 1;
+        queue.directories.extend(children);
+
+        if !queue.directories.is_empty() {
+            self.wake.notify_one();
+        } else if queue.active == 0 {
+            queue.done = true;
+            self.wake.notify_all();
+        }
+    }
 }
 
 /// Emits a running total at most once per throttle window. The
@@ -526,6 +704,76 @@ mod tests {
         println!(
             "throughput {:.1} MiB/s",
             mebibytes / (median_ms / 1000.0).max(f64::MIN_POSITIVE)
+        );
+    }
+
+    /// The walk the Windows arm replaced: `ignore`'s `WalkBuilder` with a
+    /// `metadata` call per file. Same fixture, same answer.
+    ///
+    /// ```bash
+    /// DAE_DIRECTORY_SIZE_BENCH=K:/dae-bench/deep \
+    ///   cargo test -p dae-core --lib -- --ignored --nocapture reports_the_ignore_walk_cost
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "prints the ignore-walk vs find-walk cost for DAE_DIRECTORY_SIZE_BENCH"]
+    fn reports_the_ignore_walk_cost() {
+        use ignore::{WalkBuilder, WalkState};
+        use std::time::Instant;
+
+        let Some(root) = std::env::var_os("DAE_DIRECTORY_SIZE_BENCH") else {
+            panic!("set DAE_DIRECTORY_SIZE_BENCH to a directory to measure");
+        };
+        let root = PathBuf::from(root);
+        let cancelled = AtomicBool::new(false);
+
+        let find_walk = || {
+            let started = Instant::now();
+            let total = measure_directory(&root, &cancelled);
+            (started.elapsed(), total)
+        };
+        let ignore_walk = || {
+            let total = AtomicU64::new(0);
+            let started = Instant::now();
+            let mut builder = WalkBuilder::new(&root);
+            builder
+                .standard_filters(false)
+                .hidden(false)
+                .follow_links(false);
+            builder.build_parallel().run(|| {
+                Box::new(|result| {
+                    if let Ok(entry) = result
+                        && entry.file_type().is_some_and(|kind| kind.is_file())
+                        && let Ok(metadata) = entry.metadata()
+                    {
+                        total.fetch_add(metadata.len(), AtomicOrdering::Relaxed);
+                    }
+                    WalkState::Continue
+                })
+            });
+            (started.elapsed(), total.load(AtomicOrdering::Relaxed))
+        };
+
+        let (_, expected) = find_walk();
+        // Two warm passes each, then five timed samples; medians keep one
+        // scheduler hiccup from deciding the answer.
+        for _ in 0..2 {
+            assert_eq!(find_walk().1, expected);
+            assert_eq!(ignore_walk().1, expected);
+        }
+        let mut find_samples = Vec::new();
+        let mut ignore_samples = Vec::new();
+        for _ in 0..5 {
+            find_samples.push(find_walk().0);
+            ignore_samples.push(ignore_walk().0);
+        }
+        find_samples.sort_unstable();
+        ignore_samples.sort_unstable();
+        println!(
+            "{}: find {:?}, ignore {:?}",
+            root.display(),
+            find_samples[2],
+            ignore_samples[2]
         );
     }
 

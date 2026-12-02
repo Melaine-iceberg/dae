@@ -5,20 +5,22 @@
 //! and the two callers have to agree on one apartment and one cache rather than
 //! maintaining two.
 //!
-//! What this module adds is the seam: the raw PNG the shell hands over is
-//! labelled, and the folder case stops being a special one. `IShellItemImageFactory`
-//! resolves a directory exactly as it resolves a file, so `is_dir` needs no
-//! branch here — unlike on Linux, where a folder's icon lives in a different
-//! context of the theme than a file's does.
+//! What this module adds is the seam: the icon the shell draws is pixels
+//! (`BitmapLayout`), and the PNG form exists only for callers that need
+//! self-contained bytes. [`extract`] keeps the PNG form for `data:` URLs;
+//! [`extract_decoded`] and [`extract_type_decoded`] hand over pixels. `IShellItemImageFactory` resolves a directory exactly
+//! as it resolves a file, so `is_dir` needs no branch here — unlike on Linux,
+//! where a folder's icon lives in a different context of the theme than a
+//! file's does.
 //!
-//! The one exception is [`extract_type`], which does not go through that pipeline:
-//! a type icon is a question about a *registration*, not about a file, and the
-//! shell answers it from the name alone.
+//! The one exception is [`extract_type`], which does not go through that
+//! pipeline: a type icon is a question about a *registration*, not about a file,
+//! and the shell answers it from the name alone.
 
-use super::FileIcon;
-use crate::fs::windows_image::{ShellImage, shell_image_png};
+use super::{BitmapLayout, FileIcon};
+use crate::fs::windows_image::{ShellBitmap, ShellImage, shell_image_bitmap, shell_image_png};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
     SHGetFileInfoW,
@@ -37,6 +39,13 @@ pub(super) fn extract(path: &str, size: u32, _is_dir: bool) -> Option<FileIcon> 
     })
 }
 
+/// The same icon as [`extract`], as raw RGBA pixels: the Qt provider adopts
+/// them directly, so neither the encoder here nor `QImage::fromData` on the
+/// other side runs.
+pub(super) fn extract_decoded(path: &str, size: u32, _is_dir: bool) -> Option<FileIcon> {
+    shell_image_bitmap(path, size, ShellImage::Icon).map(raw_icon)
+}
+
 /// The icon the shell is *registered* to draw for an extension — the same bitmap
 /// for every file that shares it, which is what makes one request serve a column.
 ///
@@ -51,11 +60,54 @@ pub(super) fn extract(path: &str, size: u32, _is_dir: bool) -> Option<FileIcon> 
 /// scale is 27), so that fits without upscaling. `size` only chooses between the
 /// two system sizes, because the large/small pair is all this API offers.
 pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
-    // A placeholder name: only its extension is read.
-    let name: Vec<u16> = format!("type.{extension}")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let png = registered_icon(&format!("type.{extension}"), FILE_ATTRIBUTE_NORMAL.0, size)
+        .and_then(icon_to_bitmap)
+        .and_then(crate::fs::windows_image::rgba_to_png)?;
+    Some(FileIcon {
+        mime: "image/png",
+        bytes: png,
+        bitmap: None,
+    })
+}
+
+pub(super) fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIcon> {
+    registered_icon(&format!("type.{extension}"), FILE_ATTRIBUTE_NORMAL.0, size)
+        .and_then(icon_to_bitmap)
+        .map(raw_icon)
+}
+
+/// The generic folder glyph. Every directory without custom artwork (a
+/// `desktop.ini` icon, a known folder's own image) draws this, so the image
+/// provider can cache one answer for a whole column instead of asking the shell
+/// once per directory. `SHGFI_USEFILEATTRIBUTES` lets the shell classify the
+/// name by the attribute alone; the path does not have to exist.
+pub(super) fn folder_decoded(size: u32) -> Option<FileIcon> {
+    folder_icon(size).map(raw_icon)
+}
+
+fn folder_icon(size: u32) -> Option<ShellBitmap> {
+    registered_icon("folder", FILE_ATTRIBUTE_DIRECTORY.0, size).and_then(icon_to_bitmap)
+}
+
+fn raw_icon(bitmap: ShellBitmap) -> FileIcon {
+    FileIcon {
+        mime: "image/rgba8",
+        bytes: bitmap.bytes,
+        bitmap: Some(BitmapLayout {
+            width: bitmap.width,
+            height: bitmap.height,
+            stride: bitmap.stride,
+            // The shell's alpha is kept as it always was through the PNG path,
+            // which also has no premultiplied form: Qt receives straight RGBA.
+            premultiplied: false,
+        }),
+    }
+}
+
+/// The `HICON` `SHGetFileInfoW` resolves for `name` and the given attributes,
+/// destroyed before this returns.
+fn registered_icon(name: &str, attributes: u32, size: u32) -> Option<HICON> {
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
 
     let mut info = SHFILEINFOW::default();
     let flags = SHGFI_ICON
@@ -70,7 +122,7 @@ pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
     let result = unsafe {
         SHGetFileInfoW(
             PCWSTR(name.as_ptr()),
-            FILE_ATTRIBUTE_NORMAL,
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attributes),
             Some(&mut info),
             std::mem::size_of::<SHFILEINFOW>() as u32,
             flags,
@@ -80,37 +132,28 @@ pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
         return None;
     }
 
-    let bytes = icon_to_png(info.hIcon);
-    // SAFETY: the icon came from `SHGetFileInfoW`, is owned here, and is
-    // destroyed on the way out whether or not the rasterization worked.
-    unsafe {
-        let _ = DestroyIcon(info.hIcon);
-    };
-
-    bytes.map(|bytes| FileIcon {
-        mime: "image/png",
-        bytes,
-        bitmap: None,
-    })
+    Some(info.hIcon)
 }
 
-/// An `HICON` as PNG bytes, through the colour bitmap inside it.
+/// An `HICON` as raw pixels, through the colour bitmap inside it.
 ///
 /// The same two steps the context-menu code runs for a command's icon resource:
-/// `GetIconInfo` for the DIB, then [`crate::fs::windows_image::bitmap_to_png`]
+/// `GetIconInfo` for the DIB, then [`crate::fs::windows_image::bitmap_to_rgba`]
 /// out of GDI. A monochrome icon carries no colour bitmap, which the shared
 /// conversion reads as the miss it is — the generic glyph beats a black-and-white
 /// surprise.
-fn icon_to_png(icon: HICON) -> Option<Vec<u8>> {
+fn icon_to_bitmap(icon: HICON) -> Option<ShellBitmap> {
     let mut info = ICONINFO::default();
     // SAFETY: `icon` is a live icon handle and `info` a valid out-pointer.
     unsafe { GetIconInfo(icon, &mut info) }.ok()?;
 
-    let png = crate::fs::windows_image::bitmap_to_png(info.hbmColor);
-    // SAFETY: `GetIconInfo` hands over two bitmaps that the caller owns.
+    let bitmap = crate::fs::windows_image::bitmap_to_rgba(info.hbmColor);
+    // SAFETY: `GetIconInfo` hands over two bitmaps that the caller owns, and
+    // the icon itself came from `SHGetFileInfoW`.
     unsafe {
         let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
         let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        let _ = DestroyIcon(icon);
     }
-    png
+    bitmap
 }

@@ -122,7 +122,11 @@ pub fn extract_decoded(path: &str, size: u32, is_dir: bool) -> Option<FileIcon> 
     {
         linux::extract_decoded(path, size, is_dir)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows::extract_decoded(path, size, is_dir)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         backend::extract(path, size, is_dir)
     }
@@ -134,7 +138,11 @@ pub fn extract_type_decoded(extension: &str, size: u32) -> Option<FileIcon> {
     {
         linux::extract_type_decoded(extension, size)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows::extract_type_decoded(extension, size)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         backend::extract_type(extension, size)
     }
@@ -153,20 +161,25 @@ pub fn extract_executable_decoded(size: u32) -> Option<FileIcon> {
     }
 }
 
-/// The theme's generic directory icon at `size`, decoded to RGBA pixels.
+/// The generic directory icon at `size`, decoded to RGBA pixels.
 ///
 /// On Linux the theme search ignores the path for an ordinary directory: every
-/// folder without a custom `.directory` icon draws the same `folder` name. The
-/// shell can therefore ask for one shared answer and cache it once, instead of
-/// keying an identical bitmap by every directory in the listing. The other
-/// platforms return `None`, because there a folder's own artwork makes the
-/// answer path-dependent.
+/// folder without a custom `.directory` icon draws the same `folder` name. On
+/// Windows the shell's file-attribute icon answers the same question without a
+/// path. Either way the shell can ask for one shared answer and cache it once,
+/// instead of keying an identical bitmap by every directory in the listing.
+/// macOS returns `None`, because there a folder's own artwork makes the answer
+/// path-dependent.
 pub fn folder_decoded(size: u32) -> Option<FileIcon> {
     #[cfg(target_os = "linux")]
     {
         linux::extract_folder_decoded(size)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows::folder_decoded(size)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = size;
         None
@@ -197,4 +210,29 @@ pub fn named(_name: &str, _size: u32) -> Option<FileIcon> {
 #[cfg(not(target_os = "linux"))]
 pub fn named_decoded(_name: &str, _size: u32) -> Option<FileIcon> {
     None
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// The Windows provider takes pixels, not a PNG: every decoded entry point
+    /// must hand back a `BitmapLayout` whose buffer matches its geometry.
+    #[test]
+    fn decoded_windows_icons_are_raw_pixels() {
+        let icon = extract_decoded(r"C:\Windows\System32\notepad.exe", 36, false)
+            .expect("notepad.exe exposes a shell icon");
+        let bitmap = icon.bitmap.expect("the decoded path returns pixels");
+        assert_eq!(bitmap.stride, bitmap.width * 4);
+        assert_eq!(
+            icon.bytes.len(),
+            (bitmap.width * bitmap.height * 4) as usize
+        );
+
+        let typed = extract_type_decoded("txt", 32).expect("txt has a registered icon");
+        assert!(typed.bitmap.is_some(), "type icons are decoded too");
+
+        let folder = folder_decoded(36).expect("the generic folder icon exists");
+        assert!(folder.bitmap.is_some(), "the shared folder icon is decoded");
+    }
 }

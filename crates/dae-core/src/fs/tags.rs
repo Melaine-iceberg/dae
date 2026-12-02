@@ -166,9 +166,9 @@ struct IndexShard {
 /// per-file lock and keeps concurrent tag edits from losing each other.
 static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
-/// Per-volume answer to "can this file system carry a tag stream?". A negative
-/// answer is cached, so a read-only or exFAT volume costs one failed probe for
-/// the process, not one per write.
+/// Per-volume answer to "can this file system carry a tag stream?". Cached so
+/// the volume is asked once per process; on Windows the answer is the volume's
+/// `FILE_NAMED_STREAMS` flag, on Unix it is one xattr probe.
 static STREAM_SUPPORT: LazyLock<Mutex<HashMap<String, bool>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -1390,39 +1390,130 @@ impl TagStore {
     }
 
     fn mark_stream_unsupported(&self, path: &str) {
+        #[cfg(not(windows))]
         if let Some(parent) = Path::new(path).parent() {
             let key = self.volume_key(&parent.to_string_lossy());
             if let Ok(mut cache) = STREAM_SUPPORT.lock() {
                 cache.insert(key, false);
             }
         }
+
+        // Windows learns the answer from the volume, not from a write: one
+        // read-only file or denied directory inside a volume that does carry
+        // named streams must not turn the whole volume index-only.
+        #[cfg(windows)]
+        let _ = path;
     }
 
-    /// Probes a volume once by creating a temporary file in `directory` and
-    /// writing the tag stream to it. A directory that is not writable, or a
-    /// file system without ADS/xattr support, answers `false` and is
-    /// remembered.
+    /// The volume answer, cached once per volume.
+    ///
+    /// Windows asks `FILE_NAMED_STREAMS`, which is a file-system property: it
+    /// is set on NTFS and ReFS and clear on FAT32/exFAT, it is correct inside a
+    /// read-only directory, and answering it touches no disk. The previous
+    /// probe created, wrote, read and deleted a real file in the first
+    /// directory it saw, so a protected folder (`C:\Program Files`) poisoned
+    /// the cache and a removable FAT stick paid for a pointless write.
+    ///
+    /// Unix keeps the xattr probe: there is no volume-level flag that answers
+    /// it, and `setxattr` support is a property of the mounted file system.
     fn stream_supported(&self, directory: &Path) -> bool {
-        let key = self.volume_key(&directory.to_string_lossy());
+        let key = self.stream_cache_key(directory);
         if let Ok(cache) = STREAM_SUPPORT.lock()
             && let Some(answer) = cache.get(&key)
         {
             return *answer;
         }
 
-        let probe = directory.join(format!(".dae-tag-probe-{}", std::process::id()));
-        let written = fs::write(&probe, b"").is_ok()
-            && write_stream(&probe.to_string_lossy(), &["probe".to_owned()]).is_ok();
-        let read_back = read_stream(&probe.to_string_lossy()).ok().flatten();
-        let supported = written && read_back.is_some_and(|ids| ids == ["probe"]);
-        let _ = remove_stream(&probe.to_string_lossy());
-        let _ = fs::remove_file(&probe);
+        let supported = volume_stream_support(directory);
 
         if let Ok(mut cache) = STREAM_SUPPORT.lock() {
             cache.insert(key, supported);
         }
         supported
     }
+}
+
+impl TagStore {
+    /// The `STREAM_SUPPORT` key. On Windows this must be the volume root, not
+    /// the drive letter: a volume mounted in a folder (`C:\mnt\refs`) shares
+    /// its drive letter with the host volume but not its file-system flags, so
+    /// a drive-letter key would answer one volume's capability for the other.
+    /// Index shards keep their drive-letter `volume_key`.
+    fn stream_cache_key(&self, directory: &Path) -> String {
+        #[cfg(windows)]
+        if let Some(root) = windows_volume_root(directory) {
+            return String::from_utf16_lossy(&root)
+                .trim_end_matches('\0')
+                .to_lowercase();
+        }
+
+        self.volume_key(&directory.to_string_lossy())
+    }
+}
+
+/// The mount root `GetVolumePathNameW` reports for `directory`: a drive root
+/// or a directory a volume is mounted on. The returned buffer is NUL-terminated.
+#[cfg(windows)]
+fn windows_volume_root(directory: &Path) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::core::PCWSTR;
+
+    let path: Vec<u16> = directory
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // `GetVolumePathNameW` needs MAX_PATH + 1 units.
+    let mut root = vec![0u16; 261];
+    // SAFETY: `path` is NUL-terminated and outlives the call; `root` is the
+    // buffer the API writes its NUL-terminated answer into.
+    unsafe { GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root) }
+        .ok()
+        .map(|()| root)
+}
+
+/// Whether the file system under `directory` can carry the tag store.
+#[cfg(windows)]
+fn volume_stream_support(directory: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    use windows::Win32::System::SystemServices::FILE_NAMED_STREAMS;
+    use windows::core::PCWSTR;
+
+    let Some(root) = windows_volume_root(directory) else {
+        return false;
+    };
+
+    let mut flags = 0u32;
+    // SAFETY: `root` now holds the NUL-terminated volume path; every buffer
+    // this call would write is omitted, and `flags` is a valid out-parameter.
+    unsafe {
+        GetVolumeInformationW(
+            PCWSTR(root.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            None,
+        )
+    }
+    .is_ok()
+        && flags & FILE_NAMED_STREAMS != 0
+}
+
+/// Unix probes the mounted file system once with a real xattr on a temporary
+/// file: no volume-level flag reports xattr support.
+#[cfg(not(windows))]
+fn volume_stream_support(directory: &Path) -> bool {
+    let probe = directory.join(format!(".dae-tag-probe-{}", std::process::id()));
+    let written = fs::write(&probe, b"").is_ok()
+        && write_stream(&probe.to_string_lossy(), &["probe".to_owned()]).is_ok();
+    let read_back = read_stream(&probe.to_string_lossy()).ok().flatten();
+    let supported = written && read_back.is_some_and(|ids| ids == ["probe"]);
+    let _ = remove_stream(&probe.to_string_lossy());
+    let _ = fs::remove_file(&probe);
+    supported
 }
 
 fn stream_source() -> TagSource {
@@ -1767,6 +1858,53 @@ mod tests {
     /// gets its own volume wording via a distinct config dir; the cache is
     /// intentionally shared with production since a volume's answer does not
     /// change while the process runs.
+    /// The Windows answer is the volume's `FILE_NAMED_STREAMS` flag, so asking
+    /// must not create, write or delete anything in the directory — and a
+    /// READONLY directory, where the old probe's `fs::write` could fail, still
+    /// answers "supported".
+    #[cfg(windows)]
+    #[test]
+    fn volume_capability_touches_no_files_even_in_a_read_only_directory() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
+            SetFileAttributesW,
+        };
+        use windows::core::PCWSTR;
+
+        let (dir, store, _file) = fixture();
+        let folder = dir.path().join("read-only-folder");
+        fs::create_dir(&folder).expect("create the folder");
+
+        let wide: Vec<u16> = folder
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        let before = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+        assert_ne!(before, u32::MAX, "the fixture directory exists");
+        // SAFETY: same buffer; the attribute is a valid DOS attribute set.
+        unsafe {
+            SetFileAttributesW(
+                PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(before | FILE_ATTRIBUTE_READONLY.0),
+            )
+        }
+        .expect("mark the directory read-only");
+
+        assert!(store.stream_supported(&folder));
+        assert_eq!(
+            fs::read_dir(&folder).expect("list the folder").count(),
+            0,
+            "the capability check must not leave a probe file behind"
+        );
+
+        // SAFETY: restore the attribute the fixture started with.
+        unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(before)) }
+            .expect("restore the directory attributes");
+    }
+
     fn fixture() -> (tempfile::TempDir, TagStore, PathBuf) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = tempfile::tempdir().expect("temp dir");

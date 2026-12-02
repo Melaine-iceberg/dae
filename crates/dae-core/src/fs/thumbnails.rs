@@ -20,7 +20,7 @@ use std::time::SystemTime;
 /// One thumbnail a desktop produced, labelled with the type its bytes carry.
 ///
 /// The label travels with the bytes because the producer decides the format: the
-/// Windows shell hands back a bitmap this crate encodes as PNG, and a Linux
+/// Windows shell hands back pixels (carried as `bytes` + `bitmap`), and a Linux
 /// `.thumbnailer` is asked for a `.png` output name and checked against its
 /// signature. A caller answers its protocol request with the pair verbatim
 /// rather than assuming one.
@@ -33,6 +33,10 @@ pub struct Thumbnail {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
     pub path: Option<PathBuf>,
+    /// Set when `bytes` is a raw RGBA8 bitmap rather than an encoded file. The
+    /// Windows shell hands back pixels; carrying them as pixels skips the PNG
+    /// encode here and the decode in the Qt provider.
+    pub bitmap: Option<crate::fs::icons::BitmapLayout>,
 }
 
 /// Extensions with no in-process decoder that some desktop does render.
@@ -128,21 +132,28 @@ mod backend {
     use std::time::SystemTime;
 
     use super::Thumbnail;
+    use crate::fs::icons::BitmapLayout;
 
     pub(super) fn extract(
         path: &str,
         size: u32,
         _modified: Option<SystemTime>,
     ) -> Option<Thumbnail> {
-        crate::fs::windows_image::shell_image_png(
+        crate::fs::windows_image::shell_image_bitmap(
             path,
             size,
             crate::fs::windows_image::ShellImage::Thumbnail,
         )
-        .map(|bytes| Thumbnail {
-            mime: "image/png",
-            bytes,
+        .map(|bitmap| Thumbnail {
+            mime: "image/rgba8",
+            bytes: bitmap.bytes,
             path: None,
+            bitmap: Some(BitmapLayout {
+                width: bitmap.width,
+                height: bitmap.height,
+                stride: bitmap.stride,
+                premultiplied: false,
+            }),
         })
     }
 }

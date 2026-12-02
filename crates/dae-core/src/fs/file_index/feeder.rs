@@ -122,22 +122,13 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
                         continue;
                     }
 
-                    let Ok(entries) = fs::read_dir(&directory) else {
-                        work.finish();
-                        continue;
-                    };
                     let mut subdirectories = Vec::new();
-                    for entry in entries.flatten() {
-                        let Ok(file_type) = entry.file_type() else {
-                            continue;
-                        };
-                        let is_dir = file_type.is_dir();
-                        let path = entry.path();
+                    let opened = for_each_child(&directory, |path, is_dir| {
                         if overrides
                             .as_ref()
                             .is_some_and(|overrides| overrides.matched(&path, is_dir).is_ignore())
                         {
-                            continue;
+                            return;
                         }
 
                         // The root itself is the `roots` row, not an entry: it
@@ -161,7 +152,12 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
                         if is_dir {
                             subdirectories.push(path);
                         }
+                    });
+                    if !opened {
+                        work.finish();
+                        continue;
                     }
+
                     work.push(subdirectories);
                     work.finish();
                 }
@@ -183,6 +179,45 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
         log::warn!("Unable to mark {root} covered in the file index: {error}");
     }
     None
+}
+
+/// Calls `visit` for every child of `directory` with its full path and whether
+/// it is a directory. Returns `false` when the directory itself could not be
+/// opened; a child whose type cannot be read is skipped, as before.
+///
+/// Windows walks through the shared `FindFirstFileExW` primitive: the find
+/// buffer already carries each child's attributes, so no `DirEntry` is built.
+/// Other platforms keep `std::fs::read_dir` streaming.
+fn for_each_child(directory: &Path, mut visit: impl FnMut(PathBuf, bool)) -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(mut entries) = crate::fs::local::windows_find::FindEntries::open(directory) else {
+            return false;
+        };
+        while let Some(entry) = entries.next_entry() {
+            // `FileType::is_dir` is false for a name-surrogate reparse point,
+            // whatever it points at — the crawl must not descend a link.
+            visit(
+                directory.join(entry.name()),
+                entry.is_directory() && !entry.is_symlink(),
+            );
+        }
+        true
+    }
+
+    #[cfg(not(windows))]
+    {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            visit(entry.path(), file_type.is_dir());
+        }
+        true
+    }
 }
 
 /// Work-stealing-free directory queue for the crawl: directories popped in
@@ -928,6 +963,117 @@ mod tests {
         assert_eq!(entry.name, "ada");
         assert_eq!(entry.parent, "/home");
         assert!(entry.is_dir);
+    }
+
+    /// The enumeration the crawl now uses against the `read_dir` walk it
+    /// replaced: same tree, same entries, counted once each.
+    ///
+    /// ```bash
+    /// DAE_CRAWL_BENCH=K:/dae-bench/deep \
+    ///   cargo test -p dae-core --lib -- --ignored --nocapture reports_the_cost_of_enumerating_children
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "prints the read_dir vs find-walk enumeration cost for DAE_CRAWL_BENCH"]
+    fn reports_the_cost_of_enumerating_children() {
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        fn count_find(directory: &Path, count: &mut u64) {
+            super::for_each_child(directory, |path, is_dir| {
+                *count += 1;
+                if is_dir {
+                    count_find(&path, count);
+                }
+            });
+        }
+
+        fn count_std(directory: &Path, count: &mut u64) {
+            let Ok(entries) = fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                // The crawl builds a path for every entry; the comparison must
+                // pay the same cost on both sides.
+                let path = entry.path();
+                *count += 1;
+                if file_type.is_dir() {
+                    count_std(&path, count);
+                }
+            }
+        }
+
+        let Some(root) = std::env::var_os("DAE_CRAWL_BENCH") else {
+            panic!("set DAE_CRAWL_BENCH to a directory to measure");
+        };
+        let root = PathBuf::from(root);
+
+        let find = || {
+            let mut count = 0u64;
+            let started = Instant::now();
+            count_find(&root, &mut count);
+            (started.elapsed(), count)
+        };
+        let std_walk = || {
+            let mut count = 0u64;
+            let started = Instant::now();
+            count_std(&root, &mut count);
+            (started.elapsed(), count)
+        };
+
+        let (_, expected) = find();
+        for _ in 0..2 {
+            assert_eq!(find().1, expected);
+            assert_eq!(std_walk().1, expected);
+        }
+        let mut find_samples = Vec::new();
+        let mut std_samples = Vec::new();
+        for _ in 0..5 {
+            find_samples.push(find().0);
+            std_samples.push(std_walk().0);
+        }
+        find_samples.sort_unstable();
+        std_samples.sort_unstable();
+        println!(
+            "{}: {} entries, find {:?}, read_dir {:?}",
+            root.display(),
+            expected,
+            find_samples[2],
+            std_samples[2]
+        );
+    }
+
+    /// The end-to-end crawl over a real tree, into a temporary index.
+    ///
+    /// ```bash
+    /// DAE_CRAWL_BENCH=K:/dae-bench/deep \
+    ///   cargo test -p dae-core --lib -- --ignored --nocapture reports_the_cost_of_crawling_a_tree
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "crawls DAE_CRAWL_BENCH into a temporary index and prints the cost"]
+    fn reports_the_cost_of_crawling_a_tree() {
+        use std::time::Instant;
+
+        let Some(root) = std::env::var_os("DAE_CRAWL_BENCH") else {
+            panic!("set DAE_CRAWL_BENCH to a directory to measure");
+        };
+        let root_path = dunce::canonicalize(&root).expect("canonicalize the benchmark root");
+        let root = path_to_string(&root_path);
+
+        let db = tempfile::tempdir().expect("create the db dir");
+        let store = super::Store::open(db.path()).expect("open the store");
+
+        let started = Instant::now();
+        let aborted = crawl(&store, &root, None);
+        let elapsed = started.elapsed();
+        assert!(aborted.is_none(), "the crawl aborted: {aborted:?}");
+        assert!(store.covered_roots().contains(&root));
+
+        println!("crawl {root}: {elapsed:?}");
     }
 
     #[test]

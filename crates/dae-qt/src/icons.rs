@@ -55,6 +55,11 @@ pub mod ffi {
     struct ThumbnailImage {
         bytes: Vec<u8>,
         path: String,
+        width: u32,
+        height: u32,
+        stride: u32,
+        raw: bool,
+        premultiplied: bool,
     }
 
     unsafe extern "C++" {
@@ -159,22 +164,27 @@ pub(crate) fn source_for(path: &str, is_dir: bool, version: &str) -> String {
 pub(crate) fn source_for_lazy(
     name: &str,
     is_dir: bool,
+    plain_folder: bool,
     full_path: impl FnOnce() -> String,
     version: impl FnOnce() -> String,
 ) -> String {
-    source_for_entry(name, is_dir, false, full_path, version)
+    source_for_entry(name, is_dir, false, plain_folder, full_path, version)
 }
 
 /// Like [`source_for_lazy`], routing extensionless executables to the shared
 /// executable icon instead of the blank extension type lookup.
+///
+/// `plain_folder` is the caller's attribute-based answer to "can this directory
+/// draw anything but the generic folder icon?"; see [`directory_source`].
 pub(crate) fn source_for_entry(
     name: &str,
     is_dir: bool,
     executable: bool,
+    plain_folder: bool,
     full_path: impl FnOnce() -> String,
     version: impl FnOnce() -> String,
 ) -> String {
-    if is_dir && cfg!(target_os = "linux") {
+    if is_dir && (cfg!(target_os = "linux") || plain_folder) {
         return directory_source();
     }
     if !is_dir {
@@ -199,9 +209,21 @@ pub(crate) fn source_for_entry(
     )
 }
 
-/// The shared folder URL. Linux resolves the same `folder` icon for every
-/// directory without a custom `.directory` icon, so keying the answer by path
-/// would only churn the small per-path LRU with identical bitmaps.
+/// The shared folder URL.
+///
+/// Linux resolves the same `folder` icon for every directory without a custom
+/// `.directory` icon, so keying the answer by path would only churn the small
+/// per-path LRU with identical bitmaps.
+///
+/// Windows only puts a directory here when the caller knows it is plain:
+/// measured with the same `IShellItemImageFactory` call the icon path uses,
+/// `C:\Windows`, `System32`, `ProgramData` and `Program Files` draw the
+/// generic folder glyph, while the user's `Desktop`, `Downloads`, `Documents`
+/// and `Pictures` draw their known-folder artwork. Those four all carry the DOS
+/// READONLY bit (Explorer's own gate for reading a `desktop.ini` icon), so a
+/// row's `read_only` flag — which the enumeration already holds — decides
+/// without a stat: read-only directories, and every non-directory, stay on the
+/// per-path cap; a thousand ordinary project folders share this one key.
 fn directory_source() -> String {
     format!("image://fileicon/folder?size={DEFAULT_EDGE}")
 }
@@ -278,14 +300,26 @@ fn render(
 }
 
 fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ffi::ThumbnailImage {
+    let empty = || ffi::ThumbnailImage {
+        bytes: Vec::new(),
+        path: String::new(),
+        width: 0,
+        height: 0,
+        stride: 0,
+        raw: false,
+        premultiplied: false,
+    };
+
     let Some(thumbnail) =
         dae_core::fs::thumbnails::extract(path, clamp_edge(size), modified_from_ms(modified_ms))
     else {
-        return ffi::ThumbnailImage {
-            bytes: Vec::new(),
-            path: String::new(),
-        };
+        return empty();
     };
+
+    let bitmap = thumbnail.bitmap;
+    let (width, height, stride) = bitmap.map_or((0, 0, 0), |bitmap| {
+        (bitmap.width, bitmap.height, bitmap.stride)
+    });
 
     match thumbnail.path {
         // The shared cache holds a file the renderer can open; the FFI string
@@ -293,21 +327,25 @@ fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ff
         // larger buckets) falls back to the bytes rather than a lossy path.
         Some(file) => match file.to_str() {
             Some(file) => ffi::ThumbnailImage {
-                bytes: Vec::new(),
                 path: file.to_owned(),
+                ..empty()
             },
             None => ffi::ThumbnailImage {
                 bytes: std::fs::read(file).unwrap_or_default(),
-                path: String::new(),
+                ..empty()
             },
         },
         None => ffi::ThumbnailImage {
             bytes: thumbnail.bytes,
             path: String::new(),
+            width,
+            height,
+            stride,
+            raw: bitmap.is_some(),
+            premultiplied: bitmap.is_some_and(|bitmap| bitmap.premultiplied),
         },
     }
 }
-
 
 fn dae_qt_is_local_path(path: &str) -> bool {
     dae_core::fs::vfs::is_local_path(path)
@@ -509,9 +547,9 @@ mod tests {
 
     #[test]
     fn extensionless_executables_route_to_the_shared_exec_icon() {
-        let exec = source_for_entry("tool", false, true, String::new, String::new);
-        let plain = source_for_entry("Makefile", false, false, String::new, String::new);
-        let script = source_for_entry("run.sh", false, true, String::new, String::new);
+        let exec = source_for_entry("tool", false, true, false, String::new, String::new);
+        let plain = source_for_entry("Makefile", false, false, false, String::new, String::new);
+        let script = source_for_entry("run.sh", false, true, false, String::new, String::new);
 
         assert_eq!(exec, "image://fileicon/exec?size=36");
         assert_eq!(plain, "image://fileicon/type/?size=36");
@@ -546,7 +584,32 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_directory_url_does_not_materialize_its_path() {
-        let url = source_for_entry("docs", true, false, || unreachable!(), || unreachable!());
+        let url = source_for_entry(
+            "docs",
+            true,
+            false,
+            true,
+            || unreachable!(),
+            || unreachable!(),
+        );
+        assert_eq!(url, "image://fileicon/folder?size=36");
+    }
+
+    /// A plain Windows folder (no READONLY/`desktop.ini` artwork) shares the
+    /// generic folder answer, so a directory of ten thousand project folders
+    /// never touches the 128-entry per-path cache. The path and version
+    /// closures must not run: the URL is the same for every such folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_windows_folder_does_not_materialize_its_path() {
+        let url = source_for_entry(
+            "docs",
+            true,
+            false,
+            true,
+            || unreachable!(),
+            || unreachable!(),
+        );
         assert_eq!(url, "image://fileicon/folder?size=36");
     }
 

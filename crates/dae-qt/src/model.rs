@@ -1841,6 +1841,9 @@ mod rows {
                         &row.name,
                         is_dir,
                         !self.remote && row.executable,
+                        // READONLY is Explorer's gate for a `desktop.ini` icon;
+                        // see `directory_source`. Remote rows never get here.
+                        !self.remote && is_dir && !row.read_only,
                         || {
                             if self.remote {
                                 row.name.clone()

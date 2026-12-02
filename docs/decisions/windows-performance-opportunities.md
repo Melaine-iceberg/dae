@@ -1,6 +1,6 @@
 # Windows 平台专属性能优化与 NTFS / ReFS 适配机会清单
 
-> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）已实施，P1–P3 待在真机基线上逐项推进**
+> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）与 P1（§3、§4、§5）已实施，P2–P3 待在真机基线上逐项推进**
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，结合 Windows 上同时存在 **NTFS** 与 **ReFS / Dev Drive** 的环境（例如本机 `C:\` 为 NTFS、`K:\` 为 ReFS），梳理 Windows 端：
 > 1. **已落地与已否决的基线**；
 > 2. **ReFS 适配短板**（128 位 File ID 截断、USN 日志默认状态与根目录识别）；
@@ -272,3 +272,42 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
   - `cargo test -p dae-core fs::local::operations::tests::`：`C:`（NTFS）18 passed；`TMP`/`TEMP` 指向 `K:`（ReFS）18 passed。
   - ReFS 克隆测试在 `K:` 实际返回 `cloned: true`，校验 2 MiB + 12,345 B 内容的尾簇、只读属性与源写入时间；`K:` 同卷 256 MiB 显式克隆约 `2.2 ms`（热），同卷 `fs::copy` 第二次约 `1.0 ms`（本机 Win11 24H2 内核已自动块克隆）；跨卷 256 MiB 默认缓冲约 `68–72 ms`。
   - 取消/续传测试在 `C:` 覆盖半成品保留与重启头续传；`K:` 上 32 MiB 复制会先被内核整文件克隆完成，测试接受“取消到达前已完成”的结果。
+
+## 11. P1 实施记录（2026-12-02）
+
+### 11.1 共享 `FindFirstFileExW` 遍历、单遍属性、现代删除与搜索（§3）
+
+- 新增 `crates/dae-core/src/fs/local/windows_find.rs`：把 `FindFirstFileExW(FindExInfoBasic, ..., FIND_FIRST_EX_LARGE_FETCH)` + `FindNextFileW` 抽成 `FindEntries` / `FindEntry`，直接借用 `WIN32_FIND_DATAW`（名字、`dwFileAttributes`、大小、reparse tag、时间戳），跳过 `.`/`..`，沿用 `std` 的 verbatim `\\?\` 映射。`windows_directory.rs` 改为使用该原语；`fs::local::directory` 的 11 个用例（含与 `std` walk 逐行一致的 parity 用例）通过。
+- `file_index/feeder.rs::crawl`、`occupancy.rs::collect_files`、`local/operations.rs` 的 `count_transfer_units` / `count_entry_units` / `read_child_paths` / `delete_entry`、`local/properties.rs`、`directory_size.rs` 全部改走该原语。`local/search.rs` 的 Windows 名字搜索不再用 `ignore::WalkBuilder`，而是并行目录队列 + 同一 `ignores::default_overrides` 规则，命中项的 kind/size/mtime/属性直接取自 find 数据（不再 `entry.metadata()`）。
+- `properties.rs` 增加 `apply_properties_windows`：单遍遍历，属性来自 find 数据，按需 `SetFileAttributesW`；去掉了预先 `count_walkable_entries` 的第二遍和每条的 `symlink_metadata`。进度分母在结束时 `start(updated + failed)` 发布，和 Linux 的既有做法一致。
+- 删除：文件改走 `CreateFileW(DELETE)` + `SetFileInformationByHandle(FileDispositionInfoEx, FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS)`；未设置 `IGNORE_READONLY_ATTRIBUTE`，只读文件的失败语义与 `remove_file` 一致。目录子项先由一次枚举收集 `(path, kind)` 再删除，避免边枚举边改目录，并省掉每条的 `symlink_metadata`。
+- 实测（本机，`K:` ReFS on NVMe，debug 测试构建；绝对值仅作同机对比）：
+  - 目录大小：`K:/dae-bench/deep`（16,656 条目）find walk `4.2 ms` vs `ignore` walker `13.4 ms`（约 −69%）；`K:/dae-bench/wide`（35,803 条目）`14.7 ms` vs `67.7 ms`（约 −78%）。增量主要来自不再对每个文件 `metadata()`。
+  - 递归改属性：1,169 条目 单遍 `24.1 ms` vs 旧双遍 + 每条 `stat` `46.0 ms`（约 −48%）。
+  - 只读文件删除失败语义新增用例固定（`deleting_a_read_only_file_still_fails`），POSIX 语义没有引入静默删除只读文件的行为。
+  - 删树：128 目录 / 1,024 文件 `45.0 ms` vs `fs::remove_dir_all` `129.3 ms`（含进度计数遍）；单目录 20,000 文件纯 unlink `1.66 s` vs `DeleteFileW` `1.77 s`（约 −6%，无退步，故采用 POSIX 语义）。
+  - 子项枚举（crawl/搜索/占用共用的 `for_each_child`，两边都为每条构建路径）：深层 16,656 条目 `20.3 ms` vs `read_dir` `19.8 ms`（持平）；单个 35,803 条目目录 `23.9 ms` vs `31.8 ms`（约 −25%）。端到端 crawl 到临时 SQLite：16,656 条目 `103 ms`，35,803 条目 `289 ms`（建库写入占主导）。
+- 同一组遍历/删除/属性用例在 `TMP`/`TEMP` 指向 `K:`（ReFS）时全部通过：`fs::local::operations` 19、`fs::local::properties` 2、`fs::directory_size` 3、`fs::file_index::feeder` 6、`fs::local::search` 7、`fs::occupancy` 6、`fs::local::directory` 11。
+- 复现入口（均为 `#[ignore]` 的测量测试）：
+  - `reports_the_ignore_walk_cost`（`DAE_DIRECTORY_SIZE_BENCH`）
+  - `reports_recursive_property_cost_windows`
+  - `reports_the_cost_of_deleting_a_tree`
+  - `reports_the_cost_of_unlinking_files`
+  - `reports_the_cost_of_enumerating_children`、`reports_the_cost_of_crawling_a_tree`（`DAE_CRAWL_BENCH`）
+- 未做：`NtQueryDirectoryFileEx` 进阶候选仍按需评估；`local/search.rs` 的 Windows 队列与 feeder 的队列是两段同构代码，若后续再出现第三个调用点再抽公共调度器。
+
+### 11.2 标签卷能力改用 `FILE_NAMED_STREAMS`（§4，已落地）
+
+- `tags.rs::volume_stream_support`（Windows）改为 `GetVolumePathNameW` → `GetVolumeInformationW` 读取 `FILE_NAMED_STREAMS`，结果按 `GetVolumePathNameW` 返回的卷根（而非盘符）缓存——挂载在目录上的卷因此不会与宿主卷共用缓存项；不再创建/写入/删除 `.dae-tag-probe-*`。Unix 保留 xattr 探针（没有等价的卷级标志）。
+- `mark_stream_unsupported` 在 Windows 不再因单文件写失败污染整卷缓存：只读文件、受保护目录的失败按单文件结果汇报并回退索引；卷是否支持流由卷标志权威回答。
+- 验证：`cargo test -p dae-core --lib fs::tags` 18 passed（`C:` NTFS 与 `TMP`/`TEMP` 指向 `K:` ReFS 两种环境）；`GetVolumePathNameW`/`FILE_NAMED_STREAMS` 在 `C:`（NTFS）与 `K:`（ReFS）均返回支持；新增用例把目录标记 READONLY 后调用 `stream_supported`，断言返回 true 且目录中不产生任何文件。本机没有 exFAT 卷，`FILE_NAMED_STREAMS` 对 exFAT 清零按 API 契约处理，未做真机写入验证。
+
+### 11.3 图标/缩略图直出原始像素与普通文件夹共享缓存（§5，已落地）
+
+- `windows_image.rs` 新增 `shell_image_bitmap` / `bitmap_to_rgba`（`GetDIBits` 后 BGRA→RGBA，返回 `ShellBitmap`），`shell_image_png`/`bitmap_to_png` 变成同一像素路径上的编码步骤。Windows 的 `icons::extract_decoded`、`extract_type_decoded` 与 `thumbnails::extract` 走原始 RGBA，不再 `image` crate 编码 PNG + Qt `QImage::fromData` 解码；`extract`（`data:` URL/菜单命令图标）仍保留 PNG。
+- `ThumbnailImage` FFI 增加 `width/height/stride/raw/premultiplied`；`icon_image.h` 抽出 `raw_image`，图标与缩略图共用同一份 QImage 采纳逻辑。
+- 文件夹共享缓存：Windows 新增 `folder_decoded`（`SHGetFileInfoW(SHGFI_USEFILEATTRIBUTES, FILE_ATTRIBUTE_DIRECTORY)` 的通用文件夹图标）。`source_for_entry` 增加 `plain_folder` 参数，由 Qt 模型按 `!read_only` 传入；普通目录返回 `image://fileicon/folder?size=...`，不进入 `CacheClass::Path` 的 128 槽 LRU；READONLY 的目录（自定义 `desktop.ini` 与用户已知文件夹）保持 per-path。
+- 规则验证（本机，Win11 26340，`IShellItemImageFactory` 36 px，与临时普通目录逐像素比较）：`C:\Windows`、`System32`、`Users`、`ProgramData`、`Program Files` 均为通用文件夹图标；`Desktop`、`Downloads`、`Documents`、`Pictures` 不同，且这四者都带 DOS READONLY 位。该属性由枚举阶段直接给出，判定零额外 `stat`。
+- 验证：`cargo test -p dae-core --lib fs::windows_image` 4 passed（新增原始位图用例）；`fs::icons` 20 passed；`fs::thumbnails` 17 passed；`cargo test -p dae-qt --lib` 272 passed（含新增的“plain folder 不物化路径”用例）；`cargo build -p dae-qt --lib` 通过（C++ 桥与 `icon_image.h` 一起编译）。
+- 未做：含 1,000 个普通子目录的连续滚动 miss 数需要在 GUI 会话里用统计计数器采集；本次只固定了 URL 与缓存类的契约。
+

@@ -73,6 +73,7 @@ pub(super) fn extract(path: &str, size: u32, _modified: Option<SystemTime>) -> O
             mime: "image/png",
             bytes,
             path: None,
+            bitmap: None,
         })
 }
 

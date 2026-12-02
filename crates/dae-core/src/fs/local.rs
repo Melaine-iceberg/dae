@@ -16,6 +16,8 @@ mod linux_directory;
 pub(crate) mod linux_dir;
 #[cfg(windows)]
 mod windows_directory;
+#[cfg(windows)]
+pub(crate) mod windows_find;
 
 pub use content_search::{ContentSearchParams, search_file_contents_sync};
 pub use directory::{

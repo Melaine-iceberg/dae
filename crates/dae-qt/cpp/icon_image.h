@@ -13,25 +13,31 @@
 
 namespace dae_qt {
 
+// Adopts raw RGBA8 pixels from a bridge value. The bytes belong to the bridge
+// value, which dies at the end of the call; the caller keeps a texture, so take
+// one copy here rather than leaving QImage pointing into freed memory.
+inline QImage raw_image(const uchar* data, quint32 width, quint32 height,
+                        quint32 stride, bool premultiplied)
+{
+    if (width == 0 || height == 0 || stride == 0)
+        return {};
+    const QImage::Format format = premultiplied
+        ? QImage::Format_RGBA8888_Premultiplied
+        : QImage::Format_RGBA8888;
+    const QImage borrowed(data, int(width), int(height), int(stride), format);
+    if (borrowed.isNull())
+        return {};
+    return borrowed.copy();
+}
+
 inline QImage icon_image(const IconImage& icon)
 {
     if (icon.bytes.empty())
         return {};
     if (icon.raw) {
-        if (icon.width == 0 || icon.height == 0 || icon.stride == 0)
-            return {};
-        const QImage::Format format = icon.premultiplied
-            ? QImage::Format_RGBA8888_Premultiplied
-            : QImage::Format_RGBA8888;
-        const QImage borrowed(reinterpret_cast<const uchar*>(icon.bytes.data()),
-                              int(icon.width), int(icon.height), int(icon.stride),
-                              format);
-        if (borrowed.isNull())
-            return {};
-        // `bytes` belongs to the bridge value, which dies at the end of this
-        // call; the caller keeps a texture, so take one copy here rather than
-        // leaving QImage pointing into freed memory.
-        return borrowed.copy();
+        return raw_image(reinterpret_cast<const uchar*>(icon.bytes.data()),
+                         icon.width, icon.height, icon.stride,
+                         icon.premultiplied);
     }
     return QImage::fromData(reinterpret_cast<const uchar*>(icon.bytes.data()),
                             int(icon.bytes.size()));

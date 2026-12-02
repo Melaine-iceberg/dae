@@ -122,6 +122,37 @@ pub fn holders_deep(paths: &[String]) -> HolderReport {
     }
 }
 
+#[cfg(windows)]
+fn collect_files(
+    directory: &std::path::Path,
+    files: &mut Vec<String>,
+    scanned: &mut usize,
+    truncated: &mut bool,
+) {
+    let Ok(mut entries) = crate::fs::local::windows_find::FindEntries::open(directory) else {
+        return;
+    };
+
+    while let Some(entry) = entries.next_entry() {
+        if *scanned >= DEEP_SCAN_LIMIT {
+            *truncated = true;
+            return;
+        }
+
+        let path = directory.join(entry.name());
+        if entry.is_directory() && !entry.is_symlink() {
+            collect_files(&path, files, scanned, truncated);
+            if *truncated {
+                return;
+            }
+        } else {
+            files.push(path.to_string_lossy().into_owned());
+            *scanned += 1;
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn collect_files(
     directory: &std::path::Path,
     files: &mut Vec<String>,

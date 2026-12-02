@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use super::directory::{entry_kind, entry_state_flags, modified_at_millis};
 use super::ignores;
 use crate::fs::error::FileSystemError;
@@ -5,6 +6,7 @@ use crate::fs::search::SearchFilters;
 use crate::fs::types::{
     EntryKind, SearchEntry, SearchResponse, canonical_path, entry_kind_rank, path_to_string,
 };
+#[cfg(not(windows))]
 use ignore::{WalkBuilder, WalkState};
 use std::fs;
 use std::path::PathBuf;
@@ -60,17 +62,21 @@ pub fn search_directory_sync(
     let filters = filters.clone();
     let root = Arc::new(path);
 
-    let mut builder = WalkBuilder::new(root.as_path());
-    builder.standard_filters(false).follow_links(false);
-    // The three search scopes are one walk with a bound: "this folder" is a
-    // depth of one, "subfolders" and "all locations" are unbounded. A depth
-    // cap is cheaper than walking a volume and dropping the deep rows after.
-    builder.max_depth(filters.max_depth);
-    // VCS and dependency directories are not what a name search is looking for;
-    // see [`ignores`] for the list and why it is a descendant rule.
-    builder.overrides(ignores::default_overrides(root.as_path())?);
+    #[cfg(windows)]
+    search_walk_windows(root.as_path(), &folded_query, &filters, &shared)?;
 
+    #[cfg(not(windows))]
     {
+        let mut builder = WalkBuilder::new(root.as_path());
+        builder.standard_filters(false).follow_links(false);
+        // The three search scopes are one walk with a bound: "this folder" is a
+        // depth of one, "subfolders" and "all locations" are unbounded. A depth
+        // cap is cheaper than walking a volume and dropping the deep rows after.
+        builder.max_depth(filters.max_depth);
+        // VCS and dependency directories are not what a name search is looking for;
+        // see [`ignores`] for the list and why it is a descendant rule.
+        builder.overrides(ignores::default_overrides(root.as_path())?);
+
         let run_shared = Arc::clone(&shared);
         let run_root = Arc::clone(&root);
         let run_query: Arc<str> = Arc::from(folded_query.as_str());
@@ -146,6 +152,186 @@ pub fn search_directory_sync(
     })
 }
 
+/// Windows name search walks with the shared `FindFirstFileExW` primitive:
+/// one find buffer per directory instead of a `DirEntry` per entry, and no
+/// metadata call for a match — the find data already names the kind, size,
+/// timestamps and attribute flags. Directories are spread across threads the
+/// way the `ignore` walker spread them; the ignore rules and the depth bound
+/// are applied here from the same [`ignores::default_overrides`] matcher.
+#[cfg(windows)]
+fn search_walk_windows(
+    root: &std::path::Path,
+    folded_query: &str,
+    filters: &SearchFilters,
+    shared: &SearchShared<'_>,
+) -> Result<(), FileSystemError> {
+    use super::windows_find::FindEntries;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
+
+    let overrides = ignores::default_overrides(root)?;
+    let max_depth = filters.max_depth;
+    let work = SearchWork::new(root.to_path_buf());
+    let folded_query = folded_query.to_owned();
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some((directory, depth)) = work.next() {
+                    if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
+                        work.finish(Vec::new(), true);
+                        return;
+                    }
+
+                    let Ok(mut entries) = FindEntries::open(&directory) else {
+                        work.finish(Vec::new(), false);
+                        continue;
+                    };
+
+                    let mut children = Vec::new();
+                    let mut interrupted = false;
+                    while let Some(entry) = entries.next_entry() {
+                        if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
+                            interrupted = true;
+                            break;
+                        }
+
+                        let path = directory.join(entry.name());
+                        let is_dir = entry.is_directory() && !entry.is_symlink();
+                        if overrides.matched(&path, is_dir).is_ignore() {
+                            continue;
+                        }
+
+                        let name = entry.name();
+                        let name = name.to_string_lossy();
+                        if name.to_lowercase().contains(&folded_query) {
+                            let kind = if entry.is_symlink() {
+                                EntryKind::Symlink
+                            } else if entry.is_directory() {
+                                EntryKind::Directory
+                            } else {
+                                EntryKind::File
+                            };
+                            let candidate = SearchEntry {
+                                name: name.into_owned(),
+                                path: path_to_string(&path),
+                                relative_path: path_to_string(
+                                    path.strip_prefix(root).unwrap_or(&path),
+                                ),
+                                kind,
+                                modified_at: entry.modified_millis(),
+                                size: (kind == EntryKind::File).then(|| entry.size()),
+                                hidden: entry.attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0,
+                                read_only: entry.attributes() & FILE_ATTRIBUTE_READONLY.0 != 0,
+                            };
+
+                            let should_stop = {
+                                let mut entries =
+                                    shared.entries.lock().expect("search results lock poisoned");
+                                if entries.len() >= MAX_SEARCH_CANDIDATES {
+                                    true
+                                } else {
+                                    if filters.keeps(&candidate) {
+                                        entries.push(candidate);
+                                    }
+                                    false
+                                }
+                            };
+
+                            if should_stop {
+                                shared.capped.store(true, AtomicOrdering::Relaxed);
+                                interrupted = true;
+                                break;
+                            }
+                        }
+
+                        if is_dir && max_depth.is_none_or(|max| depth + 1 < max) {
+                            children.push((path, depth + 1));
+                        }
+                    }
+
+                    work.finish(children, interrupted);
+                }
+            });
+        }
+    });
+
+    Ok(())
+}
+
+/// The directory queue the Windows name search shares between its threads.
+#[cfg(windows)]
+struct SearchWork {
+    queue: std::sync::Mutex<SearchQueue>,
+    wake: std::sync::Condvar,
+}
+
+#[cfg(windows)]
+struct SearchQueue {
+    directories: Vec<(PathBuf, usize)>,
+    active: usize,
+    done: bool,
+}
+
+#[cfg(windows)]
+impl SearchWork {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            queue: std::sync::Mutex::new(SearchQueue {
+                directories: vec![(root, 0)],
+                active: 0,
+                done: false,
+            }),
+            wake: std::sync::Condvar::new(),
+        }
+    }
+
+    fn next(&self) -> Option<(PathBuf, usize)> {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+
+        loop {
+            if queue.done {
+                return None;
+            }
+            if let Some(item) = queue.directories.pop() {
+                queue.active += 1;
+                return Some(item);
+            }
+            if queue.active == 0 {
+                queue.done = true;
+                self.wake.notify_all();
+                return None;
+            }
+
+            queue = self
+                .wake
+                .wait(queue)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    /// One worker finished the directory it popped. `stop` discards the rest of
+    /// the walk — the candidate cap was reached or the query moved on.
+    fn finish(&self, children: Vec<(PathBuf, usize)>, stop: bool) {
+        let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        queue.active -= 1;
+
+        if stop {
+            queue.done = true;
+            queue.directories.clear();
+        } else {
+            queue.directories.extend(children);
+        }
+
+        if queue.done || (queue.directories.is_empty() && queue.active == 0) {
+            queue.done = true;
+            self.wake.notify_all();
+        } else {
+            self.wake.notify_one();
+        }
+    }
+}
+
 struct SearchShared<'a> {
     entries: Mutex<Vec<SearchEntry>>,
     /// Set when the walk stopped because it hit [`MAX_SEARCH_CANDIDATES`].
@@ -153,6 +339,7 @@ struct SearchShared<'a> {
     is_current: &'a (dyn Fn() -> bool + Send + Sync),
 }
 
+#[cfg(not(windows))]
 fn build_search_entry(entry: &ignore::DirEntry, name: &str, root: &PathBuf) -> SearchEntry {
     let relative_path = entry.path().strip_prefix(root).unwrap_or(entry.path());
     let kind = entry

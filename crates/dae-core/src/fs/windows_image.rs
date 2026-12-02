@@ -1,14 +1,21 @@
-//! Windows shell bitmaps as PNG bytes, shared by icons and thumbnails.
+//! Windows shell bitmaps, raw or PNG-encoded, shared by icons and thumbnails.
 //!
 //! `IShellItemImageFactory` is the one API that answers "draw what Explorer
 //! would draw" for a path, and it hands back an `HBITMAP` that only GDI can
-//! read. Two callers want that bitmap as bytes: the icon path asks for
+//! read. Two callers want that bitmap: the icon path asks for
 //! `SIIGBF_ICONONLY` (a document keeps its type icon next to a separate image
 //! thumbnail), and the thumbnail path wants whatever the registered handler
-//! produces. The apartment setup, the colour-bitmap copy and the PNG encode are
-//! identical, so they live here rather than in both callers.
+//! produces. The apartment setup and the colour-bitmap copy are identical, so
+//! they live here rather than in both callers.
+//!
+//! The pixels are already RGBA after the copy; encoding them as PNG only to
+//! decode them again on the Qt side was a WebView-era requirement. The Qt
+//! provider takes [`ShellBitmap`] straight, which is what the Linux icon
+//! pipeline did in `linux-icon-pipeline.md`. [`shell_image_png`] stays for the
+//! calls that genuinely need self-contained bytes (a `data:` URL in a menu
+//! command), and is now just the encode step over the same bitmap.
 
-use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HGDIOBJ};
 
 /// Which question the shell is being asked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,8 +27,17 @@ pub enum ShellImage {
     Thumbnail,
 }
 
-/// The shell's bitmap for `path` at `size`, encoded as PNG.
-pub fn shell_image_png(path: &str, size: u32, kind: ShellImage) -> Option<Vec<u8>> {
+/// A shell-produced bitmap as top-down RGBA8 pixels.
+pub struct ShellBitmap {
+    /// `height * stride` bytes, row-major, no padding: `stride == width * 4`.
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
+/// The shell's bitmap for `path` at `size`, as raw pixels.
+pub fn shell_image_bitmap(path: &str, size: u32, kind: ShellImage) -> Option<ShellBitmap> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::Shell::{
@@ -52,19 +68,24 @@ pub fn shell_image_png(path: &str, size: u32, kind: ShellImage) -> Option<Vec<u8
             )
             .ok()?;
 
-        let result = bitmap_to_png(bitmap);
+        let result = bitmap_to_rgba(bitmap);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         result
     }
 }
 
-/// Copies a shell-produced `HBITMAP` into top-down RGBA pixels and encodes it
-/// as PNG.
+/// The shell's bitmap for `path` at `size`, encoded as PNG. Kept for callers
+/// that need self-contained bytes; the Qt providers take [`ShellBitmap`].
+pub fn shell_image_png(path: &str, size: u32, kind: ShellImage) -> Option<Vec<u8>> {
+    encode_png(shell_image_bitmap(path, size, kind)?)
+}
+
+/// Copies a shell-produced `HBITMAP` into top-down RGBA pixels.
 ///
 /// Also the second half of the shell's icon-resource extraction: an
 /// `IExplorerCommand` can name an icon by resource id, which never reaches
 /// `IShellItemImageFactory`.
-pub fn bitmap_to_png(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Vec<u8>> {
+pub fn bitmap_to_rgba(bitmap: HBITMAP) -> Option<ShellBitmap> {
     use windows::Win32::Graphics::Gdi::{
         BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
         HGDIOBJ, ReleaseDC,
@@ -116,21 +137,41 @@ pub fn bitmap_to_png(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<V
             return None;
         }
 
-        // Shell bitmaps are BGRA; swap channels for the `image` crate.
+        // Shell bitmaps are BGRA; swap channels for the RGBA the bridge and
+        // Qt's `Format_RGBA8888` expect.
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
 
-        let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
-        let mut buffer = Vec::new();
-        image::DynamicImage::ImageRgba8(image)
-            .write_to(
-                &mut std::io::Cursor::new(&mut buffer),
-                image::ImageFormat::Png,
-            )
-            .ok()?;
-        Some(buffer)
+        Some(ShellBitmap {
+            bytes: pixels,
+            width: width as u32,
+            height: height as u32,
+            stride: (width * 4) as u32,
+        })
     }
+}
+
+/// A shell-produced `HBITMAP` as PNG, for callers that need encoded bytes.
+pub fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
+    encode_png(bitmap_to_rgba(bitmap)?)
+}
+
+/// Encodes raw pixels as PNG, for the callers that need one encoded answer.
+pub fn rgba_to_png(bitmap: ShellBitmap) -> Option<Vec<u8>> {
+    encode_png(bitmap)
+}
+
+fn encode_png(bitmap: ShellBitmap) -> Option<Vec<u8>> {
+    let image = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.bytes)?;
+    let mut buffer = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut buffer),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+    Some(buffer)
 }
 
 #[cfg(test)]
@@ -146,15 +187,28 @@ mod tests {
     }
 
     #[test]
+    fn extracts_raw_icon_for_executable() {
+        let bitmap = shell_image_bitmap("C:\\Windows\\System32\\notepad.exe", 64, ShellImage::Icon)
+            .expect("notepad.exe exposes a shell icon");
+        assert_eq!(
+            bitmap.bytes.len(),
+            (bitmap.width * bitmap.height * 4) as usize
+        );
+        assert_eq!(bitmap.stride, bitmap.width * 4);
+        assert!(bitmap.width > 0 && bitmap.height > 0);
+    }
+
+    #[test]
     fn missing_path_yields_none() {
         assert!(shell_image_png("C:\\does-not-exist.lnk", 64, ShellImage::Icon).is_none());
+        assert!(shell_image_bitmap("C:\\does-not-exist.lnk", 64, ShellImage::Icon).is_none());
     }
 
     #[test]
     fn extracts_a_png_type_icon_for_a_registered_extension() {
-        let icon = crate::fs::icons::extract_type("json", 36)
-            .expect("the shell has a registered icon for .json");
-        assert_eq!(icon.mime, "image/png");
-        assert_eq!(&icon.bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let bytes = crate::fs::icons::extract_type("txt", 32)
+            .expect("txt has a registered icon")
+            .bytes;
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     }
 }

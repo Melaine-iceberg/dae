@@ -56,100 +56,36 @@
 //! `directory.rs` pins that down against the `std` walk on a real directory,
 //! because nothing else would notice if the two drifted.
 
+use super::windows_find::{FindEntries, IO_REPARSE_TAG_NAME_SURROGATE, filetime_millis};
 use crate::fs::entry_codec::ListingRow;
 use crate::fs::error::FileSystemError;
 use crate::fs::types::EntryKind;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, GetLastError, HANDLE,
-};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
-    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_REPARSE_POINT, WIN32_FIND_DATAW,
 };
-use windows::core::PCWSTR;
 
 /// Ceiling for the rows one batch reserves up front, so a huge batch size cannot
 /// ask the allocator for gigabytes before a single entry has been read. Mirrors
 /// the constant the `std` walk reserves against in `local::directory`.
 const MAX_BATCH_RESERVE: usize = 8192;
 
-/// `IO_REPARSE_TAG_*` values with this bit set name what the point redirects to;
-/// `std`'s `FileType::new` reports those as symlinks. A reparse point without it
-/// (a deduplication stub, say) is an ordinary file or directory.
-const IO_REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
-
-/// 100 ns intervals between 1601-01-01 (`FILETIME`'s epoch) and the Unix epoch,
-/// which is what `SystemTime::duration_since(UNIX_EPOCH)` subtracts on Windows.
-const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
-
-/// A live directory iteration: the find handle plus the entry last handed out.
+/// A live directory iteration, owning the shared find walk.
 ///
-/// Owned by one thread at a time and moved to the listing's reader thread, which
-/// is why the `Send` impl below is load-bearing rather than a formality — `std`
-/// declares the same one for the same reason.
+/// Owned by one thread at a time and moved to the listing's reader thread; the
+/// shared walker is `Send` for the same reason `std`'s find handle is.
 pub struct WindowsDirectoryEntries {
-    handle: Option<HANDLE>,
-    /// The first entry, which `FindFirstFileExW` returns rather than
-    /// `FindNextFileW`.
-    pending: Option<WIN32_FIND_DATAW>,
-    /// The buffer `FindNextFileW` fills, reused for every call.
-    current: WIN32_FIND_DATAW,
+    entries: FindEntries,
 }
-
-// SAFETY: a find handle is not thread-affine — `FindNextFileW` may be called
-// from any thread — and the struct owns it exclusively. `std` makes the same
-// claim for `FindNextFileHandle`.
-unsafe impl Send for WindowsDirectoryEntries {}
 
 impl WindowsDirectoryEntries {
     /// Opens `directory`, which must be canonical: the same requirement
     /// [`local::directory::open_canonical_listing`] already documents for its caller.
     pub fn open(directory: &Path) -> Result<Self, FileSystemError> {
-        let pattern = search_pattern(directory);
-        let mut first = WIN32_FIND_DATAW::default();
-
-        // SAFETY: `pattern` is NUL-terminated and outlives the call; `first` is
-        // a correctly-sized out-parameter; `FindExSearchNameMatch` documents
-        // that no search filter is read.
-        let opened = unsafe {
-            FindFirstFileExW(
-                PCWSTR(pattern.as_ptr()),
-                FindExInfoBasic,
-                (&raw mut first).cast(),
-                FindExSearchNameMatch,
-                None,
-                FIND_FIRST_EX_LARGE_FETCH,
-            )
-        };
-
-        match opened {
-            Ok(handle) => Ok(Self {
-                handle: Some(handle),
-                pending: Some(first),
-                current: WIN32_FIND_DATAW::default(),
-            }),
-            Err(_) => {
-                // SAFETY: reading the calling thread's last error is always sound.
-                let code = unsafe { GetLastError() };
-                if code == ERROR_FILE_NOT_FOUND {
-                    // The pattern matched nothing, which for a directory that
-                    // exists is an empty directory rather than a failure. `std`
-                    // answers the same way: the walk reports exhaustion on its
-                    // first call. A nonexistent path answers
-                    // `ERROR_PATH_NOT_FOUND` instead and keeps its error.
-                    Ok(Self {
-                        handle: None,
-                        pending: None,
-                        current: WIN32_FIND_DATAW::default(),
-                    })
-                } else {
-                    Err(io_error(code.0).into())
-                }
-            }
-        }
+        Ok(Self {
+            entries: FindEntries::open(directory)?,
+        })
     }
 
     /// Pulls up to `count` entries as rows, and whether the directory ran out.
@@ -161,75 +97,17 @@ impl WindowsDirectoryEntries {
     pub fn take_rows(&mut self, count: usize) -> (Vec<ListingRow>, bool) {
         let mut rows = Vec::with_capacity(count.min(MAX_BATCH_RESERVE));
 
-        loop {
-            if rows.len() >= count {
-                return (rows, false);
-            }
-
-            match self.advance() {
-                Ok(true) => rows.push(row_from_find_data(&self.current)),
-                Ok(false) => return (rows, true),
-                // A mid-listing failure: the entries already read are the
-                // listing, and `advance` has closed the handle, so the next call
-                // reports exhaustion. The `std` walk reports an error and then
-                // exhaustion, which the listing treats the same way.
-                Err(_) => return (rows, true),
-            }
-        }
-    }
-
-    /// Moves to the next entry, skipping the `.` and `..` entries the OS
-    /// reports. `false` means the directory is exhausted.
-    fn advance(&mut self) -> Result<bool, std::io::Error> {
-        if let Some(first) = self.pending.take() {
-            self.current = first;
-            if !is_dot_entry(&self.current) {
-                return Ok(true);
-            }
+        while rows.len() < count {
+            let Some(entry) = self.entries.next_entry() else {
+                // A mid-listing failure ends the enumeration the same way an
+                // exhausted directory does; the `std` walk reports an error and
+                // then exhaustion, which the listing treats identically.
+                return (rows, true);
+            };
+            rows.push(row_from_find_data(entry.data()));
         }
 
-        let Some(handle) = self.handle else {
-            return Ok(false);
-        };
-
-        loop {
-            // SAFETY: `handle` came from `FindFirstFileExW` and is still open —
-            // `close` takes it before the handle is dropped — and `current` is a
-            // correctly-sized out-parameter.
-            match unsafe { FindNextFileW(handle, &raw mut self.current) } {
-                Ok(()) => {
-                    if !is_dot_entry(&self.current) {
-                        return Ok(true);
-                    }
-                }
-                Err(_) => {
-                    // SAFETY: reading the calling thread's last error is always sound.
-                    let code = unsafe { GetLastError() };
-                    self.close();
-                    return if code == ERROR_NO_MORE_FILES {
-                        Ok(false)
-                    } else {
-                        Err(io_error(code.0))
-                    };
-                }
-            }
-        }
-    }
-
-    fn close(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            // SAFETY: the handle is ours, and this is the only place it is
-            // closed — `Drop` closes whatever is left.
-            unsafe {
-                let _ = FindClose(handle);
-            }
-        }
-    }
-}
-
-impl Drop for WindowsDirectoryEntries {
-    fn drop(&mut self) {
-        self.close();
+        (rows, false)
     }
 }
 
@@ -294,121 +172,9 @@ fn name_of(data: &WIN32_FIND_DATAW) -> String {
     String::from_utf16_lossy(&data.cFileName[..end])
 }
 
-/// A `FILETIME` as milliseconds since the Unix epoch — the same answer
-/// `local::directory::modified_at_millis` computes from `Metadata`, including
-/// the `None` for a timestamp before the epoch. The find data carries the
-/// creation time in the same shape, so both columns go through this.
-fn filetime_millis(written: &FILETIME) -> Option<u64> {
-    let intervals = ((written.dwHighDateTime as u64) << 32) | written.dwLowDateTime as u64;
-
-    intervals
-        .checked_sub(FILETIME_UNIX_EPOCH)
-        .map(|since_epoch| since_epoch / 10_000)
-}
-
-/// `std` skips the `.` and `..` entries `FindFirstFileExW` reports, by looking at
-/// the first three UTF-16 units of the name.
-fn is_dot_entry(data: &WIN32_FIND_DATAW) -> bool {
-    matches!(&data.cFileName[0..3], [0x2E, 0, ..] | [0x2E, 0x2E, 0, ..])
-}
-
-/// The `directory\*` pattern to search, in a verbatim spelling.
-///
-/// The mapping is `std`'s own (`get_long_path`, the `prefer_verbatim` branch): a
-/// drive path gets `\\?\`, a UNC path becomes `\\?\UNC\`, a device path
-/// (`\\.\`) is dereferenced to `\\?\`, and something already verbatim is left
-/// alone. `std` only takes that branch for long paths because it has to call
-/// `GetFullPathNameW` first; here the path is already canonical and absolute, so
-/// the prefix can be applied unconditionally — which is also what keeps a
-/// directory past `MAX_PATH` readable through this walk.
-fn search_pattern(directory: &Path) -> Vec<u16> {
-    const SEPARATOR: u16 = b'\\' as u16;
-    const ALT_SEPARATOR: u16 = b'/' as u16;
-    const COLON: u16 = b':' as u16;
-    const QUERY: u16 = b'?' as u16;
-    const DOT: u16 = b'.' as u16;
-
-    let units: Vec<u16> = directory.as_os_str().encode_wide().collect();
-    let mut pattern = Vec::with_capacity(units.len() + 8);
-
-    match units.as_slice() {
-        // Already verbatim, or in the NT namespace.
-        [SEPARATOR, SEPARATOR, QUERY, SEPARATOR, ..] | [SEPARATOR, QUERY, QUERY, SEPARATOR, ..] => {
-            pattern.extend_from_slice(&units)
-        }
-        // `\\.\C:\...` names the volume directly, which `\\?\` also does.
-        [SEPARATOR, SEPARATOR, DOT, SEPARATOR, rest @ ..] => {
-            pattern.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
-            pattern.extend_from_slice(rest);
-        }
-        // `\\server\share` is `\\?\UNC\server\share`.
-        [SEPARATOR, SEPARATOR, rest @ ..] => {
-            pattern.extend(b"\\\\?\\UNC\\".iter().map(|&byte| u16::from(byte)));
-            pattern.extend_from_slice(rest);
-        }
-        // `C:\...`: the drive-absolute spelling, which is the one a verbatim
-        // prefix applies to.
-        [drive, COLON, SEPARATOR, ..] if *drive != SEPARATOR && *drive != ALT_SEPARATOR => {
-            pattern.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
-            pattern.extend_from_slice(&units);
-        }
-        // Anything else is relative and cannot be verbatim; it is passed through
-        // as the OS expects it. The listing never reaches this arm — the path it
-        // opens has been canonicalized.
-        _ => pattern.extend_from_slice(&units),
-    }
-
-    if !matches!(pattern.last(), Some(&unit) if unit == SEPARATOR || unit == ALT_SEPARATOR) {
-        pattern.push(SEPARATOR);
-    }
-    pattern.push(b'*' as u16);
-    pattern.push(0);
-
-    pattern
-}
-
-fn io_error(code: u32) -> std::io::Error {
-    std::io::Error::from_raw_os_error(code as i32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn wide(spelling: &str) -> Vec<u16> {
-        let mut units: Vec<u16> = spelling.encode_utf16().collect();
-        units.push(0);
-        units
-    }
-
-    /// The mapping has to be `std`'s, or a listing would look in a different
-    /// place than the rest of the app does.
-    #[test]
-    fn spells_the_search_pattern_the_way_std_does() {
-        let pattern = |spelling: &str| search_pattern(Path::new(spelling));
-
-        assert_eq!(pattern(r"C:\dir"), wide(r"\\?\C:\dir\*"));
-        assert_eq!(pattern(r"C:\"), wide(r"\\?\C:\*"));
-        assert_eq!(pattern(r"C:\dir\nested"), wide(r"\\?\C:\dir\nested\*"));
-
-        // Already verbatim, and the NT namespace, are left alone.
-        assert_eq!(pattern(r"\\?\C:\dir"), wide(r"\\?\C:\dir\*"));
-        assert_eq!(pattern(r"\??\C:\dir"), wide(r"\??\C:\dir\*"));
-
-        // A UNC share cannot carry a drive prefix.
-        assert_eq!(pattern(r"\\server\share"), wide(r"\\?\UNC\server\share\*"));
-        assert_eq!(
-            pattern(r"\\server\share\dir"),
-            wide(r"\\?\UNC\server\share\dir\*")
-        );
-
-        // A device path names the volume directly, which `\\?\` also does.
-        assert_eq!(pattern(r"\\.\C:"), wide(r"\\?\C:\*"));
-
-        // Relative, which cannot be verbatim, is passed through as the OS wants.
-        assert_eq!(pattern(r"dir\sub"), wide(r"dir\sub\*"));
-        assert_eq!(pattern("dir"), wide(r"dir\*"));
-    }
 
     /// The kind rules are the ones with the most ways to be subtly wrong, and
     /// they are the ones `std`'s `FileType` decides from the same two fields.
@@ -482,36 +248,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(row_from_find_data(&directory).size, None);
-    }
-
-    #[test]
-    fn skips_the_dot_entries_the_os_reports() {
-        let named = |name: &str| {
-            let mut data = WIN32_FIND_DATAW::default();
-            for (slot, unit) in data.cFileName.iter_mut().zip(name.encode_utf16()) {
-                *slot = unit;
-            }
-            data
-        };
-
-        assert!(is_dot_entry(&named(".")));
-        assert!(is_dot_entry(&named("..")));
-        assert!(!is_dot_entry(&named(".hidden")));
-        assert!(!is_dot_entry(&named("name")));
-    }
-
-    /// A timestamp before the Unix epoch is `None`, not a wrapped number: `std`
-    /// reports `duration_since(UNIX_EPOCH)` failing, and the row keeps that.
-    #[test]
-    fn reads_modification_times_like_the_std_walk() {
-        let at = |intervals: u64| FILETIME {
-            dwLowDateTime: intervals as u32,
-            dwHighDateTime: (intervals >> 32) as u32,
-        };
-
-        assert_eq!(filetime_millis(&at(FILETIME_UNIX_EPOCH)), Some(0));
-        assert_eq!(filetime_millis(&at(FILETIME_UNIX_EPOCH + 12_345)), Some(1));
-        assert_eq!(filetime_millis(&at(FILETIME_UNIX_EPOCH - 1)), None);
-        assert_eq!(filetime_millis(&at(0)), None);
     }
 }

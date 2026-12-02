@@ -109,7 +109,12 @@ pub fn apply_properties_recursive(
         apply_properties_linux(root, &plan, progress, &mut outcome)?;
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        apply_properties_windows(root, &plan, progress, &mut outcome)?;
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let total = count_walkable_entries(root)?;
         progress.start(total);
@@ -245,10 +250,90 @@ fn apply_properties_child(
     progress.advance(display);
 }
 
+/// Windows applies and descends in one pass. The find data that named each
+/// entry already carries its DOS attributes, so the walk neither re-stats every
+/// entry nor makes a separate counting pass just to learn the progress
+/// denominator. Directories are queued and applied after their children, the
+/// same order the other platforms use; on Windows it is not required for
+/// traversal (unlike a POSIX mode without `+x`) but keeping one order means the
+/// three platform walks stay comparable.
+#[cfg(windows)]
+fn apply_properties_windows(
+    root: &Path,
+    plan: &PropertyPlan,
+    progress: &dyn FileOperationProgressReporterTrait,
+    outcome: &mut RecursivePropertyUpdateOutcome,
+) -> Result<(), FileSystemError> {
+    use super::windows_find::FindEntries;
+
+    progress.start(0);
+
+    let mut directories = vec![root.to_path_buf()];
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(directory) = stack.pop() {
+        // Only the root's unreadability is an error, exactly as before: a
+        // subdirectory the walk cannot list still gets its own attributes
+        // applied by the directory pass below.
+        let mut entries = if directory == root {
+            FindEntries::open(&directory)?
+        } else {
+            match FindEntries::open(&directory) {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            }
+        };
+
+        while let Some(entry) = entries.next_entry() {
+            // Symlinks are skipped before either branch: `SetFileAttributesW`
+            // follows links, so touching one would rewrite the target, which
+            // may lie outside the tree.
+            if entry.is_symlink() {
+                continue;
+            }
+
+            let path = directory.join(entry.name());
+            if entry.is_directory() {
+                stack.push(path.clone());
+                directories.push(path);
+            } else {
+                process_entry_with_attributes(&path, entry.attributes(), plan, progress, outcome);
+            }
+        }
+    }
+
+    for directory in directories.into_iter().rev() {
+        process_entry(&directory, plan, progress, outcome);
+    }
+
+    // The walk discovered its denominator as it went; publishing it now leaves
+    // the reporter's total equal to what this operation actually advanced.
+    progress.start(outcome.updated + outcome.failed);
+    Ok(())
+}
+
+/// Applies the plan to an entry whose DOS attributes the enumeration already
+/// read, so the per-entry `symlink_metadata` the generic walk pays for is gone.
+#[cfg(windows)]
+fn process_entry_with_attributes(
+    path: &Path,
+    attributes: u32,
+    plan: &PropertyPlan,
+    progress: &dyn FileOperationProgressReporterTrait,
+    outcome: &mut RecursivePropertyUpdateOutcome,
+) {
+    progress.begin_entry(path);
+    match plan.apply_with_attributes(path, attributes) {
+        Ok(()) => outcome.updated += 1,
+        Err(_) => outcome.failed += 1,
+    }
+    progress.advance(path);
+}
+
 /// Counts the entries a recursive walk reaches: `root` itself plus every
 /// non-symlink beneath it. Unreadable directories stop the descent but their
 /// unreadable-ness is only discovered when applying, mirroring that walk.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn count_walkable_entries(root: &Path) -> Result<u64, FileSystemError> {
     let mut total = 1u64;
     let mut is_root = true;
@@ -413,6 +498,12 @@ impl PropertyPlan {
         use std::os::windows::fs::MetadataExt;
 
         let attributes = fs::symlink_metadata(path)?.file_attributes();
+        self.apply_with_attributes(path, attributes)
+    }
+
+    /// The same write, with the attributes a directory enumeration already
+    /// returned: no `stat` per entry on the recursive path.
+    fn apply_with_attributes(&self, path: &Path, attributes: u32) -> std::io::Result<()> {
         let flags = self.apply_to_attributes(attributes);
         if flags == attributes {
             return Ok(());
@@ -874,6 +965,119 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// Windows counterpart of [`reports_recursive_property_cost`]: the same
+    /// tree applied by the single-pass find walk.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture reports_recursive_property_cost_windows
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "builds a deep/wide tree and prints the recursive attribute cost"]
+    fn reports_recursive_property_cost_windows() {
+        use std::time::Instant;
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-properties-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture root");
+        for top in 0..16 {
+            for middle in 0..8 {
+                let parent = directory.join(format!("d{top:02}/m{middle:02}"));
+                fs::create_dir_all(&parent).expect("create a nested directory");
+                for file in 0..8 {
+                    fs::write(parent.join(format!("f{file:02}.txt")), b"x").expect("write a file");
+                }
+            }
+        }
+
+        let progress = TestProgress::new();
+        let started = Instant::now();
+        let outcome = apply_properties_recursive(
+            &directory,
+            &PropertyChanges {
+                archive: Some(true),
+                ..Default::default()
+            },
+            &progress,
+        )
+        .expect("recursive attribute apply");
+        let single_pass = started.elapsed();
+        println!(
+            "single-pass attributes {} entries: {:?} (updated {}, failed {})",
+            outcome.updated + outcome.failed,
+            single_pass,
+            outcome.updated,
+            outcome.failed
+        );
+
+        // The walk this replaced: count the tree first, then walk it again
+        // and `symlink_metadata` every entry before deciding.
+        use std::os::windows::fs::MetadataExt;
+        fn apply_legacy(path: &Path) {
+            let Ok(metadata) = fs::symlink_metadata(path) else {
+                return;
+            };
+            let attributes = metadata.file_attributes();
+            let flags = (attributes & !0) | FILE_ATTRIBUTE_ARCHIVE.0;
+            if flags != attributes {
+                let _ = set_file_attributes(path, flags);
+            }
+        }
+        let started = Instant::now();
+        let mut total = 1u64;
+        let mut stack = vec![directory.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_symlink() {
+                    continue;
+                }
+                total += 1;
+                if file_type.is_dir() {
+                    stack.push(entry.path());
+                }
+            }
+        }
+        let mut directories = vec![directory.clone()];
+        let mut stack = vec![directory.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                if file_type.is_dir() {
+                    directories.push(path.clone());
+                    stack.push(path);
+                } else {
+                    apply_legacy(&path);
+                }
+            }
+        }
+        for dir in directories.into_iter().rev() {
+            apply_legacy(&dir);
+        }
+        println!(
+            "old two-pass attributes {} entries: {:?}",
+            total,
+            started.elapsed()
+        );
+
+        fs::remove_dir_all(&directory).expect("remove the fixture");
     }
 
     /// Measurement entry point for the single-pass recursive property walk.

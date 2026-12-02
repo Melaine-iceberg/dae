@@ -294,6 +294,7 @@ mod search_rows {
                     let url = crate::icons::source_for_lazy(
                         &row.name,
                         is_dir,
+                        is_dir && !row.read_only,
                         || {
                             if !vfs::is_local_path(&row.path) {
                                 row.name.clone()

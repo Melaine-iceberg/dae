@@ -1129,6 +1129,40 @@ fn ensure_path_is_available(path: &Path) -> Result<(), FileSystemError> {
 /// until it finished. Bytes are what the limit is expressed in and what the
 /// speed readout divides by, so a throttled copy now moves the bar per chunk.
 /// An empty file still costs one unit so a batch of them can reach 100%.
+#[cfg(windows)]
+fn count_transfer_units(path: &Path) -> Result<u64, FileSystemError> {
+    let metadata = fs::symlink_metadata(path)?;
+
+    if !metadata.is_dir() {
+        if metadata.file_type().is_symlink() {
+            return Ok(1);
+        }
+        return Ok(metadata.len().max(1));
+    }
+
+    // The find data carries each child's size and attribute bits, so the walk
+    // neither stats nor reopens anything below the root.
+    let mut total = 1u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        let Ok(mut entries) = super::windows_find::FindEntries::open(&directory) else {
+            continue;
+        };
+        while let Some(entry) = entries.next_entry() {
+            if entry.is_symlink() {
+                total += 1;
+            } else if entry.is_directory() {
+                total += 1;
+                stack.push(directory.join(entry.name()));
+            } else {
+                total += entry.size().max(1);
+            }
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(not(windows))]
 fn count_transfer_units(path: &Path) -> Result<u64, FileSystemError> {
     let metadata = fs::symlink_metadata(path)?;
 
@@ -1148,7 +1182,35 @@ fn count_transfer_units(path: &Path) -> Result<u64, FileSystemError> {
     Ok(1 + child_units.iter().sum::<u64>())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows counts with the same find walk the delete uses: each child's kind
+/// comes from `WIN32_FIND_DATAW`, so there is no `stat` per entry.
+#[cfg(windows)]
+fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Ok(1);
+    }
+
+    let mut total = 1u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        let Ok(mut entries) = super::windows_find::FindEntries::open(&directory) else {
+            continue;
+        };
+        while let Some(entry) = entries.next_entry() {
+            if entry.is_symlink() {
+                continue;
+            }
+            total += 1;
+            if entry.is_directory() {
+                stack.push(directory.join(entry.name()));
+            }
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
@@ -1194,6 +1256,20 @@ fn count_tree_at(directory: RawFd, total: &mut u64) -> std::io::Result<()> {
     })
 }
 
+#[cfg(windows)]
+fn read_child_paths(directory: &Path) -> Result<Vec<(PathBuf, OsString)>, FileSystemError> {
+    let mut entries = super::windows_find::FindEntries::open(directory)?;
+    let mut children = Vec::new();
+
+    while let Some(entry) = entries.next_entry() {
+        let name = entry.name().to_os_string();
+        children.push((directory.join(&name), name));
+    }
+
+    Ok(children)
+}
+
+#[cfg(not(windows))]
 fn read_child_paths(directory: &Path) -> Result<Vec<(PathBuf, OsString)>, FileSystemError> {
     fs::read_dir(directory)?
         .map(|child| {
@@ -1680,9 +1756,41 @@ fn remove_entry(path: &Path) -> Result<(), FileSystemError> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows deletes through the same find walk the listing uses: the kind of
+/// every child comes from `WIN32_FIND_DATAW`, so the recursive pass has no
+/// `stat` per entry, and files are unlinked with POSIX semantics.
+#[cfg(windows)]
 fn delete_entry(
     path: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    let metadata = fs::symlink_metadata(path)?;
+    let kind = if metadata.file_type().is_symlink() {
+        DeleteKind::Link
+    } else if metadata.is_dir() {
+        DeleteKind::Directory
+    } else {
+        DeleteKind::File
+    };
+
+    delete_entry_of(path, kind, progress)
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum DeleteKind {
+    Directory,
+    File,
+    /// A reparse point that names a target — removed as a link, never
+    /// followed.
+    Link,
+}
+
+/// Deletes one entry whose kind the parent's enumeration already established.
+#[cfg(windows)]
+fn delete_entry_of(
+    path: &Path,
+    kind: DeleteKind,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
     // The same checkpoint the copy path has: a paused or cancelled delete
@@ -1692,24 +1800,86 @@ fn delete_entry(
         control.gate()?;
     }
 
-    let metadata = fs::symlink_metadata(path)?;
     progress.begin_entry(path);
 
-    if metadata.is_dir() {
-        let children = read_child_paths(path)?;
-        children
-            .par_iter()
-            .map(|(child, _)| delete_entry(child, progress))
-            .collect::<Result<(), _>>()?;
-        fs::remove_dir(path)?;
-    } else if metadata.file_type().is_symlink() {
-        fs::remove_file(path).or_else(|_| fs::remove_dir(path))?;
-    } else {
-        fs::remove_file(path)?;
+    match kind {
+        DeleteKind::Directory => {
+            let mut entries = super::windows_find::FindEntries::open(path)?;
+            let mut children = Vec::new();
+            while let Some(entry) = entries.next_entry() {
+                let kind = if entry.is_symlink() {
+                    DeleteKind::Link
+                } else if entry.is_directory() {
+                    DeleteKind::Directory
+                } else {
+                    DeleteKind::File
+                };
+                children.push((path.join(entry.name()), kind));
+            }
+            // The enumeration holds a handle to this directory; close it
+            // before the children and then the directory itself are removed.
+            drop(entries);
+
+            children
+                .par_iter()
+                .map(|(child, kind)| delete_entry_of(child, *kind, progress))
+                .collect::<Result<(), _>>()?;
+            fs::remove_dir(path)?;
+        }
+        DeleteKind::Link => {
+            fs::remove_file(path).or_else(|_| fs::remove_dir(path))?;
+        }
+        DeleteKind::File => remove_file_win32(path)?,
     }
 
     progress.advance(path);
     Ok(())
+}
+
+/// Unlinks a file with `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`: the name leaves
+/// the directory namespace immediately, even while another process holds a
+/// share-delete handle, instead of the legacy pending-delete state that keeps
+/// the name visible until the last handle closes. The read-only attribute is
+/// not ignored, so a file the old `remove_file` refused stays refused with the
+/// same error rather than disappearing silently.
+#[cfg(windows)]
+fn remove_file_win32(path: &Path) -> std::io::Result<()> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+
+    let file = fs::OpenOptions::new()
+        .access_mode(DELETE.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .open(path)?;
+
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+            FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0,
+        ),
+    };
+    // SAFETY: `file` is a live handle, `info` is the correctly-sized
+    // out-parameter for `FileDispositionInfoEx`, and both outlive the call.
+    let result = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfoEx,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+
+    result.map_err(|error| {
+        let code = error.code().0 as u32;
+        if code & 0xFFFF_0000 == 0x8007_0000 {
+            io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+        } else {
+            io::Error::other(error.to_string())
+        }
+    })
 }
 
 /// Linux deletes through one descriptor per directory: `d_type` decides
@@ -2824,5 +2994,139 @@ mod tests {
         }
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// The POSIX-semantics unlink deliberately does not ignore the read-only
+    /// attribute: a file the old `DeleteFileW` path refused must still be
+    /// refused, not silently removed.
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_read_only_file_still_fails() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-delete-read-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create the fixture");
+        let file = directory.join("locked.txt");
+        fs::write(&file, b"keep").expect("write the file");
+
+        let mut permissions = fs::metadata(&file).expect("read metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).expect("mark the file read-only");
+
+        let result = delete_entries_with_progress(vec![file.clone()], &TestProgress::new());
+        assert!(result.is_err(), "a read-only file must not be deleted");
+        assert!(file.exists(), "the refused file stays on disk");
+
+        let mut permissions = fs::metadata(&file).expect("read metadata").permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&file, permissions).expect("clear the read-only attribute");
+        fs::remove_dir_all(&directory).expect("remove the fixture");
+    }
+
+    /// A/B for the Windows unlink path: the same `FileDispositionInfoEx`
+    /// (`POSIX_SEMANTICS`) call the delete walk uses against the
+    /// `DeleteFileW`-backed `std::fs::remove_file`, on one flat directory.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_unlinking_files
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates 20,000 files and prints the unlink timings"]
+    fn reports_the_cost_of_unlinking_files() {
+        use std::time::Instant;
+
+        const FILES: usize = 20_000;
+
+        let root;
+        loop {
+            let candidate =
+                std::env::temp_dir().join(format!("dae-unlink-bench-{}", std::process::id()));
+            if !candidate.exists() {
+                root = candidate;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        fs::create_dir_all(&root).expect("create the fixture");
+
+        let create = |prefix: &str| {
+            let directory = root.join(prefix);
+            fs::create_dir_all(&directory).expect("create the fixture directory");
+            for index in 0..FILES {
+                fs::write(directory.join(format!("{index:05}.txt")), b"").expect("create a file");
+            }
+            directory
+        };
+
+        let posix = create("posix");
+        let started = Instant::now();
+        for index in 0..FILES {
+            remove_file_win32(&posix.join(format!("{index:05}.txt"))).expect("posix unlink");
+        }
+        let posix_time = started.elapsed();
+        fs::remove_dir(&posix).expect("remove the empty fixture directory");
+
+        let legacy = create("legacy");
+        let started = Instant::now();
+        for index in 0..FILES {
+            fs::remove_file(legacy.join(format!("{index:05}.txt"))).expect("legacy unlink");
+        }
+        let legacy_time = started.elapsed();
+        fs::remove_dir(&legacy).expect("remove the empty fixture directory");
+
+        fs::remove_dir_all(&root).expect("remove the fixture");
+        println!(
+            "unlink {FILES}: posix {:?}, DeleteFileW {:?}",
+            posix_time, legacy_time
+        );
+    }
+
+    /// The end-to-end delete walk over a deep/wide tree, against the same tree
+    /// removed by `fs::remove_dir_all` (which re-reads every directory and
+    /// reopens each file). The dae arm also counts the tree for the progress
+    /// denominator, so it is the honest number the UI runs.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "builds a deep/wide tree and prints delete timings"]
+    fn reports_the_cost_of_deleting_a_tree() {
+        use std::time::Instant;
+
+        fn build(root: &Path) {
+            fs::create_dir_all(root).expect("create the fixture root");
+            for top in 0..16 {
+                for middle in 0..8 {
+                    let parent = root.join(format!("d{top:02}/m{middle:02}"));
+                    fs::create_dir_all(&parent).expect("create a nested directory");
+                    for file in 0..8 {
+                        fs::write(parent.join(format!("f{file:02}.txt")), b"x")
+                            .expect("write a file");
+                    }
+                }
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("dae-delete-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create the bench root");
+
+        let dae_tree = root.join("dae");
+        build(&dae_tree);
+        let progress = TestProgress::new();
+        let started = Instant::now();
+        delete_entries_with_progress(vec![dae_tree], &progress).expect("dae delete");
+        let dae_time = started.elapsed();
+
+        let std_tree = root.join("std");
+        build(&std_tree);
+        let started = Instant::now();
+        fs::remove_dir_all(&std_tree).expect("std delete");
+        let std_time = started.elapsed();
+
+        fs::remove_dir_all(&root).expect("remove the fixture");
+        println!(
+            "delete 128 dirs / 1024 files: dae {:?}, remove_dir_all {:?}",
+            dae_time, std_time
+        );
     }
 }
