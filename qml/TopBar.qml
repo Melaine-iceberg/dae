@@ -28,9 +28,14 @@ Item {
     property var hostWindow: null
     property color accent: Theme.accent
 
-    /// The accepted transfers, parsed once per change so every tab chip can
-    /// ask whether one of them lands in its directory.
-    readonly property var transferRows: JSON.parse(Workspace.transfersJson)
+    // QStringList exposes `.length` and indexing to QML; qmllint's type model does not.
+    // qmllint disable missing-property
+    readonly property bool hasActiveTransferTargets: Workspace.activeTransferTargets.length > 0
+    // qmllint enable missing-property
+    /// The accepted transfers, parsed only while at least one active transfer
+    /// names a destination so idle frames do not parse transfersJson.
+    readonly property var transferRows: root.hasActiveTransferTargets
+        ? JSON.parse(Workspace.transfersJson) : []
 
     /// Tracks which inactive tab is currently hovered so adjacent dividers hide.
     property int hoveredIndex: -1
@@ -715,33 +720,37 @@ Item {
                     }
 
                     // Transfer progress indicator along the bottom of the tab.
-                    readonly property real incomingTotal: {
-                        let total = 0
-                        for (const row of root.transferRows)
-                            if (row.running && tabItem.modelData !== null
-                                    && row.target === tabItem.modelData.title)
-                                total += row.total
-                        return total
+                    readonly property bool isTransferTarget: {
+                        if (tabItem.modelData === null || tabItem.modelData.title === "")
+                            return false
+                        // qmllint disable missing-property
+                        const targets = Workspace.activeTransferTargets
+                        for (let i = 0; i < targets.length; i += 1) {
+                            if (targets[i] === tabItem.modelData.title)
+                                return true
+                        }
+                        // qmllint enable missing-property
+                        return false
                     }
-                    readonly property real incomingDone: {
-                        let done = 0
-                        for (const row of root.transferRows)
-                            if (row.running && tabItem.modelData !== null
-                                    && row.target === tabItem.modelData.title)
-                                done += row.done
-                        return done
-                    }
-                    readonly property int incomingCount: {
+                    readonly property var incomingStats: {
+                        if (!tabItem.isTransferTarget)
+                            return ({ count: 0, done: 0, total: 0 })
                         let count = 0
-                        for (const row of root.transferRows)
-                            if (row.running && tabItem.modelData !== null
-                                    && row.target === tabItem.modelData.title)
+                        let done = 0
+                        let total = 0
+                        const target = tabItem.modelData.title
+                        for (const row of root.transferRows) {
+                            if (row.running && row.target === target) {
                                 count += 1
-                        return count
+                                done += row.done
+                                total += row.total
+                            }
+                        }
+                        return ({ count: count, done: done, total: total })
                     }
-                    readonly property bool receiving: incomingCount > 0
-                    readonly property real progress: incomingTotal > 0
-                        ? Math.max(0, Math.min(1, incomingDone / incomingTotal))
+                    readonly property bool receiving: incomingStats.count > 0
+                    readonly property real progress: incomingStats.total > 0
+                        ? Math.max(0, Math.min(1, incomingStats.done / incomingStats.total))
                         : 0
 
                     Rectangle {

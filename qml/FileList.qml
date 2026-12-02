@@ -545,21 +545,18 @@ Item {
     }
     /// Destinations of queued and accepted transfers. A row that is being
     /// written shows a cloud mark, which is the same signal a cloud provider's
-    /// sync state would use; the queue and the scheduler's rows are the live
-    /// sources this shell has today.
+    /// sync state would use; the queue and the scheduler's active target list
+    /// change only when jobs arrive or settle, never on byte-progress ticks.
     readonly property var transferSet: {
         // qmllint disable missing-property
-        const paths = Workspace.queuedTransferPaths
+        const queued = Workspace.queuedTransferPaths
+        const active = Workspace.activeTransferTargets
         // qmllint enable missing-property
         const set = ({})
-        for (let index = 0; index < paths.length; index += 1)
-            set[paths[index]] = true
-        // Accepted jobs (running or awaiting a conflict answer) are no longer
-        // in the waiting queue; their destinations come from the rows.
-        const rows = JSON.parse(Workspace.transfersJson)
-        for (const row of rows)
-            if (row.target !== "")
-                set[row.target] = true
+        for (let index = 0; index < queued.length; index += 1)
+            set[queued[index]] = true
+        for (let index = 0; index < active.length; index += 1)
+            set[active[index]] = true
         return set
     }
     /// A folder already has a size while the shell is measuring the selection,

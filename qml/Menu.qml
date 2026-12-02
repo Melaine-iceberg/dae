@@ -315,11 +315,7 @@ Item {
                 border.width: 1
                 border.color: Theme.overlayLine
 
-                Loader {
-                    anchors.fill: parent
-                    active: root.visible
-                    sourceComponent: Glass { plate: panel; radius: Theme.radiusLg }
-                }
+                Glass { plate: panel; radius: Theme.radiusLg }
 
                 MouseArea {
                     Accessible.ignored: true
@@ -403,11 +399,7 @@ Item {
                         border.width: 1
                         border.color: Theme.overlayLine
 
-                        Loader {
-                            anchors.fill: parent
-                            active: submenuPanel.visible
-                            sourceComponent: Glass { plate: submenuPanel; radius: Theme.radiusLg }
-                        }
+                        Glass { plate: submenuPanel; radius: Theme.radiusLg }
 
                         MouseArea {
                             Accessible.ignored: true

@@ -697,49 +697,24 @@ Window {
     }
 
     // Mirror both progress surfaces onto the Windows taskbar: the transfer
-    // queue uses byte-weighted totals, while other operations use their shared
-    // Workspace counters. A queue with no total yet stays indeterminate unless
-    // the other operation already has a useful fraction.
-    readonly property var taskbarTransferRows: {
-        try {
-            const rows = JSON.parse(Workspace.transfersJson)
-            return Array.isArray(rows) ? rows : []
-        } catch (error) {
-            return []
-        }
-    }
+    // queue uses Rust-aggregated byte-weighted totals, while other operations
+    // use their shared Workspace counters.
     // QStringList exposes `.length` to QML; qmllint's type model does not.
     // qmllint disable missing-property
     readonly property int taskbarQueuedCount: Workspace.queuedTransfers.length
     // qmllint enable missing-property
-    readonly property bool taskbarHasTransfers: taskbarTransferRows.length > 0
+    readonly property bool taskbarHasTransfers: Workspace.transferCount > 0
         || taskbarQueuedCount > 0
-    readonly property var taskbarTransferAggregate: {
-        let done = 0
-        let total = 0
-        let running = 0
-        let paused = 0
-        for (const row of taskbarTransferRows) {
-            if (!row.running)
-                continue
-            running += 1
-            if (row.paused)
-                paused += 1
-            done += Math.max(0, Number(row.done) || 0)
-            total += Math.max(0, Number(row.total) || 0)
-        }
-        return { "done": done, "total": total, "running": running, "paused": paused }
-    }
     readonly property bool taskbarTransfersPaused: taskbarHasTransfers
         && taskbarQueuedCount === 0
-        && taskbarTransferAggregate.running > 0
-        && taskbarTransferAggregate.running === taskbarTransferRows.length
-        && taskbarTransferAggregate.paused === taskbarTransferAggregate.running
+        && Workspace.transferRunningCount > 0
+        && Workspace.transferRunningCount === Workspace.transferCount
+        && Workspace.transferPausedCount === Workspace.transferRunningCount
     readonly property string taskbarState: {
         if (taskbarTransfersPaused)
             return "paused"
         if (taskbarHasTransfers)
-            return taskbarTransferAggregate.total > 0
+            return Workspace.transferTotalBytes > 0
                 || (Workspace.busy && Workspace.progressTotal > 0) ? "normal" : "indeterminate"
         if (!Workspace.busy)
             return "none"
@@ -747,8 +722,8 @@ Window {
     }
     readonly property real taskbarFraction: {
         let fraction = 0
-        if (taskbarTransferAggregate.total > 0) {
-            fraction = taskbarTransferAggregate.done / taskbarTransferAggregate.total
+        if (Workspace.transferTotalBytes > 0) {
+            fraction = Workspace.transferDoneBytes / Workspace.transferTotalBytes
         } else {
             fraction = Workspace.progressTotal > 0
                 ? Workspace.progressDone / Workspace.progressTotal : 0

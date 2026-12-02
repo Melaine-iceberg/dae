@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
@@ -86,107 +87,140 @@ Item {
     /// Mapped from the plate's parent so the plate's own arrival scale does not
     /// churn the grab region every frame of the spring.
     readonly property rect sceneRect: {
-        if (plate === null || plate.parent === null || scene === null)
+        if (!root.blurActive || plate === null || plate.parent === null || scene === null)
             return Qt.rect(0, 0, 0, 0)
         const point = plate.parent.mapToItem(scene, plate.x, plate.y)
         return Qt.rect(point.x - margin, point.y - margin,
                        plate.width + margin * 2, plate.height + margin * 2)
     }
 
-    // Every intermediate texture lives offscreen: a `ShaderEffectSource` or
-    // `MultiEffect` paints its own output wherever it sits, so leaving them in
-    // the plate would leak a square patch of grab/blur/mask past the rounded
-    // edge. Only the final masked pass below is allowed to paint in place.
-    Item {
-        id: offscreen
+    // Offscreen grab/blur/mask FBOs load only while blur is actually active, so
+    // closed kept-alive overlays and recursive plates (e.g. Locator) allocate
+    // zero ShaderEffectSource/MultiEffect nodes.
+    Loader {
+        id: glassLoader
 
-        x: -100000
-        y: -100000
-        width: root.width + root.margin * 2
-        height: root.height + root.margin * 2
+        anchors.fill: parent
+        active: root.blurActive
+        visible: active
 
-        ShaderEffectSource {
-            id: grab
+        sourceComponent: Item {
+            id: glassLayer
 
-            anchors.fill: parent
-            sourceItem: root.scene
-            sourceRect: root.sceneRect
-            textureSize: Qt.size(Math.max(1, Math.ceil(root.sceneRect.width * root.dpr)),
-                                 Math.max(1, Math.ceil(root.sceneRect.height * root.dpr)))
-            live: root.blurActive
-            smooth: true
-            Accessible.ignored: true
-        }
-
-        // Pass one: the vibrancy blur. A modest saturation lift keeps colourful
-        // backdrops glowing like a macOS material; a strong boost would amplify
-        // the shell's own near-neutral surfaces into a colour cast.
-        MultiEffect {
-            id: blurred
-
-            source: grab
-            anchors.fill: parent
-            blurEnabled: true
-            blur: 1.0
-            blurMax: root.blurMax
-            saturation: 1.3
-            autoPaddingEnabled: false
-            Accessible.ignored: true
-        }
-
-        ShaderEffectSource {
-            id: maskGrab
-
-            anchors.fill: parent
-            sourceItem: maskShape
-            textureSize: Qt.size(Math.max(1, Math.ceil(offscreen.width * root.dpr)),
-                                 Math.max(1, Math.ceil(offscreen.height * root.dpr)))
-            live: root.blurActive
-            smooth: true
-            Accessible.ignored: true
-        }
-
-        /// The mask shape: a white rounded rectangle the size of the plate,
-        /// centred in the expanded backdrop so its texture aligns with the
-        /// blur's. Only ever sampled as a texture, never painted.
-        Item {
-            id: maskShape
-
-            width: offscreen.width
-            height: offscreen.height
-
-            Rectangle {
-                x: root.margin
-                y: root.margin
-                width: root.width
-                height: root.height
-                radius: root.radius
-                color: "#ffffff"
+            function refreshMask() {
+                if (root.width > 0 && root.height > 0)
+                    maskGrab.scheduleUpdate()
             }
-        }
-    }
 
-    Item {
-        id: backdrop
+            Component.onCompleted: refreshMask()
 
-        visible: root.blurActive
-        x: -root.margin
-        y: -root.margin
-        width: root.width + root.margin * 2
-        height: root.height + root.margin * 2
+            Connections {
+                target: root
+                function onWidthChanged() { glassLayer.refreshMask() }
+                function onHeightChanged() { glassLayer.refreshMask() }
+                function onRadiusChanged() { glassLayer.refreshMask() }
+                function onDprChanged() { glassLayer.refreshMask() }
+                function onBlurMaxChanged() { glassLayer.refreshMask() }
+            }
 
-        // Pass two: clip the blurred result to the plate's corner. Keeping the
-        // mask in its own pass guarantees it lands after the blur, so the frost
-        // ends exactly at the rounded edge.
-        MultiEffect {
-            source: blurred
-            anchors.fill: parent
-            maskEnabled: true
-            maskSource: maskGrab
-            maskThresholdMin: 0.5
-            maskSpreadAtMin: 0.02
-            autoPaddingEnabled: false
-            Accessible.ignored: true
+            // Every intermediate texture lives offscreen: a `ShaderEffectSource`
+            // or `MultiEffect` paints its own output wherever it sits, so
+            // leaving them in the plate would leak a square patch of
+            // grab/blur/mask past the rounded edge. Only the final masked pass
+            // below is allowed to paint in place.
+            Item {
+                id: offscreen
+
+                x: -100000
+                y: -100000
+                width: root.width + root.margin * 2
+                height: root.height + root.margin * 2
+
+                ShaderEffectSource {
+                    id: grab
+
+                    anchors.fill: parent
+                    sourceItem: root.scene
+                    sourceRect: root.sceneRect
+                    textureSize: Qt.size(Math.max(1, Math.ceil(root.sceneRect.width * root.dpr)),
+                                         Math.max(1, Math.ceil(root.sceneRect.height * root.dpr)))
+                    live: true
+                    smooth: true
+                    Accessible.ignored: true
+                }
+
+                // Pass one: the vibrancy blur. A modest saturation lift keeps
+                // colourful backdrops glowing like a macOS material; a strong
+                // boost would amplify the shell's own near-neutral surfaces
+                // into a colour cast.
+                MultiEffect {
+                    id: blurred
+
+                    source: grab
+                    anchors.fill: parent
+                    blurEnabled: true
+                    blur: 1.0
+                    blurMax: root.blurMax
+                    saturation: 1.3
+                    autoPaddingEnabled: false
+                    Accessible.ignored: true
+                }
+
+                ShaderEffectSource {
+                    id: maskGrab
+
+                    anchors.fill: parent
+                    sourceItem: maskShape
+                    textureSize: Qt.size(Math.max(1, Math.ceil(offscreen.width * root.dpr)),
+                                         Math.max(1, Math.ceil(offscreen.height * root.dpr)))
+                    live: false
+                    smooth: true
+                    Accessible.ignored: true
+                }
+
+                /// The mask shape: a white rounded rectangle the size of the
+                /// plate, centred in the expanded backdrop so its texture
+                /// aligns with the blur's. Only ever sampled as a texture,
+                /// never painted.
+                Item {
+                    id: maskShape
+
+                    width: offscreen.width
+                    height: offscreen.height
+
+                    Rectangle {
+                        x: root.margin
+                        y: root.margin
+                        width: root.width
+                        height: root.height
+                        radius: root.radius
+                        color: "#ffffff"
+                    }
+                }
+            }
+
+            Item {
+                id: backdrop
+
+                x: -root.margin
+                y: -root.margin
+                width: root.width + root.margin * 2
+                height: root.height + root.margin * 2
+
+                // Pass two: clip the blurred result to the plate's corner.
+                // Keeping the mask in its own pass guarantees it lands after
+                // the blur, so the frost ends exactly at the rounded edge.
+                MultiEffect {
+                    source: blurred
+                    anchors.fill: parent
+                    maskEnabled: true
+                    maskSource: maskGrab
+                    maskThresholdMin: 0.5
+                    maskSpreadAtMin: 0.02
+                    autoPaddingEnabled: false
+                    Accessible.ignored: true
+                }
+            }
         }
     }
 

@@ -136,7 +136,13 @@ mod workspace_impl {
         pending_conflicts: Vec<PendingPrompt>,
         queued_transfers: Vec<String>,
         queued_transfer_paths: Vec<String>,
+        active_transfer_targets: Vec<String>,
         transfers_json: String,
+        transfer_count: i32,
+        transfer_running_count: i32,
+        transfer_paused_count: i32,
+        transfer_done_bytes: f64,
+        transfer_total_bytes: f64,
         transfer_speed_limit: i32,
         transfer_speed: String,
         /// One row per accepted transfer — checking, answering conflicts or
@@ -237,7 +243,13 @@ mod workspace_impl {
                 pending_conflicts: Vec::new(),
                 queued_transfers: Vec::new(),
                 queued_transfer_paths: Vec::new(),
+                active_transfer_targets: Vec::new(),
                 transfers_json: "[]".to_owned(),
+                transfer_count: 0,
+                transfer_running_count: 0,
+                transfer_paused_count: 0,
+                transfer_done_bytes: 0.0,
+                transfer_total_bytes: 0.0,
                 transfer_speed_limit,
                 transfer_speed: String::new(),
                 transfer_rows: Vec::new(),
@@ -308,7 +320,13 @@ mod workspace_impl {
         qproperty!("conflictWaiting", Member = conflict_waiting, Notify = conflict_waiting_changed);
         qproperty!("queuedTransfers", Member = queued_transfers, Notify = queued_transfers_changed);
         qproperty!("queuedTransferPaths", Member = queued_transfer_paths, Notify = queued_transfer_paths_changed);
+        qproperty!("activeTransferTargets", Member = active_transfer_targets, Notify = active_transfer_targets_changed);
         qproperty!("transfersJson", Member = transfers_json, Notify = transfers_json_changed);
+        qproperty!("transferCount", Member = transfer_count, Notify = transfer_count_changed);
+        qproperty!("transferRunningCount", Member = transfer_running_count, Notify = transfer_running_count_changed);
+        qproperty!("transferPausedCount", Member = transfer_paused_count, Notify = transfer_paused_count_changed);
+        qproperty!("transferDoneBytes", Member = transfer_done_bytes, Notify = transfer_done_bytes_changed);
+        qproperty!("transferTotalBytes", Member = transfer_total_bytes, Notify = transfer_total_bytes_changed);
         qproperty!("transferSpeedLimit", Member = transfer_speed_limit, Notify = transfer_speed_limit_changed);
         qproperty!("transferSpeed", Member = transfer_speed, Notify = transfer_speed_changed);
         qproperty!("clipboardMode", Member = clipboard_mode, Notify = clipboard_mode_changed);
@@ -383,7 +401,19 @@ mod workspace_impl {
         #[qsignal]
         fn queued_transfer_paths_changed(&mut self);
         #[qsignal]
+        fn active_transfer_targets_changed(&mut self);
+        #[qsignal]
         fn transfers_json_changed(&mut self);
+        #[qsignal]
+        fn transfer_count_changed(&mut self);
+        #[qsignal]
+        fn transfer_running_count_changed(&mut self);
+        #[qsignal]
+        fn transfer_paused_count_changed(&mut self);
+        #[qsignal]
+        fn transfer_done_bytes_changed(&mut self);
+        #[qsignal]
+        fn transfer_total_bytes_changed(&mut self);
         #[qsignal]
         fn transfer_speed_limit_changed(&mut self);
         #[qsignal]
@@ -452,7 +482,13 @@ mod workspace_impl {
             set_conflict_waiting(i32) => conflict_waiting, conflict_waiting_changed;
             set_queued_transfers(Vec<String>) => queued_transfers, queued_transfers_changed;
             set_queued_transfer_paths(Vec<String>) => queued_transfer_paths, queued_transfer_paths_changed;
+            set_active_transfer_targets(Vec<String>) => active_transfer_targets, active_transfer_targets_changed;
             set_transfers_json(String) => transfers_json, transfers_json_changed;
+            set_transfer_count(i32) => transfer_count, transfer_count_changed;
+            set_transfer_running_count(i32) => transfer_running_count, transfer_running_count_changed;
+            set_transfer_paused_count(i32) => transfer_paused_count, transfer_paused_count_changed;
+            set_transfer_done_bytes(f64) => transfer_done_bytes, transfer_done_bytes_changed;
+            set_transfer_total_bytes(f64) => transfer_total_bytes, transfer_total_bytes_changed;
             set_transfer_speed_limit(i32) => transfer_speed_limit, transfer_speed_limit_changed;
             set_transfer_speed(String) => transfer_speed, transfer_speed_changed;
             set_clipboard_mode(String) => clipboard_mode, clipboard_mode_changed;
@@ -1712,8 +1748,12 @@ mod workspace_impl {
                 .unwrap_or_default();
             let labels: Vec<String> = queued.iter().map(transfer_label).collect();
             let paths: Vec<String> = queued.iter().map(|job| job.destination.clone()).collect();
-            self.set_queued_transfers(labels.to_vec());
-            self.set_queued_transfer_paths(paths.to_vec());
+            if self.queued_transfers != labels {
+                self.set_queued_transfers(labels);
+            }
+            if self.queued_transfer_paths != paths {
+                self.set_queued_transfer_paths(paths);
+            }
         }
 
         /// The queue panel's ✕. Only a waiting job can be dropped: a running one
@@ -1738,16 +1778,14 @@ mod workspace_impl {
             self.publish_queue();
         }
 
-        /// Publishes the rows as the JSON list the panel reads, plus the combined
-        /// throughput the chip prints. Called whenever a row appears, moves or
-        /// goes away.
+        /// Publishes the rows as the JSON list the queue panel reads, together
+        /// with the target-path list (`activeTransferTargets`) and scalar byte
+        /// aggregates so list delegates and status bars avoid parsing JSON or
+        /// rebinding on every progress tick.
         fn publish_transfers(&mut self) {
-            let mut list = Vec::new();
-            let mut combined_bps = 0.0;
+            let summary = summarize_transfers(&self.transfer_rows);
+            let mut list = Vec::with_capacity(self.transfer_rows.len());
             for row in &self.transfer_rows {
-                if row.running {
-                    combined_bps += row.speed_bps;
-                }
                 let percent = (row.done.min(row.total) * 100)
                     .checked_div(row.total)
                     .unwrap_or(0) as i32;
@@ -1774,13 +1812,35 @@ mod workspace_impl {
                 }));
             }
             let json = serde_json::Value::Array(list).to_string();
-            let speed = if combined_bps > 0.0 {
-                format_speed(combined_bps)
+            let speed = if summary.combined_bps > 0.0 {
+                format_speed(summary.combined_bps)
             } else {
                 String::new()
             };
-            self.set_transfers_json(json.to_owned());
-            self.set_transfer_speed(speed.to_owned());
+            if self.active_transfer_targets != summary.targets {
+                self.set_active_transfer_targets(summary.targets);
+            }
+            if self.transfer_count != summary.count {
+                self.set_transfer_count(summary.count);
+            }
+            if self.transfer_running_count != summary.running_count {
+                self.set_transfer_running_count(summary.running_count);
+            }
+            if self.transfer_paused_count != summary.paused_count {
+                self.set_transfer_paused_count(summary.paused_count);
+            }
+            if self.transfer_done_bytes != summary.done_bytes {
+                self.set_transfer_done_bytes(summary.done_bytes);
+            }
+            if self.transfer_total_bytes != summary.total_bytes {
+                self.set_transfer_total_bytes(summary.total_bytes);
+            }
+            if self.transfers_json != json {
+                self.set_transfers_json(json);
+            }
+            if self.transfer_speed != speed {
+                self.set_transfer_speed(speed);
+            }
         }
 
         /// One running transfer reported back: write its status-center row from
@@ -3708,6 +3768,53 @@ struct TransferRow {
     retry: String,
 }
 
+/// Snapshot of accepted transfer targets and running totals computed in a single
+/// pass for QML list/bar consumers so byte ticks avoid `JSON.parse`.
+struct TransferSummary {
+    targets: Vec<String>,
+    count: i32,
+    running_count: i32,
+    paused_count: i32,
+    done_bytes: f64,
+    total_bytes: f64,
+    combined_bps: f64,
+}
+
+fn summarize_transfers(rows: &[TransferRow]) -> TransferSummary {
+    let mut targets = Vec::new();
+    let mut running_count = 0i32;
+    let mut paused_count = 0i32;
+    let mut done_bytes = 0.0f64;
+    let mut total_bytes = 0.0f64;
+    let mut combined_bps = 0.0f64;
+
+    for row in rows {
+        let target = &row.request.destination;
+        if !target.is_empty() && !targets.iter().any(|existing| existing == target) {
+            targets.push(target.clone());
+        }
+        if row.running {
+            running_count += 1;
+            if row.paused {
+                paused_count += 1;
+            }
+            done_bytes += row.done as f64;
+            total_bytes += row.total as f64;
+            combined_bps += row.speed_bps;
+        }
+    }
+
+    TransferSummary {
+        targets,
+        count: rows.len() as i32,
+        running_count,
+        paused_count,
+        done_bytes,
+        total_bytes,
+        combined_bps,
+    }
+}
+
 /// One asking job's conflict prompt, frozen until the dialog reaches it.
 /// The payload is rendered once, on arrival, so a prompt that waited
 /// behind another job repaints byte-identically when its turn comes.
@@ -4641,5 +4748,43 @@ mod tests {
             );
         }
         assert!(json.contains("\"app.pathJump\":\"Mod+L\""));
+    }
+
+    #[test]
+    fn summarize_transfers_deduplicates_targets_and_totals_running_rows() {
+        let request = |dest: &str| TransferRequest {
+            sources: vec!["src".to_owned()],
+            destination: dest.to_owned(),
+            cut: false,
+            resume: false,
+            spends_clipboard: false,
+        };
+
+        let mut running_a = TransferRow::new(1, request("D:\\DestA"));
+        running_a.running = true;
+        running_a.done = 250;
+        running_a.total = 1000;
+        running_a.speed_bps = 500.0;
+
+        let mut running_dup_paused = TransferRow::new(2, request("D:\\DestA"));
+        running_dup_paused.running = true;
+        running_dup_paused.paused = true;
+        running_dup_paused.done = 100;
+        running_dup_paused.total = 500;
+
+        let mut checking_empty = TransferRow::new(3, request(""));
+        checking_empty.done = 999;
+        checking_empty.total = 999;
+
+        let pending_b = TransferRow::new(4, request("D:\\DestB"));
+
+        let summary = summarize_transfers(&[running_a, running_dup_paused, checking_empty, pending_b]);
+        assert_eq!(summary.targets, vec!["D:\\DestA", "D:\\DestB"]);
+        assert_eq!(summary.count, 4);
+        assert_eq!(summary.running_count, 2);
+        assert_eq!(summary.paused_count, 1);
+        assert_eq!(summary.done_bytes, 350.0);
+        assert_eq!(summary.total_bytes, 1500.0);
+        assert_eq!(summary.combined_bps, 500.0);
     }
 }

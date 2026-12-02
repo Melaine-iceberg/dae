@@ -142,13 +142,7 @@ Item {
                 color: "transparent"
                 border.width: 0
 
-                /// The frost is the expensive half of a tooltip: two scene grabs
-                /// and two blur passes, resident even while the plate is hidden.
-                Loader {
-                    anchors.fill: parent
-                    active: plate.visible
-                    sourceComponent: Glass { plate: bubble; radius: Theme.radiusMd }
-                }
+                Glass { plate: bubble; radius: Theme.radiusMd }
             }
 
             Text {

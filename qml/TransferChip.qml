@@ -27,24 +27,15 @@ Rectangle {
     // QStringList exposes `.length` to QML; qmllint's type model
     // does not (same caveat in TransferQueue).
     // qmllint disable missing-property
-    readonly property int count: Workspace.queuedTransfers.length + transferRows.length
+    readonly property int count: Workspace.queuedTransfers.length + Workspace.transferCount
     // qmllint enable missing-property
 
-    /// The accepted jobs, parsed once per change; the percent below is the
-    /// byte-weighted aggregate of the running ones, so two copies at once
-    /// read as one honest number rather than whichever started last.
-    readonly property var transferRows: JSON.parse(Workspace.transfersJson)
+    /// Byte-weighted aggregate over running transfers, pushed from Rust as
+    /// scalar totals so progress ticks skip JSON.parse across windows/bars.
     readonly property real percent: {
-        let done = 0
-        let total = 0
-        for (const row of transferRows) {
-            if (row.running) {
-                done += row.done
-                total += row.total
-            }
-        }
+        const total = Workspace.transferTotalBytes
         if (total > 0)
-            return Math.max(0, Math.min(100, Math.round(done * 100 / total)))
+            return Math.max(0, Math.min(100, Math.round(Workspace.transferDoneBytes * 100 / total)))
         return chip.count > 0 ? 0 : 100
     }
 
