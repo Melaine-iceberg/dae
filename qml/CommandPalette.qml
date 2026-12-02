@@ -36,6 +36,7 @@ Item {
     /// built-in hint because those keys are not part of the shared registry.
     property var shortcutMap: ({})
     property bool isMac: false
+    readonly property real dpr: Screen.devicePixelRatio
 
     readonly property color panelColor: Theme.raised
 
@@ -879,6 +880,7 @@ Item {
                     color: Theme.inkSecondary
                     font.pixelSize: Theme.typeMicro
                     font.weight: Theme.weightEmphasis
+                    textFormat: Text.PlainText
                 }
             }
 
@@ -954,6 +956,7 @@ Item {
                     height: 14
                     anchors.verticalCenter: parent.verticalCenter
                     kind: row.glyph
+                    dpr: root.dpr
                     tint: row.current ? Theme.selectionInk : Theme.inkTertiary
                 }
 
@@ -982,6 +985,7 @@ Item {
                     color: row.current ? Theme.selectionInk : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.family: Theme.monoFamily
+                    textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     horizontalAlignment: Text.AlignRight
                 }

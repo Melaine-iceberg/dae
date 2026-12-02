@@ -52,6 +52,15 @@ pub mod ffi {
         #[namespace = "dae_qt"]
         #[rust_name = "focus_window"]
         fn dae_qt_focus_window_rs(token: &str) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "measure_advance"]
+        fn dae_qt_measure_advance_rs(
+            text: &str,
+            pixel_size: i32,
+            weight: i32,
+            family: &str,
+        ) -> f64;
     }
 }
 
@@ -99,6 +108,18 @@ mod shell_impl {
 
         #[qslot]
 
+        fn measure_advance(
+            &self,
+            text: String,
+            pixel_size: i32,
+            weight: i32,
+            family: String,
+        ) -> f64 {
+            ffi::measure_advance(&text, pixel_size, weight, &family)
+        }
+
+        #[qslot]
+
         fn start_tab_drag(
             &self,
             source_token: String,
@@ -136,4 +157,16 @@ impl QmlElement for Shell {
     const MINOR_VERSION: u8 = 0;
     const MAJOR_VERSION: u8 = 1;
     const IS_SINGLETON: bool = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ffi;
+
+    #[test]
+    fn measure_advance_handles_empty_and_invalid_sizes() {
+        assert_eq!(ffi::measure_advance("", 13, 450, ""), 0.0);
+        assert_eq!(ffi::measure_advance("readme.md", 0, 400, ""), 0.0);
+        assert_eq!(ffi::measure_advance("readme.md", -4, 400, "Google Sans Flex"), 0.0);
+    }
 }

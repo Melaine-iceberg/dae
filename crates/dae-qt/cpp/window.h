@@ -55,6 +55,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -65,6 +66,8 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLocale>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -72,6 +75,7 @@
 #include <QString>
 #include <QStringList>
 #include <QStyleHints>
+#include <QThread>
 #include <QWindow>
 
 #include <cstdio>
@@ -1690,6 +1694,89 @@ inline bool dae_qt_focus_window_rs(rust::Str token)
 {
     return dae_qt_focus_window(
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())));
+}
+
+/// Measures the horizontal advance of `text` using a cached `QFontMetricsF`
+/// keyed by `(family, pixelSize, weight)` so hot QML list delegates do not
+/// instantiate per-row `TextMetrics` (`QTextLayout`) items.
+inline double dae_qt_measure_advance(
+    const QString& text, int pixelSize, int weight, const QString& family)
+{
+    if (text.isEmpty() || pixelSize <= 0)
+        return 0.0;
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!qobject_cast<QGuiApplication*>(app))
+        return 0.0;
+
+    const int resolvedWeight = weight > 0 ? weight : static_cast<int>(QFont::Normal);
+    const QString trimmedFamily = family.trimmed();
+
+    auto buildMetrics = [&] {
+        QFont font = QGuiApplication::font();
+        if (!trimmedFamily.isEmpty() && font.family() != trimmedFamily)
+            font.setFamily(trimmedFamily);
+        font.setPixelSize(pixelSize);
+        font.setWeight(static_cast<QFont::Weight>(resolvedWeight));
+        return QFontMetricsF(font);
+    };
+
+    if (QThread::currentThread() != app->thread())
+        return buildMetrics().horizontalAdvance(text);
+
+    struct MetricsEntry {
+        QString family;
+        int pixelSize;
+        int weight;
+        QString appFontFamily;
+        QFontMetricsF metrics;
+    };
+
+    static QMutex cacheMutex;
+    static std::vector<MetricsEntry> cache;
+    static QCoreApplication* boundApp = nullptr;
+
+    QMutexLocker locker(&cacheMutex);
+    if (boundApp != app) {
+        cache.clear();
+        boundApp = app;
+        QObject::connect(app, &QCoreApplication::aboutToQuit, app, [] {
+            QMutexLocker quitLocker(&cacheMutex);
+            cache.clear();
+            boundApp = nullptr;
+        });
+    }
+
+    const QString currentAppFamily = QGuiApplication::font().family();
+    for (std::size_t i = 0; i < cache.size(); ++i) {
+        const MetricsEntry& entry = cache[i];
+        if (entry.pixelSize == pixelSize
+            && entry.weight == resolvedWeight
+            && entry.family == trimmedFamily
+            && entry.appFontFamily == currentAppFamily) {
+            return entry.metrics.horizontalAdvance(text);
+        }
+    }
+
+    if (cache.size() >= 16)
+        cache.erase(cache.begin());
+    cache.push_back(MetricsEntry{
+        trimmedFamily,
+        pixelSize,
+        resolvedWeight,
+        currentAppFamily,
+        buildMetrics(),
+    });
+    return cache.back().metrics.horizontalAdvance(text);
+}
+
+inline double dae_qt_measure_advance_rs(
+    rust::Str text, int pixel_size, int weight, rust::Str family)
+{
+    return dae_qt_measure_advance(
+        QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())),
+        pixel_size,
+        weight,
+        QString::fromUtf8(family.data(), static_cast<qsizetype>(family.size())));
 }
 
 } // namespace dae_qt

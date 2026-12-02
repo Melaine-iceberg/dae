@@ -20,11 +20,76 @@ Item {
 
     property var tab: null
     property var model: null
+    property real dpr: Screen.devicePixelRatio
     property string dropTargetPath: ""
     property var keyHandler: null
     /// True while a key press owns the cursor. The focus ring is drawn only
     /// for keyboard movement, never for a click.
     property bool keyboardCursor: false
+
+    property bool dragArmed: false
+    property bool dragStarted: false
+    property int dragIndex: -1
+    property real dragStartX: 0
+    property real dragStartY: 0
+    property var dragPaths: []
+    property bool suppressClick: false
+
+    function resetDrag() {
+        dragArmed = false
+        dragStarted = false
+        dragIndex = -1
+        dragStartX = 0
+        dragStartY = 0
+        dragPaths = []
+        suppressClick = false
+    }
+
+    function dragOutMode(modifiers) {
+        const ctrl = (modifiers & Qt.ControlModifier) !== 0
+        const shift = (modifiers & Qt.ShiftModifier) !== 0
+        if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
+            return "link"
+        if (ctrl)
+            return "copy"
+        if (shift)
+            return "move"
+        return "any"
+    }
+
+    function prepareDrag(index, filePath, selected, mouse) {
+        resetDrag()
+        if (root.model === null || root.model.remote)
+            return
+        if (!selected && (mouse.modifiers
+                          & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
+            root.handleClick(index, false, false)
+        dragPaths = selected ? root.selectedPathList() : [filePath]
+        dragIndex = index
+        dragStartX = mouse.x
+        dragStartY = mouse.y
+        dragArmed = true
+    }
+
+    function continueDrag(mouse) {
+        if (!dragArmed || dragStarted)
+            return
+        if ((mouse.buttons & Qt.LeftButton) === 0) {
+            dragArmed = false
+            return
+        }
+        const dx = mouse.x - dragStartX
+        const dy = mouse.y - dragStartY
+        if (Math.sqrt(dx * dx + dy * dy) < 6)
+            return
+        dragArmed = false
+        dragStarted = true
+        suppressClick = true
+        const paths = dragPaths
+        dragPaths = []
+        if (paths.length > 0)
+            root.dragOutRequested(paths, root.dragOutMode(mouse.modifiers))
+    }
 
     signal activateRequested(string path, bool isDir)
     signal contextRequested(string path, bool isDir, real x, real y)
@@ -357,20 +422,27 @@ Item {
             height: grid.cellHeight - root.gapY
 
             required property bool selected
+            property bool thumbReady: false
+            onHasThumbnailChanged: if (!hasThumbnail) thumbReady = false
+            onThumbnailSourceChanged: thumbReady = false
+
             readonly property bool dropTarget: root.dropTargetPath !== "" && cell.isDir
                 && cell.filePath === root.dropTargetPath
             readonly property bool current: grid.currentIndex === cell.index
             readonly property bool focusedCursor: grid.activeFocus
                 && root.keyboardCursor && cell.current
             readonly property bool hasThumbnail: cell.thumbnailSource !== ""
-            readonly property bool showImage: cell.hasThumbnail
-                && thumbImage.status === Image.Ready
+            readonly property bool showImage: cell.hasThumbnail && cell.thumbReady
 
             GridView.onPooled: {
                 tileToolTip.hide()
-                hover.resetDrag()
+                if (root.dragIndex === cell.index)
+                    root.resetDrag()
             }
-            GridView.onReused: hover.resetDrag()
+            GridView.onReused: {
+                if (root.dragIndex === cell.index)
+                    root.resetDrag()
+            }
 
             /// A tile is one row of the grid to a reader, even though it has
             /// two lines of its own: the name is the name, and press opens the
@@ -387,16 +459,15 @@ Item {
             readonly property int glyphEdge: Math.max(32,
                 Math.min(56, Math.round(thumb.width * 0.7)))
 
-            /// Hover and selection are M3 state layers on the whole tile; the
-            /// thumbnail itself keeps its natural contrast. The selected tile
-            /// is a `secondaryContainer` card with a check dot, not a ring.
+            /// Hover, selection, drop target, and keyboard cursor share one
+            /// tile plate so ordinary tiles do not carry an extra border box.
             Rectangle {
                 anchors.fill: parent
                 radius: Theme.radiusMd
                 color: cell.dropTarget ? Theme.accentSoft
                     : cell.selected ? Theme.selection
                     : (hover.containsMouse ? Theme.hover : "transparent")
-                border.width: cell.dropTarget ? 2 : 0
+                border.width: (cell.dropTarget || (cell.focusedCursor && !cell.selected)) ? 2 : 0
                 border.color: Theme.accent
                 Accessible.ignored: true
             }
@@ -412,43 +483,46 @@ Item {
                 width: root.thumbWidth
                 height: root.thumbHeight
 
-                /// A media card: a rounded tonal frame holds an inset preview
-                /// well, so photographs read as cards rather than as raw
-                /// rectangles pasted on the canvas. A tile with no preview
-                /// (a folder, a source file) is only its glyph and its name:
-                /// the frame used to be drawn around every tile with the
-                /// `outline` role, which put a dark wireframe box around forty
-                /// empty cards.
-                Rectangle {
+                /// A media card: loaded only on tiles that actually have a
+                /// thumbnail source so folders and ordinary files allocate zero
+                /// card frames or Image items.
+                Loader {
+                    id: thumbLoader
                     anchors.fill: parent
+                    active: cell.hasThumbnail
                     visible: cell.showImage
-                    radius: Theme.radiusMd
-                    color: Theme.surfaceContainerLow
-                    border.width: Theme.edgeWidth
-                    border.color: Theme.outlineVariant
-                    Accessible.ignored: true
-                }
-
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    visible: cell.showImage
-                    radius: Theme.radiusXs
-                    color: Theme.inset
                     Accessible.ignored: true
 
-                    Image {
-                        id: thumbImage
+                    sourceComponent: Rectangle {
                         anchors.fill: parent
-                        visible: cell.showImage
-                        source: cell.hasThumbnail ? cell.thumbnailSource : ""
-                        sourceSize.width: Math.round(root.thumbWidth * Screen.devicePixelRatio)
-                        sourceSize.height: Math.round(root.thumbHeight * Screen.devicePixelRatio)
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        smooth: true
-                        cache: true
+                        radius: Theme.radiusMd
+                        color: Theme.surfaceContainerLow
+                        border.width: Theme.edgeWidth
+                        border.color: Theme.outlineVariant
                         Accessible.ignored: true
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            radius: Theme.radiusXs
+                            color: Theme.inset
+                            Accessible.ignored: true
+
+                            Image {
+                                id: thumbImage
+                                anchors.fill: parent
+                                source: cell.hasThumbnail ? cell.thumbnailSource : ""
+                                sourceSize.width: Math.round(root.thumbWidth * root.dpr)
+                                sourceSize.height: Math.round(root.thumbHeight * root.dpr)
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                smooth: true
+                                cache: true
+                                Accessible.ignored: true
+                                onStatusChanged: cell.thumbReady = (status === Image.Ready)
+                                Component.onDestruction: cell.thumbReady = false
+                            }
+                        }
                     }
                 }
 
@@ -457,47 +531,43 @@ Item {
                 FileIcon {
                     anchors.centerIn: parent
                     visible: !cell.showImage
+                    dpr: root.dpr
                     category: cell.isDir ? "folder" : cell.category
                     path: cell.filePath
                     edge: cell.glyphEdge
                 }
 
                 /// §11.2: a 16 dp accent dot with a white check marks the
-                /// chosen tile; the tonal container says it again without
-                /// moving the name.
-                Rectangle {
-                    width: 18
-                    height: 18
-                    radius: 9
+                /// chosen tile, loaded only on selected tiles.
+                Loader {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.rightMargin: 6
                     anchors.topMargin: 6
-                    color: Theme.accent
-                    border.width: 2
-                    border.color: Theme.selection
-                    visible: cell.selected
+                    width: 18
+                    height: 18
+                    active: cell.selected
+                    visible: active
                     Accessible.ignored: true
 
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: 9
-                        height: 9
-                        kind: "check"
-                        tint: Theme.inkOnAccent
+                    sourceComponent: Rectangle {
+                        anchors.fill: parent
+                        radius: 9
+                        color: Theme.accent
+                        border.width: 2
+                        border.color: Theme.selection
+                        Accessible.ignored: true
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            width: 9
+                            height: 9
+                            kind: "check"
+                            dpr: root.dpr
+                            tint: Theme.inkOnAccent
+                        }
                     }
                 }
-            }
-
-            /// The keyboard cursor on an unselected cell (§7.1.8).
-            Rectangle {
-                anchors.fill: parent
-                radius: Theme.radiusMd
-                color: "transparent"
-                visible: cell.focusedCursor && !cell.selected && !cell.dropTarget
-                border.width: 2
-                border.color: Theme.accent
-                Accessible.ignored: true
             }
 
             /// Two lines of name, then the figure. The label is centred and
@@ -547,7 +617,8 @@ Item {
                     color: Theme.inkTertiary
                     font.family: Theme.uiFamily
                     font.pixelSize: Theme.typeMicro
-                    font.features: { "tnum": 1 }
+                    font.preferShaping: false
+                    textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                 }
@@ -566,81 +637,19 @@ Item {
                 }
                 onExited: tileToolTip.hide()
 
-                property bool dragArmed: false
-                property bool dragStarted: false
-                property real dragStartX: 0
-                property real dragStartY: 0
-                property var dragPaths: []
-                property bool suppressClick: false
-
-                function resetDrag() {
-                    dragArmed = false
-                    dragStarted = false
-                    dragStartX = 0
-                    dragStartY = 0
-                    dragPaths = []
-                    suppressClick = false
-                }
-
-                function prepareDrag(mouse) {
-                    resetDrag()
-                    if (root.model === null || root.model.remote)
-                        return
-                    const selected = cell.selected
-                    if (!selected && (mouse.modifiers
-                                      & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
-                        root.handleClick(cell.index, false, false)
-                    dragPaths = selected ? root.selectedPathList() : [cell.filePath]
-                    dragStartX = mouse.x
-                    dragStartY = mouse.y
-                    dragArmed = true
-                }
-
-                function continueDrag(mouse) {
-                    if (!dragArmed || dragStarted)
-                        return
-                    if ((mouse.buttons & Qt.LeftButton) === 0) {
-                        dragArmed = false
-                        return
-                    }
-                    const dx = mouse.x - dragStartX
-                    const dy = mouse.y - dragStartY
-                    if (Math.sqrt(dx * dx + dy * dy) < 6)
-                        return
-                    dragArmed = false
-                    dragStarted = true
-                    suppressClick = true
-                    const paths = dragPaths
-                    dragPaths = []
-                    if (paths.length > 0)
-                        root.dragOutRequested(paths, modeFor(mouse.modifiers))
-                }
-
-                function modeFor(modifiers) {
-                    const ctrl = (modifiers & Qt.ControlModifier) !== 0
-                    const shift = (modifiers & Qt.ShiftModifier) !== 0
-                    if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
-                        return "link"
-                    if (ctrl)
-                        return "copy"
-                    if (shift)
-                        return "move"
-                    return "any"
-                }
-
                 onPressed: function (mouse) {
                     root.keyboardCursor = false
                     if (mouse.button === Qt.LeftButton)
-                        prepareDrag(mouse)
+                        root.prepareDrag(cell.index, cell.filePath, cell.selected, mouse)
                 }
                 onPositionChanged: function (mouse) {
-                    continueDrag(mouse)
+                    root.continueDrag(mouse)
                 }
-                onReleased: dragArmed = false
-                onCanceled: dragArmed = false
+                onReleased: root.dragArmed = false
+                onCanceled: root.dragArmed = false
                 onClicked: function (mouse) {
-                    if (mouse.button === Qt.LeftButton && suppressClick) {
-                        suppressClick = false
+                    if (mouse.button === Qt.LeftButton && root.suppressClick) {
+                        root.suppressClick = false
                         return
                     }
                     if (mouse.button === Qt.RightButton) {

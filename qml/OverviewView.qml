@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import dae 1.0
 
 // The landing page (§11.1): a quiet, grouped list, not a board.
@@ -18,6 +19,7 @@ Item {
     property color mutedColor: Theme.inkSecondary
     property color hairline: Theme.hairline
     property string commandShortcut: "Ctrl+K"
+    property real dpr: Screen.devicePixelRatio
 
     signal openRequested(string kind, string path)
     signal commandPaletteRequested()
@@ -331,6 +333,7 @@ Item {
                                 Glyph {
                                     Layout.preferredWidth: 16
                                     Layout.preferredHeight: 16
+                                    dpr: root.dpr
                                     kind: root.glyphKind(chip.modelData.icon)
                                     tint: Theme.inkSecondary
                                 }
@@ -375,6 +378,7 @@ Item {
                         color: Theme.inkTertiary
                         font.pixelSize: Theme.typeMicro
                         font.weight: Font.Medium
+                        textFormat: Text.PlainText
                     }
 
                     Repeater {
@@ -389,6 +393,7 @@ Item {
                             width: section.width
                             rowHeight: Theme.rowSpacious
                             contentInset: 8
+                            dpr: root.dpr
                             focusable: true
                             keyboardCursor: entry.activeFocus
 
@@ -425,6 +430,7 @@ Item {
                                     anchors.centerIn: parent
                                     width: 18
                                     height: 18
+                                    dpr: root.dpr
                                     kind: root.glyphKind(entry.modelData.icon)
                                     tint: Theme.inkSecondary
                                 }
@@ -452,6 +458,8 @@ Item {
                                     color: Theme.inkTertiary
                                     font.family: Theme.monoFamily
                                     font.pixelSize: Theme.typeCaption
+                                    font.preferShaping: false
+                                    textFormat: Text.PlainText
                                     horizontalAlignment: Text.AlignRight
                                 }
 
@@ -467,6 +475,7 @@ Item {
                                         color: Theme.inkSecondary
                                         font.family: Theme.monoFamily
                                         font.pixelSize: Theme.typeCaption
+                                        textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
 
@@ -476,6 +485,7 @@ Item {
                                         color: Theme.inkTertiary
                                         font.family: Theme.monoFamily
                                         font.pixelSize: Theme.typeCaption
+                                        textFormat: Text.PlainText
                                     }
                                 }
                             }

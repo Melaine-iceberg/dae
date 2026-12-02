@@ -52,6 +52,7 @@ Item {
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
             font.weight: Font.Medium
+            textFormat: Text.PlainText
         }
 
         Text {
@@ -61,6 +62,7 @@ Item {
             text: root.model !== null ? Localize.message(root.model.status) : ""
             color: root.mutedColor
             font.pixelSize: Theme.typeMicro
+            textFormat: Text.PlainText
         }
     }
 
@@ -73,6 +75,7 @@ Item {
             ? Localize.message(root.model.status) : qsTr("没有匹配内容")
         color: Theme.inkSecondary
         font.pixelSize: Theme.typeBody
+        textFormat: Text.PlainText
         wrapMode: Text.Wrap
         lineHeight: Theme.leadingBody
     }
@@ -174,6 +177,7 @@ Item {
                 text: row.matchCount + qsTr(" 处")
                 color: root.mutedColor
                 font.pixelSize: Theme.typeMicro
+                textFormat: Text.PlainText
             }
 
             Item {
@@ -197,6 +201,7 @@ Item {
                     text: qsTr("定位")
                     color: root.mutedColor
                     font.pixelSize: Theme.typeMicro
+                    textFormat: Text.PlainText
                 }
 
                 MouseArea {
@@ -217,6 +222,8 @@ Item {
                 color: root.mutedColor
                 font.pixelSize: Theme.typeMicro
                 font.family: Theme.monoFamily
+                font.preferShaping: false
+                textFormat: Text.PlainText
             }
 
             Text {

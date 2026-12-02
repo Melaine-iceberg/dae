@@ -24,6 +24,7 @@ FocusScope {
 
     property var items: []
     property int currentIndex: -1
+    property real dpr: Screen.devicePixelRatio
 
     signal triggered(int index)
     /// The highlighted row changed, by hover or by key. A host with submenus
@@ -102,6 +103,7 @@ FocusScope {
         id: labelMeasure
         visible: false
         font.pixelSize: Theme.typeBody
+        textFormat: Text.PlainText
     }
 
     Text {
@@ -109,6 +111,8 @@ FocusScope {
         visible: false
         font.family: Theme.monoFamily
         font.pixelSize: Theme.typeMicro
+        font.preferShaping: false
+        textFormat: Text.PlainText
     }
 
     /// Measured on every change of `items` instead of in a binding: the
@@ -358,7 +362,7 @@ FocusScope {
                         anchors.verticalCenter: parent.verticalCenter
                         x: 8
                         width: Math.max(0, parent.width - 16)
-                        height: Theme.ruleWidth(Screen.devicePixelRatio)
+                        height: Theme.ruleWidth(root.dpr)
                         color: Theme.hairline
                     }
 
@@ -391,6 +395,7 @@ FocusScope {
                             color: Theme.inkTertiary
                             font.pixelSize: Theme.typeCaption
                             font.weight: Theme.weightStrong
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
                     }
@@ -440,6 +445,7 @@ FocusScope {
                         height: 14
                         anchors.verticalCenter: parent.verticalCenter
                         kind: entry.modelData.glyph || ""
+                        dpr: root.dpr
                         tint: entry.modelData.danger === true ? Theme.danger
                             : (entry.barred ? Theme.inkTertiary : Theme.inkSecondary)
                     }
@@ -451,6 +457,7 @@ FocusScope {
                         height: 14
                         anchors.verticalCenter: parent.verticalCenter
                         kind: "check"
+                        dpr: root.dpr
                         tint: entry.current ? Theme.selectionInk : Theme.accent
                     }
 
@@ -472,6 +479,7 @@ FocusScope {
                         font.pixelSize: Theme.typeBody
                         font.weight: entry.current ? Theme.weightEmphasis
                                                    : Font.Normal
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
 
@@ -488,6 +496,8 @@ FocusScope {
                         color: Theme.inkTertiary
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.typeMicro
+                        font.preferShaping: false
+                        textFormat: Text.PlainText
                     }
 
                     Glyph {
@@ -502,6 +512,7 @@ FocusScope {
                         width: 12
                         height: 12
                         kind: "chevron"
+                        dpr: root.dpr
                         tint: Theme.inkSecondary
                     }
 

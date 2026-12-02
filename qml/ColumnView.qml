@@ -23,6 +23,7 @@ Item {
     /// (they mean drill and pop here); commands use the same bindings as the
     /// list and grid instead of a second, smaller shortcut set.
     property var keyHandler: null
+    property real dpr: Screen.devicePixelRatio
 
     /// Directories opened by each column, left to right: `chain[0]` is the
     /// folder the first column drilled into. The number of columns is
@@ -286,6 +287,7 @@ Item {
                     activeChildPath: index < root.chain.length ? root.chain[index] : ""
                     dimmed: index < panes.count - 1
                     rowHeight: root.rowHeight
+                    dpr: root.dpr
                     tab: root.tab
 
                     onDrillRequested: function (path, depth) {
@@ -325,8 +327,73 @@ Item {
         readonly property bool activePane: root.activePaneIndex === pane.depth
         property var tab: null
         property int rowHeight: Theme.controlLg
+        property real dpr: Screen.devicePixelRatio
         property bool keyboardCursor: false
         property string typeAheadBuffer: ""
+
+        property bool dragArmed: false
+        property bool dragStarted: false
+        property int dragIndex: -1
+        property real dragStartX: 0
+        property real dragStartY: 0
+        property var dragPaths: []
+        property bool suppressClick: false
+
+        function resetDrag() {
+            dragArmed = false
+            dragStarted = false
+            dragIndex = -1
+            dragStartX = 0
+            dragStartY = 0
+            dragPaths = []
+            suppressClick = false
+        }
+
+        function modeFor(modifiers) {
+            const ctrl = (modifiers & Qt.ControlModifier) !== 0
+            const shift = (modifiers & Qt.ShiftModifier) !== 0
+            if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
+                return "link"
+            if (ctrl)
+                return "copy"
+            if (shift)
+                return "move"
+            return "any"
+        }
+
+        function prepareDrag(index, filePath, selected, mouse) {
+            resetDrag()
+            if (pane.tab === null || pane.listing.remote)
+                return
+            if (!selected && (mouse.modifiers
+                              & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
+                pane.handleClick(index, false, false)
+            dragPaths = selected ? pane.selectedPathList() : [filePath]
+            dragIndex = index
+            dragStartX = mouse.x
+            dragStartY = mouse.y
+            dragArmed = true
+        }
+
+        function continueDrag(mouse) {
+            if (!dragArmed || dragStarted)
+                return
+            if ((mouse.buttons & Qt.LeftButton) === 0) {
+                dragArmed = false
+                return
+            }
+            const dx = mouse.x - dragStartX
+            const dy = mouse.y - dragStartY
+            if (Math.sqrt(dx * dx + dy * dy) < 6)
+                return
+            dragArmed = false
+            dragStarted = true
+            suppressClick = true
+            const paths = dragPaths
+            dragPaths = []
+            if (paths.length > 0)
+                pane.dragOutRequested(paths, modeFor(mouse.modifiers))
+        }
 
         signal drillRequested(string path, int depth)
         signal popRequested(int depth)
@@ -556,7 +623,7 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Theme.ruleWidth(Screen.devicePixelRatio)
+            width: Theme.ruleWidth(pane.dpr)
             color: Theme.hairline
         }
 
@@ -588,6 +655,7 @@ Item {
                 Glyph {
                     width: 14
                     height: 14
+                    dpr: pane.dpr
                     kind: pane.isArchiveHeader ? "archive" : "folder"
                     tint: pane.activePane ? Theme.ink : Theme.inkSecondary
                 }
@@ -607,7 +675,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: pane.activePane ? 2 : Theme.ruleWidth(Screen.devicePixelRatio)
+                height: pane.activePane ? 2 : Theme.ruleWidth(pane.dpr)
                 radius: pane.activePane ? 1 : 0
                 color: pane.activePane ? Theme.accent : Theme.hairline
                 Accessible.ignored: true
@@ -740,6 +808,7 @@ Item {
                 iconCategory: row.isDir ? "folder" : row.category
                 iconEdge: 16
                 iconOpacity: pane.dimmed ? 0.7 : 1
+                dpr: pane.dpr
                 showLeading: row.showThumbnail
                 accessibleName: row.fileName
                 accessibleDescription: row.isDir ? qsTr("文件夹") : qsTr("文件")
@@ -751,8 +820,8 @@ Item {
                     height: Theme.controlXs
                     visible: row.showThumbnail
                     source: row.showThumbnail ? row.thumbnailSource : ""
-                    sourceSize.width: Math.round(40 * Screen.devicePixelRatio)
-                    sourceSize.height: Math.round(40 * Screen.devicePixelRatio)
+                    sourceSize.width: Math.round(40 * pane.dpr)
+                    sourceSize.height: Math.round(40 * pane.dpr)
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     smooth: true
@@ -765,85 +834,35 @@ Item {
                     height: 12
                     visible: row.isDir || row.archiveDrillable
                     kind: "chevron"
+                    dpr: pane.dpr
                     tint: Theme.inkTertiary
                     opacity: pane.dimmed ? 0.7 : 1
                 }
 
-                property bool dragArmed: false
-                property bool dragStarted: false
-                property real dragStartX: 0
-                property real dragStartY: 0
-                property var dragPaths: []
-
-                function resetDrag() {
-                    clickSuppressed = false
-                    dragArmed = false
-                    dragStarted = false
-                    dragStartX = 0
-                    dragStartY = 0
-                    dragPaths = []
+                ListView.onPooled: {
+                    if (pane.dragIndex === row.index)
+                        pane.resetDrag()
                 }
-
-                ListView.onPooled: row.resetDrag()
-                ListView.onReused: row.resetDrag()
-
-                function prepareDrag(mouse) {
-                    resetDrag()
-                    if (pane.tab === null || pane.listing.remote)
-                        return
-                    const wasSelected = row.selected
-                    if (!wasSelected && (mouse.modifiers
-                                         & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
-                        pane.handleClick(row.index, false, false)
-                    dragPaths = wasSelected ? pane.selectedPathList() : [row.filePath]
-                    dragStartX = mouse.x
-                    dragStartY = mouse.y
-                    dragArmed = true
-                }
-
-                function continueDrag(mouse) {
-                    if (!dragArmed || dragStarted)
-                        return
-                    if ((mouse.buttons & Qt.LeftButton) === 0) {
-                        dragArmed = false
-                        return
-                    }
-                    const dx = mouse.x - dragStartX
-                    const dy = mouse.y - dragStartY
-                    if (Math.sqrt(dx * dx + dy * dy) < 6)
-                        return
-                    dragArmed = false
-                    dragStarted = true
-                    clickSuppressed = true
-                    const paths = dragPaths
-                    dragPaths = []
-                    if (paths.length > 0)
-                        pane.dragOutRequested(paths, modeFor(mouse.modifiers))
-                }
-
-                function modeFor(modifiers) {
-                    const ctrl = (modifiers & Qt.ControlModifier) !== 0
-                    const shift = (modifiers & Qt.ShiftModifier) !== 0
-                    if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
-                        return "link"
-                    if (ctrl)
-                        return "copy"
-                    if (shift)
-                        return "move"
-                    return "any"
+                ListView.onReused: {
+                    if (pane.dragIndex === row.index)
+                        pane.resetDrag()
                 }
 
                 onPressed: function (mouse) {
                     pane.keyboardCursor = false
                     if (mouse.button === Qt.LeftButton)
-                        prepareDrag(mouse)
+                        pane.prepareDrag(row.index, row.filePath, row.selected, mouse)
                 }
                 onMoved: function (mouse) {
-                    continueDrag(mouse)
+                    pane.continueDrag(mouse)
                 }
-                onReleased: dragArmed = false
-                onCanceled: dragArmed = false
+                onReleased: pane.dragArmed = false
+                onCanceled: pane.dragArmed = false
                 onClicked: function (mouse) {
+                    if (mouse.button === Qt.LeftButton && pane.suppressClick) {
+                        pane.suppressClick = false
+                        return
+                    }
                     if (mouse.button === Qt.RightButton) {
                         if (!row.selected)
                             pane.handleClick(row.index, false, false)

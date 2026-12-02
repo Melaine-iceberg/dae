@@ -204,6 +204,7 @@ Item {
         color: bar.textColor
         font.pixelSize: Theme.typeBody
         font.weight: Theme.weightStrong
+        textFormat: Text.PlainText
         elide: Text.ElideRight
     }
 
@@ -224,6 +225,7 @@ Item {
         visible: false
         font.pixelSize: bar.fontSize
         font.weight: Font.Normal
+        textFormat: Text.PlainText
     }
 
     Text {
@@ -231,6 +233,7 @@ Item {
         visible: false
         font.pixelSize: bar.fontSize
         font.weight: Theme.weightEmphasis
+        textFormat: Text.PlainText
     }
 
     TextMetrics {
@@ -554,6 +557,7 @@ Item {
                         font.pixelSize: bar.fontSize
                         font.weight: slot.modelData.current === true
                             ? Theme.weightEmphasis : Font.Normal
+                        textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                     }
 
@@ -949,6 +953,7 @@ Item {
                         font.pixelSize: Theme.typeCaption
                         font.weight: completionRow.chosen
                             ? Theme.weightEmphasis : Font.Normal
+                        textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                     }
 
@@ -981,6 +986,7 @@ Item {
         text: bar.searchMode === "content" ? qsTr("搜索文件内容") : qsTr("搜索名称")
         color: Theme.inkTertiary
         font.pixelSize: Theme.typeBody
+        textFormat: Text.PlainText
         elide: Text.ElideRight
     }
 

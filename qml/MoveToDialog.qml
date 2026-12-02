@@ -340,6 +340,7 @@ FocusScope {
                     text: qsTr("读取中…")
                     color: root.mutedColor
                     font.pixelSize: Theme.typeCaption
+                    textFormat: Text.PlainText
                 }
 
                 ListView {
@@ -384,6 +385,7 @@ FocusScope {
                             text: folderRow.fileName
                             color: root.textColor
                             font.pixelSize: Theme.typeCaption
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
 

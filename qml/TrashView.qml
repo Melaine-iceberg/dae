@@ -15,6 +15,7 @@ Item {
 
     property var model: null
     property color headerColor: Theme.canvas
+    property real dpr: Screen.devicePixelRatio
 
     /// Selection lives on the rows in TrashModel. Ids are used only at the
     /// restore/purge command boundary and never outlive a reload.
@@ -216,7 +217,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: root.hairline
         }
 
@@ -233,6 +234,7 @@ Item {
                 height: 14
                 anchors.verticalCenter: parent.verticalCenter
                 kind: "info"
+                dpr: root.dpr
                 tint: Theme.inkTertiary
             }
 
@@ -262,7 +264,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: root.hairline
         }
 
@@ -306,6 +308,7 @@ Item {
             color: root.mutedColor
             font.pixelSize: Theme.typeMicro
             font.features: { "tnum": 1 }
+            textFormat: Text.PlainText
             elide: Text.ElideRight
         }
     }
@@ -326,7 +329,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                height: Theme.ruleWidth(root.dpr)
                 color: root.hairline
             }
         }
@@ -489,6 +492,7 @@ Item {
             rowHeight: root.rowHeight
             contentInset: 8
             spacing: 10
+            dpr: root.dpr
 
             isSelected: row.selected
             previousSelected: row.rowAboveSelected
@@ -524,6 +528,7 @@ Item {
                         width: 9
                         height: 9
                         kind: "check"
+                        dpr: root.dpr
                         tint: Theme.inkOnAccent
                     }
 
@@ -544,6 +549,7 @@ Item {
 
                 FileIcon {
                     anchors.verticalCenter: parent.verticalCenter
+                    dpr: root.dpr
                     category: row.isDir ? "folder" : row.category
                     edge: 18
                 }

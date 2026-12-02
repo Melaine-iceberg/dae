@@ -45,6 +45,7 @@ Item {
     /// Strength of a silhouette's fill, as a fraction of `tint`. At 0.3 the
     /// folder keeps its outline and reads as a shape rather than a block.
     property real wash: 0.3
+    property real dpr: Screen.devicePixelRatio
 
     implicitWidth: 16
     implicitHeight: 16
@@ -53,7 +54,7 @@ Item {
     /// screen is running at, so a 12 dp chevron on a 150 % display is 18
     /// device pixels rather than a stretched 12.
     readonly property int pixelEdge: Math.max(8,
-        Math.round(Math.max(1, width) * Screen.devicePixelRatio))
+        Math.round(Math.max(1, width) * root.dpr))
 
     Image {
         anchors.fill: parent

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 /// One list row. Every list-like page — overview, trash and the column
 /// browser — mounts this instead of restating the row grammar: 40 dp tall by
@@ -61,6 +62,7 @@ Item {
     property string iconCategory: "file"
     property int iconEdge: 18
     property real iconOpacity: 1
+    property real dpr: Screen.devicePixelRatio
     property bool showIcon: true
     /// Set by pages that supply a replacement glyph through `leading`; an
     /// invisible child still counts in `childrenRect`, so the slot cannot
@@ -119,9 +121,15 @@ Item {
         anchors.topMargin: 1
         anchors.bottomMargin: 1
         radius: Theme.radiusSm
-        color: row.isSelected ? Theme.selection
-            : row.dropTarget ? Theme.accentSoftStrong
-            : (row.hovered || row.highlighted ? Theme.hover : "transparent")
+        color: row.flash
+            ? (row.isSelected
+                ? Theme.mix(Theme.accent, Theme.selection, Theme.dark ? 0.40 : 0.22)
+                : Theme.accentSoftStrong)
+            : (row.isSelected ? Theme.selection
+                : row.dropTarget ? Theme.accentSoftStrong
+                : (row.hovered || row.highlighted ? Theme.hover : "transparent"))
+        border.width: (row.dropTarget || (row.focusedCursor && !row.isSelected)) ? 2 : 0
+        border.color: Theme.accent
         Accessible.ignored: true
 
         Behavior on color {
@@ -131,56 +139,6 @@ Item {
                 easing.type: Theme.motionEaseEffects
             }
         }
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        anchors.leftMargin: 6
-        anchors.rightMargin: 6
-        anchors.topMargin: 1
-        anchors.bottomMargin: 1
-        /// One-shot paste/create highlight.
-        opacity: row.flash ? 1 : 0
-        visible: row.flash || opacity > 0
-        radius: Theme.radiusSm
-        color: Theme.accentSoftStrong
-        Accessible.ignored: true
-
-        Behavior on opacity {
-            enabled: Theme.motion && !row.reusing
-            OpacityAnimator {
-                duration: Theme.motionEffects
-                easing.type: Theme.motionEaseEffects
-            }
-        }
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        anchors.leftMargin: 6
-        anchors.rightMargin: 6
-        anchors.topMargin: 1
-        anchors.bottomMargin: 1
-        visible: row.dropTarget
-        radius: Theme.radiusSm
-        color: "transparent"
-        border.width: 2
-        border.color: Theme.accent
-        Accessible.ignored: true
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        anchors.leftMargin: 6
-        anchors.rightMargin: 6
-        anchors.topMargin: 1
-        anchors.bottomMargin: 1
-        visible: row.focusedCursor && !row.isSelected
-        radius: Theme.radiusSm
-        color: "transparent"
-        border.width: 2
-        border.color: Theme.accent
-        Accessible.ignored: true
     }
 
     RowLayout {
@@ -193,6 +151,7 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             visible: row.showIcon && !leadingSlot.visible
             opacity: row.iconOpacity
+            dpr: row.dpr
             category: row.iconCategory
             edge: row.iconEdge
             outline: row.iconCategory === "folder" ? Theme.folderOutline
@@ -233,6 +192,7 @@ Item {
                     font.pixelSize: row.titleSize
                     font.weight: row.titleWeight
                     font.family: row.titleMonospace ? Theme.monoFamily : Theme.uiFamily
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
                 }
@@ -243,6 +203,7 @@ Item {
                     text: row.subtitle
                     color: Theme.inkTertiary
                     font.pixelSize: Theme.typeCaption
+                    textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     maximumLineCount: 1
                 }
@@ -256,6 +217,7 @@ Item {
                 font.pixelSize: row.titleSize
                 font.weight: row.titleWeight
                 font.family: row.titleMonospace ? Theme.monoFamily : Theme.uiFamily
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 maximumLineCount: 1
             }
@@ -266,6 +228,7 @@ Item {
                 text: row.subtitle
                 color: Theme.inkTertiary
                 font.pixelSize: Theme.typeCaption
+                textFormat: Text.PlainText
                 elide: Text.ElideMiddle
                 maximumLineCount: 1
             }
@@ -289,6 +252,7 @@ Item {
             font.pixelSize: Theme.typeCaption
             font.features: { "tnum": 1 }
             horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
             elide: Text.ElideRight
         }
 

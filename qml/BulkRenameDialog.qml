@@ -595,6 +595,7 @@ FocusScope {
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             font.features: { "tnum": 1 }
+                            textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                         }
 
@@ -605,6 +606,8 @@ FocusScope {
                             text: "\u2192"
                             color: root.mutedColor
                             font.pixelSize: Theme.typeMicro
+                            font.preferShaping: false
+                            textFormat: Text.PlainText
                             horizontalAlignment: Text.AlignHCenter
                         }
 
@@ -627,6 +630,7 @@ FocusScope {
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             font.features: { "tnum": 1 }
+                            textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                         }
                     }

@@ -16,6 +16,7 @@ Item {
     property string activePath: ""
     property bool trashActive: false
     property int trashCount: 0
+    property real dpr: Screen.devicePixelRatio
 
     /// The volume tree expansion lives on the sidebar, not in the delegate:
     /// ListView recycles delegates, and a collapsed-then-restored volume must
@@ -438,6 +439,7 @@ Item {
                 height: 12
                 anchors.verticalCenter: parent.verticalCenter
                 kind: sectionRow.folded ? "chevronRight" : "chevronDown"
+                dpr: root.dpr
                 tint: sectionRow.pinnedSection && sectionRow.lit
                     ? Theme.accent
                     : (headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary)
@@ -452,6 +454,7 @@ Item {
                     : (headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary)
                 font.pixelSize: Theme.typeCaption
                 font.weight: Theme.weightStrong
+                textFormat: Text.PlainText
             }
 
             Text {
@@ -462,6 +465,7 @@ Item {
                 text: qsTr("松开以固定")
                 color: Theme.accent
                 font.pixelSize: Theme.typeMicro
+                textFormat: Text.PlainText
             }
 
             MouseArea {
@@ -674,6 +678,7 @@ Item {
                         width: 12
                         height: 12
                         kind: "chevron"
+                        dpr: root.dpr
                         tint: row.lit ? Theme.inkSecondary : Theme.inkTertiary
                         rotation: row.treeOpen ? 90 : 0
                     }
@@ -694,6 +699,7 @@ Item {
                     width: 16
                     height: 16
                     kind: root.glyphKind(row.icon)
+                    dpr: root.dpr
                     tint: row.focused && !row.armed ? Theme.selectionInk
                         : (row.lit ? Theme.inkSecondary : Theme.inkTertiary)
                 }
@@ -739,6 +745,7 @@ Item {
                         : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
 
@@ -780,6 +787,7 @@ Item {
                         : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
 
@@ -885,6 +893,7 @@ Item {
                         width: treeLoader.width
                         dark: root.dark
                         material: root.material
+                        dpr: root.dpr
                         activePath: root.activePath
                         showHidden: ExplorerPrefs.showHiddenFiles
 
@@ -928,7 +937,7 @@ Item {
             anchors.leftMargin: 8
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: Theme.hairline
         }
 
@@ -939,6 +948,7 @@ Item {
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
             font.weight: Theme.weightEmphasis
+            textFormat: Text.PlainText
         }
 
         Glyph {
@@ -950,6 +960,7 @@ Item {
             height: 12
             visible: !NetworkDiscovery.busy
             kind: "refresh"
+            dpr: root.dpr
             tint: refreshMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary
 
             MouseArea {
@@ -972,6 +983,7 @@ Item {
             text: qsTr("搜索中…")
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
+            textFormat: Text.PlainText
         }
 
         ListView {
@@ -1015,6 +1027,7 @@ Item {
                     height: 16
                     anchors.verticalCenter: parent.verticalCenter
                     kind: "network"
+                    dpr: root.dpr
                     tint: Theme.inkTertiary
                 }
 
@@ -1026,6 +1039,7 @@ Item {
                     text: serverRow.label
                     color: Theme.inkSecondary
                     font.pixelSize: Theme.typeBody
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
 
@@ -1037,7 +1051,8 @@ Item {
                     text: String(serverRow.modelData.protocol).toUpperCase()
                     color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
-                    font.features: { "tnum": 1 }
+                    font.preferShaping: false
+                    textFormat: Text.PlainText
                 }
 
                 MouseArea {
@@ -1086,7 +1101,7 @@ Item {
             anchors.leftMargin: 8
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: Theme.hairline
         }
 
@@ -1097,6 +1112,7 @@ Item {
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
             font.weight: Theme.weightEmphasis
+            textFormat: Text.PlainText
         }
 
         ListView {
@@ -1142,6 +1158,7 @@ Item {
                     width: 16
                     height: 16
                     kind: "search"
+                    dpr: root.dpr
                     tint: Theme.inkTertiary
                 }
 
@@ -1189,6 +1206,7 @@ Item {
                         width: 9
                         height: 9
                         kind: "close"
+                        dpr: root.dpr
                         tint: Theme.inkTertiary
                     }
 
@@ -1239,7 +1257,7 @@ Item {
             anchors.leftMargin: 8
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: Theme.hairline
         }
 
@@ -1250,6 +1268,7 @@ Item {
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
             font.weight: Theme.weightEmphasis
+            textFormat: Text.PlainText
         }
 
         ListView {
@@ -1304,6 +1323,7 @@ Item {
                     text: tagRow.modelData.name
                     color: Theme.inkSecondary
                     font.pixelSize: Theme.typeBody
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
 
@@ -1317,6 +1337,7 @@ Item {
                     color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }
+                    textFormat: Text.PlainText
                 }
 
                 DropArea {
@@ -1356,7 +1377,7 @@ Item {
             anchors.right: parent.right
             anchors.leftMargin: 8
             anchors.rightMargin: 8
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: Theme.hairline
         }
 
@@ -1382,6 +1403,7 @@ Item {
                 width: 14
                 height: 14
                 kind: "trash"
+                dpr: root.dpr
                 tint: root.trashActive ? Theme.selectionInk
                     : (trashMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
             }
@@ -1394,6 +1416,7 @@ Item {
                     : (trashMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
                 font.pixelSize: Theme.typeBody
                 font.weight: root.trashActive ? Theme.weightEmphasis : Font.Normal
+                textFormat: Text.PlainText
             }
 
             Text {
@@ -1405,6 +1428,7 @@ Item {
                 color: root.trashActive ? Theme.selectionInk : Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
                 font.features: { "tnum": 1 }
+                textFormat: Text.PlainText
             }
 
             MouseArea {

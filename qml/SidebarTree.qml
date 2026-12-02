@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -18,6 +19,7 @@ Item {
     property bool showHidden: true
     property bool dark: true
     property string material: "none"
+    property real dpr: Screen.devicePixelRatio
 
     signal navigateRequested(string path)
     signal contextRequested(string path, real x, real y)
@@ -166,6 +168,7 @@ Item {
                         width: 12
                         height: 12
                         kind: "chevron"
+                        dpr: root.dpr
                         tint: node.expanded || nodeMouse.containsMouse
                             ? Theme.inkSecondary : Theme.inkTertiary
                         rotation: node.expanded ? 90 : 0
@@ -185,6 +188,7 @@ Item {
                     width: 14
                     height: 14
                     kind: "folder"
+                    dpr: root.dpr
                     tint: node.current ? Theme.selectionInk
                         : (nodeMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
                 }
@@ -245,6 +249,7 @@ Item {
         text: Localize.message(treeModel.status)
         color: Theme.inkTertiary
         font.pixelSize: Theme.typeMicro
+        textFormat: Text.PlainText
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
     }

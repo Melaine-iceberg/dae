@@ -294,6 +294,7 @@ FocusScope {
                             color: root.mutedColor
                             font.pixelSize: Theme.typeMicro
                             font.weight: Font.Medium
+                            textFormat: Text.PlainText
                         }
 
                         Rectangle {
@@ -340,6 +341,8 @@ FocusScope {
                                     ? entry.label.charAt(0).toUpperCase() : "?"
                                 color: root.mutedColor
                                 font.pixelSize: Theme.typeMicro
+                                font.preferShaping: false
+                                textFormat: Text.PlainText
                             }
                         }
 
@@ -353,6 +356,7 @@ FocusScope {
                             text: entry.kind === "header" ? "" : entry.label
                             color: root.textColor
                             font.pixelSize: Theme.typeBody
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
 
@@ -365,6 +369,7 @@ FocusScope {
                             text: qsTr("默认")
                             color: root.mutedColor
                             font.pixelSize: Theme.typeMicro
+                            textFormat: Text.PlainText
                         }
 
                         MouseArea {

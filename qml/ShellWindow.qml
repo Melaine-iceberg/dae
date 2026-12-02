@@ -38,6 +38,7 @@ Window {
     readonly property string material: chrome.appliedMaterial
     /// Cmd on macOS, Ctrl elsewhere; also how a recorded binding is written.
     readonly property bool isMac: Qt.platform.os === "osx"
+    readonly property real dpr: Screen.devicePixelRatio
 
     /// Right-to-left locales mirror the whole shell: Qt resolves the direction
     /// from the translator, and children inherit because QML does not mirror by
@@ -5264,6 +5265,7 @@ Window {
                 visible: width > 0
                 dark: root.dark
                 material: root.material
+                dpr: root.dpr
                 activePath: root.activePath
                 trashActive: root.trashActive
                 trashCount: trashModel.count
@@ -5317,6 +5319,7 @@ Window {
                         anchors.bottom: parent.bottom
                         anchors.right: root.splitActive ? splitDivider.left : parent.right
                         visible: root.folderActive && !root.contentSearchActive
+                        dpr: root.dpr
                         tab: root.activeTab
                         searchModel: root.searchActive && root.activeTab !== null
                                      && root.searchMode === "name"
@@ -5763,6 +5766,7 @@ Window {
                             anchors.top: splitPathBar.bottom
                             anchors.bottom: parent.bottom
                             visible: root.splitTab !== null
+                            dpr: root.dpr
                             tab: root.splitTab
                             shortcutMap: root.shortcutMap
                             enterArchive: root.enterArchivePath
@@ -5896,6 +5900,7 @@ Window {
                                 anchors.fill: parent
                                 model: trashModel
                                 headerColor: Theme.canvas
+                                dpr: root.dpr
 
                                 onRestoreRequested: function (ids) {
                                     root.restoreTrash(ids)
@@ -5946,6 +5951,7 @@ Window {
                                 mutedColor: root.mutedColor
                                 hairline: root.hairline
                                 commandShortcut: root.shortcutDisplay("app.commandBar")
+                                dpr: root.dpr
 
                                 onOpenRequested: function (kind, path) {
                                     if (kind === "tag")

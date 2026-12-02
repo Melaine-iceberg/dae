@@ -180,6 +180,11 @@ Item {
     /// Double-click on a divider sizes the column to its heading plus the
     /// widest sample it can paint — not to the longest visible value, which
     /// would reflow the table every time a large file scrolled past.
+    TextMetrics {
+        id: columnAutoFitMetrics
+        font.family: Theme.uiFamily
+        font.pixelSize: Theme.typeCaption
+    }
     function autoFitColumn(id) {
         const samples = {
             "type": qsTr("PowerPoint 演示文稿"),
@@ -190,11 +195,8 @@ Item {
         }
         const label = root.columnLabel(id) + "  "
         const sample = label.length > (samples[id] || "").length ? label : samples[id]
-        const metrics = Qt.createQmlObject(
-            "import QtQuick; Text { font.pixelSize: " + Theme.typeCaption + " }", root) as Text
-        metrics.text = sample || ""
-        root.setColumnWidth(id, metrics.implicitWidth + 28)
-        metrics.destroy()
+        columnAutoFitMetrics.text = sample || ""
+        root.setColumnWidth(id, Math.ceil(columnAutoFitMetrics.advanceWidth) + 28)
     }
     readonly property var columnLabels: ({
         "type": qsTr("类型"),
@@ -219,7 +221,52 @@ Item {
         return root.searchQuery.trim().replace(/tag:[^\s]+/g, "").trim()
     }
 
-    readonly property real dpr: Screen.devicePixelRatio
+    property real dpr: Screen.devicePixelRatio
+    readonly property var emptyList: []
+    readonly property int rowGlyphPixelEdge: Math.max(12, Math.round(18 * root.dpr))
+    readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
+    readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
+    property string _extCacheKey: ""
+    property var _extAdvanceCache: ({})
+    property string _glyphCacheKey: ""
+    property var _glyphUrlCache: ({})
+
+    function extensionAdvance(extensionText) {
+        if (extensionText === "")
+            return 0
+        const family = Theme.uiFamily
+        const size = Theme.typeCaption
+        const key = family + "|" + size
+        if (root._extCacheKey !== key) {
+            root._extCacheKey = key
+            root._extAdvanceCache = ({})
+        }
+        let cached = root._extAdvanceCache[extensionText]
+        if (cached === undefined) {
+            cached = Shell.measureAdvance(extensionText, size, Font.Normal, family)
+            root._extAdvanceCache[extensionText] = cached
+        }
+        return cached
+    }
+
+    function rowFileGlyphUrl(category, isDir) {
+        const fam = category
+        const size = root.rowGlyphPixelEdge
+        const ink = isDir ? root.rowFolderInkHex : root.rowFileInkHex
+        const key = (Theme.dark ? "1" : "0") + "|" + size + "|" + ink
+        if (root._glyphCacheKey !== key) {
+            root._glyphCacheKey = key
+            root._glyphUrlCache = ({})
+        }
+        const cacheKey = (isDir ? "d:" : "f:") + fam
+        let url = root._glyphUrlCache[cacheKey]
+        if (url === undefined) {
+            const fc = Theme.fileColor(fam).toString().slice(-6)
+            url = "image://fileglyph/" + fam + "?size=" + size + "&ink=" + ink + "&fc=" + fc
+            root._glyphUrlCache[cacheKey] = url
+        }
+        return url
+    }
 
     function escapeMarkup(text) {
         return String(text)
@@ -361,6 +408,9 @@ Item {
         return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     }
     readonly property var cachedLocale: Qt.locale()
+    property string _dateCacheLocaleName: ""
+    property var _dateLabelCache: ({})
+    property int _dateLabelCacheCount: 0
 
     /// The relative stamp the modified and created columns print (§7.1.4):
     /// today's time, "yesterday", a weekday inside seven days, then the
@@ -376,17 +426,39 @@ Item {
             root.cachedDayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
         }
         const then = new Date(milliseconds)
-        const startOfThen = new Date(then.getFullYear(), then.getMonth(), then.getDate()).getTime()
+        const localTimeOfDay = ((then.getHours() * 60 + then.getMinutes()) * 60
+            + then.getSeconds()) * 1000 + then.getMilliseconds()
+        const startOfThen = milliseconds - localTimeOfDay
         const days = Math.round((root.cachedDayStartMs - startOfThen) / 86400000)
-        if (days > 0 && days < 7) {
-            const time = Qt.formatTime(then, "HH:mm")
+        if (days >= 0 && days < 7) {
+            const hours = then.getHours()
+            const mins = then.getMinutes()
+            const time = (hours < 10 ? "0" : "") + hours + ":" + (mins < 10 ? "0" : "") + mins
+            if (days === 0)
+                return time
             if (days === 1)
                 return qsTr("昨天 %1").arg(time)
             return then.toLocaleDateString(root.cachedLocale, "ddd") + " " + time
         }
-        if (days === 0)
-            return Qt.formatTime(then, "HH:mm")
-        return then.toLocaleDateString(root.cachedLocale)
+        const loc = root.cachedLocale
+        const locName = loc.name
+        if (root._dateCacheLocaleName !== locName) {
+            root._dateCacheLocaleName = locName
+            root._dateLabelCache = ({})
+            root._dateLabelCacheCount = 0
+        }
+        const dayKey = then.getFullYear() * 512 + then.getMonth() * 32 + then.getDate()
+        let label = root._dateLabelCache[dayKey]
+        if (label === undefined) {
+            label = then.toLocaleDateString(loc)
+            if (root._dateLabelCacheCount >= 256) {
+                root._dateLabelCache = ({})
+                root._dateLabelCacheCount = 0
+            }
+            root._dateLabelCache[dayKey] = label
+            root._dateLabelCacheCount += 1
+        }
+        return label
     }
     /// The tooltip: the full local stamp, which is what a relative label hides.
     function fullTimestamp(milliseconds) {
@@ -649,6 +721,9 @@ Item {
     property string renamePath: ""
     property string renameDraft: ""
     property string renameError: ""
+    property string renameOriginalName: ""
+    property string renameExtension: ""
+    property bool renameIsDir: false
     /// The path and the time of the last plain click. A second click on the
     /// same, already-selected single row after the double-click window has
     /// closed is the classic "slow double click" rename.
@@ -1620,8 +1695,15 @@ Item {
         if (root.tab !== null)
             root.tab.selectionAnchor = path
         root.selectionChanged()
+        const isDir = root.model.isDirectoryAt(index)
+        const name = path.split(/[\\/]/).pop()
+        const dot = name.lastIndexOf(".")
         root.renameError = ""
-        root.renameDraft = path.split(/[\\/]/).pop()
+        root.renameIsDir = isDir
+        root.renameExtension = (!isDir && dot >= 0 && dot < name.length - 1)
+            ? name.slice(dot + 1) : ""
+        root.renameOriginalName = name
+        root.renameDraft = name
         root.renamePath = path
         return true
     }
@@ -1639,6 +1721,9 @@ Item {
         root.renamePath = ""
         root.renameDraft = ""
         root.renameError = ""
+        root.renameOriginalName = ""
+        root.renameExtension = ""
+        root.renameIsDir = false
     }
 
     function commitRename() {
@@ -1850,7 +1935,7 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Theme.ruleWidth(Screen.devicePixelRatio)
+            width: Theme.ruleWidth(root.dpr)
             /// A column rule inside a 32 dp header is a second edge next to the
             /// one the header already has; the resize strip's cursor is the
             /// affordance. Painted only while the strip is under the pointer.
@@ -1919,6 +2004,7 @@ Item {
                     : (headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary)
                 font.pixelSize: Theme.typeCaption
                 font.weight: Font.Medium
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
             }
 
@@ -2015,7 +2101,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: Theme.ruleWidth(root.dpr)
             color: root.hairline
         }
     }
@@ -2081,7 +2167,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    height: Theme.ruleWidth(Screen.devicePixelRatio)
+                    height: Theme.ruleWidth(root.dpr)
                     color: root.hairline
                 }
 
@@ -2210,6 +2296,10 @@ Item {
 
                 property bool reusing: false
                 property bool pooled: false
+                property bool externalIconReady: false
+
+                onIconSourceChanged: if (ExplorerPrefs.iconStyle === "system" && !row.showThumbnail) row.externalIconReady = false
+                onThumbnailSourceChanged: if (row.showThumbnail) row.externalIconReady = false
 
                 ListView.onPooled: {
                     row.pooled = true
@@ -2217,9 +2307,6 @@ Item {
                     cellToolTip.hide()
                     if (row.editing)
                         root.cancelRename()
-                    if (renameInput.activeFocus)
-                        renameInput.focus = false
-                    renameInput.text = ""
                 }
                 ListView.onReused: {
                     row.pooled = false
@@ -2274,14 +2361,13 @@ Item {
                     && root.flashPath === row.filePath
                 readonly property bool measuring: row.isDir && row.selected
                     && root.measuringSizes
-                readonly property var tagDots: row.tagColors !== ""
-                    ? row.tagColors.split(",").slice(0, 3) : []
-                readonly property var tagNamesList: row.tagNames !== ""
-                    ? row.tagNames.split(", ") : []
                 readonly property var tagColorsList: row.tagColors !== ""
-                    ? row.tagColors.split(",") : []
-                readonly property real tagDotsWidth: row.tagDots.length === 0 ? 0
-                    : row.tagDots.length * 6 + (row.tagDots.length - 1) * 3 + 8
+                    ? row.tagColors.split(",") : root.emptyList
+                readonly property var tagNamesList: root.showTagsCol && row.tagNames !== ""
+                    ? row.tagNames.split(", ") : root.emptyList
+                readonly property int tagDotCount: Math.min(3, row.tagColorsList.length)
+                readonly property real tagDotsWidth: row.tagDotCount === 0 ? 0
+                    : row.tagDotCount * 6 + (row.tagDotCount - 1) * 3 + 8
                 readonly property bool hasPath: root.searchModel !== null
                     && row.relativePath !== "" && row.relativePath !== row.fileName
                 /// §7.1.3: the stem keeps the name, the extension is a second
@@ -2299,10 +2385,18 @@ Item {
                     ? "." + row.extension : ""
                 readonly property real nameBudget: Math.max(0,
                     nameCell.width - row.tagDotsWidth - (row.hasPath ? 104 : 0))
-                readonly property real nameIntrinsic: row.separateExtension
-                    ? (stemMetrics.advanceWidth + 1 + extensionMetrics.advanceWidth) : 0
-                readonly property bool truncated: row.separateExtension
-                    && row.nameIntrinsic > row.nameBudget
+                readonly property real extWidth: row.separateExtension
+                    ? (1 + root.extensionAdvance(row.extensionText)) : 0
+                readonly property real stemBudget: Math.max(0, row.nameBudget - row.extWidth)
+                readonly property bool truncated: {
+                    if (!row.separateExtension)
+                        return false
+                    if (row.stemBudget <= 0)
+                        return row.stemText.length > 0
+                    if (row.stemText.length * (Theme.typeRow * 2) <= row.stemBudget)
+                        return false
+                    return Shell.measureAdvance(row.stemText, Theme.typeRow, 450, Theme.uiFamily) > row.stemBudget
+                }
                 /// A stem below the rule's 14 characters elides as one string
                 /// rather than keeping a two-character fragment of it.
                 readonly property bool singleString: row.truncated
@@ -2314,24 +2408,6 @@ Item {
                         return row.stemText
                     return root.middleElide(row.fileName, row.stemText,
                                             row.extensionText)
-                }
-                readonly property real stemBudget: Math.max(0,
-                    row.nameBudget - (row.separateExtension
-                        ? 1 + extensionMetrics.advanceWidth : 0))
-
-                TextMetrics {
-                    id: stemMetrics
-                    text: row.separateExtension ? row.stemText : ""
-                    font.family: Theme.uiFamily
-                    font.pixelSize: Theme.typeRow
-                    font.weight: 450
-                }
-
-                TextMetrics {
-                    id: extensionMetrics
-                    text: row.separateExtension ? row.extensionText : ""
-                    font.family: Theme.uiFamily
-                    font.pixelSize: Theme.typeCaption
                 }
 
                 /// The row, not the four cells inside it: a listing read cell
@@ -2349,22 +2425,29 @@ Item {
 
                 /// Hover is the 8 % on-surface state layer, selection a
                 /// `secondaryContainer` block inset from the row's edges, and
-                /// the drop target the accent wash. Text keeps its ink: the
-                /// M3 container is chosen to stay legible under it.
+                /// the drop target / flash / focus cursor share this plate so
+                /// ordinary rows allocate one background Rectangle instead of four.
                 Rectangle {
                     id: rowMask
                     anchors.fill: parent
                     anchors.leftMargin: 6
                     anchors.rightMargin: 6
-                    anchors.topMargin: row.selected && row.previousSelected ? 0 : 1
-                    anchors.bottomMargin: row.selected && row.nextSelected ? 0 : 1
-                    topLeftRadius: row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    topRightRadius: row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    bottomLeftRadius: row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    bottomRightRadius: row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    color: row.selected ? Theme.selection
-                        : row.dropTarget ? Theme.accentSoft
-                        : (rowHover.containsMouse ? Theme.hover : "transparent")
+                    anchors.topMargin: !row.dropTarget && row.selected && row.previousSelected ? 0 : 1
+                    anchors.bottomMargin: !row.dropTarget && row.selected && row.nextSelected ? 0 : 1
+                    topLeftRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
+                    topRightRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
+                    bottomLeftRadius: !row.dropTarget && row.selected && row.nextSelected ? 0 : Theme.radiusMd
+                    bottomRightRadius: !row.dropTarget && row.selected && row.nextSelected ? 0 : Theme.radiusMd
+                    color: row.flash
+                        ? (row.selected
+                            ? Theme.mix(Theme.accent, Theme.selection, Theme.dark ? 0.40 : 0.22)
+                            : Theme.accentSoftStrong)
+                        : (row.selected ? Theme.selection
+                            : row.dropTarget ? Theme.accentSoft
+                            : (rowHover.containsMouse ? Theme.hover : "transparent"))
+                    border.width: (row.dropTarget || row.focusedCursor) ? 2 : 0
+                    border.color: Theme.accent
+                    Accessible.ignored: true
 
                     Behavior on color {
                         enabled: Theme.motion && !row.reusing
@@ -2372,118 +2455,56 @@ Item {
                     }
                 }
 
-                /// The one-shot paste/create highlight, a 160 ms fade (§7.1.7).
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.leftMargin: 6
-                    anchors.rightMargin: 6
-                    anchors.topMargin: 1
-                    anchors.bottomMargin: 1
-                    radius: Theme.radiusMd
-                    color: Theme.accentSoftStrong
-                    opacity: row.flash ? 1 : 0
-                    visible: row.flash || opacity > 0
-                    Accessible.ignored: true
-                    Behavior on opacity {
-                        enabled: Theme.motion && !row.reusing
-                        OpacityAnimator {
-                            duration: Theme.motionEffects
-                            easing.type: Theme.motionEaseEffects
-                        }
-                    }
-                }
-
-                /// A drop target is a solid 2 dp accent border, never a dashed
-                /// one, on the same rounded block as selection.
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.leftMargin: 6
-                    anchors.rightMargin: 6
-                    anchors.topMargin: 1
-                    anchors.bottomMargin: 1
-                    visible: row.dropTarget
-                    color: "transparent"
-                    radius: Theme.radiusMd
-                    border.width: 2
-                    border.color: Theme.accent
-                }
-
-                /// The keyboard cursor is one 2 dp inner ring on the same block.
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.leftMargin: 6
-                    anchors.rightMargin: 6
-                    anchors.topMargin: row.selected && row.previousSelected ? 0 : 1
-                    anchors.bottomMargin: row.selected && row.nextSelected ? 0 : 1
-                    visible: row.focusedCursor
-                    color: "transparent"
-                    topLeftRadius: row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    topRightRadius: row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    bottomLeftRadius: row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    bottomRightRadius: row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    border.width: 2
-                    border.color: Theme.accent
-                }
-
                 /// §7.1.1: 16 dp left pad, an 18 dp icon, 8 dp to the name.
+                /// Built-in cached `fileglyph://` stays a direct Image (no extra
+                /// `FileIcon` wrapper or unused `knownFolder` Loader at 18 dp);
+                /// thumbnails and system icons load on demand in `externalIconLoader`.
                 Image {
-                    id: rowIcon
+                    id: glyphIcon
                     x: 16
                     width: 18
                     height: 18
                     anchors.verticalCenter: parent.verticalCenter
-                    source: row.showThumbnail || ExplorerPrefs.iconStyle !== "system"
-                        ? "" : row.iconSource
-                    sourceSize.width: Math.round(18 * root.dpr)
-                    sourceSize.height: Math.round(18 * root.dpr)
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
+                    visible: (row.showThumbnail || ExplorerPrefs.iconStyle === "system")
+                        ? !row.externalIconReady : true
+                    source: visible ? root.rowFileGlyphUrl(row.category, row.isDir) : ""
+                    sourceSize.width: root.rowGlyphPixelEdge
+                    sourceSize.height: root.rowGlyphPixelEdge
+                    fillMode: Image.Stretch
                     smooth: true
-                    visible: !row.showThumbnail && ExplorerPrefs.iconStyle === "system"
-                        && status === Image.Ready
+                    cache: true
+                    asynchronous: false
                     Accessible.ignored: true
                 }
 
-                Image {
+                Loader {
+                    id: externalIconLoader
                     x: 16
                     width: 18
                     height: 18
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: row.showThumbnail
-                    source: row.showThumbnail ? row.thumbnailSource : ""
-                    sourceSize.width: Math.round(36 * root.dpr)
-                    sourceSize.height: Math.round(36 * root.dpr)
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    smooth: true
+                    active: row.showThumbnail || ExplorerPrefs.iconStyle === "system"
+                    visible: active && (row.showThumbnail || row.externalIconReady)
                     Accessible.ignored: true
-                }
 
-                /// The built-in glyph (§6.3.2, §12.3) is a cached raster, not
-                /// a per-row canvas. The system icon wins only when the
-                /// preference asks for it and the platform delivered one.
-                FileIcon {
-                    x: 16
-                    edge: 18
-                    dpr: root.dpr
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: !row.showThumbnail
-                        && (ExplorerPrefs.iconStyle !== "system"
-                            || rowIcon.status !== Image.Ready)
-                    category: row.category
-                    path: row.filePath
-                    /// A folder is one hue: its outline is the family colour
-                    /// darkened, not the neutral ink. Grey outline over a beige
-                    /// wash read as a dirty shape at 18 dp.
-                    outline: row.isDir ? Theme.folderOutline : Theme.inkTertiary
-                    Accessible.ignored: true
+                    sourceComponent: Image {
+                        anchors.fill: parent
+                        source: row.showThumbnail ? row.thumbnailSource : row.iconSource
+                        sourceSize.width: Math.round((row.showThumbnail ? 36 : 18) * root.dpr)
+                        sourceSize.height: Math.round((row.showThumbnail ? 36 : 18) * root.dpr)
+                        fillMode: row.showThumbnail ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                        asynchronous: true
+                        smooth: true
+                        onStatusChanged: row.externalIconReady = (status === Image.Ready)
+                        Component.onDestruction: row.externalIconReady = false
+                    }
                 }
 
                 /// §6.3.2's status mark: loaded only on rows that actually have a
                 /// broken-link, lock, cloud or transfer status (~99% stay unloaded).
                 Loader {
                     x: 16 + 18 - 8
-                    y: rowIcon.y + rowIcon.height - 9
+                    y: glyphIcon.y + glyphIcon.height - 9
                     width: 9
                     height: 9
                     active: row.statusMark !== ""
@@ -2497,6 +2518,7 @@ Item {
                             anchors.centerIn: parent
                             visible: row.statusMark === "broken"
                             kind: "external"
+                            dpr: root.dpr
                             implicitWidth: 9
                             implicitHeight: 9
                             tint: Theme.danger
@@ -2532,6 +2554,7 @@ Item {
                             anchors.centerIn: parent
                             visible: row.statusMark === "cloud"
                             kind: "cloud"
+                            dpr: root.dpr
                             implicitWidth: 9
                             implicitHeight: 9
                             tint: Theme.accent
@@ -2641,34 +2664,34 @@ Item {
 
                     Row {
                         id: tagDotsRow
-                        visible: row.tagDots.length > 0
+                        visible: row.tagDotCount > 0
                         height: nameCell.height
                         leftPadding: 8
                         spacing: 3
 
                         Rectangle {
-                            visible: row.tagDots.length > 0
+                            visible: row.tagDotCount > 0
                             width: 6
                             height: 6
                             radius: 3
                             anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDots.length > 0 ? Theme.tagColorFor(row.tagDots[0]) : "transparent"
+                            color: row.tagDotCount > 0 ? Theme.tagColorFor(row.tagColorsList[0]) : "transparent"
                         }
                         Rectangle {
-                            visible: row.tagDots.length > 1
+                            visible: row.tagDotCount > 1
                             width: 6
                             height: 6
                             radius: 3
                             anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDots.length > 1 ? Theme.tagColorFor(row.tagDots[1]) : "transparent"
+                            color: row.tagDotCount > 1 ? Theme.tagColorFor(row.tagColorsList[1]) : "transparent"
                         }
                         Rectangle {
-                            visible: row.tagDots.length > 2
+                            visible: row.tagDotCount > 2
                             width: 6
                             height: 6
                             radius: 3
                             anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDots.length > 2 ? Theme.tagColorFor(row.tagDots[2]) : "transparent"
+                            color: row.tagDotCount > 2 ? Theme.tagColorFor(row.tagColorsList[2]) : "transparent"
                         }
                     }
 
@@ -2697,7 +2720,7 @@ Item {
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 6
-                    visible: row.warningText !== ""
+                    visible: row.warningText !== "" && !row.editing
                     Accessible.ignored: true
 
                     Rectangle {
@@ -2731,6 +2754,7 @@ Item {
                     sourceComponent: Glyph {
                         anchors.fill: parent
                         kind: "external"
+                        dpr: root.dpr
                         tint: row.brokenLink ? Theme.danger : Theme.inkTertiary
                         Accessible.ignored: true
                     }
@@ -2798,6 +2822,7 @@ Item {
                                 font.family: Theme.monoFamily
                                 font.pixelSize: Theme.typeMicro
                                 font.weight: Font.Medium
+                                font.preferShaping: false
                                 textFormat: Text.PlainText
                                 Accessible.ignored: true
                             }
@@ -2819,8 +2844,7 @@ Item {
                         font.features: { "tnum": 1 }
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        Accessible.description: root.showModifiedCol
-                            ? root.fullTimestamp(row.modifiedAt) : ""
+                        Accessible.ignored: true
                     }
 
                     /// Created: relative label, right-aligned, tabular (§7.1.4).
@@ -2839,8 +2863,7 @@ Item {
                         font.features: { "tnum": 1 }
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        Accessible.description: root.showCreatedCol
-                            ? root.fullTimestamp(row.createdAt) : ""
+                        Accessible.ignored: true
                     }
 
                     /// Tags: at most two outline capsules and a remainder count (§7.1.2).
@@ -2932,7 +2955,7 @@ Item {
                                 text: "+" + (row.tagNamesList.length - 2)
                                 color: Theme.inkTertiary
                                 font.pixelSize: Theme.typeMicro
-                                font.features: { "tnum": 1 }
+                                font.preferShaping: false
                                 textFormat: Text.PlainText
                             }
                         }
@@ -3026,111 +3049,130 @@ Item {
                             root.handleActivate(row.index)
                     }
                 }
+            }
 
-                /// §10.4's field: the row's own `field` well, 1.5 dp accent
-                /// border, the stem pre-selected and the extension left out of
-                /// the selection. The hint sits in the row's trailing gap so
-                /// nothing below the row shifts while it appears.
-                Rectangle {
-                    id: renameWell
+            /// §10.4's shared inline rename overlay: only one row can ever be
+            /// edited at a time, so mounting a single Loader on the ListView
+            /// keeps 0 rename items inside the ~165 recycled row delegates.
+            Loader {
+                id: renameOverlay
+                x: 42
+                y: list.currentItem !== null ? list.currentItem.y - list.contentY : 0
+                width: Math.max(0, root.detailsLeft - 8 - x)
+                height: root.rowHeight
+                z: 4
+                active: root.viewMode === "list" && root.renamePath !== ""
+                    && list.currentItem !== null
+                visible: active
 
-                    visible: row.editing
-                    x: nameCell.x
-                    /// The conflict hint sits to the right of the field, so
-                    /// the field yields it the same room a warning suffix
-                    /// would take. Otherwise the z:4 well paints over the
-                    /// text and the red border is all the user sees.
-                    width: Math.max(0, nameCell.width
-                        - (renameErrorText.visible ? renameErrorText.width + 8 : 0))
-                    height: Theme.controlSm
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: Theme.field
-                    border.width: 2
-                    border.color: root.renameError !== "" ? Theme.danger : Theme.accent
-                    z: 4
-
-                    TextInput {
-                        id: renameInput
-
-                        anchors.fill: parent
-                        anchors.leftMargin: 5
-                        anchors.rightMargin: 5
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Theme.ink
-                        selectionColor: Theme.accent
-                        selectedTextColor: Theme.inkOnAccent
-                        font.family: Theme.uiFamily
-                        font.pixelSize: Theme.typeBody
-                        selectByMouse: true
-                        clip: true
-                        text: ""
-
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("重命名 %1").arg(row.fileName)
-
-                        onTextEdited: {
-                            root.renameDraft = text
-                            root.checkRename(text)
-                        }
-                        onAccepted: root.commitRename()
-                        /// A click outside the field confirms what is typed,
-                        /// the way a file manager's rename always has; Escape
-                        /// is the one gesture that discards it.
-                        onActiveFocusChanged: {
-                            if (!activeFocus && !row.pooled && row.visible
-                                    && row.editing && root.renamePath !== "")
-                                root.commitRename()
-                        }
-
-                        Keys.onEscapePressed: root.cancelRename()
-                        Keys.onReturnPressed: root.commitRename()
-                        Keys.onEnterPressed: root.commitRename()
-                    }
+                sourceComponent: Item {
+                    id: renameBox
+                    anchors.fill: parent
 
                     /// The selection the field opens with: the stem only, so
                     /// typing replaces the name but keeps `.qml`/`.rs`/`.png`.
                     function openField() {
-                        renameInput.text = row.fileName
-                        root.renameDraft = row.fileName
-                        root.checkRename(row.fileName)
+                        if (root.renamePath === "")
+                            return
+                        const fileName = root.renameOriginalName
+                        renameInput.text = fileName
+                        root.renameDraft = fileName
+                        root.checkRename(fileName)
                         const shown = ExplorerPrefs.showExtensions
-                            && row.extension !== "" && !row.isDir
+                            && root.renameExtension !== "" && !root.renameIsDir
                         const stemLength = shown
-                            ? row.fileName.length - row.extension.length - 1
-                            : row.fileName.length
+                            ? fileName.length - root.renameExtension.length - 1
+                            : fileName.length
                         renameInput.forceActiveFocus()
                         renameInput.select(0, Math.max(1, stemLength))
                     }
-                }
 
-                onEditingChanged: {
-                    if (row.editing)
-                        Qt.callLater(renameWell.openField)
-                }
+                    Component.onCompleted: Qt.callLater(renameBox.openField)
 
-                /// §10.4: the conflict is reported before Enter, in the row's
-                /// own trailing gap. It replaces the warning suffix, which the
-                /// rename is about to change anyway.
-                Text {
-                    id: renameErrorText
-                    visible: row.editing && root.renameError !== ""
-                    anchors.right: detailsRow.left
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.renameError
-                    color: Theme.danger
-                    font.pixelSize: Theme.typeMicro
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    /// Never take more than the trailing half of the name cell:
-                    /// the field the user is typing in has to stay usable.
-                    width: Math.min(implicitWidth, Math.max(0, nameCell.width * 0.45))
-                    /// The hint is the explanation for the field's red border;
-                    /// it has to paint above that border rather than under it.
-                    z: 5
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
+                    Connections {
+                        target: root
+                        function onRenamePathChanged() {
+                            if (root.renamePath !== "")
+                                Qt.callLater(renameBox.openField)
+                        }
+                    }
+
+                    Rectangle {
+                        id: renameWell
+                        x: 0
+                        /// The conflict hint sits to the right of the field, so
+                        /// the field yields it the same room a warning suffix
+                        /// would take. Otherwise the z:4 well paints over the
+                        /// text and the red border is all the user sees.
+                        width: Math.max(0, parent.width
+                            - (renameErrorText.visible ? renameErrorText.width + 8 : 0))
+                        height: Theme.controlSm
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Theme.radiusSm
+                        color: Theme.field
+                        border.width: 2
+                        border.color: root.renameError !== "" ? Theme.danger : Theme.accent
+
+                        TextInput {
+                            id: renameInput
+
+                            anchors.fill: parent
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 5
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.ink
+                            selectionColor: Theme.accent
+                            selectedTextColor: Theme.inkOnAccent
+                            font.family: Theme.uiFamily
+                            font.pixelSize: Theme.typeBody
+                            selectByMouse: true
+                            clip: true
+                            text: ""
+
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: qsTr("重命名 %1").arg(root.renameOriginalName)
+
+                            onTextEdited: {
+                                root.renameDraft = text
+                                root.checkRename(text)
+                            }
+                            onAccepted: root.commitRename()
+                            /// A click outside the field confirms what is typed,
+                            /// the way a file manager's rename always has; Escape
+                            /// is the one gesture that discards it.
+                            onActiveFocusChanged: {
+                                if (!activeFocus && root.renamePath !== "")
+                                    root.commitRename()
+                            }
+
+                            Keys.onEscapePressed: root.cancelRename()
+                            Keys.onReturnPressed: root.commitRename()
+                            Keys.onEnterPressed: root.commitRename()
+                        }
+                    }
+
+                    /// §10.4: the conflict is reported before Enter, in the row's
+                    /// own trailing gap. It replaces the warning suffix, which the
+                    /// rename is about to change anyway.
+                    Text {
+                        id: renameErrorText
+                        visible: root.renameError !== ""
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.renameError
+                        color: Theme.danger
+                        font.pixelSize: Theme.typeMicro
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        /// Never take more than the trailing half of the name cell:
+                        /// the field the user is typing in has to stay usable.
+                        width: Math.min(implicitWidth, Math.max(0, parent.width * 0.45))
+                        /// The hint is the explanation for the field's red border;
+                        /// it has to paint above that border rather than under it.
+                        z: 5
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
                 }
             }
         }
@@ -3172,7 +3214,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                height: Theme.ruleWidth(root.dpr)
                 color: root.hairline
             }
 
@@ -3234,6 +3276,7 @@ Item {
                     anchors.fill: parent
                     tab: root.tab
                     model: root.model
+                    dpr: root.dpr
                     dropTargetPath: root.dropTargetPath
                     keyHandler: root.handleKey
 
@@ -3263,6 +3306,7 @@ Item {
                 ColumnView {
                     anchors.fill: parent
                     tab: root.tab
+                    dpr: root.dpr
                     keyHandler: root.handleKey
 
                     onActivateRequested: function (path, isDir) {
@@ -3575,6 +3619,7 @@ Item {
                         : qsTr("复制到 %1").arg(target)
                 color: root.textColor
                 font.pixelSize: Theme.typeBody
+                textFormat: Text.PlainText
             }
         }
 

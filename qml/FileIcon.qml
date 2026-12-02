@@ -86,6 +86,7 @@ Item {
         sourceComponent: Glyph {
             anchors.fill: parent
             kind: glyph.knownFolder
+            dpr: glyph.dpr
             tint: glyph.tint
             wash: 0
             Accessible.ignored: true
