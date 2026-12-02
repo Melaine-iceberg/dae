@@ -23,6 +23,14 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_
 /// reports the listing under that same spelling, so the frontend can match an
 /// event against the directory on screen — and match the event's *children*
 /// against the rows it holds.
+///
+/// Windows deliberately keeps `ReadDirectoryChangesW` (through notify) rather
+/// than `ReadDirectoryChangesExW`: the extended variant is NTFS-only, and the
+/// metadata it returns would remove at most one `stat` per changed name — a
+/// burst is capped at the model's 64-name patch limit, measured at 0.6 ms
+/// (ReFS) / 1.5 ms (NTFS) against a 15 ms full re-read behind a 150 ms
+/// debounce. That is not worth a second watcher implementation and a richer
+/// event payload; ReFS would need the fallback anyway.
 pub fn create_directory_watcher(
     path: PathBuf,
     host: Arc<dyn Host>,
@@ -879,6 +887,89 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// Prices the watcher patch half of a live refresh: `stat_named_children`
+    /// for the names a burst reports against a full re-read of the same
+    /// directory.
+    ///
+    /// ```bash
+    /// cd crates/dae-core
+    /// DAE_WATCH_PATCH_BENCH=K:/dae-bench/wide \
+    ///   cargo test --lib --release -- --ignored --nocapture reports_the_cost_of_patching_watched_children
+    /// ```
+    ///
+    /// The Qt model's `PATCH_LIMIT` caps a burst at 64 names — anything wider
+    /// re-reads — so 64 stats is the most the current patch path can save a
+    /// single event. Compare that row against `re-read`: the gap is the whole
+    /// benefit a watcher returning metadata with its events could remove, minus
+    /// the model's 150 ms debounce.
+    #[test]
+    #[ignore = "prints a watcher-patch measurement for the directory in DAE_WATCH_PATCH_BENCH"]
+    fn reports_the_cost_of_patching_watched_children() {
+        let Some(directory) = std::env::var_os("DAE_WATCH_PATCH_BENCH") else {
+            panic!("set DAE_WATCH_PATCH_BENCH to a directory to measure");
+        };
+        let directory = canonical_path(Path::new(&directory)).expect("canonicalize the dataset");
+        let listed = read_directory_sync(directory.clone())
+            .expect("read the dataset")
+            .entries;
+        assert!(
+            listed.len() >= 64,
+            "the dataset needs at least 64 entries for the 64-name row"
+        );
+        let all_names: Vec<String> = listed.iter().map(|entry| entry.name.clone()).collect();
+
+        // Spread each sample across the listing instead of taking the first N:
+        // names are sorted, and the first N of a directory written in one pass
+        // share everything about their location.
+        let sample = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|index| all_names[index * all_names.len() / count].clone())
+                .collect()
+        };
+
+        let median = |body: &dyn Fn()| -> u128 {
+            let mut samples: Vec<u128> = Vec::new();
+            for _ in 0..7 {
+                let started = std::time::Instant::now();
+                body();
+                samples.push(started.elapsed().as_nanos());
+            }
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        };
+        let patch = |count: usize| {
+            let names = sample(count);
+            median(&|| {
+                let patched =
+                    stat_named_children(&directory, names.clone()).expect("stat the sample");
+                std::hint::black_box(patched);
+            })
+        };
+
+        let one = patch(1);
+        let eight = patch(8);
+        let sixty_four = patch(64);
+        let re_read = median(&|| {
+            std::hint::black_box(read_directory_sync(directory.clone()).expect("re-read"));
+        });
+
+        let us = |nanos: u128| nanos as f64 / 1e3;
+        println!("root      {}", directory.display());
+        println!("entries   {}", listed.len());
+        println!("patch 1   {:>9.1} us  (1 stat + row)", us(one));
+        println!("patch 8   {:>9.1} us  (8 stats + rows)", us(eight));
+        println!(
+            "patch 64  {:>9.1} us  (PATCH_LIMIT, 64 stats + rows)",
+            us(sixty_four)
+        );
+        println!("re-read   {:>9.1} us  (full listing)", us(re_read));
+        println!(
+            "share     {:.2}%  (patch 64 / re-read, the most one event can save)",
+            sixty_four as f64 / re_read as f64 * 100.0
+        );
+        assert!(one <= eight && eight <= sixty_four, "cost grows with names");
     }
 
     /// Prints what a large local listing costs, and what the enumeration under it

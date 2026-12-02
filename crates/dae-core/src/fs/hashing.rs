@@ -186,7 +186,33 @@ pub(super) fn hash_file(
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> io::Result<Option<FileHashDigests>> {
-    let mut file = File::open(path)?;
+    // Hashing is a single sequential pass by definition, so Windows takes the
+    // cache hint on the open: the Cache Manager reads ahead for a forward
+    // stream instead of applying random-access heuristics to a disk image. The
+    // advice is advisory and the length is only known after opening, so there
+    // is no size gate — a small file pays nothing for the hint.
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_SEQUENTIAL_SCAN;
+
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path)?;
+    hash_open_file(file, cancelled, progress)
+}
+
+/// The digest pass over an already-opened file, split out so the measurement
+/// test can price the same loop with and without the Windows cache hint.
+fn hash_open_file(
+    mut file: File,
+    cancelled: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<Option<FileHashDigests>> {
     let total_bytes = file.metadata()?.len();
 
     #[cfg(target_os = "linux")]
@@ -310,6 +336,88 @@ mod tests {
         assert!(reports >= 3, "expected one progress report per chunk");
 
         fs::remove_file(path).expect("remove test file");
+    }
+
+    /// Prices one digest pass over the file in `DAE_HASH_BENCH`, with the
+    /// shipped Windows sequential-scan open against a plain `File::open` of the
+    /// same bytes.
+    ///
+    /// ```bash
+    /// cd crates/dae-core
+    /// DAE_HASH_BENCH=K:/dae-bench/hash-1g.bin \
+    ///   cargo test --lib --release -- --ignored --nocapture reports_the_cost_of_hashing_a_large_file
+    /// ```
+    ///
+    /// Both rows read the same file after the same warm-up, so the delta is the
+    /// open flag alone; the absolute MiB/s follows the volume and how much of
+    /// the file the Cache Manager still holds. The flag's cache behavior — read
+    /// ahead harder, reclaim after the pass — is a Cache Manager policy the
+    /// timing cannot show; this row is what a user waits for.
+    #[test]
+    #[ignore = "prints a hash measurement for the file in DAE_HASH_BENCH"]
+    fn reports_the_cost_of_hashing_a_large_file() {
+        let Some(path) = std::env::var_os("DAE_HASH_BENCH") else {
+            panic!("set DAE_HASH_BENCH to a file to hash");
+        };
+        let path = std::path::PathBuf::from(path);
+        let size = fs::metadata(&path).expect("bench file").len();
+        let cancelled = AtomicBool::new(false);
+
+        let plain = || -> u128 {
+            let started = std::time::Instant::now();
+            let file = File::open(&path).expect("open");
+            let digests = hash_open_file(file, &cancelled, &mut |_, _| {})
+                .expect("hash")
+                .expect("completed");
+            std::hint::black_box(digests);
+            started.elapsed().as_nanos()
+        };
+        let advised = || -> u128 {
+            let started = std::time::Instant::now();
+            let digests = hash_file(&path, &cancelled, &mut |_, _| {})
+                .expect("hash")
+                .expect("completed");
+            std::hint::black_box(digests);
+            started.elapsed().as_nanos()
+        };
+
+        let warm_plain = plain();
+        let warm_advised = advised();
+        let mut plain_samples = vec![warm_plain];
+        let mut advised_samples = vec![warm_advised];
+        for round in 0..6 {
+            if round % 2 == 0 {
+                plain_samples.push(plain());
+                advised_samples.push(advised());
+            } else {
+                advised_samples.push(advised());
+                plain_samples.push(plain());
+            }
+        }
+        plain_samples.sort_unstable();
+        advised_samples.sort_unstable();
+        let median = |samples: &[u128]| samples[samples.len() / 2];
+
+        let mib = size as f64 / (1024.0 * 1024.0);
+        let rate = |nanos: u128| mib / (nanos as f64 / 1e9);
+        println!("file      {}", path.display());
+        println!("size      {:.1} MiB", mib);
+        println!(
+            "plain     {:>8.1} ms  ({:.0} MiB/s)",
+            median(&plain_samples) as f64 / 1e6,
+            rate(median(&plain_samples))
+        );
+        println!(
+            "advised   {:>8.1} ms  ({:.0} MiB/s)",
+            median(&advised_samples) as f64 / 1e6,
+            rate(median(&advised_samples))
+        );
+        println!(
+            "delta     {:+.2}%  (advised vs plain, median of 7 alternating runs)",
+            (median(&advised_samples) as f64 - median(&plain_samples) as f64)
+                / median(&plain_samples) as f64
+                * 100.0
+        );
     }
 
     #[test]

@@ -42,7 +42,12 @@ pub struct ContentSearchParams<'a> {
 /// A function so the measurement harness prices exactly the searcher the search
 /// uses instead of a copy of its configuration.
 fn build_searcher() -> grep_searcher::Searcher {
-    // The P2 scope is Linux; other platforms keep the safe read path.
+    // The P2 scope is Linux; other platforms keep the safe read path. On
+    // Windows a mapped file cannot be deleted or truncated until the mapping
+    // is gone, so mapping every searched file would turn a background search
+    // into a lock build jobs can trip over — and it is slower as well: the
+    // measurement test below priced `auto` 46–105% above `never` on this
+    // machine's source tree. `never()` is the decision there.
     #[cfg(not(target_os = "linux"))]
     let mmap = MmapChoice::never();
     // SAFETY: every file handed to this searcher passed the regular-file and
@@ -53,6 +58,13 @@ fn build_searcher() -> grep_searcher::Searcher {
     // ripgrep ships for local code search, and the size cap bounds the map.
     #[cfg(target_os = "linux")]
     let mmap = unsafe { MmapChoice::auto() };
+    build_searcher_with_mmap(mmap)
+}
+
+/// The one searcher configuration, with the mapping strategy left to the
+/// caller so the measurement test can price `auto` against `never` on the same
+/// file set.
+fn build_searcher_with_mmap(mmap: MmapChoice) -> grep_searcher::Searcher {
     SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(0))
         .line_number(true)
@@ -684,6 +696,111 @@ mod tests {
         println!(
             "build     {:>8.2} ms  ({files} x build_searcher, no I/O)",
             samples[samples.len() / 2] as f64 / 1_000_000.0
+        );
+    }
+
+    /// Prices `MmapChoice::auto` against `never` on the same file set, with the
+    /// shipped searcher configuration.
+    ///
+    /// ```bash
+    /// cd crates/dae-core
+    /// DAE_CONTENT_SEARCH_MMAP_BENCH=K:/code/dae \
+    ///   cargo test --lib --release -- --ignored --nocapture reports_the_cost_of_mmap_content_search
+    /// ```
+    ///
+    /// The two strategies alternate runs, so page-cache drift lands on both.
+    /// `auto` maps every visited regular file (up to `MAX_FILE_BYTES`) for the
+    /// duration of its search; on Windows that mapping keeps another process
+    /// from deleting or truncating the file until the search drops it.
+    #[test]
+    #[ignore = "prints an mmap vs read measurement for the directory in DAE_CONTENT_SEARCH_MMAP_BENCH"]
+    fn reports_the_cost_of_mmap_content_search() {
+        let Some(root) = std::env::var_os("DAE_CONTENT_SEARCH_MMAP_BENCH") else {
+            panic!("set DAE_CONTENT_SEARCH_MMAP_BENCH to a directory to search");
+        };
+        let root = PathBuf::from(root);
+        let matcher = RegexMatcherBuilder::new()
+            .fixed_strings(true)
+            .case_insensitive(false)
+            .build("fn ")
+            .expect("matcher");
+
+        let files: Vec<PathBuf> = WalkBuilder::new(&root)
+            .standard_filters(false)
+            .build()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .filter(|entry| {
+                entry
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.len() <= MAX_FILE_BYTES)
+            })
+            .map(|entry| entry.into_path())
+            .collect();
+        assert!(
+            !files.is_empty(),
+            "the bench directory has no searchable files"
+        );
+        let total_bytes: u64 = files
+            .iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .sum();
+
+        let run = |mmap: MmapChoice| -> (u128, u64) {
+            let mut searcher = build_searcher_with_mmap(mmap);
+            let mut matches = 0u64;
+            let started = std::time::Instant::now();
+            for path in &files {
+                let sink = grep_searcher::sinks::UTF8(|_, _| {
+                    matches += 1;
+                    Ok(true)
+                });
+                searcher.search_path(&matcher, path, sink).expect("search");
+            }
+            (started.elapsed().as_nanos(), matches)
+        };
+
+        // One untimed pass each, alternating, to settle the searcher on the
+        // file set; the reported sample is the median of seven.
+        let warm_never = run(MmapChoice::never());
+        let warm_auto = run(unsafe { MmapChoice::auto() });
+        assert_eq!(
+            warm_never.1, warm_auto.1,
+            "the mapping strategy must not change what matches"
+        );
+
+        let mut never = Vec::with_capacity(7);
+        let mut auto = Vec::with_capacity(7);
+        for round in 0..7 {
+            let (first, second) = if round % 2 == 0 {
+                (run(MmapChoice::never()), run(unsafe { MmapChoice::auto() }))
+            } else {
+                (run(unsafe { MmapChoice::auto() }), run(MmapChoice::never()))
+            };
+            let (auto_sample, never_sample) = if round % 2 == 0 {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            never.push(never_sample.0);
+            auto.push(auto_sample.0);
+        }
+        never.sort_unstable();
+        auto.sort_unstable();
+
+        let ms = |nanos: u128| nanos as f64 / 1_000_000.0;
+        let median_never = ms(never[never.len() / 2]);
+        let median_auto = ms(auto[auto.len() / 2]);
+        println!("root      {}", root.display());
+        println!("files     {}", files.len());
+        println!("bytes     {total_bytes}");
+        println!("matches   {}", warm_never.1);
+        println!("never     {median_never:.2} ms");
+        println!("auto      {median_auto:.2} ms");
+        println!(
+            "delta     {:+.2}%  (auto vs never, median of 7 alternating runs)",
+            (median_auto - median_never) / median_never * 100.0
         );
     }
 

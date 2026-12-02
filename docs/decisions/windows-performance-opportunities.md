@@ -1,6 +1,6 @@
 # Windows 平台专属性能优化与 NTFS / ReFS 适配机会清单
 
-> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）与 P1（§3、§4、§5）已实施，P2–P3 待在真机基线上逐项推进**
+> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）、P1（§3、§4、§5）已实施；P2（§6、§7）已按真机实测定案；P3（§8）待推进**
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，结合 Windows 上同时存在 **NTFS** 与 **ReFS / Dev Drive** 的环境（例如本机 `C:\` 为 NTFS、`K:\` 为 ReFS），梳理 Windows 端：
 > 1. **已落地与已否决的基线**；
 > 2. **ReFS 适配短板**（128 位 File ID 截断、USN 日志默认状态与根目录识别）；
@@ -240,7 +240,7 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 
 1. **第一批（P0 正确性与核心体验修复）**：先解决 §1（ReFS 128 位 File ID 截断与 `tags.rs`/`usn.rs` 兼容性）与 §2（`operations.rs` 接 `CopyFile2` 原生进度/暂停回调 + ReFS Block Cloning + 缓存提示）；
 2. **第二批（P1 消除冗余系统调用与编解码）**：再做 §3（共享 `FIND_FIRST_EX_LARGE_FETCH` 遍历与 `properties.rs` 单遍化）、§4（`GetVolumeInformationW(FILE_NAMED_STREAMS)` 替换临时文件探针）和 §5（Windows 图标/缩略图直出原始像素 + 文件夹共享缓存评估）；
-3. **第三批（P2/P3 按实测数据推进）**：依据真实基准决定 §6（`FILE_FLAG_SEQUENTIAL_SCAN` / `mmap`）、§7（仅 NTFS 的 `ReadDirectoryChangesExW` 分流）与 §8（Windows 新语料 PGO 复测）。
+3. **第三批（P2 已定案 / P3 待实测）**：§6 已按实测落地（哈希顺序提示 + Windows 保留 `MmapChoice::never()`），§7 已按实测判定不引入 `ReadDirectoryChangesExW`；§8（Windows 新语料 PGO 复测）仍待推进。
 
 ---
 
@@ -310,4 +310,52 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 - 规则验证（本机，Win11 26340，`IShellItemImageFactory` 36 px，与临时普通目录逐像素比较）：`C:\Windows`、`System32`、`Users`、`ProgramData`、`Program Files` 均为通用文件夹图标；`Desktop`、`Downloads`、`Documents`、`Pictures` 不同，且这四者都带 DOS READONLY 位。该属性由枚举阶段直接给出，判定零额外 `stat`。
 - 验证：`cargo test -p dae-core --lib fs::windows_image` 4 passed（新增原始位图用例）；`fs::icons` 20 passed；`fs::thumbnails` 17 passed；`cargo test -p dae-qt --lib` 272 passed（含新增的“plain folder 不物化路径”用例）；`cargo build -p dae-qt --lib` 通过（C++ 桥与 `icon_image.h` 一起编译）。
 - 未做：含 1,000 个普通子目录的连续滚动 miss 数需要在 GUI 会话里用统计计数器采集；本次只固定了 URL 与缓存类的契约。
+
+## 12. P2 实施记录（2026-12-02）
+
+### 12.1 大文件哈希的 Windows 顺序扫描提示（§6，已落地）
+
+- `crates/dae-core/src/fs/hashing.rs::hash_file` 在 Windows 改用 `OpenOptions::read(true).custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)` 打开文件，告诉 Cache Manager 这是一次从头到尾的顺序流；不设大小门槛——文件长度只有打开后才知道，而该标志只是提示，小文件不产生额外代价。Linux 的 `POSIX_FADV_SEQUENTIAL` / `POSIX_FADV_DONTNEED` 路径不变。
+- 为让“同一摘要循环、不同打开方式”可以 A/B，把原函数拆成 `hash_file`（打开）与 `hash_open_file`（摘要与进度）。
+- 实测（本机，release，1 GiB、单遍 MD5 + SHA-1 + SHA-256、1 MiB 读缓冲、交替 7 轮中位数）：
+
+| 卷 | plain `File::open` | `FILE_FLAG_SEQUENTIAL_SCAN` | 差值 |
+|---|---|---|---|
+| `K:` ReFS | 2,939.8 ms（348 MiB/s） | 2,936.5 ms（349 MiB/s） | −0.11% |
+| `C:` NTFS | 2,950.9 ms（347 MiB/s） | 2,955.4 ms（346 MiB/s） | +0.15% |
+
+- 两轮都在页缓存热态，差值在噪声内：该规模下墙钟由三个摘要的计算主导，标志改变的是冷读预读与缓存管理器策略，不是热读吞吐。验收中的“系统缓存变化”本机没有 RAMMap/缓存计数器，未做直接观测，因此不据此宣称吞吐收益；保留该标志是因为它把访问模式告诉内核、且无可测代价。
+- 复现：`DAE_HASH_BENCH=<file> cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_hashing_a_large_file`。
+
+### 12.2 内容搜索 `MmapChoice`（§6，结论：Windows 保留 `never()`）
+
+- `local/content_search.rs::build_searcher` 在非 Linux 仍用 `MmapChoice::never()`；新增 `build_searcher_with_mmap`，让测量用例用完全相同的 searcher 配置做 A/B。
+- 实测（本机 release，`auto` 与 `never` 交替 7 轮中位数，遍历同一批文件并统计匹配行）：
+  - `K:/code/dae/crates`：272 个文件、15.6 MB；`never` 5.77 ms，`auto` 11.81 ms（**+104.7%**）；
+  - `K:/code/dae`：19,183 个文件、5.1 GB；`never` 286.75 ms，`auto` 418.07 ms（**+45.8%**）。
+- 收益为负之外，Windows 上文件被映射期间不能被其他进程删除或截断；源码树里的后台搜索会和构建/Git 操作抢锁。两条理由都指向保留 `never()`，判断已写进 `build_searcher` 的注释。
+- 复现：`DAE_CONTENT_SEARCH_MMAP_BENCH=<dir> cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_mmap_content_search`。
+
+### 12.3 目录监听：不引入 `ReadDirectoryChangesExW`（§7，结论：保留 `ReadDirectoryChangesW`）
+
+- 按 §7 的门槛先测补丁成本：20,000 条目目录，`stat_named_children` 分别取 1 / 8 / 64 个名字，与同目录全量读取对比（release，7 轮中位数）：
+
+| 卷 | patch 1 | patch 8 | patch 64 | 全量重读 | patch 64 / 重读 |
+|---|---:|---:|---:|---:|---:|
+| `K:` ReFS | 10.0 µs | 66.1 µs | 591.9 µs | 15,446.4 µs | 3.83% |
+| `C:` NTFS | 35.8 µs | 167.8 µs | 1,455.2 µs | 15,202.3 µs | 9.57% |
+
+- 补丁路径每次事件最多 64 个名字（`crates/dae-qt/src/model.rs:4180` 的 `PATCH_LIMIT`），超过即全量重读；事件还要经过 150 ms 防抖（同文件 `CHANGE_DEBOUNCE`）才进入补丁。因此 `ReadDirectoryChangesExW` 能省掉的上限就是“≤64 次 `symlink_metadata`”，即上表 0.6 ms（ReFS）/ 1.5 ms（NTFS）；而代价是自维护 Win32 监听线程、解析 `FILE_NOTIFY_EXTENDED_INFORMATION`、扩展 `UiEvent::DirectoryChanged` 负载并改造 Qt 补丁路径。
+- 该 API 仅 NTFS 支持，ReFS 必须保留 `ReadDirectoryChangesW` 回退；本机 `C:` 与 `K:` 都在使用，意味着两套监听路径都要维护。
+- 结论：收益相对 15 ms 重读与 150 ms 防抖 <10%，不抵复杂度，两个卷都继续走 notify 的 `ReadDirectoryChangesW`；决策写进 `create_directory_watcher` 的文档注释，避免重复评估。未改动监听生产代码。
+- 复现：`DAE_WATCH_PATCH_BENCH=<dir> cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_patching_watched_children`。
+
+### 12.4 验证
+
+- `cargo test -p dae-core --lib fs::hashing`：3 passed、1 ignored（新增测量用例）。
+- `cargo test -p dae-core --lib fs::local::content_search`：7 passed、2 ignored（新增测量用例）。
+- `cargo test -p dae-core --lib fs::local::directory`：11 passed、2 ignored（新增测量用例）。
+- 同一组用例在 `TMP`/`TEMP` 指向 `K:`（ReFS）时数量与结果相同，全部通过。
+- 三个测量用例都是 `#[ignore]`，需要显式环境变量与 `--release` 复跑；本轮基准数据来自本机 `C:`（NTFS）与 `K:`（ReFS）。
+- 未做：冷缓存 / Standby List 的直接计量（本机无 RAMMap 等工具），哈希一节只记录热缓存墙钟；`ReadDirectoryChangesExW` 未实施（见 12.3）。
 
