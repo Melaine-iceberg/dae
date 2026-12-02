@@ -1558,6 +1558,12 @@ Item {
                             width: archiveList.width
                             height: 24
 
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: archiveRow.modelData.isDir
+                                ? archiveRow.modelData.name + "/"
+                                : (archiveRow.modelData.name || "")
+                            Accessible.description: archiveRow.modelData.sizeText || ""
+
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.leftMargin: 4

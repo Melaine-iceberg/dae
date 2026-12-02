@@ -10,7 +10,7 @@ import QtQuick.tooling 1.2
 Module {
     Component {
         file: "activation.h"
-        lineNumber: 28
+        lineNumber: 32
         name: "Activation"
         accessSemantics: "reference"
         prototype: "QObject"
@@ -21,13 +21,18 @@ Module {
         Method {
             name: "takePending"
             type: "QStringList"
-            lineNumber: 36
+            lineNumber: 40
         }
         Method {
             name: "takePendingReveals"
             type: "QString"
-            lineNumber: 40
+            lineNumber: 44
         }
-        Signal { name: "activated"; lineNumber: 53 }
+        Method {
+            name: "takePendingNewWindows"
+            type: "QStringList"
+            lineNumber: 48
+        }
+        Signal { name: "activated"; lineNumber: 71 }
     }
 }
