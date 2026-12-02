@@ -1308,9 +1308,13 @@ fn write_shard(path: &Path, shard: &IndexShard) -> Result<(), FileSystemError> {
     write_atomic(path, &bytes)
 }
 
-/// Windows: volume serial number plus the file index the file system assigns,
-/// which is stable across a rename within the volume — the same pair
-/// `BY_HANDLE_FILE_INFORMATION` exposes. Unix: `dev`+`ino`.
+/// Windows: volume serial number plus the 128-bit file ID the file system
+/// assigns, which is stable across a rename within the volume. Unix:
+/// `dev`+`ino`.
+///
+/// `GetFileInformationByHandle`'s 64-bit index is not guaranteed unique on a
+/// ReFS volume, whose IDs use all 128 bits; `FileIdInfo` is the interface that
+/// names the same identity the file system itself uses.
 fn file_identity(path: &str) -> Option<String> {
     if !crate::fs::vfs::is_local_path(path) {
         return None;
@@ -1327,7 +1331,8 @@ fn file_identity(path: &str) -> Option<String> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx,
         };
 
         // `FILE_FLAG_BACKUP_SEMANTICS` is what lets the open name a directory:
@@ -1338,11 +1343,33 @@ fn file_identity(path: &str) -> Option<String> {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
             .open(path)
             .ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        let handle = HANDLE(file.as_raw_handle());
+
+        let mut info = FILE_ID_INFO::default();
+        // The 16-byte spelling is the one ReFS means; only a file system
+        // without `FileIdInfo` falls back to the old 64-bit pair.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        }
+        .is_ok()
+        {
+            return Some(format!(
+                "{:016x}:{:032x}",
+                info.VolumeSerialNumber,
+                u128::from_le_bytes(info.FileId.Identifier)
+            ));
+        }
+
+        let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(handle, &mut legacy) }.ok()?;
         Some(format!(
             "{}:{:08x}{:08x}",
-            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+            legacy.dwVolumeSerialNumber, legacy.nFileIndexHigh, legacy.nFileIndexLow
         ))
     }
     #[cfg(not(any(unix, windows)))]

@@ -135,6 +135,9 @@ windows = { version = "0.62.2", features = [
   # `fs::occupancy` asks the Restart Manager which processes hold a file, the
   # same list the "file is in use" dialog shows.
   "Win32_System_RestartManager",
+  # `fs::local::operations` reads `FILE_SUPPORTS_BLOCK_REFCOUNTING` from a
+  # volume so same-volume ReFS copies can take the block-clone path.
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",

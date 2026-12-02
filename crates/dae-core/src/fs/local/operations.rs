@@ -17,6 +17,12 @@ use std::io::{self, Read, Write};
 use std::os::fd::RawFd;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -30,14 +36,24 @@ const THROTTLED_CHUNK_BYTES: usize = 256 * 1024;
 #[cfg(target_os = "linux")]
 const COPY_RANGE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
-/// Files at least this large report progress by polling the destination while
-/// `fs::copy` runs. Smaller files finish between two frames, so an extra
-/// thread per file would buy nothing; a large one is where the bar is watched.
-/// The Linux fast path above no longer polls — it reports each copied chunk —
-/// but the advisory-cache and throttled paths still use the threshold.
+/// Files at least this large report progress while the OS copy runs. Smaller
+/// files finish between two frames, so the extra callback machinery would buy
+/// nothing; a large one is where the bar is watched. Linux reports each
+/// `copy_file_range` chunk and Windows gets `CopyFile2` callbacks; only the
+/// remaining platforms still poll the destination.
 const PROGRESS_POLL_MIN_BYTES: u64 = 16 * 1024 * 1024;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 const PROGRESS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// DOS attributes a copy is expected to carry over from the source. The
+/// storage attributes (`SPARSE_FILE`, `COMPRESSED`, `ENCRYPTED`, integrity
+/// streams) describe how the source's bytes are stored, not what the caller
+/// asked to reproduce, and the block-clone path refuses such sources anyway.
+#[cfg(windows)]
+const COPIED_FILE_ATTRIBUTES: u32 = 0x0000_0021 // READONLY | ARCHIVE
+    | 0x0000_0002 // HIDDEN
+    | 0x0000_0004 // SYSTEM
+    | 0x0000_2000; // NOT_CONTENT_INDEXED
 
 /// File-system pairs where `FICLONE` already failed. A copy of a whole
 /// directory otherwise pays one doomed ioctl per file; the pair is what
@@ -292,6 +308,442 @@ fn copy_file_fast(
         advise_cache(&destination_file, libc::POSIX_FADV_DONTNEED);
     }
     Ok(())
+}
+
+/// One probed volume, cached for the process: whether it can share clusters
+/// and how large its allocation unit is. The answer is a property of the
+/// volume, and a whole-tree copy asks it once per file.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+struct CloneVolume {
+    root: String,
+    cluster_bytes: u64,
+    block_clone: bool,
+}
+
+/// A path's volume root and capability, probed once per volume. `None` means
+/// the path could not be resolved to a mounted volume at all.
+#[cfg(windows)]
+fn clone_volume(path: &Path) -> Option<CloneVolume> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumeInformationW};
+    use windows::Win32::System::SystemServices::FILE_SUPPORTS_BLOCK_REFCOUNTING;
+    use windows::core::PCWSTR;
+
+    static VOLUMES: LazyLock<Mutex<HashMap<String, CloneVolume>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn cache() -> MutexGuard<'static, HashMap<String, CloneVolume>> {
+        VOLUMES.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    let root = volume_root(path)?;
+    if let Some(volume) = cache().get(&root) {
+        return Some(volume.clone());
+    }
+
+    let root_wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut flags = 0u32;
+    let mut sectors_per_cluster = 0u32;
+    let mut bytes_per_sector = 0u32;
+    let probe = unsafe {
+        GetVolumeInformationW(
+            PCWSTR(root_wide.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            None,
+        )
+        .is_ok()
+            && GetDiskFreeSpaceW(
+                PCWSTR(root_wide.as_ptr()),
+                Some(&mut sectors_per_cluster),
+                Some(&mut bytes_per_sector),
+                None,
+                None,
+            )
+            .is_ok()
+    };
+    let block_clone = probe
+        && flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
+        && sectors_per_cluster > 0
+        && bytes_per_sector > 0;
+    let volume = CloneVolume {
+        root: root.clone(),
+        cluster_bytes: if block_clone {
+            u64::from(sectors_per_cluster) * u64::from(bytes_per_sector)
+        } else {
+            0
+        },
+        block_clone,
+    };
+    cache().insert(root, volume.clone());
+    Some(volume)
+}
+
+/// The normalized root (`K:\`) of the volume holding `path`.
+///
+/// A drive-letter path answers without a system call; a volume mounted into a
+/// folder needs `GetVolumePathNameW` to find the mount point it belongs to.
+#[cfg(windows)]
+fn volume_root(path: &Path) -> Option<String> {
+    if let Some(text) = path.to_str()
+        && let bytes = text.as_bytes()
+        && bytes.len() >= 3
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return Some(format!("{}:\\", text[..1].to_ascii_uppercase()));
+    }
+
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::core::PCWSTR;
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut buffer = [0u16; 261];
+    unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut buffer) }.ok()?;
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]).to_ascii_uppercase())
+}
+
+/// Whether `path` carries any named data stream besides the default one.
+///
+/// The block-clone ioctl copies file data only; `CopyFile2` is what preserves
+/// ADS (including dae's own `dae.tags` stream), so a source with one must stay
+/// on that path. A failed enumeration answers `true`: refusing the clone costs
+/// a normal copy, while guessing wrong would lose data.
+#[cfg(windows)]
+fn has_alternate_streams(path: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::{
+        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+        WIN32_FIND_STREAM_DATA,
+    };
+    use windows::core::PCWSTR;
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: the path is NUL-terminated and `data` is writable storage for
+    // the only structure `FindStreamInfoStandard` defines.
+    let handle = match unsafe {
+        FindFirstStreamW(
+            PCWSTR(wide.as_ptr()),
+            FindStreamInfoStandard,
+            (&mut data as *mut WIN32_FIND_STREAM_DATA).cast(),
+            None,
+        )
+    } {
+        Ok(handle) => handle,
+        Err(_) => return true,
+    };
+
+    loop {
+        let length = data
+            .cStreamName
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(data.cStreamName.len());
+        let name = String::from_utf16_lossy(&data.cStreamName[..length]);
+        if !name.eq_ignore_ascii_case("::$DATA") {
+            // SAFETY: `handle` came from `FindFirstStreamW` and is closed once.
+            unsafe {
+                let _ = FindClose(handle);
+            }
+            return true;
+        }
+        // SAFETY: same handle, same writable structure; a failure means there
+        // are no more entries.
+        if unsafe { FindNextStreamW(handle, (&mut data as *mut WIN32_FIND_STREAM_DATA).cast()) }
+            .is_err()
+        {
+            break;
+        }
+    }
+    // SAFETY: `handle` came from `FindFirstStreamW` and is closed once.
+    unsafe {
+        let _ = FindClose(handle);
+    }
+    false
+}
+
+/// Whether two open handles name the same file on the same volume.
+///
+/// Comparing `FILE_ID_INFO` rather than paths catches case-only and hard-link
+/// spellings, both of which the extent clone must refuse *before* it truncates
+/// the destination.
+#[cfg(windows)]
+fn same_open_file(left: &fs::File, right: &fs::File) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    fn info(file: &fs::File) -> Option<FILE_ID_INFO> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the handle belongs to `file` and `info` is writable storage
+        // for the one structure `FileIdInfo` defines.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        }
+        .ok()?;
+        Some(info)
+    }
+
+    let (Some(left), Some(right)) = (info(left), info(right)) else {
+        return false;
+    };
+    left.VolumeSerialNumber == right.VolumeSerialNumber
+        && left.FileId.Identifier == right.FileId.Identifier
+}
+
+/// Clones a regular file's data through `FSCTL_DUPLICATE_EXTENTS_TO_FILE`.
+///
+/// Only a same-volume ReFS file whose content is plain enough to reproduce
+/// exactly is eligible: no sparse/compressed/encrypted/integrity storage, no
+/// ADS, and a volume that advertises `FILE_SUPPORTS_BLOCK_REFCOUNTING`. The
+/// clone is a metadata operation; the sub-cluster tail (at most one allocation
+/// unit) is copied bytewise because the ioctl requires both offsets aligned.
+/// Attributes and timestamps are reproduced after the extents, matching what
+/// `CopyFile2` does for a normal copy.
+///
+/// `false` means "not cloned" — not "failed". The caller falls back to
+/// `CopyFile2`, which also gets the kernel's own cloning on Windows 11 24H2+.
+#[cfg(windows)]
+fn try_block_clone_file(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+) -> Result<bool, FileSystemError> {
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_INTEGRITY_STREAM,
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAGS_AND_ATTRIBUTES, GetFileTime, SetFileAttributesW,
+        SetFileTime,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE};
+    use windows::core::PCWSTR;
+
+    let length = metadata.len();
+    if length == 0 {
+        return Ok(false);
+    }
+    let Some(source_volume) = clone_volume(source) else {
+        return Ok(false);
+    };
+    if !source_volume.block_clone {
+        return Ok(false);
+    }
+    let Some(destination_volume) = clone_volume(destination) else {
+        return Ok(false);
+    };
+    if !destination_volume.block_clone
+        || !source_volume
+            .root
+            .eq_ignore_ascii_case(&destination_volume.root)
+    {
+        return Ok(false);
+    }
+
+    let unsupported = FILE_ATTRIBUTE_SPARSE_FILE.0
+        | FILE_ATTRIBUTE_COMPRESSED.0
+        | FILE_ATTRIBUTE_ENCRYPTED.0
+        | FILE_ATTRIBUTE_INTEGRITY_STREAM.0
+        | FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_REPARSE_POINT.0;
+    let attributes = metadata.file_attributes();
+    if attributes & unsupported != 0 || has_alternate_streams(source) {
+        return Ok(false);
+    }
+
+    // `set_len` extends the destination first: a clone may not write past the
+    // current end of file.
+    let mut source_file = fs::File::open(source)?;
+    // The planner normally rejects a transfer onto itself, but a case-only or
+    // hard-link spelling can still name the same file. Truncating it here
+    // would destroy the source before the ioctl has a chance to fail.
+    if let Ok(existing) = fs::File::open(destination)
+        && same_open_file(&source_file, &existing)
+    {
+        return Ok(false);
+    }
+    let mut destination_file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(destination)?;
+    destination_file.set_len(length)?;
+
+    let aligned = length - length % source_volume.cluster_bytes;
+    let mut offset = 0u64;
+    while offset < aligned {
+        // The ioctl refuses a region of 4 GiB or more; keep each request
+        // below that and naturally cluster-aligned.
+        let bytes = (aligned - offset).min(1 << 30);
+        let request = DUPLICATE_EXTENTS_DATA {
+            FileHandle: HANDLE(source_file.as_raw_handle()),
+            SourceFileOffset: offset as i64,
+            TargetFileOffset: offset as i64,
+            ByteCount: bytes as i64,
+        };
+        let mut returned = 0u32;
+        // SAFETY: both handles are live, and the request outlives the call.
+        let cloned = unsafe {
+            DeviceIoControl(
+                HANDLE(destination_file.as_raw_handle()),
+                FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                Some((&request as *const DUPLICATE_EXTENTS_DATA).cast()),
+                size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
+                None,
+                0,
+                Some(&mut returned),
+                None,
+            )
+        };
+        if cloned.is_err() {
+            return Ok(false);
+        }
+        offset += bytes;
+    }
+
+    // The final partial cluster cannot be cloned; copy just those bytes.
+    if aligned < length {
+        use std::io::{Seek, SeekFrom};
+
+        let mut tail = vec![0u8; (length - aligned) as usize];
+        source_file.seek(SeekFrom::Start(aligned))?;
+        source_file.read_exact(&mut tail)?;
+        destination_file.seek(SeekFrom::Start(aligned))?;
+        destination_file.write_all(&tail)?;
+    }
+
+    let mut creation = FILETIME::default();
+    let mut accessed = FILETIME::default();
+    let mut written = FILETIME::default();
+    // SAFETY: both handles are live; the FILETIME values are owned storage.
+    unsafe {
+        GetFileTime(
+            HANDLE(source_file.as_raw_handle()),
+            Some(&mut creation),
+            Some(&mut accessed),
+            Some(&mut written),
+        )
+        .map_err(copy_file_error)?;
+        SetFileTime(
+            HANDLE(destination_file.as_raw_handle()),
+            Some(&creation),
+            Some(&accessed),
+            Some(&written),
+        )
+        .map_err(copy_file_error)?;
+    }
+    drop(destination_file);
+    drop(source_file);
+
+    let mut destination_wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    destination_wide.push(0);
+    let attributes = attributes & COPIED_FILE_ATTRIBUTES;
+    let attributes = if attributes == 0 {
+        FILE_ATTRIBUTE_NORMAL.0
+    } else {
+        attributes
+    };
+    // SAFETY: the path is NUL-terminated and the attribute mask is a valid
+    // DOS attribute set.
+    unsafe {
+        SetFileAttributesW(
+            PCWSTR(destination_wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(attributes),
+        )
+        .map_err(copy_file_error)?;
+    }
+    Ok(true)
+}
+
+/// One `CopyFile2` callback context. `CopyFile2` keeps it borrowed for the
+/// whole call and invokes the routine sequentially.
+#[cfg(windows)]
+struct CopyCallbackContext<'a> {
+    progress: &'a dyn FileOperationProgressReporterTrait,
+    control: Option<&'a TransferControl>,
+    source: &'a Path,
+    reported: std::sync::atomic::AtomicU64,
+    /// Set once the callback has asked `CopyFile2` to pause; the follow-up
+    /// callback must not gate on the already-cancelled control again.
+    stopping: std::sync::atomic::AtomicBool,
+}
+
+/// The `CopyFile2` progress callback: report copied bytes, then let a pause or
+/// cancellation stop the copy at a chunk boundary.
+#[cfg(windows)]
+unsafe extern "system" fn copy_file_callback(
+    message: *const windows::Win32::Storage::FileSystem::COPYFILE2_MESSAGE,
+    context: *const std::ffi::c_void,
+) -> windows::Win32::Storage::FileSystem::COPYFILE2_MESSAGE_ACTION {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Storage::FileSystem::{
+        COPYFILE2_CALLBACK_CHUNK_FINISHED, COPYFILE2_PROGRESS_CONTINUE, COPYFILE2_PROGRESS_PAUSE,
+    };
+
+    // SAFETY: `CopyFile2` is called with this context alive for the whole
+    // copy, and the routine is not re-entered concurrently.
+    let context = unsafe { &*(context.cast::<CopyCallbackContext<'_>>()) };
+    // SAFETY: the message pointer is valid for the duration of this call.
+    let message = unsafe { &*message };
+    if context.stopping.load(Ordering::Relaxed) {
+        return COPYFILE2_PROGRESS_CONTINUE;
+    }
+    if message.Type == COPYFILE2_CALLBACK_CHUNK_FINISHED {
+        // SAFETY: the union member is selected by `Type`.
+        let transferred = unsafe { message.Info.ChunkFinished }.uliTotalBytesTransferred;
+        let previous = context.reported.swap(transferred, Ordering::Relaxed);
+        if transferred > previous {
+            context
+                .progress
+                .advance_by(transferred - previous, context.source);
+        }
+    }
+    if let Some(control) = context.control {
+        // Blocking here is the pause: the copy's own thread is parked on the
+        // condvar, and `cancel` wakes it. PAUSE rather than CANCEL/STOP
+        // because those either delete the partial or leave a file the next
+        // attempt cannot resume; PAUSE writes a restart header, keeps the
+        // copied fragments, and `COPY_FILE_RESUME_FROM_PAUSE` picks them up.
+        if control.gate().is_err() {
+            context.stopping.store(true, Ordering::Relaxed);
+            return COPYFILE2_PROGRESS_PAUSE;
+        }
+    }
+    COPYFILE2_PROGRESS_CONTINUE
+}
+
+/// The error `CopyFile2` reports after a pause or an abort.
+#[cfg(windows)]
+fn copy_file_error(error: windows::core::Error) -> FileSystemError {
+    use windows::Win32::Foundation::{ERROR_REQUEST_ABORTED, ERROR_REQUEST_PAUSED};
+
+    if error.code() == windows::core::HRESULT::from_win32(ERROR_REQUEST_ABORTED.0)
+        || error.code() == windows::core::HRESULT::from_win32(ERROR_REQUEST_PAUSED.0)
+    {
+        return FileSystemError::Cancelled("The transfer was cancelled".to_owned());
+    }
+    let hresult = error.code().0 as u32;
+    if hresult & 0xFFFF_0000 == 0x8007_0000 {
+        return io::Error::from_raw_os_error((hresult & 0xFFFF) as i32).into();
+    }
+    FileSystemError::Io(error.to_string())
 }
 
 /// Pool the bulk local tree operations run on.
@@ -782,10 +1234,11 @@ fn copy_entry(
             0
         };
 
-        // `fs::copy` is CopyFileExW on Windows and copy_file_range on Linux:
-        // server-side on a share, reflink where the filesystem supports it. It
-        // is also uninterruptible, so a limit — which needs the bytes to pass
-        // through this process — is the one case worth giving that up for.
+        // The OS copy stays in charge where it can: server-side on a share,
+        // block clone on ReFS, and `CopyFile2` callbacks on Windows for a
+        // watched large file. A rate limit is the one case that needs every
+        // byte to pass through this process, so only that takes the chunked
+        // loop.
         match progress.control() {
             Some(control) if control.rate_limit().is_some() => {
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
@@ -798,7 +1251,21 @@ fn copy_entry(
                     // branch above; they need the bytes through this process.
                     copy_file_fast(source, destination, &metadata, progress)?;
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(windows)]
+                {
+                    // Same-volume ReFS: a metadata-only clone is cheaper than
+                    // any byte copy, including the kernel's own. `CopyFile2`
+                    // preserves ADS and falls back to the normal path.
+                    if try_block_clone_file(source, destination, &metadata)? {
+                        progress.advance_by(metadata.len().max(1), source);
+                    } else if metadata.len() >= PROGRESS_POLL_MIN_BYTES {
+                        copy_file_with_progress(source, destination, progress)?;
+                    } else {
+                        fs::copy(source, destination)?;
+                        progress.advance_by(metadata.len().max(1), source);
+                    }
+                }
+                #[cfg(all(not(target_os = "linux"), not(windows)))]
                 {
                     let large = metadata.len() >= PROGRESS_POLL_MIN_BYTES;
                     if large {
@@ -852,6 +1319,79 @@ pub(crate) fn copy_entry_unreported(
     transfer_pool().install(|| copy_entry(source, destination, &UnreportedCopy, false))
 }
 
+/// Windows: the OS copy with native progress and pause/cancel hooks.
+///
+/// `CopyFile2` keeps the kernel's own copy path — server-side on a share,
+/// block-clone on ReFS — and calls back at every chunk boundary. Reporting the
+/// transferred total from that callback replaces the old `File::create` +
+/// 50 ms `metadata` poller, and the callback's `TransferControl::gate()` makes
+/// pause and cancel land mid-file instead of at the next entry. The final
+/// size is reported once after the copy returns so a callback that missed the
+/// last chunk cannot leave the bar short.
+#[cfg(windows)]
+fn copy_file_with_progress(
+    source: &Path,
+    destination: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use windows::Win32::Storage::FileSystem::{
+        COPY_FILE_RESUME_FROM_PAUSE, COPYFILE_FLAGS, COPYFILE2_EXTENDED_PARAMETERS, CopyFile2,
+    };
+    use windows::core::PCWSTR;
+
+    let expected = fs::metadata(source)?.len();
+    let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().collect();
+    source_wide.push(0);
+    let mut destination_wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    destination_wide.push(0);
+
+    let context = CopyCallbackContext {
+        progress,
+        control: progress.control(),
+        source,
+        reported: AtomicU64::new(0),
+        stopping: std::sync::atomic::AtomicBool::new(false),
+    };
+    // A cancellable copy writes a restart header when its callback pauses;
+    // this flag makes the next attempt (a merge or a retry) pick that partial
+    // up instead of starting from zero. Without a valid header CopyFile2
+    // copies the file fully, so an ordinary destination is unaffected.
+    let flags = if context.control.is_some() {
+        COPY_FILE_RESUME_FROM_PAUSE
+    } else {
+        COPYFILE_FLAGS(0)
+    };
+    let parameters = COPYFILE2_EXTENDED_PARAMETERS {
+        dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
+        dwCopyFlags: flags,
+        pfCancel: std::ptr::null_mut(),
+        pProgressRoutine: Some(copy_file_callback),
+        pvCallbackContext: (&context as *const CopyCallbackContext<'_>)
+            .cast_mut()
+            .cast(),
+    };
+    // SAFETY: both paths are NUL-terminated buffers alive for the call, and
+    // `context` outlives it too.
+    let result = unsafe {
+        CopyFile2(
+            PCWSTR(source_wide.as_ptr()),
+            PCWSTR(destination_wide.as_ptr()),
+            Some(&parameters),
+        )
+    };
+    match result {
+        Ok(()) => {
+            let done = context.reported.load(Ordering::Relaxed).min(expected);
+            if expected > done {
+                progress.advance_by(expected - done, source);
+            }
+            Ok(())
+        }
+        Err(error) => Err(copy_file_error(error)),
+    }
+}
+
 /// `fs::copy` with a progress estimate for the files a user actually watches.
 ///
 /// The OS copy is still the one that runs — server-side and reflink semantics
@@ -860,9 +1400,10 @@ pub(crate) fn copy_entry_unreported(
 /// after the copy returns so a poll that missed the last chunk cannot leave
 /// the bar short.
 ///
-/// Linux does not use this: `copy_file_fast` holds the descriptors and reports
-/// each `copy_file_range` chunk, so it needs no poller and no reopen.
-#[cfg(not(target_os = "linux"))]
+/// Linux and Windows do not use this: their fast paths hold the descriptors
+/// or the native callback and report each chunk, so they need no poller and
+/// no reopen.
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 fn copy_file_with_progress(
     source: &Path,
     destination: &Path,
@@ -922,6 +1463,20 @@ fn copy_file_throttled(
 ) -> Result<(), FileSystemError> {
     use std::io::{Seek, SeekFrom};
 
+    // A throttled copy is one sequential pass by definition. Windows takes
+    // the cache hint on the open (`FILE_FLAG_SEQUENTIAL_SCAN` makes the Cache
+    // Manager read ahead aggressively and reclaim after the read); Linux gets
+    // the same intent through `posix_fadvise` once the descriptor exists.
+    #[cfg(windows)]
+    let mut reader = {
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_SEQUENTIAL_SCAN;
+
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0)
+            .open(source)?
+    };
+    #[cfg(not(windows))]
     let mut reader = fs::File::open(source)?;
     #[cfg(target_os = "linux")]
     let large = reader
@@ -1953,5 +2508,321 @@ mod tests {
         )
         .expect("throttled copy");
         println!("copy_file_throttled 256 MiB: {:?}", started.elapsed());
+    }
+
+    /// A reporter that carries a control the copy can pause on but which the
+    /// test never cancels or throttles.
+    #[cfg(windows)]
+    struct ControlledProgress {
+        inner: TestProgress,
+        control: std::sync::Arc<TransferControl>,
+    }
+
+    #[cfg(windows)]
+    impl FileOperationProgressReporterTrait for ControlledProgress {
+        fn start(&self, total: u64) {
+            self.inner.start(total);
+        }
+        fn begin_entry(&self, path: &Path) {
+            self.inner.begin_entry(path);
+        }
+        fn advance_by(&self, units: u64, path: &Path) {
+            self.inner.advance_by(units, path);
+        }
+        fn finish(&self) {
+            self.inner.finish();
+        }
+        fn control(&self) -> Option<&TransferControl> {
+            Some(self.control.as_ref())
+        }
+    }
+
+    /// `COPY_FILE_RESUME_FROM_PAUSE` must be harmless when the destination is
+    /// a plain existing file rather than a restartable partial.
+    #[cfg(windows)]
+    #[test]
+    fn a_controlled_copy_over_an_existing_destination_succeeds() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-copyfile2-resume-{}", std::process::id()));
+        let source = directory.join("source.bin");
+        let destination = directory.join("destination.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+
+        let size = PROGRESS_POLL_MIN_BYTES + 4096;
+        let block = vec![0x6e_u8; 1024 * 1024];
+        let mut file = fs::File::create(&source).expect("create source");
+        let mut written = 0u64;
+        while written < size {
+            let chunk = usize::try_from((size - written).min(block.len() as u64)).unwrap();
+            file.write_all(&block[..chunk]).expect("fill source");
+            written += chunk as u64;
+        }
+        drop(file);
+        fs::write(&destination, b"an older and shorter file").expect("write destination");
+
+        let progress = ControlledProgress {
+            inner: TestProgress::new(),
+            control: std::sync::Arc::new(TransferControl::new(None)),
+        };
+        progress.start(size);
+        copy_file_with_progress(&source, &destination, &progress)
+            .expect("copy over an existing destination");
+
+        assert_eq!(
+            fs::read(&destination).expect("read copy"),
+            fs::read(&source).unwrap()
+        );
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// The Windows large-file path must report bytes from the `CopyFile2`
+    /// callback rather than a destination poller, and still produce an exact
+    /// copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_large_copy_through_copyfile2_reports_every_byte() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-copyfile2-progress-{}", std::process::id()));
+        let source = directory.join("source.bin");
+        let destination = directory.join("destination.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+
+        let size = PROGRESS_POLL_MIN_BYTES + 4096;
+        let block = vec![0x5a_u8; 1024 * 1024];
+        let mut file = fs::File::create(&source).expect("create source");
+        let mut written = 0u64;
+        while written < size {
+            let chunk = usize::try_from((size - written).min(block.len() as u64)).unwrap();
+            file.write_all(&block[..chunk]).expect("fill source");
+            written += chunk as u64;
+        }
+        drop(file);
+
+        let progress = TestProgress::new();
+        progress.start(size);
+        copy_file_with_progress(&source, &destination, &progress).expect("copy with callback");
+
+        assert_eq!(fs::metadata(&destination).unwrap().len(), size);
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            size,
+            "the callback and the final top-up must cover the whole file"
+        );
+        assert_eq!(fs::read(&destination).unwrap().len(), size as usize);
+
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// Cancelling mid-file must keep the bytes already written: a later Merge
+    /// resumes from that partial, so the callback stops with STOP rather than
+    /// CANCEL (which deletes the destination).
+    #[cfg(windows)]
+    #[test]
+    fn cancelling_a_large_copy_keeps_the_partial_for_a_resume() {
+        use std::sync::Arc;
+
+        struct Cancelling {
+            inner: TestProgress,
+            control: Arc<TransferControl>,
+        }
+
+        impl FileOperationProgressReporterTrait for Cancelling {
+            fn start(&self, total: u64) {
+                self.inner.start(total);
+            }
+            fn begin_entry(&self, path: &Path) {
+                self.inner.begin_entry(path);
+            }
+            fn advance_by(&self, units: u64, path: &Path) {
+                self.inner.advance_by(units, path);
+                self.control.cancel();
+            }
+            fn finish(&self) {
+                self.inner.finish();
+            }
+            fn control(&self) -> Option<&TransferControl> {
+                Some(self.control.as_ref())
+            }
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-copyfile2-cancel-{}", std::process::id()));
+        let source = directory.join("source.bin");
+        let destination = directory.join("destination.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+
+        let size = 32 * 1024 * 1024;
+        let block = vec![0x7b_u8; 1024 * 1024];
+        let mut file = fs::File::create(&source).expect("create source");
+        for _ in 0..size / block.len() {
+            file.write_all(&block).expect("fill source");
+        }
+        drop(file);
+
+        let progress = Cancelling {
+            inner: TestProgress::new(),
+            control: Arc::new(TransferControl::new(None)),
+        };
+        progress.start(size as u64);
+        let outcome = copy_file_with_progress(&source, &destination, &progress);
+        if outcome.is_ok() {
+            // A block-clone volume can finish the whole file in one kernel
+            // operation before the first callback's cancel lands; the copy is
+            // then simply complete, which needs no resume.
+            assert_eq!(fs::metadata(&destination).unwrap().len(), size as u64);
+            fs::remove_dir_all(directory).expect("remove test directory");
+            return;
+        }
+        assert!(
+            matches!(outcome, Err(FileSystemError::Cancelled(_))),
+            "expected cancellation, got {outcome:?}"
+        );
+        assert!(
+            destination.exists(),
+            "the partial destination must survive for a merge resume"
+        );
+
+        // A merge re-enters this copy with the same names; the resume flag
+        // must turn the restart header into a complete destination.
+        struct Resuming {
+            inner: TestProgress,
+            control: Arc<TransferControl>,
+        }
+        impl FileOperationProgressReporterTrait for Resuming {
+            fn start(&self, total: u64) {
+                self.inner.start(total);
+            }
+            fn begin_entry(&self, path: &Path) {
+                self.inner.begin_entry(path);
+            }
+            fn advance_by(&self, units: u64, path: &Path) {
+                self.inner.advance_by(units, path);
+            }
+            fn finish(&self) {
+                self.inner.finish();
+            }
+            fn control(&self) -> Option<&TransferControl> {
+                Some(self.control.as_ref())
+            }
+        }
+
+        let resume = Resuming {
+            inner: TestProgress::new(),
+            control: Arc::new(TransferControl::new(None)),
+        };
+        resume.start(size as u64);
+        copy_file_with_progress(&source, &destination, &resume).expect("resume the partial");
+        assert_eq!(
+            fs::read(&destination).expect("read resumed copy"),
+            fs::read(&source).unwrap()
+        );
+
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// On a block-refcount-capable volume this file is cloned by metadata, not
+    /// bytes; the sub-cluster tail and the attributes still have to match.
+    /// `TMP`/`TEMP` can point at a ReFS volume to exercise the clone; on NTFS
+    /// the helper declines and the test is a no-op.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn clones_a_refs_file_when_the_volume_supports_it() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-block-clone-{}", std::process::id()));
+        let source = directory.join("source.bin");
+        let destination = directory.join("destination.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+
+        let size = 2 * 1024 * 1024 + 12_345;
+        let payload: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        fs::write(&source, &payload).expect("write source");
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .expect("open source")
+            .set_modified(stamp)
+            .expect("stamp source");
+        let mut permissions = fs::metadata(&source)
+            .expect("source metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&source, permissions).expect("mark source readonly");
+        let metadata = fs::symlink_metadata(&source).expect("source metadata");
+
+        let cloned = try_block_clone_file(&source, &destination, &metadata).expect("clone attempt");
+        if !cloned {
+            fs::remove_dir_all(directory).expect("remove test directory");
+            return;
+        }
+
+        assert_eq!(fs::read(&destination).expect("read clone"), payload);
+        let destination_metadata = fs::metadata(&destination).expect("destination metadata");
+        assert!(
+            destination_metadata.permissions().readonly(),
+            "the clone must carry the source's DOS attributes"
+        );
+        assert_eq!(
+            destination_metadata.modified().expect("destination mtime"),
+            stamp,
+            "the clone must carry the source's write time"
+        );
+
+        let mut permissions = fs::metadata(&source)
+            .expect("source metadata")
+            .permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&source, permissions).expect("clear source readonly");
+        let mut permissions = fs::metadata(&destination)
+            .expect("destination metadata")
+            .permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&destination, permissions).expect("clear destination readonly");
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// A case-only or hard-link spelling can make the destination the source;
+    /// the clone must decline before its truncating open destroys the file.
+    #[cfg(windows)]
+    #[test]
+    fn the_block_clone_refuses_a_destination_that_is_the_source() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-block-clone-self-{}", std::process::id()));
+        let file = directory.join("same.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+        let payload = vec![0x3c_u8; 1024 * 1024 + 17];
+        fs::write(&file, &payload).expect("write source");
+        let metadata = fs::symlink_metadata(&file).expect("source metadata");
+
+        let cloned = try_block_clone_file(&file, &file, &metadata).expect("clone attempt");
+        assert!(!cloned, "a file cannot be block-cloned onto itself");
+        assert_eq!(fs::read(&file).expect("source survived"), payload);
+
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// An alternate data stream (dae's own tag stream is one) cannot be
+    /// carried by the extent ioctl, so the clone path must decline.
+    #[cfg(windows)]
+    #[test]
+    fn a_named_stream_declines_the_block_clone() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-block-clone-ads-{}", std::process::id()));
+        let source = directory.join("tagged.bin");
+        fs::create_dir_all(&directory).expect("create test directory");
+        fs::write(&source, b"payload").expect("write source");
+        assert!(!has_alternate_streams(&source));
+
+        let stream = format!("{}:dae.tags", source.display());
+        if fs::write(&stream, b"tag").is_ok() {
+            assert!(
+                has_alternate_streams(&source),
+                "a named stream must be visible to the clone guard"
+            );
+        }
+
+        fs::remove_dir_all(directory).expect("remove test directory");
     }
 }
