@@ -493,23 +493,42 @@ function matchingClang() {
   return null;
 }
 
+/** A clang-cl whose LLVM major matches rustc's, for the MSVC target. Official
+ *  Windows LLVM packages install `clang-cl.exe` under `C:\Program Files\LLVM`;
+ *  a PATH entry (CI, a scoop/choco install, `DAE_LLVM_DIR`) wins first. */
+function matchingClangCl(major) {
+  const candidates = [
+    which("clang-cl"),
+    which(`clang-cl-${major}`),
+    path.join("C:\\Program Files\\LLVM", "bin", "clang-cl.exe"),
+    process.env.DAE_LLVM_DIR ? path.join(process.env.DAE_LLVM_DIR, "clang-cl.exe") : null,
+  ];
+  for (const candidate of [...new Set(candidates)]) {
+    if (!isExecutable(candidate)) continue;
+    if (clangMajor(candidate) === major) return candidate;
+  }
+  return null;
+}
+
 /**
  * The C++ compiler the profiled builds should use.
  *
  * `crates/dae-qt/build.rs` and `apps/dae/build.rs` only add the LLVM profile
- * flags when the `cc` build runs clang, and only when its LLVM major matches
- * rustc's (`llvm-profdata` cannot merge GCC/MSVC data, and profraw is
- * versioned). Linux defaults to GCC, so a profiled build would silently leave
- * the whole C++ bridge — cxx-qt glue, `qml_cache_init.cpp` and the QML AOT
- * units — out of the profile. The search below prefers `clang++-<major>` and
- * `/usr/lib/llvm-<major>/bin/clang++` over whatever `clang++` points at, so a
- * machine with several LLVM releases installed cannot pick the wrong half of
- * the profile by PATH order. A missing or mismatched clang keeps the old
- * behaviour and the build script's warning explains why. An explicit `CXX`
- * always wins; it is only checked, never overridden.
+ * flags when the `cc` build runs clang (or clang-cl), and only when its LLVM
+ * major matches rustc's (`llvm-profdata` cannot merge GCC/MSVC data, and
+ * profraw is versioned). Linux defaults to GCC, so a profiled build would
+ * silently leave the whole C++ bridge — cxx-qt glue, `qml_cache_init.cpp` and
+ * the QML AOT units — out of the profile. The search below prefers
+ * `clang++-<major>` and `/usr/lib/llvm-<major>/bin/clang++` over whatever
+ * `clang++` points at, so a machine with several LLVM releases installed cannot
+ * pick the wrong half of the profile by PATH order. Windows defaults to
+ * `cl.exe`, so it looks for a same-LLVM `clang-cl.exe` instead; clang-cl uses
+ * the MSVC ABI and the same Qt import libraries. macOS's default compiler is
+ * already clang and needs no override. A missing or mismatched compiler keeps
+ * the old behaviour and the build script's warning explains why. An explicit
+ * `CXX` always wins; it is only checked, never overridden.
  */
 export function profiledCxxEnv() {
-  if (!IS_LINUX) return {};
   const rustcLlvm = rustcLlvmVersion();
   if (!rustcLlvm) return {};
   const rustcMajor = Number(rustcLlvm.split(".")[0]);
@@ -529,6 +548,20 @@ export function profiledCxxEnv() {
     }
     return {};
   }
+
+  if (IS_WINDOWS) {
+    const clangCl = matchingClangCl(rustcMajor);
+    if (!clangCl) {
+      warn(
+        `no clang-cl for LLVM ${rustcMajor} found (tried clang-cl on PATH, ` +
+          "C:\\Program Files\\LLVM\\bin and DAE_LLVM_DIR); the C++ bridge stays out of the profile",
+      );
+      return {};
+    }
+    return { CC: clangCl, CXX: clangCl };
+  }
+
+  if (!IS_LINUX) return {};
 
   const clang = matchingClang();
   if (!clang) {

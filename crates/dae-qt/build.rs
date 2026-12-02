@@ -94,9 +94,9 @@ fn apply_cxx_profile(cc: &mut cc::Build) {
     }
 
     let compiler = cc.get_compiler();
-    if !compiler.is_like_clang() {
+    if !(compiler.is_like_clang() || compiler.is_like_clang_cl()) {
         println!(
-            "cargo:warning=C++ bridge is not profiled: {:?} is not clang, and MSVC/GCC profiles cannot be merged with rustc's",
+            "cargo:warning=C++ bridge is not profiled: {:?} is not clang or clang-cl, and MSVC/GCC profiles cannot be merged with rustc's",
             compiler.path()
         );
         return;

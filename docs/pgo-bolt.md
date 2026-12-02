@@ -1,5 +1,15 @@
 # PGO 与 BOLT：编译期和后链接的两种优化
 
+> **2026-12-02 更新：Windows PGO 复测（P3）——旧排序退化消失，启动仍无收益。**
+> 用 2,600 行自然序语料重新训练后，旧 119,990 行 `sort` 的 +3.5% 退化已经消失：
+> 120,000 行自然序目录 7 轮交替，`sort` 中位 **55.8 → 45.9 ms（−17.7%）**，PGO 组
+> 43.7–48.7 ms 与基线组 51.6–61.0 ms 完全不重叠。启动三项仍无可测收益（2,600 行
+> 语料 PGO 反而慢 4–9 ms，120,000 行在噪声内）。C++ 半在 Windows 上现在也能进入同一份
+> `.profdata`：本机 LLVM 23.1.7 的 `clang-cl` 编译 cxx-qt 桥与 QML AOT，profile 函数数
+> 49,001 → **85,908**，完整训练 / merge / `-Cprofile-use` 构建 / 启动均通过；代价是
+> rustup 的 `llvm-profdata` 不带 zlib，合并 clang 压缩过的 profraw 需要 PATH 上同 LLVM
+> 主版本的 `llvm-profdata`（`pgo.mjs merge` 已自动回退）。数据与复现见 §10。
+>
 > **2026-12-01 更新：Linux lld 选择与 A/B 闭环（P3）。** `--bolt` 构建现在显式带
 > `-fuse-ld=lld`（`scripts/opt/lib.mjs::lldLinkFlags()`），并在链接前检查 PATH 上的
 > `ld.lld` 与 rustc 是同一 LLVM 主版本；不匹配时只警告，不添加这个 flag，让
@@ -14,7 +24,7 @@
 > **−1.4%**、总分支 **−6.6%**，但启动三个标记的中位差都在 ±1.6 ms 内、小于组内散布，
 > **没有可测的启动收益**。
 >
-> **状态：已接入，A/B 已测（2026-11-18）：脚本化训练负载下无可测收益。** 两个壳都接上了：
+> **状态：已接入；2026-11-18 旧语料 A/B 无可测收益，2026-12-02 新语料在完成重排上转为正收益（§10）。** 两个壳都接上了：
 > `qt`（`apps/dae`，cxx-qt 桥）与已退役的 Tauri 腿的脚本同源。本地流程（Windows）与
 > `release.yml` 都覆盖，Linux 额外带 LLVM BOLT；每一步都有降级路径。
 >
@@ -26,6 +36,7 @@
 > [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4。
 >
 > **A/B 的数字（Windows x64，Ryzen 9 7940H，K: ReFS，同一份工作区代码，两两交替采样）：**
+> 下表是 2026-11-18 旧定宽语料的 A/B，保留作对照；2026-12-02 自然序语料的结果见 §10。
 >
 > | 口径 | 基线（plain release） | `-Cprofile-use` | 判读 |
 > |---|---:|---:|---|
@@ -141,12 +152,18 @@ Qt 本体是预编译 DLL/dylib，PGO 动不到；启动路径上属于本项目
 | `DAE_PERF_CXX_PROFILE_GENERATE` | 插桩 | `-fprofile-instr-generate=<raw>/cxx-%m-%p.profraw` |
 | `DAE_PERF_CXX_PROFILE_USE` | 使用 | `-fprofile-instr-use=<profdata>` |
 
-**只有 clang 能参与**，而且它的 LLVM 主版本必须和 rustc 的一致——profraw 是带版本的，
-MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本检测到不是 clang 或
+**只有 clang / clang-cl 能参与**，而且它的 LLVM 主版本必须和 rustc 的一致——profraw 是带版本的，
+MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本检测到不是 clang/clang-cl 或
 版本不一致时会打一条 `cargo:warning` 并跳过 C++ 半，**Rust 半照常**。因此：
 
 - macOS（Qt 用的就是 clang，且版本与 rustc 一致时）：C++ 桥也进 profile；
-- Windows（MSVC）：C++ 桥不进 profile，只有 Rust 侧被优化；
+- Windows：`profiledCxxEnv` 在 `CXX` 未显式设置时，按 PATH 上的 `clang-cl`、
+  `C:\Program Files\LLVM\bin\clang-cl.exe`、`DAE_LLVM_DIR` 的顺序找一份与 rustc 同 LLVM
+  主版本的 clang-cl。clang-cl 使用 MSVC ABI 和同一套 Qt MSVC 导入库，cxx-qt 桥与 QML AOT
+  因此能和 Rust 进同一份 `.profdata`（2026-12-02 实测，见 §10）。找不到匹配的 clang-cl 时
+  保持 MSVC `cl.exe`，C++ 半不进 profile。注意 rustup 的 `llvm-profdata` 在 Windows 上
+  可能不带 zlib，读不了 clang 写出的压缩 profraw；`pgo.mjs merge` 会回退到 PATH 上同
+  LLVM 主版本的 `llvm-profdata`（也可用 `DAE_LLVM_PROFDATA` 显式指定）；
 - Linux：`scripts/opt/lib.mjs::profiledCxxEnv` 在 `CXX` 未显式设置时，按
   `clang++-<rustc LLVM major>`、`clang++`、`/usr/lib/llvm-<major>/bin/clang++`
   （以及 `/usr/local/lib`）的顺序找第一份主版本匹配的 clang++，不再只看 PATH 上
@@ -394,9 +411,11 @@ Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来
 
 ## 8. 还没做
 
-- **PGO/BOLT 的收益仍不是启动时间。** 2026-12-01 已用新的自然序语料重跑 A/B（§9）：
-  启动三个标记与完成重排都在噪声内，BOLT 只在 `-dyno-stats` 的训练负载上给出
-  −1.4% 动态指令数。不要引用这份 profile 宣称启动或排序收益。
+- **PGO 的收益集中在完成重排，不在启动。** 2026-12-02 在 Windows 用 2,600 行自然序语料
+  重新训练后，120,000 行自然序目录的 `sort` 从 55.8 ms 降到 45.9 ms（−17.7%，两组分布
+  不重叠，§10）；启动三个标记仍无可测收益（§9.3 的 Linux 结果与 §10 的 Windows 结果一致）。
+  BOLT 只在 Linux 的 `-dyno-stats` 训练负载上给出 −1.4% 动态指令数。不要引用这份 profile
+  宣称启动收益。
 - **没有把本地训练的 profdata 接进 CI。** 现在 CI 自己练，覆盖率比旧语料高，但仍低于
   真实使用。
 
@@ -511,3 +530,89 @@ Windows 那次 119,990 行的 3.5% 退化来自旧语料没覆盖完成重排；
   `-dyno-stats` / 启动 A/B 作为回归信号。
 - CI 方面 `release.yml` 与 `perf-check.yml` 现在安装 `clang` 与 `lld`；版本不匹配时
   `pgo.mjs` 会打印回退原因，仍能产出普通 PGO/BOLT 构建。
+
+## 10. 2026-12-02 Windows PGO 复测与 clang-cl C++（P3）
+
+环境：Ryzen 9 7940H / 39.2 GB / Windows 11 26340；rustc 1.100.1（LLVM 23.1.5）；
+Qt 6.12.1 msvc2022_64；MSVC `cl.exe` 14.52.37025；`[profile.release]` 的 fat LTO；
+数据目录在 `K:`（ReFS）。训练是 `bun scripts/opt/pgo.mjs train --seconds 90 --qt`
+打开 2,600 行自然序目录，QML 驱动滚动、搜索与视图切换；profile 为
+49,001 functions / 18,863,328 counts / 13.6 MiB。基线是同一工作区的 plain release。
+
+### 10.1 启动时间线（`DAE_STARTUP_PERF=1`，7 轮交替，中位 ms）
+
+2,600 行语料（训练语料）：
+
+| 标记 | 基线 | PGO | PGO−基线（配对中位） | PGO 更慢的轮数 |
+|---|---:|---:|---:|---:|
+| `first-frame` | 1091.44（1052.54–1131.92） | 1102.95（1067.49–1139.40） | +5.34 ms | 6/7 |
+| `qml-root-completed` | 905.81（883.81–930.00） | 911.72（899.41–941.51） | +8.82 ms | 6/7 |
+| `qml-first-list` | 1172.09（1121.83–1219.26） | 1175.27（1144.72–1213.68） | +4.06 ms | 4/7 |
+
+120,000 行自然序目录：
+
+| 标记 | 基线 | PGO | 配对中位 |
+|---|---:|---:|---:|
+| `first-frame` | 936.74（887.81–1042.35） | 918.28（884.11–1075.75） | +7.81 ms |
+| `qml-root-completed` | 769.30（746.41–860.15） | 755.70（740.97–880.89） | −1.76 ms |
+| `qml-first-list` | 1005.35（956.36–1118.92） | 985.11（954.20–1153.51） | +8.67 ms |
+
+配对符号在 7 轮里翻转，2,600 行组甚至比基线慢 0.5–1%。**启动没有可测的 PGO 收益**，
+这与 §9.3 的 Linux 结果一致：启动由 Qt 初始化、字体数据库和 QML 实例化主导。
+
+### 10.2 完成重排（自然序目录，7 轮交替，中位 ms）
+
+| 目录规模 | 指标 | 基线 | PGO | 变化 |
+|---:|---|---:|---:|---:|
+| 120,000 行 | `sort` | 55.8（51.6–61.0） | **45.9（43.7–48.7）** | **−17.7%** |
+| 120,000 行 | `permute` | 6.7（5.2–8.3） | 7.0（5.5–10.0） | 噪声 |
+| 120,000 行 | `reset` | 40.3（34.0–42.5） | 37.7（36.2–48.5） | 分布重叠 |
+| 2,600 行 | `sort` | 0.9（0.6–1.2） | 0.7（0.5–0.8） | 亚毫秒，噪声 |
+| 2,600 行 | `reset` | 48.4（40.5–51.3） | 42.2（38.2–46.3） | −12.8%，分布重叠 |
+
+旧 119,990 行 +3.5% 退化的根因是旧语料没覆盖 `start_worker_sort`，profile 把它当冷路径；
+2,600 行自然序训练后，`llvm-profdata show --covered` 能看到
+`DirectoryListModel::start_worker_sort` / `resort_rows`。120,000 行时 PGO 的 7 个
+`sort` 样本全部低于基线的 7 个样本（43.7–48.7 vs 51.6–61.0），**退化消失并转为明确收益**。
+2,600 行本身只有亚毫秒的排序段，看不出差异。
+
+### 10.3 Windows C++ 半：clang-cl 与 Rust 共用 `.profdata`
+
+- 安装官方 LLVM 23.1.7（`clang-cl` / `lld-link` 23.1.7，与 rustc 的 LLVM 23 同主版本）。
+  `clang-cl` 目标为 `x86_64-pc-windows-msvc`，使用 MSVC ABI；Qt 6.12.1 仍是 MSVC 预编译
+  DLL，二者通过同一套导入库链接。cxx-qt 生成的桥、`cpp/` 桥接文件与 QML AOT 单元都编译
+  通过，应用能正常启动并加载 QML。
+- `profiledCxxEnv()` 现在在 Windows 上按 PATH → `C:\Program Files\LLVM\bin` →
+  `DAE_LLVM_DIR` 查找同 LLVM 主版本的 `clang-cl.exe`；两个 `build.rs` 的 profile 钩子
+  接受 `is_like_clang_cl()`。找到时 `pgo.mjs flags` 会把 `CXX`/`CC` 导出给正式构建；
+  找不到时保持 MSVC，C++ 半不进 profile。
+- 同一份 2,600 行训练语料（45 s）下：C++ 半进 profile 后函数数 **49,001 → 85,908**，
+  profdata 13.6 MiB → 23.1 MiB；`llvm-profdata show --covered` 有 3,859 个 MSVC 修饰名
+  （`?setRunning@ChromeSpinnerItem@dae_qt…`、`?list@?$QmlMetaType@…` 等），说明桥与
+  QML AOT 的计数确实合并进来了。
+- 迁移后的二进制 7 轮交替对照 plain release：120,000 行 `sort` 43.0 → 34.8 ms
+  （−19.1%，基线 40.9–44.0、PGO 33.3–37.1，不重叠）；启动三项 +0.3%~+1.5%，仍是平线。
+  这一组与 §10.1 的绝对值不同（系统已有其它负载/缓存状态不同），只做组内比较。
+- 合并时 rustup 的 `llvm-profdata` 报 “profile uses zlib compression but the profile
+  reader was built without zlib support”：clang 23 的 instrumented C++ 写压缩 profraw，
+  而 rustup 的工具未编入 zlib。PATH 上官方 LLVM 的 `llvm-profdata`（同为 LLVM 23）可以
+  正常 merge；`pgo.mjs merge` 现在检测该错误并自动回退到 PATH 上的工具，仍失败时提示
+  `DAE_LLVM_PROFDATA`。
+- 已知无害告警：profile-use 构建会为生成的 QML cache loader 报
+  `function control flow change detected (hash mismatch) … [-Wbackend-plugin]`，因为训练与
+  正式构建的 QML 单元内容不同；计数被丢弃，构建继续。
+
+### 10.4 结论
+
+- **Windows PGO 保留**：收益在 120,000 行完成重排（−17.7%~−19.1%），不在启动；旧
+  +3.5% 退化已由自然序训练语料消除。
+- **Windows C++ 半可以进 profile**：同 LLVM 主版本的 clang-cl 与 MSVC Qt 预编译库 ABI
+  兼容，构建/训练/merge/profile-use 全链路通过。默认仍按工具链自动选择；没有匹配的
+  clang-cl 时退回 MSVC，不会让发布失败。
+- 复现：`pgo.mjs train --seconds 90 --qt` → 拷贝 plain release 作基线 → `pgo.mjs build --qt`
+  → `DAE_STARTUP_PERF=1` 打开 `.perf/corpus/huge-natural`（2,600 行）与
+  `K:/dae-listing-bench/huge-natural`（120,000 行），交替 7 轮，读 stderr 标记与
+  `%LOCALAPPDATA%/com.melaine.dae/logs/dae.log` 的 `re-sort:` 行。
+- 本机陷阱：PATH 中若混入第三方（如 scoop Python）的 `vcruntime140.dll`，instrumented
+  exe 会在 `main` 之前以 `0xC0000135` 退出且日志为空；训练/测量时让 Qt bin 与
+  System32 优先，或去掉该 PATH 项。

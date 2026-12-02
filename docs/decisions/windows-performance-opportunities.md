@@ -1,6 +1,6 @@
 # Windows 平台专属性能优化与 NTFS / ReFS 适配机会清单
 
-> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）、P1（§3、§4、§5）已实施；P2（§6、§7）已按真机实测定案；P3（§8）待推进**
+> **日期：2026-12-02 · 基线：`af49438` · 状态：P0（§1、§2）、P1（§3、§4、§5）已实施；P2（§6、§7）已按真机实测定案；P3（§8）已实测并接入 clang-cl C++ profile**
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，结合 Windows 上同时存在 **NTFS** 与 **ReFS / Dev Drive** 的环境（例如本机 `C:\` 为 NTFS、`K:\` 为 ReFS），梳理 Windows 端：
 > 1. **已落地与已否决的基线**；
 > 2. **ReFS 适配短板**（128 位 File ID 截断、USN 日志默认状态与根目录识别）；
@@ -240,7 +240,7 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 
 1. **第一批（P0 正确性与核心体验修复）**：先解决 §1（ReFS 128 位 File ID 截断与 `tags.rs`/`usn.rs` 兼容性）与 §2（`operations.rs` 接 `CopyFile2` 原生进度/暂停回调 + ReFS Block Cloning + 缓存提示）；
 2. **第二批（P1 消除冗余系统调用与编解码）**：再做 §3（共享 `FIND_FIRST_EX_LARGE_FETCH` 遍历与 `properties.rs` 单遍化）、§4（`GetVolumeInformationW(FILE_NAMED_STREAMS)` 替换临时文件探针）和 §5（Windows 图标/缩略图直出原始像素 + 文件夹共享缓存评估）；
-3. **第三批（P2 已定案 / P3 待实测）**：§6 已按实测落地（哈希顺序提示 + Windows 保留 `MmapChoice::never()`），§7 已按实测判定不引入 `ReadDirectoryChangesExW`；§8（Windows 新语料 PGO 复测）仍待推进。
+3. **第三批（P2/P3 已实测）**：§6 已按实测落地（哈希顺序提示 + Windows 保留 `MmapChoice::never()`），§7 已按实测判定不引入 `ReadDirectoryChangesExW`；§8 已用 2,600 行自然序语料重跑 Windows PGO A/B（旧 −3.5% 排序退化消失，120,000 行 `sort` −17.7%），并接入同 LLVM 主版本的 clang-cl C++ profile，见 §13。
 
 ---
 
@@ -358,4 +358,28 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 - 同一组用例在 `TMP`/`TEMP` 指向 `K:`（ReFS）时数量与结果相同，全部通过。
 - 三个测量用例都是 `#[ignore]`，需要显式环境变量与 `--release` 复跑；本轮基准数据来自本机 `C:`（NTFS）与 `K:`（ReFS）。
 - 未做：冷缓存 / Standby List 的直接计量（本机无 RAMMap 等工具），哈希一节只记录热缓存墙钟；`ReadDirectoryChangesExW` 未实施（见 12.3）。
+
+## 13. P3 实施记录（2026-12-02）
+
+### 13.1 Windows PGO A/B（§8）
+
+- 本机 Ryzen 9 7940H / 39.2 GB / Windows 11 26340，rustc 1.100.1（LLVM 23.1.5），Qt 6.12.1 msvc2022_64，K: ReFS。训练负载为 `pgo.mjs train --seconds 90 --qt` 打开的 2,600 行自然序目录（滚动/搜索/切换视图）；profile 49,001 functions / 18,863,328 counts / 13.6 MiB。
+- 启动（`DAE_STARTUP_PERF=1`，7 轮交替）：2,600 行 PGO 慢 4–9 ms（`first-frame` 配对中位 +5.34 ms，6/7 轮更慢）；120,000 行符号翻转、无一致方向。**启动无可测收益**。
+- 完成重排（120,000 行自然序，7 轮交替）：`sort` **55.8 ms → 45.9 ms（−17.7%）**，基线 51.6–61.0、PGO 43.7–48.7，两组不重叠；`permute` 6.7 → 7.0 ms（噪声）；`reset` 40.3 → 37.7 ms（分布重叠）。旧 119,990 行 +3.5% 退化**已消失**，因为新语料覆盖了 `DirectoryListModel::start_worker_sort`。
+- 2,600 行目录的 `sort` 只有 0.9 → 0.7 ms（亚毫秒），不能作为收益口径；收益来自 120,000 行的完成重排。
+
+### 13.2 clang-cl C++ profile（§8）
+
+- 官方 LLVM 23.1.7 的 `clang-cl` / `lld-link` 与 rustc 同为 LLVM 23；clang-cl 目标 `x86_64-pc-windows-msvc`，与 Qt 6.12.1 的 MSVC 预编译 DLL 使用同一 ABI 与导入库。cxx-qt 桥、`cpp/` 桥接与 QML AOT 单元编译、训练、merge、`-Cprofile-use` 构建和应用启动全部通过。
+- 代码：`scripts/opt/lib.mjs::profiledCxxEnv` 在 Windows 按 PATH → `C:\Program Files\LLVM\bin` → `DAE_LLVM_DIR` 查找同 LLVM 主版本的 `clang-cl`；`crates/dae-qt/build.rs` 与 `apps/dae/build.rs` 接受 `is_like_clang_cl()`；`pgo.mjs status` 在 Windows 也打印 C++ profile 选择。
+- 合并：clang 23 的 C++ 插桩写压缩 profraw，rustup 的 `llvm-profdata`（未带 zlib）拒绝读取；`pgo.mjs merge` 现在检测该错误并回退到 PATH 上同 LLVM 主版本的 `llvm-profdata`。
+- 实测：C++ 半进 profile 后 `Total functions` **49,001 → 85,908**，profdata 13.6 → 23.1 MiB，`--covered` 中有 3,859 个 MSVC 修饰名（含 `dae_qt` 桥与 QML AOT）；迁移后二进制 120,000 行 `sort` 43.0 → 34.8 ms（−19.1%，两组不重叠），启动仍平线。
+- 已知无害告警：生成的 QML cache loader 在 profile-use 时报 `function control flow change detected (hash mismatch) [-Wbackend-plugin]`，因训练与正式构建的 QML 单元不同，计数被丢弃。
+
+### 13.3 验证
+
+- `bun scripts/opt/pgo.mjs status --qt`：无 clang-cl 时打印 `no matching clang`；PATH 含 LLVM 23.1.7 时打印 `C++ profile K:\llvm-23.1.7\bin\clang-cl.exe`。
+- `cargo build -p dae-qt` 以 clang-cl 编译通过（37 个 clang-cl 调用、无 profile 警告），生成对象的 `llvm-nm` 可见 `__llvm_profile_runtime_user`。
+- `pgo.mjs train --seconds 45 --qt` + `pgo.mjs merge`（zlib 回退生效）+ `pgo.mjs build --qt` 全链路通过；产物启动到 `qml-first-list` 并完成 2,600 行重排。
+- 详细数据、复现命令与本机 PATH/vcruntime 陷阱见 [`../pgo-bolt.md`](../pgo-bolt.md) §10。
 

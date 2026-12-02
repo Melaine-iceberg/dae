@@ -21,6 +21,7 @@ import {
   findLlvmTool,
   humanSize,
   IS_LINUX,
+  IS_WINDOWS,
   isElf,
   isMain,
   listFiles,
@@ -45,6 +46,7 @@ import {
   toolVersion,
   warn,
   warnOnLlvmMismatch,
+  which,
 } from "./lib.mjs";
 
 const USAGE = `LLVM IR PGO for dae.
@@ -217,14 +219,41 @@ function merge() {
     );
   }
   const tool = profdataTool();
-  run(tool, ["merge", "-o", pgoProfilePath, ...raw]);
+  const mergeArgs = ["merge", "-o", pgoProfilePath, ...raw];
+  let summaryTool = tool;
+  let merged = run(tool, mergeArgs, { capture: true, allowFailure: true, quiet: true });
+  if (!merged.ok && /zlib/i.test(merged.stderr ?? "")) {
+    // rustup's llvm-profdata is built without zlib on some hosts. A clang-cl
+    // instrumented C++ bridge writes compressed profraw in LLVM 23, which that
+    // reader rejects even though its profdata reader is fine. A full LLVM
+    // install on PATH ships the same LLVM major with zlib support; same-major
+    // profraw/profdata is the compatibility rule that matters.
+    const fallback = which("llvm-profdata");
+    if (fallback && path.resolve(fallback) !== path.resolve(tool)) {
+      warn(
+        "rustc's llvm-profdata was built without zlib and cannot read the compressed profraw " +
+          `written by the clang-instrumented C++ units; retrying with ${fallback}`,
+      );
+      warnOnLlvmMismatch(fallback);
+      summaryTool = fallback;
+      merged = run(fallback, mergeArgs, { capture: true, allowFailure: true, quiet: true });
+    }
+  }
+  if (!merged.ok) {
+    fail(
+      `llvm-profdata merge exited with ${merged.status ?? "an error"}` +
+        (merged.stderr
+          ? `\n${merged.stderr.trim().split("\n").slice(-10).join("\n")}`
+          : "\nSet DAE_LLVM_PROFDATA to a same-LLVM llvm-profdata built with zlib."),
+    );
+  }
   step("merged");
   say(`${path.relative(repoRoot, pgoProfilePath)} — ${humanSize(fileSize(pgoProfilePath))} from ${raw.length} profraw file(s)`);
   // The only honest signal that the training run covered anything: a profile
   // with data in it reports tens of thousands of functions and a non-zero total
   // count. An empty one reports zero, and `-Cprofile-use` would then do nothing
   // at all while still looking like a successful build.
-  const summary = run(tool, ["show", pgoProfilePath], { capture: true, quiet: true, allowFailure: true });
+  const summary = run(summaryTool, ["show", pgoProfilePath], { capture: true, quiet: true, allowFailure: true });
   for (const line of (summary.stdout ?? "").split("\n")) {
     if (/^(Total functions|Total count|Maximum function count|Total number of blocks):/.test(line.trim())) {
       say(line.trim());
@@ -345,10 +374,14 @@ function status() {
           : `${lld.reason}${lld.disabled ? "" : " — this script will not add -fuse-ld=lld"}`
       }`,
     );
+  }
+  // The C++ half also matters on Windows: MSVC's cl.exe cannot contribute to
+  // the profile, while a same-LLVM clang-cl can. Print the decision either way.
+  if (IS_LINUX || IS_WINDOWS) {
     const compiler = profiledCxxEnv();
     say(
       `${"C++ profile".padEnd(14)} ${
-        compiler.CXX ?? "no matching clang++ (C++ bridge stays out of the profile)"
+        compiler.CXX ?? "no matching clang (C++ bridge stays out of the profile)"
       }`,
     );
   }
