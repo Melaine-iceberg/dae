@@ -342,7 +342,13 @@ jobs:
             libgtk-3-dev libgdk-pixbuf-2.0-dev librsvg2-dev \
             libdbus-1-dev libfontconfig1-dev libfreetype6-dev libssl-dev \
             libsecret-1-dev patchelf zip unzip xvfb \
-            rpm cpio
+            rpm cpio \
+            libva2 libva-drm2 libva-x11-2
+          # Qt's ffmpeg multimedia backend links libva-drm.so.2 (and its X11
+          # sibling). linuxdeploy resolves every dependency of the plugins it
+          # deploys with ldd and aborts when one is missing, so the VA-API
+          # runtime has to exist on the runner even though the shipped app only
+          # reaches it through the multimedia plugin.
 
       # The PGO C++ half and the BOLT build both need the LLVM major rustc
       # uses. Ubuntu 26.04 ships at most LLVM 22, while rustc 1.100 is LLVM 23,
@@ -608,9 +614,15 @@ jobs:
 
           if ($env:MSIX_CERTIFICATE) {
             [IO.File]::WriteAllBytes('release.pfx', [Convert]::FromBase64String($env:MSIX_CERTIFICATE))
+            # `http://`, not `https://`: the SDK BuildTools that `winapp sign`
+            # installs (10.0.28000) rejects an RFC 3161 HTTPS URL before any
+            # network access with "SignTool Error: Invalid Timestamp URL",
+            # while DigiCert's RFC 3161 endpoint is the same server on either
+            # scheme. The timestamp only has to outlive the certificate, not
+            # protect the transport of a public token.
             winapp sign (Join-Path $staging 'dae.exe') release.pfx `
               --password "$env:MSIX_CERTIFICATE_PASSWORD" `
-              --timestamp https://timestamp.digicert.com
+              --timestamp http://timestamp.digicert.com
             if ($LASTEXITCODE -ne 0) {
               throw "winapp sign failed with exit code $LASTEXITCODE"
             }
