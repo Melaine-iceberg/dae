@@ -41,10 +41,14 @@ Item {
 
     readonly property color panelColor: Theme.raised
 
-    readonly property string trimmedQuery: query.trim()
-    readonly property bool pathLike: root.isPathLike(root.trimmedQuery)
+    /// Read through the field, not a cached binding: `Synchronizer` writes
+    /// `query` from the input on paste, and a `query.trim()` binding evaluated
+    /// from `onQueryChanged` can still hold the previous text when the handler
+    /// runs. A direct read is always the text the user sees.
+    function trimmedQuery() { return root.query.trim() }
+    function pathLike() { return root.isPathLike(root.query.trim()) }
     readonly property bool searchingFiles: visible && !root.remoteLocation
-        && root.trimmedQuery.length >= 2 && !root.pathLike
+        && root.query.trim().length >= 2 && !root.pathLike()
         && paletteSearchModel.busy
 
     visible: false
@@ -405,9 +409,9 @@ Item {
 
     function fileCandidates() {
         const items = []
-        if (root.remoteLocation || root.trimmedQuery.length < 2 || root.pathLike)
+        if (root.remoteLocation || root.trimmedQuery().length < 2 || root.pathLike())
             return items
-        if (paletteSearchModel.query !== root.trimmedQuery)
+        if (paletteSearchModel.query !== root.trimmedQuery())
             return items
         const limit = Math.min(paletteSearchModel.loaded, 12)
         for (let index = 0; index < limit; index += 1) {
@@ -427,9 +431,9 @@ Item {
     }
 
     function pathCandidate() {
-        if (!root.pathLike)
+        if (!root.pathLike())
             return null
-        const target = root.trimmedQuery
+        const target = root.trimmedQuery()
         return {
             group: qsTr("跳转"),
             label: qsTr("跳转到 “") + target + "”",
@@ -445,17 +449,17 @@ Item {
     /// "no such name"; this offers the one cheaper question left, which is
     /// whether the text is inside a file rather than in its name.
     function contentSearchCandidate() {
-        if (root.remoteLocation || root.trimmedQuery.length < 2
-                || root.pathLike || !root.folderActive)
+        if (root.remoteLocation || root.trimmedQuery().length < 2
+                || root.pathLike() || !root.folderActive)
             return null
         return {
             group: qsTr("搜索"),
-            label: qsTr("在文件内容中搜索 “") + root.trimmedQuery + "”",
+            label: qsTr("在文件内容中搜索 “") + root.trimmedQuery() + "”",
             hint: qsTr("内容搜索"),
             glyph: "search",
             kind: "content-search",
-            value: root.trimmedQuery,
-            keywords: qsTr("内容 content grep 搜索 ") + root.trimmedQuery
+            value: root.trimmedQuery(),
+            keywords: qsTr("内容 content grep 搜索 ") + root.trimmedQuery()
         }
     }
 
@@ -498,7 +502,7 @@ Item {
             candidates.push(fallback)
 
         let ordered = []
-        const q = root.trimmedQuery
+        const q = root.trimmedQuery()
         // Ranked or not, the rows are bucketed by section and the sections
         // keep the fixed order §7.5 asks for. Inside a bucket the registration
         // (or score) order is untouched.
@@ -613,8 +617,8 @@ Item {
 
     function scheduleUpdate() {
         root.rebuild()
-        const q = root.trimmedQuery
-        if (!root.remoteLocation && q.length >= 2 && !root.pathLike) {
+        const q = root.trimmedQuery()
+        if (!root.remoteLocation && q.length >= 2 && !root.pathLike()) {
             searchTimer.restart()
         } else {
             searchTimer.stop()
@@ -625,8 +629,8 @@ Item {
     function runFileSearch() {
         if (!root.visible || root.remoteLocation)
             return
-        const q = root.trimmedQuery
-        if (q.length < 2 || root.pathLike)
+        const q = root.trimmedQuery()
+        if (q.length < 2 || root.pathLike())
             return
         const scope = root.scopePath !== "" ? root.scopePath : Workspace.homeDirectory
         if (scope === "")
@@ -873,7 +877,7 @@ Item {
                 anchors.leftMargin: 49
                 anchors.verticalCenter: parent.verticalCenter
                 visible: input.text.length === 0
-                text: root.pathLike ? qsTr("跳到路径…") : qsTr("搜索文件或命令")
+                text: root.pathLike() ? qsTr("跳到路径…") : qsTr("搜索文件或命令")
                 color: Theme.inkTertiary
                 font.pixelSize: Theme.typeInput
             }
@@ -1115,9 +1119,9 @@ Item {
                 width: parent.width
                 text: root.searchingFiles
                     ? qsTr("正在搜索文件…")
-                    : (root.trimmedQuery.length === 0
+                    : (root.trimmedQuery().length === 0
                         ? qsTr("没有可用的入口")
-                        : qsTr("没有匹配 “") + root.trimmedQuery + "”")
+                        : qsTr("没有匹配 “") + root.trimmedQuery() + "”")
                 color: Theme.inkSecondary
                 font.pixelSize: Theme.typeBody
                 wrapMode: Text.Wrap
@@ -1126,7 +1130,7 @@ Item {
             Text {
                 width: parent.width
                 visible: !root.searchingFiles
-                text: root.trimmedQuery.length === 0
+                text: root.trimmedQuery().length === 0
                     ? qsTr("试试命令名或文件路径。")
                     : qsTr("试试其他关键词，或输入一个路径直接跳转。")
                 color: Theme.inkTertiary
