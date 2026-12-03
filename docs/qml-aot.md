@@ -923,6 +923,29 @@ qmlpreview --verbose --resource target\debug\build\dae-app\<hash>\out\dae_resour
    的瞬间，旧子树在被销毁前可能短暂解绑 `parent`，控制台偶发 `Cannot read property '...' of null`
    属 Qt 6.12 原位拆树期正常现象，新版组件挂载后绑定会立即恢复。
 
+### 21.4 桌面实测记录（2026-12-03）
+
+环境：Windows 11 build 26340 / Qt 6.12.0 / D3D11 / Node v26.14.0。
+
+- **无障碍审计**：`node scripts/a11y-audit.mjs` 与 `--baseline` 均为 `0 known`、退出码 `0`。
+- **原位热更新**：`python scripts/qml-preview.py --no-build --verbose --interactive` 连续 3 轮。
+  控制台确认 `Inplace updates setting confirmed as: enabled`；把
+  [`ShellWindow.qml`](../qml/ShellWindow.qml) 的 `title` 绑定临时改成常量后，轮询
+  `GetWindowTextW` 读到 `dae-qmlpreview-probe - dae`，还原文件后标题回到 `dae`。
+  根组件替换瞬间出现 §21.3 第 5 条的瞬态 `parent is not defined` /
+  `Cannot read property ... of null`，窗口在新树挂载后恢复。
+- **交互命令**：`help` 列出全部命令；`restart` 生成新 PID 并恢复窗口；`quit` 退出码 `0`。
+- **多窗口回归**：主窗 + `dae.exe --new-window` 转发 + `Mod+N` 共 3 个 HWND；每个窗口
+  独立读到 `DWMWA_SYSTEMBACKDROP_TYPE=3`（Acrylic）、`WS_EX_LAYERED` 与
+  `WS_THICKFRAME|WS_MAXIMIZEBOX`，并各自回答 caption/min/max/close 命中带；关闭两个
+  附加窗口后主窗存活，最后关闭进程退出码 `0`。连续 3 轮通过。
+- **启动期转发**：已修。owner 的 Qt 本地套接字管道为零缓冲，首窗占位阶段写入后若连接先被关闭会丢 payload；
+  [`activation.cpp`](../crates/dae-qt/cpp/activation.cpp) 的 `forwardToOwner` 现在在连接提前断开时重试
+  （最多 8 次），每次转发带唯一消息 id，owner 按 id 去重，重试不会开第二个窗口；旧客户端不带 id 的
+  payload 仍按原格式接受。修复前 6 次早期转发丢 4 次，修复后 10/10 恰好一个新窗口；普通路径转发与
+  旧客户端格式均通过。附加窗口关闭时 [`TopBar.qml`](../qml/TopBar.qml) 第 297 行的 `revealTab`
+  延迟回调会报一次 `TypeError`，属关闭期噪声。
+
 ## 22. 运行时 AOT 签名校验（`QV4_FAIL_ON_INVALID_AOT=1`）与 `qtbridge` 调用约束
 
 即使 `qmlcachegen` 在构建期把绑定/函数编译成 C++，Qt 6.12 运行时在启用单元前仍会执行

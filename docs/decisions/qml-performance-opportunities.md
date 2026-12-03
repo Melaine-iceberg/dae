@@ -248,7 +248,11 @@
 - **`qmlcachegen --dump-aot-stats`**：全树编译命中从基线 `5700 / 10508`（`54.24%`，fallbacks = `4808`）升至 `6227 / 10510`（`59.25%`，fallbacks = `4283`），`"return type var cannot be resolved"` 降至 `0`；且补齐 `dae_qt::` 类名后，运行时 `validateLookupSignatures` 正式放行 `dae` / `dae.*` AOT 单元（剩余最大回退来源为全局单例 `Theme` 1758 条，受 §13 约束保留）。
 - **构建与静态检查**：`DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --package dae-app` 通过，独立 `qmllint` 对全树 64 个 `.qml` 返回 `0` 且 0 警告，Python 复刻的静态无障碍检查 `0 new, 0 known`。
 - **测试与 `QV4_FAIL_ON_INVALID_AOT=1` 启动**：`cargo test --package dae-qt --lib` 280 passed（0 failed，3 ignored）；`qmltestrunner -platform offscreen` 严格类型冒烟用例 7 passed（0 failed）；`QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1` 启动至 `first-frame` 349.05 ms（正常 AOT 启动 251.44 ms）无报错、无中止；`qmlpreview --resource dae_resources.qrc` 与 `scripts/qml-preview.py` 验证就绪。
-- **待补充项**：当前环境未安装 `node`，`scripts/a11y-audit.mjs` 原生执行与带桌面渲染器的交互式热重载/多窗口手测留待后续环境补充。
+- **补充验收（2026-12-03，Node v26.14.0 / Qt 6.12.0 / D3D11 桌面）**：
+  - `node scripts/a11y-audit.mjs` 与 `node scripts/a11y-audit.mjs --baseline` 均返回 `0 known`、退出码 `0`，基线保持为空。
+  - `python scripts/qml-preview.py --no-build --verbose --interactive` 连续 3 轮通过：`Inplace updates setting confirmed as: enabled`；把 [`ShellWindow.qml`](../../qml/ShellWindow.qml) 的 `title` 绑定临时改为常量后，原生窗口标题变为 `dae-qmlpreview-probe - dae`，还原后恢复；`help`、`restart`（新 PID 的窗口恢复）、`quit`（退出码 `0`）均正常。根组件原位替换期间复现 §21.3 第 5 条的 `parent is not defined` / `Cannot read property ... of null` 瞬态告警。
+  - 多窗口连续 3 轮通过：主窗 + `dae.exe --new-window` 转发 + `Mod+N` 共 3 个 HWND；每个窗口独立读取到 `DWMWA_SYSTEMBACKDROP_TYPE=3`（Acrylic）、`WS_EX_LAYERED`、`WS_THICKFRAME|WS_MAXIMIZEBOX`，并各自回答 caption/min/max/close 命中带；关闭两个附加窗口后主窗存活，最后关闭进程退出码 `0`。
+  - 启动期转发已修（[`activation.cpp`](../../crates/dae-qt/cpp/activation.cpp)）：owner 的 Qt 本地套接字管道为零缓冲，首窗占位阶段客户端写入后若连接先被关闭，payload 会丢。`forwardToOwner` 现在在连接提前断开时重试（最多 8 次），每次转发带唯一消息 id，owner 按 id 去重，重试不会开第二个窗口；旧客户端不带 id 的 payload 仍按原格式接受。修复前 6 次早期转发丢 4 次；修复后 10/10 恰好一个新窗口，普通路径转发（`dae.exe <dir>`）与旧客户端格式均通过。关闭附加窗口时 [`TopBar.qml`](../../qml/TopBar.qml) 第 297 行的 `revealTab` 延迟回调仍会在子树销毁后报一次 `TypeError`，仅关闭期噪声。
 
 ---
 

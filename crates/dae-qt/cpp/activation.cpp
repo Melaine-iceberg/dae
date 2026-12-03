@@ -11,9 +11,11 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMetaObject>
+#include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
+#include <QUuid>
 #include <QtQml/qqml.h>
 
 #include <limits>
@@ -70,12 +72,13 @@ QStringList clientArguments()
     return QCoreApplication::arguments().mid(1, kMaxForwardedArgs);
 }
 
-QByteArray serialize(const QStringList& args, const QString& workingDirectory)
+QByteArray serialize(const QStringList& args, const QString& workingDirectory,
+                     const QString& messageId)
 {
     QByteArray payload;
     QDataStream stream(&payload, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
-    stream << protocolMagic() << workingDirectory << args;
+    stream << protocolMagic() << workingDirectory << args << messageId;
     return payload;
 }
 
@@ -93,41 +96,56 @@ bool forwardToOwner(const QString& key, const QStringList& args,
     Q_UNUSED(ownerPid);
 #endif
 
-    const QByteArray payload = serialize(args, workingDirectory);
+    const QString messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QByteArray payload = serialize(args, workingDirectory, messageId);
     if (payload.size() > kMaxPayloadBytes) {
         qWarning("dae: activation command line is too large to forward");
         return false;
     }
 
-    QLocalSocket socket;
-    // The owner may still be creating its server when the second process
-    // starts, so retry for roughly one second before giving up.
-    for (int attempt = 0; attempt < 40; ++attempt) {
-        socket.connectToServer(key, QIODevice::WriteOnly);
-        if (socket.waitForConnected(30))
-            break;
-        socket.abort();
-        QThread::msleep(20);
-    }
-    if (socket.state() != QLocalSocket::ConnectedState) {
-        qWarning("dae: could not reach the running instance");
-        return false;
+    // The owner's server has zero pipe buffers (Qt's Windows backend), so a
+    // client that writes while the owner is still building its first frame can
+    // lose the payload: the connection is dropped before the server reads it.
+    // Retry until the write is known to have reached the owner. `written` is
+    // the positive signal; a flush that already completed the write leaves
+    // `bytesToWrite()` at zero while the connection is still up, which is the
+    // same delivery. A dropped connection with neither is a loss.
+    bool delivered = false;
+    for (int attempt = 0; attempt < 8 && !delivered; ++attempt) {
+        QLocalSocket socket;
+        // The owner may still be creating its server when the second process
+        // starts, so retry for roughly one second before giving up.
+        for (int connectAttempt = 0; connectAttempt < 40; ++connectAttempt) {
+            socket.connectToServer(key, QIODevice::WriteOnly);
+            if (socket.waitForConnected(30))
+                break;
+            socket.abort();
+            QThread::msleep(20);
+        }
+        if (socket.state() != QLocalSocket::ConnectedState) {
+            QThread::msleep(50);
+            continue;
+        }
+
+        if (socket.write(payload) != payload.size()) {
+            socket.abort();
+            QThread::msleep(50);
+            continue;
+        }
+        socket.flush();
+        const bool written = socket.waitForBytesWritten(1000);
+        const bool connected = socket.state() == QLocalSocket::ConnectedState;
+        delivered = written || (connected && socket.bytesToWrite() == 0);
+        socket.disconnectFromServer();
+        if (socket.state() != QLocalSocket::UnconnectedState)
+            socket.waitForDisconnected(300);
+        if (!delivered)
+            QThread::msleep(50);
     }
 
-    if (socket.write(payload) != payload.size()) {
-        qWarning("dae: could not write the activation payload");
-        socket.abort();
-        return false;
-    }
-    socket.flush();
-    const bool written = socket.waitForBytesWritten(1000);
-    socket.disconnectFromServer();
-    if (socket.state() != QLocalSocket::UnconnectedState)
-        socket.waitForDisconnected(300);
-
-    if (!written)
-        qWarning("dae: activation payload was not flushed");
-    return written;
+    if (!delivered)
+        qWarning("dae: could not deliver the activation payload");
+    return delivered;
 }
 
 } // namespace
@@ -186,6 +204,21 @@ public:
 
     void close() { m_server->close(); }
 
+    /// A retried forward repeats the payload with the same id. The owner sees
+    /// the first copy and drops the rest, so a retry cannot open a second
+    /// window. An empty id is an older client, which is always accepted.
+    bool acceptMessage(const QString& messageId)
+    {
+        if (messageId.isEmpty())
+            return true;
+        if (m_recentIds.contains(messageId))
+            return false;
+        if (m_recentIds.size() >= 64)
+            m_recentIds.clear();
+        m_recentIds.insert(messageId);
+        return true;
+    }
+
 private:
     void read(QLocalSocket* socket)
     {
@@ -224,6 +257,14 @@ private:
             stream >> magic >> workingDirectory >> args;
             if (stream.status() != QDataStream::Ok || magic != protocolMagic())
                 return;
+            // The id is appended after the fields an older build reads, so an
+            // older client's payload simply ends here.
+            QString messageId;
+            stream >> messageId;
+            if (stream.status() != QDataStream::Ok)
+                messageId.clear();
+            if (!acceptMessage(messageId))
+                return;
 
             m_sink->enqueue(args.mid(0, kMaxForwardedArgs), workingDirectory);
         };
@@ -242,6 +283,7 @@ private:
 
     Activation* m_sink;
     QLocalServer* m_server;
+    QSet<QString> m_recentIds;
 };
 
 Activation::Activation(QObject* parent)
