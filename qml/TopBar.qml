@@ -293,8 +293,19 @@ Item {
         dropX = x
     }
 
-    onActiveIndexChanged: Qt.callLater(function () { tabFlick.revealTab(root.activeIndex) })
-    onTabsChanged: Qt.callLater(function () { tabFlick.revealTab(root.activeIndex) })
+    /// `Qt.callLater` outlives the component that scheduled it. Closing a
+    /// window tears down the tab strip while a reveal is still queued, and the
+    /// Flickable's JS methods are gone by the time the callback runs; check the
+    /// target instead of assuming the tree still exists.
+    function revealTabLater(): void {
+        Qt.callLater(function () {
+            if (tabFlick && typeof tabFlick.revealTab === "function")
+                tabFlick.revealTab(root.activeIndex)
+        })
+    }
+
+    onActiveIndexChanged: root.revealTabLater()
+    onTabsChanged: root.revealTabLater()
 
     function clearDrop(): void {
         dropX = -1
@@ -594,7 +605,8 @@ Item {
             revealTab(root.activeIndex)
         }
         onContentWidthChanged: Qt.callLater(function () {
-            revealTab(root.activeIndex)
+            if (typeof revealTab === "function" && root)
+                revealTab(root.activeIndex)
         })
         Component.onCompleted: revealTab(root.activeIndex)
 
