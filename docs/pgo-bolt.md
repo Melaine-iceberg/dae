@@ -33,7 +33,7 @@
 > 滚动列表/网格、搜索并切换视图。Linux 的 `CXX` 由 `profiledCxxEnv` 自动选与 rustc
 > 同 LLVM 主版本的 `clang++`，C++ 桥与 QML AOT 单元进入同一份 profile。旧 A/B 的
 > 结论（没有正数）仍然有效。验证数据见
-> [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4。
+> [`docs/decisions/linux-qt-startup.md`](decisions/linux-qt-startup.md) §4。
 >
 > **A/B 的数字（Windows x64，Ryzen 9 7940H，K: ReFS，同一份工作区代码，两两交替采样）：**
 > 下表是 2026-11-18 旧定宽语料的 A/B，保留作对照；2026-12-02 自然序语料的结果见 §10。
@@ -303,7 +303,7 @@ cxx-qt 桥与 QML AOT 会和 Rust 进同一份 profile。安装是 best-effort�
    打开生成的 `huge-natural` 语料（2,600 条非定宽名）并跑 45 秒（Linux 无 DISPLAY 时套
    `xvfb-run`）→ merge。训练进程在 `DAE_PERF_TRAIN_QUIT_MS` 控制下由 QML 依次滚动列表与
    网格、执行名称搜索、切换视图（§3「训练负载是怎么被采集的」与
-   [`docs/decisions/linux-qt-startup.md`](../decisions/linux-qt-startup.md) §4）。
+   [`docs/decisions/linux-qt-startup.md`](decisions/linux-qt-startup.md) §4）。
    这一步 `continue-on-error`。`--target` 是矩阵里的字段，当前两条腿（Windows、
    Linux）都是空串；非空时它既传给构建命令，也决定去 `target/<triple>/release/`
    找 exe，交叉编译的腿靠的就是这个。
