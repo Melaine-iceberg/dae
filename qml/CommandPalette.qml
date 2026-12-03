@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import Qt.labs.synchronizer
 import dae 1.0
 import "Shortcut.js" as ShortcutJS
 
@@ -69,6 +70,10 @@ Item {
     property string query: ""
     property int activeIndex: -1
     property int resultCount: 0
+    property var cachedCommands: []
+    property bool commandsDirty: true
+    property var cachedOverview: []
+    property bool overviewDirty: true
 
     function openPalette() {
         if (root.visible) {
@@ -77,12 +82,12 @@ Item {
         }
         root.query = ""
         root.activeIndex = -1
-        input.text = ""
         paletteSearchModel.cancel()
         searchTimer.stop()
         // Refresh the overview rather than trusting that its page was visited.
         if (root.overviewModel !== null)
             root.overviewModel.refresh()
+        root.overviewDirty = true
         root.visible = true
         root.rebuild()
         input.forceActiveFocus()
@@ -98,7 +103,6 @@ Item {
         root.visible = false
         root.query = ""
         root.activeIndex = -1
-        input.text = ""
         paletteSearchModel.cancel()
         searchTimer.stop()
         root.closed()
@@ -320,16 +324,37 @@ Item {
         ]
     }
 
-    function overviewCandidates() {
+    function refreshCommandCache() {
         const items = []
-        if (root.overviewModel === null)
-            return items
-        for (let index = 0; index < root.overviewModel.count; index += 1) {
-            const kind = root.overviewModel.kindAt(index)
-            const name = root.overviewModel.nameAt(index)
-            const path = root.overviewModel.pathAt(index)
-            const detail = root.overviewModel.detailAt(index)
-            const isDir = root.overviewModel.isDirAt(index)
+        items.push.apply(items, root.navigationCommands())
+        if (root.folderActive) {
+            items.push.apply(items, root.fileCommands())
+            items.push.apply(items, root.viewCommands())
+        }
+        root.cachedCommands = items
+        root.commandsDirty = false
+    }
+
+    function refreshOverviewCache() {
+        const items = []
+        if (root.overviewModel === null) {
+            root.cachedOverview = items
+            root.overviewDirty = false
+            return
+        }
+        let rows = []
+        try {
+            rows = JSON.parse(root.overviewModel.rowsJson())
+        } catch (error) {
+            rows = []
+        }
+        for (let index = 0; index < rows.length; index += 1) {
+            const row = rows[index]
+            const kind = row.kind
+            const name = row.name
+            const path = row.path
+            const detail = row.detail
+            const isDir = row.isDir
             if (kind === "favorite") {
                 items.push({
                     group: qsTr("已固定"),
@@ -362,7 +387,20 @@ Item {
                 })
             }
         }
-        return items
+        root.cachedOverview = items
+        root.overviewDirty = false
+    }
+
+    function overviewCandidates() {
+        if (root.overviewDirty)
+            root.refreshOverviewCache()
+        return root.cachedOverview
+    }
+
+    function commandCandidates() {
+        if (root.commandsDirty)
+            root.refreshCommandCache()
+        return root.cachedCommands
     }
 
     function fileCandidates() {
@@ -443,20 +481,17 @@ Item {
         return 2
     }
 
-    /// Replaces the flat row list. Headers come from `groupLabel` and the
-    /// ListView's section support, so the keyboard index space stays one row
-    /// per result.
+    /// Updates the flat row list in place via `set` / tail `append` / single
+    /// tail `remove`, avoiding `results.clear()` full-model resets while typing.
+    /// Headers come from `groupLabel` and the ListView's section support, so
+    /// the keyboard index space stays one row per result.
     function rebuild() {
         const candidates = []
         const direct = root.pathCandidate()
         if (direct !== null)
             candidates.push(direct)
-        candidates.push.apply(candidates, root.navigationCommands())
+        candidates.push.apply(candidates, root.commandCandidates())
         candidates.push.apply(candidates, root.overviewCandidates())
-        if (root.folderActive) {
-            candidates.push.apply(candidates, root.fileCommands())
-            candidates.push.apply(candidates, root.viewCommands())
-        }
         candidates.push.apply(candidates, root.fileCandidates())
         const fallback = root.contentSearchCandidate()
         if (fallback !== null)
@@ -522,8 +557,44 @@ Item {
                                indices: bucket.entries[row].indices })
         }
 
-        results.clear()
-        for (let index = 0; index < ordered.length; index += 1) {
+        root.syncResultsModel(ordered)
+        root.resultCount = results.count
+        // `currentIndex` is an index into the model, not into the sectioned
+        // rows: section headers are painted by the view and cost no index.
+        list.currentIndex = results.count > 0 ? 0 : -1
+        root.activeIndex = list.currentIndex
+        if (list.currentIndex >= 0)
+            list.positionViewAtBeginning()
+    }
+
+    function syncResultsModel(ordered) {
+        const existingCount = results.count
+        const sharedCount = Math.min(existingCount, ordered.length)
+        for (let index = 0; index < sharedCount; index += 1) {
+            const item = ordered[index].item
+            const indices = ordered[index].indices || []
+            const groupLabel = root.displayGroup(item)
+            const styledLabel = root.styledLabel(item.label, indices)
+            const current = results.get(index)
+            if (current.groupLabel !== groupLabel
+                    || current.label !== item.label
+                    || current.styledLabel !== styledLabel
+                    || current.hint !== item.hint
+                    || current.glyph !== item.glyph
+                    || current.kind !== item.kind
+                    || current.value !== item.value) {
+                results.set(index, {
+                    groupLabel: groupLabel,
+                    label: item.label,
+                    styledLabel: styledLabel,
+                    hint: item.hint,
+                    glyph: item.glyph,
+                    kind: item.kind,
+                    value: item.value
+                })
+            }
+        }
+        for (let index = sharedCount; index < ordered.length; index += 1) {
             const item = ordered[index].item
             const indices = ordered[index].indices || []
             results.append({
@@ -536,13 +607,8 @@ Item {
                 value: item.value
             })
         }
-        root.resultCount = results.count
-        // `currentIndex` is an index into the model, not into the sectioned
-        // rows: section headers are painted by the view and cost no index.
-        list.currentIndex = results.count > 0 ? 0 : -1
-        root.activeIndex = list.currentIndex
-        if (list.currentIndex >= 0)
-            list.positionViewAtBeginning()
+        if (existingCount > ordered.length)
+            results.remove(ordered.length, existingCount - ordered.length)
     }
 
     function scheduleUpdate() {
@@ -622,22 +688,39 @@ Item {
     Connections {
         target: root.overviewModel
 
+        function onModelReset() {
+            root.overviewDirty = true
+            if (root.visible)
+                root.rebuild()
+        }
+
         function onCountChanged() {
+            root.overviewDirty = true
             if (root.visible)
                 root.rebuild()
         }
 
         function onProjectBusyChanged() {
+            root.overviewDirty = true
             if (root.visible)
                 root.rebuild()
         }
     }
 
     onQueryChanged: root.scheduleUpdate()
+    onOverviewModelChanged: root.overviewDirty = true
     onFolderActiveChanged: {
+        root.commandsDirty = true
         if (root.visible)
             root.rebuild()
     }
+    onRemoteLocationChanged: {
+        root.commandsDirty = true
+        if (root.visible)
+            root.rebuild()
+    }
+    onShortcutMapChanged: root.commandsDirty = true
+    onIsMacChanged: root.commandsDirty = true
 
     // The overlay dims the window, eats its own clicks and closes on the empty
     // space, like every other modal in this shell.
@@ -745,14 +828,9 @@ Item {
                 Accessible.name: qsTr("命令面板搜索")
                 Accessible.description: qsTr("搜索文件或命令")
 
-                // `textEdited` covers keystrokes only: a paste, or any other
-                // programmatic write into the field, leaves the query at its
-                // old value and the list unfiltered while the text sits in
-                // the box. The guard keeps the two from chasing each other
-                // when the palette clears itself on close.
-                onTextChanged: {
-                    if (root.query !== text)
-                        root.query = text
+                Synchronizer on text {
+                    sourceObject: root
+                    sourceProperty: "query"
                 }
 
                 Keys.onPressed: function (event) {

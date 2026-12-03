@@ -45,10 +45,10 @@ use dae_core::fs::types::{
 };
 use dae_core::fs::vfs;
 use dae_core::host::{Event, Host};
-use serde::{Deserialize, Serialize};
 
 use crate::default_manager::{self, DefaultManagerStatus};
 use crate::errors::{default_manager_detail, friendly_error};
+use crate::operation_model::{OperationRecord, publish_operations};
 use crate::platform;
 use crate::runtime;
 
@@ -163,7 +163,8 @@ mod workspace_impl {
         drive_capabilities: String,
         external_archive_formats: String,
         custom_actions_json: String,
-        operations_json: String,
+        operation_count: i32,
+        operations_revision: i32,
         failure_count: i32,
         /// When each running operation began, with the label it showed. A stack
         /// rather than a map: operations legitimately overlap (a background size
@@ -211,7 +212,7 @@ mod workspace_impl {
             let settings = dae_core::settings::load_settings().unwrap_or_default();
             let home = service::get_home_directory().unwrap_or_default();
             let operations = load_operations();
-            let operations_text = operations_json(&operations);
+            let (operation_count, operations_revision) = publish_operations(&operations);
 
             // The limit is process-wide and lives in the core, so a transfer that
             // starts before the settings panel is ever opened still obeys it.
@@ -258,7 +259,8 @@ mod workspace_impl {
                 custom_actions_json: custom_actions_json(),
                 drive_capabilities: drive_capabilities_json(),
                 external_archive_formats: external_archive_formats_json(),
-                operations_json: operations_text,
+                operation_count,
+                operations_revision,
                 failure_count: 0,
                 size_scan: None,
                 operations,
@@ -297,7 +299,8 @@ mod workspace_impl {
         qproperty!("externalArchiveFormats", Member = external_archive_formats, Notify = external_archive_formats_changed);
         qproperty!("driveCapabilities", Member = drive_capabilities, Notify = drive_capabilities_changed);
         qproperty!("customActionsJson", Member = custom_actions_json, Notify = custom_actions_json_changed);
-        qproperty!("operationsJson", Member = operations_json, Notify = operations_json_changed);
+        qproperty!("operationCount", Member = operation_count, Notify = operation_count_changed);
+        qproperty!("operationsRevision", Member = operations_revision, Notify = operations_revision_changed);
         qproperty!("failureCount", Member = failure_count, Notify = failure_count_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("lastError", Member = last_error, Notify = last_error_changed);
@@ -355,7 +358,9 @@ mod workspace_impl {
         #[qsignal]
         fn custom_actions_json_changed(&mut self);
         #[qsignal]
-        fn operations_json_changed(&mut self);
+        fn operation_count_changed(&mut self);
+        #[qsignal]
+        fn operations_revision_changed(&mut self);
         #[qsignal]
         fn failure_count_changed(&mut self);
         #[qsignal]
@@ -459,7 +464,8 @@ mod workspace_impl {
             set_external_archive_formats(String) => external_archive_formats, external_archive_formats_changed;
             set_drive_capabilities(String) => drive_capabilities, drive_capabilities_changed;
             set_custom_actions_json(String) => custom_actions_json, custom_actions_json_changed;
-            set_operations_json(String) => operations_json, operations_json_changed;
+            set_operation_count(i32) => operation_count, operation_count_changed;
+            set_operations_revision(i32) => operations_revision, operations_revision_changed;
             set_failure_count(i32) => failure_count, failure_count_changed;
             set_status(String) => status, status_changed;
             set_last_error(String) => last_error, last_error_changed;
@@ -742,8 +748,11 @@ mod workspace_impl {
                 }
                 persist_operations(&rust.operations);
             }
-            let json = operations_json(&self.operations);
-            self.set_operations_json(json.to_owned());
+            let (count, revision) = publish_operations(&self.operations);
+            if self.operation_count != count {
+                self.set_operation_count(count);
+            }
+            self.set_operations_revision(revision);
             if failed {
                 let count = self.failure_count + 1;
                 self.set_failure_count(count);
@@ -994,7 +1003,11 @@ mod workspace_impl {
         fn clear_operation_history(&mut self) {
             self.operations.clear();
             persist_operations(&[]);
-            self.set_operations_json("[]".to_owned());
+            let (count, revision) = publish_operations(&[]);
+            if self.operation_count != count {
+                self.set_operation_count(count);
+            }
+            self.set_operations_revision(revision);
             self.set_failure_count(0);
         }
 
@@ -4157,26 +4170,6 @@ const OPERATION_PERSISTED_LIMIT: usize = 50;
 /// and clamping it keeps the value inside `i32` on the QML side.
 const MAX_SPEED_LIMIT_KIB: u64 = 10 * 1024 * 1024;
 
-/// One line of the status center.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OperationRecord {
-    id: String,
-    kind: String,
-    label: String,
-    started: u64,
-    finished: u64,
-    /// `ok`, `failed` or `cancelled`; a running operation is only ever on the
-    /// progress row.
-    status: String,
-    detail: String,
-    retryable: bool,
-    /// The call arguments a retry needs, as JSON. Empty when not retryable.
-    retry: String,
-    /// Whether "retry with administrator rights" applies to this row.
-    elevatable: bool,
-}
-
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4225,15 +4218,6 @@ fn persist_operations(records: &[OperationRecord]) {
     if let Err(error) = dae_core::fs::atomic::write_atomic(&path, &contents) {
         log::warn!(target: "dae::workspace", "could not save the operation log: {error}");
     }
-}
-
-/// Newest first, as the panel draws it. Written on every change rather than
-/// read through a model: the list is at most 200 rows and the panel is closed
-/// most of the time.
-fn operations_json(records: &[OperationRecord]) -> String {
-    let mut sorted: Vec<&OperationRecord> = records.iter().collect();
-    sorted.sort_by_key(|record| std::cmp::Reverse(record.finished));
-    serde_json::to_string(&sorted).unwrap_or_else(|_| "[]".to_owned())
 }
 
 fn external_archive_formats_json() -> String {

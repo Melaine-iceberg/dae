@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import QtMultimedia
 
 // In-pane playback for the selected audio or video file.
@@ -65,6 +66,23 @@ Item {
         || player.mediaStatus === MediaPlayer.BufferingMedia
 
     implicitHeight: layout.implicitHeight
+
+    component PlayTriangle: Shape {
+        id: triangle
+
+        property color tint: Theme.inkOnAccent
+
+        preferredRendererType: Shape.CurveRenderer
+
+        ShapePath {
+            strokeWidth: -1
+            fillColor: triangle.tint
+            startX: 0
+            startY: 0
+            PathLine { x: triangle.width; y: triangle.height * 0.5 }
+            PathLine { x: 0; y: triangle.height }
+        }
+    }
 
     function durationLabel(milliseconds) {
         if (!(milliseconds > 0))
@@ -184,22 +202,11 @@ Item {
                     opacity: 0.92
                 }
 
-                Canvas {
+                PlayTriangle {
                     anchors.centerIn: parent
                     width: 16
                     height: Theme.controlXs
-
-                    onPaint: {
-                        const context = getContext("2d")
-                        context.reset()
-                        context.beginPath()
-                        context.moveTo(0, 0)
-                        context.lineTo(16, 10)
-                        context.lineTo(0, 20)
-                        context.closePath()
-                        context.fillStyle = root.playInk.toString()
-                        context.fill()
-                    }
+                    tint: root.playInk
                 }
 
                 MouseArea {
@@ -312,23 +319,12 @@ Item {
                 color: root.accent
                 opacity: root.unplayable ? 0.4 : 1
 
-                Canvas {
+                PlayTriangle {
                     anchors.centerIn: parent
                     width: 9
                     height: 11
                     visible: !root.playing
-
-                    onPaint: {
-                        const context = getContext("2d")
-                        context.reset()
-                        context.beginPath()
-                        context.moveTo(0, 0)
-                        context.lineTo(9, 5.5)
-                        context.lineTo(0, 11)
-                        context.closePath()
-                        context.fillStyle = root.playInk.toString()
-                        context.fill()
-                    }
+                    tint: root.playInk
                 }
 
                 Row {

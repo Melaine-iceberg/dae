@@ -257,88 +257,10 @@ mod rows {
             self.status_changed();
         }
 
+        /// Snapshot of all rows for `CommandPalette.qml` in one bridge call.
         #[qslot]
-        fn kind_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.kind.to_owned())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn name_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.name.clone())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn path_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.path.clone())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn detail_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.detail.clone())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn section_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.section.to_owned())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn is_dir_at(&self, row: i32) -> bool {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.is_directory)
-                .unwrap_or(false)
-        }
-
-        /// The remaining facts the landing grid prints on a note. Same shape
-        /// as the accessors above: the board is a `Repeater`, which has no
-        /// roles to bind, so it reads the rows through this side instead of
-        /// keeping a second model in QML.
-        #[qslot]
-        fn icon_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.icon.to_owned())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn branch_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.branch.clone())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn change_text_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.change_text.clone())
-                .unwrap_or_default()
-        }
-
-        #[qslot]
-        fn time_text_at(&self, row: i32) -> String {
-            self.rows
-                .get(row as usize)
-                .map(|row| row.time_text.clone())
-                .unwrap_or_default()
+        fn rows_json(&self) -> String {
+            serialize_rows_json(&self.rows)
         }
 
         fn apply_projects(&mut self, generation: u64, projects: Vec<OverviewRow>) {
@@ -427,8 +349,8 @@ mod rows {
                 }
             }
 
-            rows.extend(tag_rows(tags::definitions(), &tags::counts()));
             rows.extend(drive_rows(sidebar::list_disks_sync()));
+            rows.extend(tag_rows(tags::definitions(), &tags::counts()));
             (rows, candidates)
         }
 
@@ -457,6 +379,22 @@ impl QmlElement for OverviewModel {
 
 /// The overview's tag widget: every definition, with how many files carry it.
 /// Name goes into `path` because that is what the tag search entry point takes.
+fn serialize_rows_json(rows: &[OverviewRow]) -> String {
+    let entries: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "kind": row.kind,
+                "name": row.name,
+                "path": row.path,
+                "detail": row.detail,
+                "isDir": row.is_directory,
+            })
+        })
+        .collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
+
 fn tag_rows(
     definitions: Vec<tags::TagDefinition>,
     counts: &std::collections::HashMap<String, u64>,
@@ -825,5 +763,24 @@ mod tests {
             is_mounted: false,
         }]);
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn rows_json_serializes_palette_fields() {
+        let rows = tag_rows(
+            vec![tags::TagDefinition {
+                id: "work".to_owned(),
+                name: "Work".to_owned(),
+                color: "#4c8dff".to_owned(),
+            }],
+            &std::collections::HashMap::new(),
+        );
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&serialize_rows_json(&rows)).expect("valid json");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["kind"], "tag");
+        assert_eq!(parsed[0]["name"], "Work");
+        assert_eq!(parsed[0]["path"], "Work");
+        assert_eq!(parsed[0]["isDir"], false);
     }
 }

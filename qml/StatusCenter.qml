@@ -6,9 +6,9 @@ import dae 1.0
 //
 // The transfer queue above the status bar answers "what is moving now". This
 // panel answers the other question — "what happened, and can I try the failed
-// one again". The rows come from `Workspace.operationsJson`, which the Rust
-// side records around every command and persists 50 of across launches; the
-// panel itself keeps no state, so reopening it always shows the same list.
+// one again". The rows come from `OperationModel`, backed by `Workspace`'s
+// in-memory operation ring (persisting 50 across launches); the panel itself
+// keeps no state, so reopening it always shows the same list.
 //
 // Retry is offered only for the kinds that can mean the same thing twice: a
 // copy, a move and an extraction. A delete that removed a file has nothing to
@@ -34,18 +34,23 @@ Item {
     readonly property color mutedColor: Theme.inkSecondary
     readonly property color faintColor: Theme.inkTertiary
 
-    readonly property var records: {
-        let parsed = []
-        try {
-            parsed = JSON.parse(Workspace.operationsJson)
-        } catch (error) {
-            parsed = []
-        }
-        return parsed
-    }
     readonly property int failureCount: Workspace.failureCount
 
+    OperationModel {
+        id: historyModel
+    }
+
+    Component.onCompleted: historyModel.sync()
+
+    Connections {
+        target: Workspace
+        function onOperationsRevisionChanged() {
+            historyModel.sync()
+        }
+    }
+
     function openAbove(x, y) {
+        historyModel.sync()
         root.visible = true
         // Opening the panel is what clears the badge; the rows stay until the
         // user clears them.
@@ -57,14 +62,14 @@ Item {
         root.visible = false
     }
 
-    function statusText(record) {
-        if (record.status === "failed")
-            return record.detail !== "" ? record.detail : qsTr("失败")
-        return record.detail
+    function statusText(status, detail) {
+        if (status === "failed")
+            return detail !== "" ? detail : qsTr("失败")
+        return detail
     }
 
-    function timeText(record) {
-        const stamp = new Date(record.finished)
+    function timeText(finished) {
+        const stamp = new Date(finished)
         return Qt.formatDateTime(stamp, "MM-dd HH:mm")
     }
 
@@ -194,7 +199,7 @@ Item {
             clip: true
             reuseItems: true
             cacheBuffer: 400
-            model: root.records
+            model: historyModel
             spacing: 1
 
             Text {
@@ -207,7 +212,13 @@ Item {
 
             delegate: Rectangle {
                 id: recordRow
-                required property var modelData
+                required property string recordId
+                required property string label
+                required property double finished
+                required property string status
+                required property string detail
+                required property bool retryable
+                required property bool elevatable
                 required property int index
 
                 width: ListView.view ? ListView.view.width : 0
@@ -225,9 +236,9 @@ Item {
                     radius: 3
                     // A cancelled transfer is neither: it stopped on purpose,
                     // and its row offers "continue" rather than a diagnosis.
-                    color: recordRow.modelData.status === "failed"
+                    color: recordRow.status === "failed"
                         ? Theme.danger
-                        : (recordRow.modelData.status === "cancelled" ? Theme.warning : Theme.success)
+                        : (recordRow.status === "cancelled" ? Theme.warning : Theme.success)
                 }
 
                 Column {
@@ -238,7 +249,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: recordRow.modelData.label
+                        text: recordRow.label
                         color: root.textColor
                         font.pixelSize: Theme.typeCaption
                         elide: Text.ElideRight
@@ -248,14 +259,14 @@ Item {
                     Text {
                         width: parent.width
                         visible: text !== ""
-                        text: recordRow.modelData.status === "failed"
-                            ? root.statusText(recordRow.modelData)
-                            : (recordRow.modelData.status === "cancelled"
-                                ? qsTr("已取消") + " · " + root.timeText(recordRow.modelData)
-                                : root.timeText(recordRow.modelData))
-                        color: recordRow.modelData.status === "failed"
+                        text: recordRow.status === "failed"
+                            ? root.statusText(recordRow.status, recordRow.detail)
+                            : (recordRow.status === "cancelled"
+                                ? qsTr("已取消") + " · " + root.timeText(recordRow.finished)
+                                : root.timeText(recordRow.finished))
+                        color: recordRow.status === "failed"
                             ? Theme.danger
-                            : (recordRow.modelData.status === "cancelled"
+                            : (recordRow.status === "cancelled"
                                 ? root.mutedColor : root.faintColor)
                         font.pixelSize: Theme.typeMicro
                         elide: Text.ElideRight
@@ -276,12 +287,12 @@ Item {
                         // Only a failed copy or move on a platform that can
                         // raise a separate process; the row's retry payload is
                         // what the elevated job is built from.
-                        visible: recordRow.modelData.status === "failed"
-                            && recordRow.modelData.elevatable === true
+                        visible: recordRow.status === "failed"
+                            && recordRow.elevatable
 
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("以管理员身份重试")
-                        Accessible.onPressAction: Workspace.elevateOperation(recordRow.modelData.id)
+                        Accessible.onPressAction: Workspace.elevateOperation(recordRow.recordId)
 
                         Text {
                             anchors.centerIn: parent
@@ -295,7 +306,7 @@ Item {
                             id: elevateMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            onClicked: Workspace.elevateOperation(recordRow.modelData.id)
+                            onClicked: Workspace.elevateOperation(recordRow.recordId)
                         }
                     }
 
@@ -306,17 +317,17 @@ Item {
                         // A cancelled copy is continued, not retried: the
                         // record carries `resume`, so the action merges into
                         // what already landed instead of asking about it.
-                        visible: recordRow.modelData.retryable === true
-                            && (recordRow.modelData.status === "failed"
-                                || recordRow.modelData.status === "cancelled")
+                        visible: recordRow.retryable
+                            && (recordRow.status === "failed"
+                                || recordRow.status === "cancelled")
 
                         Accessible.role: Accessible.Button
-                        Accessible.name: recordRow.modelData.status === "cancelled" ? qsTr("继续") : qsTr("重试")
-                        Accessible.onPressAction: Workspace.retryOperation(recordRow.modelData.id)
+                        Accessible.name: recordRow.status === "cancelled" ? qsTr("继续") : qsTr("重试")
+                        Accessible.onPressAction: Workspace.retryOperation(recordRow.recordId)
 
                         Text {
                             anchors.centerIn: parent
-                            text: recordRow.modelData.status === "cancelled" ? qsTr("继续") : qsTr("重试")
+                            text: recordRow.status === "cancelled" ? qsTr("继续") : qsTr("重试")
                             color: retryMouse.containsMouse ? Theme.accent : root.mutedColor
                             font.pixelSize: Theme.typeMicro
                             textFormat: Text.PlainText
@@ -326,7 +337,7 @@ Item {
                             id: retryMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            onClicked: Workspace.retryOperation(recordRow.modelData.id)
+                            onClicked: Workspace.retryOperation(recordRow.recordId)
                         }
                     }
                 }

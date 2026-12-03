@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Shapes
 import dae 1.0
+import dae.m3 1.0
 import "Localize.js" as Localize
 import "Shortcut.js" as ShortcutJS
 
@@ -1880,7 +1881,7 @@ Item {
         }
     }
 
-    component SortCaret: Canvas {
+    component SortCaret: Shape {
         id: caret
 
         property bool ascending: true
@@ -1888,27 +1889,16 @@ Item {
 
         width: 7
         height: 4
+        preferredRendererType: Shape.CurveRenderer
 
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.reset()
-            ctx.fillStyle = caret.tint
-            ctx.beginPath()
-            if (caret.ascending) {
-                ctx.moveTo(0, 4)
-                ctx.lineTo(7, 4)
-                ctx.lineTo(3.5, 0)
-            } else {
-                ctx.moveTo(0, 0)
-                ctx.lineTo(7, 0)
-                ctx.lineTo(3.5, 4)
-            }
-            ctx.closePath()
-            ctx.fill()
+        ShapePath {
+            strokeWidth: -1
+            fillColor: caret.tint
+            startX: 0
+            startY: caret.ascending ? 4 : 0
+            PathLine { x: 7; y: caret.ascending ? 4 : 0 }
+            PathLine { x: 3.5; y: caret.ascending ? 0 : 4 }
         }
-
-        onAscendingChanged: requestPaint()
-        onTintChanged: requestPaint()
     }
 
     component SortHeader: Item {
@@ -2572,7 +2562,7 @@ Item {
                 }
 
                 /// Measuring a directory's size is a background operation;
-                /// the row that started it shows a 12 dp ring (§7.1.7).
+                /// the row that started it shows a 12 dp spinner (§7.1.7).
                 Loader {
                     id: measuringRing
                     x: Math.max(0, detailsRow.x - 20)
@@ -2583,29 +2573,12 @@ Item {
                     visible: active
                     Accessible.ignored: true
 
-                    sourceComponent: Shape {
+                    sourceComponent: ChromeSpinner {
                         anchors.fill: parent
-                        ShapePath {
-                            strokeColor: Theme.accent
-                            strokeWidth: 1.5
-                            fillColor: "transparent"
-                            capStyle: ShapePath.RoundCap
-                            PathAngleArc {
-                                centerX: 6
-                                centerY: 6
-                                radiusX: 4.5
-                                radiusY: 4.5
-                                startAngle: -90
-                                sweepAngle: 270
-                            }
-                        }
-                        RotationAnimator on rotation {
-                            from: 0
-                            to: 360
-                            duration: 900
-                            loops: Animation.Infinite
-                            running: true
-                        }
+                        color: Theme.accent
+                        strokeWidth: 1.5
+                        running: true
+                        reduceMotion: !Theme.motion
                     }
                 }
 

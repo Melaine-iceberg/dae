@@ -1,6 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import QtQml.Models
+import dae 1.0
 import "Localize.js" as Localize
 
 // The branch switch and remote actions for the repository shown in the
@@ -38,7 +40,22 @@ Item {
     readonly property bool canNetwork: hasRepo && repo.gitRemotes.length > 0
         && !repo.gitBusy
     readonly property bool busy: hasRepo && repo.gitBusy
-    readonly property real listHeight: Math.min(260, rowsHeight())
+    readonly property real listHeight: Math.min(260, branchModel.preferredHeight)
+
+    GitBranchModel {
+        id: branchModel
+    }
+
+    function syncBranches() {
+        if (!root.hasRepo) {
+            branchModel.sync(false, [], [], "")
+            return
+        }
+        branchModel.sync(true, root.repo.gitLocalBranches,
+                         root.repo.gitRemoteBranches, root.repo.gitCurrentBranch)
+    }
+
+    Component.onCompleted: root.syncBranches()
 
     function currentBranch() {
         return hasRepo ? repo.gitBranch : ""
@@ -59,54 +76,6 @@ Item {
         if (repo.gitBehind > 0)
             parts.push("↓" + repo.gitBehind)
         return parts.join(" ")
-    }
-
-    /// One flat list keeps section headers, branches and the empty state in a
-    /// single ListView, so a repository with a thousand branches still creates
-    /// delegates only for the visible window.
-    function branchRows() {
-        const rows = []
-        if (!hasRepo)
-            return rows
-        rows.push({"kind": "section", "key": "local-section", "text": qsTr("本地分支")})
-        const local = repo.gitLocalBranches
-        if (local.length === 0) {
-            rows.push({"kind": "empty", "key": "local-empty", "text": qsTr("没有本地分支")})
-        } else {
-            for (let index = 0; index < local.length; index += 1) {
-                const name = local[index]
-                rows.push({
-                    "kind": "branch",
-                    "key": "local-" + name,
-                    "name": name,
-                    "remote": false,
-                    "current": name === repo.gitCurrentBranch
-                })
-            }
-        }
-        const remote = repo.gitRemoteBranches
-        if (remote.length > 0) {
-            rows.push({"kind": "section", "key": "remote-section", "text": qsTr("远程分支")})
-            for (let index = 0; index < remote.length; index += 1) {
-                const name = remote[index]
-                rows.push({
-                    "kind": "branch",
-                    "key": "remote-" + name,
-                    "name": name,
-                    "remote": true,
-                    "current": false
-                })
-            }
-        }
-        return rows
-    }
-
-    function rowsHeight() {
-        const rows = branchRows()
-        let height = 0
-        for (let index = 0; index < rows.length; index += 1)
-            height += rows[index].kind === "branch" ? 26 : 22
-        return height
     }
 
     function openAbove(x, y) {
@@ -179,6 +148,7 @@ Item {
     }
 
     onRepoChanged: {
+        root.syncBranches()
         if (root.visible)
             root.close()
     }
@@ -195,6 +165,11 @@ Item {
 
     Connections {
         target: root.repo
+
+        function onGitRootChanged() { root.syncBranches() }
+        function onGitLocalBranchesChanged() { root.syncBranches() }
+        function onGitRemoteBranchesChanged() { root.syncBranches() }
+        function onGitCurrentBranchChanged() { root.syncBranches() }
 
         function onGitOperationFinished(operation, message) {
             if (operation !== "create" || !root.createPending)
@@ -504,80 +479,102 @@ Item {
                 reuseItems: true
                 cacheBuffer: 400
                 boundsBehavior: Flickable.StopAtBounds
-                model: root.branchRows()
+                model: branchModel
 
-                delegate: Item {
-                    id: branchRow
-                    required property var modelData
-                    width: branchList.width
-                    height: modelData.kind === "branch" ? 26 : 22
+                delegate: DelegateChooser {
+                    role: "kind"
 
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: branchRow.modelData.kind === "branch"
-                        color: branchMouse.containsMouse ? root.hoverColor : "transparent"
+                    DelegateChoice {
+                        roleValue: "section"
+
+                        Item {
+                            id: sectionRow
+                            required property string name
+                            width: branchList.width
+                            height: 22
+
+                            Text {
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: sectionRow.name === "local"
+                                    ? qsTr("本地分支") : qsTr("远程分支")
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeMicro
+                                font.weight: Font.Medium
+                                textFormat: Text.PlainText
+                            }
+                        }
                     }
 
-                    Text {
-                        x: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: branchRow.modelData.kind === "section"
-                        text: branchRow.modelData.kind === "section"
-                            ? branchRow.modelData.text : ""
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                        font.weight: Font.Medium
-                        textFormat: Text.PlainText
+                    DelegateChoice {
+                        roleValue: "empty"
+
+                        Item {
+                            width: branchList.width
+                            height: 22
+
+                            Text {
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("没有本地分支")
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeMicro
+                                textFormat: Text.PlainText
+                            }
+                        }
                     }
 
-                    Text {
-                        x: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: branchRow.modelData.kind === "empty"
-                        text: branchRow.modelData.kind === "empty"
-                            ? branchRow.modelData.text : ""
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                        textFormat: Text.PlainText
-                    }
+                    DelegateChoice {
+                        roleValue: "branch"
 
-                    Glyph {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: branchRow.modelData.kind === "branch"
-                            && branchRow.modelData.current
-                        width: 10
-                        height: 10
-                        kind: "check"
-                        tint: root.accent
-                    }
+                        Item {
+                            id: branchRow
+                            required property string name
+                            required property bool remote
+                            required property bool current
+                            width: branchList.width
+                            height: 26
 
-                    Text {
-                        id: branchName
-                        x: 25
-                        width: Math.max(0, parent.width - 34)
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: branchRow.modelData.kind === "branch"
-                        text: branchRow.modelData.kind === "branch"
-                            ? branchRow.modelData.name : ""
-                        color: branchRow.modelData.current ? root.accent : root.textColor
-                        font.family: Theme.monoFamily
-                        font.pixelSize: Theme.typeMicro
-                        font.weight: branchRow.modelData.current ? Font.Medium : Font.Normal
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
-                    }
+                            Rectangle {
+                                anchors.fill: parent
+                                color: branchMouse.containsMouse ? root.hoverColor : "transparent"
+                            }
 
-                    MouseArea {
-                        id: branchMouse
-                        Accessible.role: Accessible.ListItem
-                        Accessible.name: branchRow.modelData.name
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: branchRow.modelData.kind === "branch" && !root.busy
-                        onClicked: root.checkout(branchRow.modelData.name,
-                            branchRow.modelData.remote)
+                            Glyph {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: branchRow.current
+                                width: 10
+                                height: 10
+                                kind: "check"
+                                tint: root.accent
+                            }
+
+                            Text {
+                                id: branchName
+                                x: 25
+                                width: Math.max(0, parent.width - 34)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: branchRow.name
+                                color: branchRow.current ? root.accent : root.textColor
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.typeMicro
+                                font.weight: branchRow.current ? Font.Medium : Font.Normal
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                            }
+
+                            MouseArea {
+                                id: branchMouse
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: branchRow.name
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !root.busy
+                                onClicked: root.checkout(branchRow.name, branchRow.remote)
+                            }
+                        }
                     }
                 }
             }

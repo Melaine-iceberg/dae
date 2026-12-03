@@ -56,6 +56,7 @@ pub mod elevated {
 mod errors;
 pub mod file_clipboard;
 pub mod format;
+pub mod git_branch_model;
 pub mod i18n;
 pub mod icons;
 pub mod ime;
@@ -68,6 +69,7 @@ pub mod model;
 pub mod network_discovery;
 mod office_markup;
 pub mod open_with_model;
+pub mod operation_model;
 pub mod overview_model;
 pub mod platform;
 pub mod preferences;
@@ -113,6 +115,8 @@ pub fn init() {
     shell_command_model::ShellCommandModel::register();
     open_with_model::OpenWithModel::register();
     overview_model::OverviewModel::register();
+    git_branch_model::GitBranchModel::register();
+    operation_model::OperationModel::register();
     sidebar_tree_model::SidebarTreeModel::register();
     search_model::SearchModel::register();
     search_model::ContentSearchModel::register();

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQml.Models
 import dae 1.0
 
 // The landing page (§11.1): a quiet, grouped list, not a board.
@@ -13,7 +14,7 @@ import dae 1.0
 Item {
     id: root
 
-    property var model: null
+    property OverviewModel model: null
     property color accent: Theme.accent
     property color textColor: Theme.ink
     property color mutedColor: Theme.inkSecondary
@@ -34,84 +35,36 @@ Item {
         Math.min(width - sideMargin * 2, contentMax))
     readonly property int sectionGap: 26
 
-    /// `[{ name, label, notes: [{ row, kind, name, path, … }] }]`
-    property var sections: []
-    property var quickAccess: []
-    property var focusables: []
-
-    function rebuild() {
-        if (root.model === null) {
-            root.sections = [];
-            root.quickAccess = [];
-            return;
-        }
-        const order = ["Projects", "Recent", "Drives", "Tags", "Favorites"]
-        const buckets = ({})
-        const total = root.model.count
-        for (let row = 0; row < total; ++row) {
-            const section = root.model.sectionAt(row)
-            if (buckets[section] === undefined)
-                buckets[section] = []
-            buckets[section].push(row)
-        }
-
-        const names = []
-        for (let index = 0; index < order.length; ++index) {
-            if (buckets[order[index]] !== undefined)
-                names.push(order[index])
-        }
-        for (const name in buckets) {
-            if (order.indexOf(name) < 0)
-                names.push(name)
-        }
-
-        let quick = []
-        const sections = []
-        for (let index = 0; index < names.length; ++index) {
-            const name = names[index]
-            const rows = buckets[name]
-            if (rows === undefined || rows.length === 0)
-                continue
-            const notes = []
-            for (let at = 0; at < rows.length; ++at) {
-                const row = rows[at]
-                notes.push({
-                    row: row,
-                    kind: root.model.kindAt(row),
-                    name: root.model.nameAt(row),
-                    path: root.model.pathAt(row),
-                    detail: root.model.detailAt(row),
-                    icon: root.model.iconAt(row),
-                    isDir: root.model.isDirAt(row),
-                    branch: root.model.branchAt(row),
-                    changeText: root.model.changeTextAt(row),
-                    timeText: root.model.timeTextAt(row)
-                })
+    SortFilterProxyModel {
+        id: quickAccessModel
+        model: root.model
+        filters: [
+            ValueFilter {
+                roleName: "section"
+                value: "Favorites"
             }
-            if (name === "Favorites")
-                quick = notes.slice(0, 6)
-            else
-                sections.push({ name: name, label: root.sectionLabel(name), notes: notes })
-        }
+        ]
+    }
 
-        root.quickAccess = quick
-        root.sections = sections
+    component OverviewSection: Column {
+        property Item firstEntry: null
     }
 
     function takeFocus() {
-        if (root.focusables.length > 0 && root.focusables[0] !== null)
-            root.focusables[0].forceActiveFocus()
-    }
-
-    function registerFocusable(item) {
-        if (root.focusables.indexOf(item) < 0)
-            root.focusables.push(item)
-    }
-
-    function unregisterFocusable(item) {
-        const at = root.focusables.indexOf(item)
-        if (at >= 0)
-            root.focusables.splice(at, 1)
+        if (quickAccessRepeater.count > 0) {
+            const firstChip = quickAccessRepeater.itemAt(0)
+            if (firstChip !== null) {
+                firstChip.forceActiveFocus()
+                return
+            }
+        }
+        for (let index = 0; index < sectionsRepeater.count; index += 1) {
+            const sectionItem = sectionsRepeater.itemAt(index) as OverviewSection
+            if (sectionItem !== null && sectionItem.firstEntry !== null) {
+                sectionItem.firstEntry.forceActiveFocus()
+                return
+            }
+        }
     }
 
     function glyphKind(icon) {
@@ -133,13 +86,13 @@ Item {
         }
     }
 
-    function openNote(note) {
-        if (note.kind === "tag")
-            root.openRequested("tag", note.path)
-        else if (note.kind === "recent" && !note.isDir)
-            root.openRequested("file", note.path)
+    function openNote(kind, path, isDir) {
+        if (kind === "tag")
+            root.openRequested("tag", path)
+        else if (kind === "recent" && !isDir)
+            root.openRequested("file", path)
         else
-            root.openRequested("navigate", note.path)
+            root.openRequested("navigate", path)
     }
 
     function sectionLabel(value) {
@@ -216,8 +169,8 @@ Item {
     }
 
     /// `NTFS · 265 GB / 476 GB` → the filled part of the capacity bar.
-    function driveParts(note) {
-        const chunks = note.detail.split(" · ")
+    function driveParts(detail) {
+        const chunks = detail.split(" · ")
         const filesystem = chunks.length > 0 ? chunks[0] : ""
         const capacity = chunks.length > 1 ? chunks[1] : ""
         const sizes = capacity.split(" / ")
@@ -238,23 +191,13 @@ Item {
         return Number(match[1]) * Math.pow(1024, exponent)
     }
 
-    function driveRatio(note) {
-        const parts = root.driveParts(note)
+    function driveRatio(detail) {
+        const parts = root.driveParts(detail)
         const free = root.sizeBytes(parts.free)
         const total = root.sizeBytes(parts.total)
         if (total <= 0)
             return 0
         return Math.max(0, Math.min(1, 1 - free / total))
-    }
-
-    onModelChanged: root.rebuild()
-    Component.onCompleted: root.rebuild()
-
-    Connections {
-        target: root.model
-        function onModelReset() { root.rebuild() }
-        function onCountChanged() { root.rebuild() }
-        function onLoadedChanged() { root.rebuild() }
     }
 
     Rectangle {
@@ -284,7 +227,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 8
-                visible: root.quickAccess.length > 0
+                visible: quickAccessRepeater.count > 0
 
                 Text {
                     text: qsTr("快速访问")
@@ -298,32 +241,36 @@ Item {
                     spacing: 8
 
                     Repeater {
-                        model: root.quickAccess
+                        id: quickAccessRepeater
+                        model: quickAccessModel
 
                         delegate: Rectangle {
                             id: chip
 
-                            required property var modelData
+                            required property int index
+                            required property string kind
+                            required property string name
+                            required property string path
+                            required property string icon
+                            required property bool isDir
                             readonly property bool hovered: chipHover.containsMouse
 
-                            implicitWidth: chipRow.implicitWidth + 24
-                            height: 32
+                            visible: chip.index < 6
+                            implicitWidth: visible ? (chipRow.implicitWidth + 24) : 0
+                            height: visible ? 32 : 0
                             radius: Theme.radiusSm
                             color: chipHover.containsMouse ? Theme.hover : Theme.inset
                             border.width: 1
                             border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
 
-                            activeFocusOnTab: true
+                            activeFocusOnTab: chip.visible
                             Accessible.role: Accessible.Button
-                            Accessible.name: root.placeLabel(chip.modelData.icon) !== ""
-                                ? root.placeLabel(chip.modelData.icon) : chip.modelData.name
-                            Accessible.onPressAction: root.openNote(chip.modelData)
-                            Keys.onReturnPressed: root.openNote(chip.modelData)
-                            Keys.onEnterPressed: root.openNote(chip.modelData)
-                            Keys.onSpacePressed: root.openNote(chip.modelData)
-
-                            Component.onCompleted: root.registerFocusable(chip)
-                            Component.onDestruction: root.unregisterFocusable(chip)
+                            Accessible.name: root.placeLabel(chip.icon) !== ""
+                                ? root.placeLabel(chip.icon) : chip.name
+                            Accessible.onPressAction: root.openNote(chip.kind, chip.path, chip.isDir)
+                            Keys.onReturnPressed: root.openNote(chip.kind, chip.path, chip.isDir)
+                            Keys.onEnterPressed: root.openNote(chip.kind, chip.path, chip.isDir)
+                            Keys.onSpacePressed: root.openNote(chip.kind, chip.path, chip.isDir)
 
                             RowLayout {
                                 id: chipRow
@@ -334,14 +281,14 @@ Item {
                                     Layout.preferredWidth: 16
                                     Layout.preferredHeight: 16
                                     dpr: root.dpr
-                                    kind: root.glyphKind(chip.modelData.icon)
+                                    kind: root.glyphKind(chip.icon)
                                     tint: Theme.inkSecondary
                                 }
 
                                 Text {
-                                    text: root.placeLabel(chip.modelData.icon) !== ""
-                                        ? root.placeLabel(chip.modelData.icon)
-                                        : chip.modelData.name
+                                    text: root.placeLabel(chip.icon) !== ""
+                                        ? root.placeLabel(chip.icon)
+                                        : chip.name
                                     color: Theme.ink
                                     font.pixelSize: Theme.typeBody
                                     textFormat: Text.PlainText
@@ -353,7 +300,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.openNote(chip.modelData)
+                                onClicked: root.openNote(chip.kind, chip.path, chip.isDir)
                             }
                         }
                     }
@@ -362,19 +309,34 @@ Item {
 
             /// ── 项目 / 最近 / 磁盘 / 标签 ────────────────────────────────
             Repeater {
-                model: root.sections
+                id: sectionsRepeater
+                model: ["Projects", "Recent", "Drives", "Tags"]
 
-                delegate: Column {
+                delegate: OverviewSection {
                     id: section
 
-                    required property var modelData
+                    required property string modelData
                     required property int index
+                    firstEntry: sectionEntries.count > 0
+                        ? sectionEntries.itemAt(0) : null
 
                     width: stack.width
                     spacing: 6
+                    visible: sectionEntries.count > 0
+
+                    SortFilterProxyModel {
+                        id: sectionProxy
+                        model: root.model
+                        filters: [
+                            ValueFilter {
+                                roleName: "section"
+                                value: section.modelData
+                            }
+                        ]
+                    }
 
                     Text {
-                        text: section.modelData.label
+                        text: root.sectionLabel(section.modelData)
                         color: Theme.inkTertiary
                         font.pixelSize: Theme.typeMicro
                         font.weight: Font.Medium
@@ -382,12 +344,21 @@ Item {
                     }
 
                     Repeater {
-                        model: section.modelData.notes
+                        id: sectionEntries
+                        model: sectionProxy
 
                         delegate: ListRow {
                             id: entry
 
-                            required property var modelData
+                            required property string kind
+                            required property string name
+                            required property string path
+                            required property string detail
+                            required property string icon
+                            required property bool isDir
+                            required property string branch
+                            required property string changeText
+                            required property string timeText
                             required property int index
 
                             width: section.width
@@ -397,41 +368,41 @@ Item {
                             focusable: true
                             keyboardCursor: entry.activeFocus
 
-                            title: entry.modelData.name
-                            subtitle: entry.modelData.kind === "drive"
-                                ? root.driveParts(entry.modelData).filesystem
-                                : (entry.modelData.kind === "recent"
-                                    ? root.relativePath(entry.modelData.path) : "")
-                            subtitleInline: entry.modelData.kind === "recent"
-                            titleMonospace: entry.modelData.kind === "recent"
-                            iconCategory: entry.modelData.isDir ? "folder" : "file"
-                            showIcon: entry.modelData.kind === "project"
-                                || entry.modelData.kind === "recent"
-                                || entry.modelData.kind === "favorite"
-                            showLeading: entry.modelData.kind === "tag"
-                                || entry.modelData.kind === "drive"
+                            title: entry.name
+                            subtitle: entry.kind === "drive"
+                                ? root.driveParts(entry.detail).filesystem
+                                : (entry.kind === "recent"
+                                    ? root.relativePath(entry.path) : "")
+                            subtitleInline: entry.kind === "recent"
+                            titleMonospace: entry.kind === "recent"
+                            iconCategory: entry.isDir ? "folder" : "file"
+                            showIcon: entry.kind === "project"
+                                || entry.kind === "recent"
+                                || entry.kind === "favorite"
+                            showLeading: entry.kind === "tag"
+                                || entry.kind === "drive"
                             iconEdge: 18
-                            meta: entry.modelData.kind === "recent"
-                                ? root.timeLabel(entry.modelData.timeText)
-                                : (entry.modelData.kind === "tag"
-                                    ? root.detailLabel(entry.modelData.detail) : "")
-                            metaWidth: entry.modelData.kind === "recent" ? 84 : 120
+                            meta: entry.kind === "recent"
+                                ? root.timeLabel(entry.timeText)
+                                : (entry.kind === "tag"
+                                    ? root.detailLabel(entry.detail) : "")
+                            metaWidth: entry.kind === "recent" ? 84 : 120
                             accessibleName: entry.title
-                            accessibleDescription: entry.modelData.kind === "recent"
-                                ? entry.modelData.detail : entry.meta
+                            accessibleDescription: entry.kind === "recent"
+                                ? entry.detail : entry.meta
 
                             leading: Item {
                                 width: 18
                                 height: 18
-                                visible: entry.modelData.kind === "tag"
-                                    || entry.modelData.kind === "drive"
+                                visible: entry.kind === "tag"
+                                    || entry.kind === "drive"
 
                                 Glyph {
                                     anchors.centerIn: parent
                                     width: 18
                                     height: 18
                                     dpr: root.dpr
-                                    kind: root.glyphKind(entry.modelData.icon)
+                                    kind: root.glyphKind(entry.icon)
                                     tint: Theme.inkSecondary
                                 }
                             }
@@ -441,17 +412,17 @@ Item {
                             /// two chips: the row is a destination, not a card.
                             /// Drives end in their free/total figures.
                             trailing: Item {
-                                width: entry.modelData.kind === "project"
+                                width: entry.kind === "project"
                                     ? projectFacts.implicitWidth
-                                    : (entry.modelData.kind === "drive" ? 150 : 0)
+                                    : (entry.kind === "drive" ? 150 : 0)
                                 height: 18
 
                                 Text {
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    visible: entry.modelData.kind === "drive"
+                                    visible: entry.kind === "drive"
                                     text: {
-                                        const parts = root.driveParts(entry.modelData)
+                                        const parts = root.driveParts(entry.detail)
                                         return parts.total === ""
                                             ? "" : parts.free + " / " + parts.total
                                     }
@@ -470,8 +441,8 @@ Item {
                                     spacing: 12
 
                                     Text {
-                                        text: entry.modelData.branch
-                                        visible: entry.modelData.branch !== ""
+                                        text: entry.branch
+                                        visible: entry.branch !== ""
                                         color: Theme.inkSecondary
                                         font.family: Theme.monoFamily
                                         font.pixelSize: Theme.typeCaption
@@ -480,8 +451,8 @@ Item {
                                     }
 
                                     Text {
-                                        text: root.changeLabel(entry.modelData.changeText)
-                                        visible: entry.modelData.changeText !== ""
+                                        text: root.changeLabel(entry.changeText)
+                                        visible: entry.changeText !== ""
                                         color: Theme.inkTertiary
                                         font.family: Theme.monoFamily
                                         font.pixelSize: Theme.typeCaption
@@ -493,9 +464,9 @@ Item {
                             /// Drives carry a 160 × 3 capacity bar between the
                             /// name and the figures (§11.1).
                             Item {
-                                width: entry.modelData.kind === "drive" ? 160 : 0
+                                width: entry.kind === "drive" ? 160 : 0
                                 height: 22
-                                visible: entry.modelData.kind === "drive"
+                                visible: entry.kind === "drive"
                                 Layout.alignment: Qt.AlignVCenter
 
                                 Rectangle {
@@ -507,7 +478,7 @@ Item {
 
                                     Rectangle {
                                         width: Math.round(parent.width
-                                            * root.driveRatio(entry.modelData))
+                                            * root.driveRatio(entry.detail))
                                         height: parent.height
                                         color: Theme.accent
                                         Accessible.ignored: true
@@ -515,12 +486,9 @@ Item {
                                 }
                             }
 
-                            onClicked: root.openNote(entry.modelData)
-                            onDoubleClicked: root.openNote(entry.modelData)
-                            onActivated: root.openNote(entry.modelData)
-
-                            Component.onCompleted: root.registerFocusable(entry)
-                            Component.onDestruction: root.unregisterFocusable(entry)
+                            onClicked: root.openNote(entry.kind, entry.path, entry.isDir)
+                            onDoubleClicked: root.openNote(entry.kind, entry.path, entry.isDir)
+                            onActivated: root.openNote(entry.kind, entry.path, entry.isDir)
                         }
                     }
                 }

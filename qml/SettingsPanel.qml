@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Dialogs
 import QtQml.Models
+import Qt.labs.synchronizer
 import dae 1.0
 import "Localize.js" as Localize
 import "Shortcut.js" as ShortcutJS
@@ -1845,8 +1846,10 @@ FocusScope {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 152
                                     height: Theme.controlMd
-                                    text: actionRow.editName
-                                    onTextEdited: actionRow.editName = text
+                                    Synchronizer on text {
+                                        sourceObject: actionRow
+                                        sourceProperty: "editName"
+                                    }
                                     verticalAlignment: TextInput.AlignVCenter
                                     color: root.textColor
                                     selectionColor: root.accent
@@ -1866,8 +1869,10 @@ FocusScope {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 172
                                     height: Theme.controlMd
-                                    text: actionRow.editCommand
-                                    onTextEdited: actionRow.editCommand = text
+                                    Synchronizer on text {
+                                        sourceObject: actionRow
+                                        sourceProperty: "editCommand"
+                                    }
                                     verticalAlignment: TextInput.AlignVCenter
                                     color: root.textColor
                                     selectionColor: root.accent
@@ -1910,8 +1915,10 @@ FocusScope {
                                     anchors.rightMargin: 8
                                     anchors.topMargin: 6
                                     anchors.bottomMargin: 6
-                                    text: actionRow.editArgs
-                                    onTextEdited: actionRow.editArgs = text
+                                    Synchronizer on text {
+                                        sourceObject: actionRow
+                                        sourceProperty: "editArgs"
+                                    }
                                     color: root.textColor
                                     selectionColor: root.accent
                                     selectedTextColor: Theme.inkOnAccent
@@ -2004,8 +2011,10 @@ FocusScope {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 152
                             height: Theme.controlMd
-                            text: root.newActionName
-                            onTextEdited: root.newActionName = text
+                            Synchronizer on text {
+                                sourceObject: root
+                                sourceProperty: "newActionName"
+                            }
                             verticalAlignment: TextInput.AlignVCenter
                             color: root.textColor
                             selectionColor: root.accent
@@ -2025,8 +2034,10 @@ FocusScope {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 172
                             height: Theme.controlMd
-                            text: root.newActionCommand
-                            onTextEdited: root.newActionCommand = text
+                            Synchronizer on text {
+                                sourceObject: root
+                                sourceProperty: "newActionCommand"
+                            }
                             verticalAlignment: TextInput.AlignVCenter
                             color: root.textColor
                             selectionColor: root.accent
@@ -2069,8 +2080,10 @@ FocusScope {
                             anchors.rightMargin: 8
                             anchors.topMargin: 6
                             anchors.bottomMargin: 6
-                            text: root.newActionArgs
-                            onTextEdited: root.newActionArgs = text
+                            Synchronizer on text {
+                                sourceObject: root
+                                sourceProperty: "newActionArgs"
+                            }
                             color: root.textColor
                             selectionColor: root.accent
                             selectedTextColor: Theme.inkOnAccent

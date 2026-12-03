@@ -4491,181 +4491,9 @@ Window {
             // Loader over `toolbarLeadingItems`/`toolbarTrailingItems`, so a
             // drag reorders it and the order survives a restart. The nav
             // buttons keep their box when they cannot act, so the address bar
-            // never shifts under the pointer.
-            Row {
-                id: leadingToolbar
-                anchors.left: parent.left
-                anchors.leftMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                // A positioner does not take its implicit width as `width`;
-                // the path field anchors to this row's right edge.
-                width: implicitWidth
-                spacing: 2
-
-                Repeater {
-                    id: leadingToolbarRepeater
-                    model: root.toolbarLeadingItems
-                    delegate: Loader {
-                        id: leadingToolbarLoader
-                        required property int index
-                        required property string modelData
-                        // The components this picks from are declared later in
-                        // the path bar; a one-time binding evaluated during
-                        // creation would see them as undefined.
-                        Component.onCompleted: Qt.callLater(function () {
-                            sourceComponent = pathBar.toolbarComponent(modelData)
-                        })
-
-                        DragHandler {
-                            target: null
-                            xAxis.enabled: true
-                            yAxis.enabled: false
-                            property real pressX: 0
-                            onActiveChanged: {
-                                if (active) {
-                                    pressX = centroid.scenePosition.x
-                                } else {
-                                    root.finishToolbarDrag("leading",
-                                                           leadingToolbarLoader.index,
-                                                           pressX + activeTranslation.x)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Item {
-                id: navSeparator
-                anchors.left: leadingToolbar.right
-                anchors.leftMargin: 0
-                anchors.verticalCenter: parent.verticalCenter
-                width: 0
-                height: 16
-                visible: false
-            }
-
-            Item {
-                id: pathField
-                anchors.left: navSeparator.right
-                anchors.leftMargin: 6
-                anchors.right: trailingToolbar.left
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                // Chrome Desktop Omnibox pill height.
-                height: 34
-
-                // One Chrome-style capsule Omnibox, three modes + surface state.
-                Locator {
-                    id: locator
-                    anchors.fill: parent
-                    mode: !root.folderActive ? "surface"
-                        : (root.searchOpen ? "search"
-                            : (root.pathEditing ? "address" : "breadcrumb"))
-                    interactive: root.folderActive
-                    surfaceTitle: root.surfaceTitle
-                    surfaceGlyph: root.trashActive ? "trash" : "home"
-                    isRemote: root.remoteLocation
-                    isFavorite: root.currentFavorite
-                    names: root.activeTab !== null
-                        ? root.activeTab.listing.breadcrumbNames : []
-                    paths: root.activeTab !== null
-                        ? root.activeTab.listing.breadcrumbPaths : []
-                    dark: root.dark
-                    accent: root.accent
-                    textColor: root.textColor
-                    mutedColor: root.mutedColor
-                    paneFocused: root.splitActive && !root.splitFocused
-                    addressPath: root.activePath
-                    searchMode: root.searchMode
-                    searchBusy: root.searchBusy
-                    searchText: root.searchQuery
-                    expandedPath: (menu.visible && root.contextKind === "breadcrumb"
-                        && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
-
-                    onCrumbActivated: function (path) {
-                        root.navigate(path)
-                    }
-                    onAncestorsRequested: function (x, y, names, paths) {
-                        root.openBreadcrumbMenu(x, y, names, paths, false)
-                    }
-                    onChildrenRequested: function (x, y, path) {
-                        root.openCrumbChildrenMenu(x, y, path, false)
-                    }
-                    onFilesDropped: function (paths, path) {
-                        root.dropFilesOnPath(paths, path)
-                    }
-                    onContextMenuRequested: function (x, y) {
-                        root.openBreadcrumbBarMenu(x, y, false)
-                    }
-                    onAddressRequested: root.beginPathEditing()
-                    onAddressAccepted: function (path) {
-                        root.navigate(path)
-                    }
-                    onAddressCanceled: root.pathEditing = false
-                    onSearchEdited: function (value) {
-                        root.acceptSearchText(value)
-                    }
-                    onSearchCleared: root.acceptSearchText("")
-                    onSearchDismissed: root.closeSearch()
-                    onFavoriteToggled: {
-                        if (root.folderActive && root.activePath !== "")
-                            Workspace.toggleFavorite(root.activePath)
-                    }
-                    onCopyPathRequested: {
-                        if (root.folderActive && root.activePath !== "") {
-                            Workspace.copyText(root.activePath)
-                            toast.show(qsTr("已复制路径"), false)
-                        }
-                    }
-                }
-            }
-
-            // The trailing actions are the same model as the leading ones,
-            // mirrored on the other side of the address bar.
-            Row {
-                id: trailingToolbar
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: implicitWidth
-                spacing: 2
-
-                Repeater {
-                    id: trailingToolbarRepeater
-                    model: root.toolbarTrailingItems
-                    delegate: Loader {
-                        id: trailingToolbarLoader
-                        required property int index
-                        required property string modelData
-                        // The components this picks from are declared later in
-                        // the path bar; a one-time binding evaluated during
-                        // creation would see them as undefined.
-                        Component.onCompleted: Qt.callLater(function () {
-                            sourceComponent = pathBar.toolbarComponent(modelData)
-                        })
-
-                        DragHandler {
-                            target: null
-                            xAxis.enabled: true
-                            yAxis.enabled: false
-                            property real pressX: 0
-                            onActiveChanged: {
-                                if (active) {
-                                    pressX = centroid.scenePosition.x
-                                } else {
-                                    root.finishToolbarDrag("trailing",
-                                                           trailingToolbarLoader.index,
-                                                           pressX + activeTranslation.x)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            /// One component per action id. The stored order may name an id a
-            /// future build removed; `toolbarIds` drops it on the next sync.
+            // never shifts under the pointer. The action components are
+            // declared first so both Repeaters can bind `sourceComponent`
+            // directly during creation without `Qt.callLater`.
             function toolbarComponent(id) {
                 switch (id) {
                 case "back": return backToolbarComponent
@@ -5192,6 +5020,168 @@ Window {
                     }
 
                     ToolTip { text: qsTr("更多") }
+                }
+            }
+
+            Row {
+                id: leadingToolbar
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                // A positioner does not take its implicit width as `width`;
+                // the path field anchors to this row's right edge.
+                width: implicitWidth
+                spacing: 2
+
+                Repeater {
+                    id: leadingToolbarRepeater
+                    model: root.toolbarLeadingItems
+                    delegate: Loader {
+                        id: leadingToolbarLoader
+                        required property int index
+                        required property string modelData
+                        sourceComponent: pathBar.toolbarComponent(modelData)
+
+                        DragHandler {
+                            target: null
+                            xAxis.enabled: true
+                            yAxis.enabled: false
+                            property real pressX: 0
+                            onActiveChanged: {
+                                if (active) {
+                                    pressX = centroid.scenePosition.x
+                                } else {
+                                    root.finishToolbarDrag("leading",
+                                                           leadingToolbarLoader.index,
+                                                           pressX + activeTranslation.x)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item {
+                id: navSeparator
+                anchors.left: leadingToolbar.right
+                anchors.leftMargin: 0
+                anchors.verticalCenter: parent.verticalCenter
+                width: 0
+                height: 16
+                visible: false
+            }
+
+            Item {
+                id: pathField
+                anchors.left: navSeparator.right
+                anchors.leftMargin: 6
+                anchors.right: trailingToolbar.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                // Chrome Desktop Omnibox pill height.
+                height: 34
+
+                // One Chrome-style capsule Omnibox, three modes + surface state.
+                Locator {
+                    id: locator
+                    anchors.fill: parent
+                    mode: !root.folderActive ? "surface"
+                        : (root.searchOpen ? "search"
+                            : (root.pathEditing ? "address" : "breadcrumb"))
+                    interactive: root.folderActive
+                    surfaceTitle: root.surfaceTitle
+                    surfaceGlyph: root.trashActive ? "trash" : "home"
+                    isRemote: root.remoteLocation
+                    isFavorite: root.currentFavorite
+                    names: root.activeTab !== null
+                        ? root.activeTab.listing.breadcrumbNames : []
+                    paths: root.activeTab !== null
+                        ? root.activeTab.listing.breadcrumbPaths : []
+                    dark: root.dark
+                    accent: root.accent
+                    textColor: root.textColor
+                    mutedColor: root.mutedColor
+                    paneFocused: root.splitActive && !root.splitFocused
+                    addressPath: root.activePath
+                    searchMode: root.searchMode
+                    searchBusy: root.searchBusy
+                    searchText: root.searchQuery
+                    expandedPath: (menu.visible && root.contextKind === "breadcrumb"
+                        && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
+
+                    onCrumbActivated: function (path) {
+                        root.navigate(path)
+                    }
+                    onAncestorsRequested: function (x, y, names, paths) {
+                        root.openBreadcrumbMenu(x, y, names, paths, false)
+                    }
+                    onChildrenRequested: function (x, y, path) {
+                        root.openCrumbChildrenMenu(x, y, path, false)
+                    }
+                    onFilesDropped: function (paths, path) {
+                        root.dropFilesOnPath(paths, path)
+                    }
+                    onContextMenuRequested: function (x, y) {
+                        root.openBreadcrumbBarMenu(x, y, false)
+                    }
+                    onAddressRequested: root.beginPathEditing()
+                    onAddressAccepted: function (path) {
+                        root.navigate(path)
+                    }
+                    onAddressCanceled: root.pathEditing = false
+                    onSearchEdited: function (value) {
+                        root.acceptSearchText(value)
+                    }
+                    onSearchCleared: root.acceptSearchText("")
+                    onSearchDismissed: root.closeSearch()
+                    onFavoriteToggled: {
+                        if (root.folderActive && root.activePath !== "")
+                            Workspace.toggleFavorite(root.activePath)
+                    }
+                    onCopyPathRequested: {
+                        if (root.folderActive && root.activePath !== "") {
+                            Workspace.copyText(root.activePath)
+                            toast.show(qsTr("已复制路径"), false)
+                        }
+                    }
+                }
+            }
+
+            // The trailing actions are the same model as the leading ones,
+            // mirrored on the other side of the address bar.
+            Row {
+                id: trailingToolbar
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: implicitWidth
+                spacing: 2
+
+                Repeater {
+                    id: trailingToolbarRepeater
+                    model: root.toolbarTrailingItems
+                    delegate: Loader {
+                        id: trailingToolbarLoader
+                        required property int index
+                        required property string modelData
+                        sourceComponent: pathBar.toolbarComponent(modelData)
+
+                        DragHandler {
+                            target: null
+                            xAxis.enabled: true
+                            yAxis.enabled: false
+                            property real pressX: 0
+                            onActiveChanged: {
+                                if (active) {
+                                    pressX = centroid.scenePosition.x
+                                } else {
+                                    root.finishToolbarDrag("trailing",
+                                                           trailingToolbarLoader.index,
+                                                           pressX + activeTranslation.x)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -6446,7 +6436,7 @@ Window {
                     id: historyChip
                     width: historyRow.implicitWidth + 12
                     height: Theme.controlSm
-                    visible: Workspace.operationsJson !== "[]"
+                    visible: Workspace.operationCount > 0
 
                     Accessible.role: Accessible.Button
                     Accessible.name: Workspace.failureCount > 0
