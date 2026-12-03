@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 /// The shell's scrollbar: a 6 dp capsule that grows to 8 dp under the pointer,

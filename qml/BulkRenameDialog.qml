@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
 
@@ -57,7 +56,7 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("批量重命名")
 
-    function open(paths) {
+    function open(paths: list<string>): void {
         const next = []
         for (let i = 0; i < paths.length; i += 1)
             next.push({ path: paths[i], name: baseNameOf(paths[i]) })
@@ -93,12 +92,12 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.closed()
     }
 
-    function apply() {
+    function apply(): void {
         if (!root.canApply)
             return
         const paths = []
@@ -117,23 +116,23 @@ FocusScope {
 
     // ---- Planning ---------------------------------------------------------
 
-    function baseNameOf(path) {
+    function baseNameOf(path: string): string {
         const parts = path.split(/[\\/]/)
         return parts.length > 0 ? parts[parts.length - 1] : path
     }
 
-    function splitName(name) {
+    function splitName(name: string): var {
         const dot = name.lastIndexOf(".")
         if (dot <= 0)
             return { base: name, ext: "" }
-        return { base: name.slice(0, dot), ext: name.slice(dot) }
+        return { base: name.substring(0, dot), ext: name.substring(dot) }
     }
 
-    function escapeRegExp(text) {
+    function escapeRegExp(text: string): string {
         return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     }
 
-    function padNumber(value, width) {
+    function padNumber(value: int, width: int): string {
         const sign = value < 0 ? "-" : ""
         let digits = String(Math.abs(value))
         while (digits.length < Math.max(0, width))
@@ -141,7 +140,7 @@ FocusScope {
         return sign + digits
     }
 
-    function transformCase(text, how) {
+    function transformCase(text: string, how: string): string {
         if (how === "lower")
             return text.toLocaleLowerCase()
         if (how === "upper")
@@ -157,7 +156,7 @@ FocusScope {
 
     /// Windows' rules, applied on every platform so the preview never promises
     /// a name the backend will refuse.
-    function isInvalidName(name) {
+    function isInvalidName(name: string): bool {
         if (/[<>:"/\\|?*]/.test(name))
             return true
         for (let i = 0; i < name.length; i += 1) {
@@ -168,7 +167,7 @@ FocusScope {
         return /[ .]$/.test(name)
     }
 
-    function newNameFor(entry, index) {
+    function newNameFor(entry: var, index: int): var {
         const parts = root.splitName(entry.name)
         if (root.mode === "sequence") {
             const number = root.start + index * root.step
@@ -189,7 +188,7 @@ FocusScope {
         return root.transformCase(parts.base, root.caseTransform) + parts.ext
     }
 
-    function recompute() {
+    function recompute(): void {
         const items = []
         let renameCount = 0
         let errorCount = 0
@@ -244,7 +243,7 @@ FocusScope {
         root.globalError = globalError
     }
 
-    function errorTextFor(item) {
+    function errorTextFor(item: var): string {
         if (item.errorKey === "empty")
             return qsTr("名称不能为空")
         if (item.errorKey === "invalid")

@@ -76,7 +76,7 @@ Item {
         ? (root.rows.length > 0 ? root.rows : root.normalized(root.actions))
         : []
 
-    function show() {
+    function show(): void {
         root.everOpened = true
         root.closeSubmenu()
         if (contentLoader.item !== null) {
@@ -92,7 +92,7 @@ Item {
         Qt.callLater(root.focusRows)
     }
 
-    function openAt(x, y, items) {
+    function openAt(x: real, y: real, items: var): void {
         root.actions = items || []
         root.openX = x
         root.openY = y
@@ -100,14 +100,14 @@ Item {
         root.show()
     }
 
-    function openAbove(x, y) {
+    function openAbove(x: real, y: real): void {
         root.openX = x
         root.openY = y
         root.above = true
         root.show()
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.actions = []
         root.closeSubmenu()
@@ -115,7 +115,7 @@ Item {
 
     /// Hands the keyboard to the rows, the way `show()` does. The header band
     /// calls it to give the arrow keys back to the menu.
-    function focusRows() {
+    function focusRows(): void {
         if (contentLoader.item !== null) {
             // qmllint disable missing-property
             contentLoader.item.takeFocus()
@@ -127,7 +127,7 @@ Item {
     /// arrive asynchronously, and the menu they belong to is already open.
     /// An open submenu is a snapshot of its parent row, so it is re-read from
     /// the new rows too — the answer may be what it was waiting for.
-    function replaceActions(items) {
+    function replaceActions(items: var): void {
         root.actions = items
         // Re-anchored, not just refilled: the fresh rows may be wider, and the
         // flip decision was made for the old ones.
@@ -135,7 +135,7 @@ Item {
             root.submenuFor(root.submenuIndex)
     }
 
-    function closeSubmenu() {
+    function closeSubmenu(): void {
         root.submenuIndex = -1
         root.submenuActions = []
         if (root.visible)
@@ -146,7 +146,7 @@ Item {
     /// danger, enabled, submenu, separator, header, shortcut }` — into the
     /// shape `MenuList` paints. The index is preserved, so a triggered row maps
     /// back to the caller's array without a second lookup table.
-    function normalized(source) {
+    function normalized(source: var): var {
         const entries = source || []
         const mapped = []
         for (let index = 0; index < entries.length; index += 1) {
@@ -173,7 +173,7 @@ Item {
 
     /// Anchors the submenu to a row's right edge, flipping to the left when the
     /// window edge would clip it.
-    function submenuFor(index) {
+    function submenuFor(index: int): void {
         const entry = root.actions[index]
         if (entry === undefined || entry.submenu === undefined || entry.submenu === null) {
             root.closeSubmenu()
@@ -200,7 +200,7 @@ Item {
         root.submenuActions = entry.submenu
     }
 
-    function triggerIndex(index) {
+    function triggerIndex(index: int): void {
         // `entries` is the painted shape and deliberately drops `id`; the
         // raw source is what knows the verb. A row-based caller has no ids at
         // all, which is how it keeps its own vocabulary.
@@ -220,7 +220,7 @@ Item {
         root.rowTriggered(index)
     }
 
-    function triggerSubmenuIndex(index) {
+    function triggerSubmenuIndex(index: int): void {
         const entry = root.submenuActions[index]
         if (entry === undefined)
             return

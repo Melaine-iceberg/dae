@@ -865,3 +865,90 @@ release 接 qmlprofiler（`--include creating,compiling,binding,javascript,handl
 - 预热**内部**没有可调的：顺序无关，等待会转移。
 - 两次实验的 QML / C++ 改动均已撤回，产品代码只保留 §18、§19 的两处。
 
+## 21. Debug 环境 QML 热重载工作流（Qt 6.12 `qmlpreview`）
+
+在只修改 `qml/` 样式、布局或绑定时，无需每次等待 Rust + C++ 重链接，也无需开启
+`DAE_QML_AOT=1`；利用 Qt 6.12 自带的 `qmlpreview` **Inplace Updates（原位热更新）**
+即可在保留窗口与导航状态的前提下实时刷新界面：
+
+### 21.1 底层机制（无需额外开关）
+
+- `crates/dae-qt/build.rs` 在 `debug` profile 默认定义 `QT_QML_DEBUG`（Release
+  构建除非显式设 `DAE_QML_PROFILE`，否则不会编入调试服务）；[`cpp/qml_debug.cpp`](../crates/dae-qt/cpp/qml_debug.cpp)
+  包含 `<QtQml/qqmldebug.h>` 自动注册 `QQmlTriviallyDestructibleDebuggingEnabler`。
+- `cxx-qt-lib` 的 `QGuiApplication::new()` 会将进程命令行（包括 `qmlpreview` 注入的
+  `-qmljsdebugger=file:...,services:QmlPreview,...`）原样传给 Qt；`crates/dae-qt/src/activation.rs`
+  的 `target_for_arg` 会忽略非路径/非 `dae://` 参数，不会误判为打开目录。
+- `apps/dae/build.rs` 的 `compile_resources` 在每次构建都会在 `<OUT_DIR>` 生成
+  `dae_resources.qrc`，将 `qrc:/qt/qml/dae/qml/*` 精确映射回工作区磁盘路径
+  `qml/*.qml`。将其传给 `qmlpreview --resource` 后，Qt 6.12 会启用
+  `Inplace updates` 直接把磁盘编辑推入运行中的 `QQmlApplicationEngine`。
+
+### 21.2 推荐启动方式
+
+仓库提供跨平台启动脚本 [`scripts/qml-preview.py`](../scripts/qml-preview.py)：
+
+```powershell
+# 构建（不启用 AOT）并挂载最新的 dae_resources.qrc 启动热重载
+python scripts/qml-preview.py --verbose
+
+# 复用已编译的 target/debug/dae，直接启动并带交互命令（restart / replay / quit）
+python scripts/qml-preview.py --no-build --interactive
+
+# 录制或回放交互事件（.qtd），跨进程重启后恢复操作现场
+python scripts/qml-preview.py --no-build -o session.qtd
+python scripts/qml-preview.py --no-build -r session.qtd -- D:\test-dir
+```
+
+若手动调用工具，等价命令为（请确保环境变量中设置 `QML_DISABLE_DISK_CACHE=1`，防止旧
+`.qmlc` 磁盘缓存遮蔽热改文件）：
+
+```powershell
+$env:QML_DISABLE_DISK_CACHE = "1"
+qmlpreview --verbose --resource target\debug\build\dae-app\<hash>\out\dae_resources.qrc target\debug\dae.exe
+```
+
+### 21.3 注意事项（实测核验）
+
+1. **先关闭已运行的 `dae` 实例**：`dae_qt_activation_claim` 为单实例锁，若桌面已有
+   `dae` 在运行，新起进程会把参数转发给旧进程后立刻退出。
+2. **不要在预览构建开 `DAE_QML_AOT=1`**：`QML_DEBUG` 调试服务本就会绕过 AOT 缓存；
+   `scripts/qml-preview.py` 默认剥离 `DAE_QML_AOT`/`DAE_QML_TYPEC`/`DAE_QML_LINT`
+   环境变量以加快构建（可用 `DAE_PREVIEW_KEEP_AOT=1` 保留）。
+3. **增删 QML 文件需重跑一次 `cargo build -p dae-app`**：修改已有 `.qml` 内容可原位热更新；
+   增删文件或调整资源列表需要重新运行 `build.rs` 刷新 `dae_resources.qrc`。
+4. **无头 / offscreen 探针**：默认 `shellFirst`（`DAE_SHELL_FIRST=1`）会等待桌面占位窗的
+   首个 `frameSwapped`；在 `QT_QPA_PLATFORM=offscreen` 下测试时需传 `DAE_SHELL_FIRST=0`。
+5. **原位替换瞬态警告**：热更新替换根组件（如 [`OverviewView.qml`](../qml/OverviewView.qml)）
+   的瞬间，旧子树在被销毁前可能短暂解绑 `parent`，控制台偶发 `Cannot read property '...' of null`
+   属 Qt 6.12 原位拆树期正常现象，新版组件挂载后绑定会立即恢复。
+
+## 22. 运行时 AOT 签名校验（`QV4_FAIL_ON_INVALID_AOT=1`）与 `qtbridge` 调用约束
+
+即使 `qmlcachegen` 在构建期把绑定/函数编译成 C++，Qt 6.12 运行时在启用单元前仍会执行
+`validateLookupSignatures()`；只有全部查找与运行时 `QMetaObject` 签名一致，AOT 代码才会
+生效，否则静默回退到 JS 解释器（设置 `QV4_FAIL_ON_INVALID_AOT=1` 可将其转为致命中止用于验收）：
+
+1. **`.qmltypes` 中的 `Component.name` 必须与运行时 `QMetaObject::className()` 完全一致**：
+   - `qtbridge` 生成的动态元对象类名带完整 Rust 模块路径（如 `dae_qt::appearance::Appearance`、
+     `dae_qt::workspace::workspace_impl::Workspace`），且不注册参数名（`QMetaMethod::parameterNames()`
+     为空）；[`apps/dae/build.rs`](../apps/dae/build.rs) 的 `qobject_meta_name` 与 `push_parameters`
+     按此规则输出 `Component.name` 与无名 `Parameter { type: ... }`，同时保留 `exports: ["dae/<Name> 1.0"]`。
+   - [`crates/dae-qt/cpp/m3_items.h`](../crates/dae-qt/cpp/m3_items.h)、[`terminal_item.h`](../crates/dae-qt/cpp/terminal_item.h)
+     与 [`activation.h`](../crates/dae-qt/cpp/activation.h) 定义在 `namespace dae_qt` 下，手写的
+     `qml/dae/{m3,terminal,activation}/*.qmltypes` 同样需使用 `dae_qt::*` 类名。
+2. **`qtbridge-runtime` `0.4.1` 不可丢弃非 `()` `#[qslot]` 的返回值**：
+   - Qt 6.12 AOT 在 QML 丢弃调用返回值时按 Qt `metacall` 约定传入 `void *args[] = {nullptr, ...}`，
+     而 `qtbridge-runtime` `0.4.1` 的 `DynamicMetaObjectData::handleMetaCallInvoke` 仅检查
+     `returnType.isValid()` 而未判空 `argv[0]`，直接写入空指针导致 `0xC0000005`（`QMetaObject::invokeMethod`
+     不带 `Q_RETURN_ARG` 时同理）。
+   - 因此不消费返回值的 `#[qslot]` 在 Rust 侧统一返回 `()`（`window.rs`、`model.rs`、`preferences.rs`、
+     `tags.rs`、`terminal.rs`），需要在部分调用点读取布尔结果的混合槽（`Shell.focusWindow`、
+     `Workspace.copyText`）在 [`qml/ShellWindow.qml`](../qml/ShellWindow.qml) 中显式消费返回值。
+3. **验证结论**：修复后 `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1`
+   可完整通过启动与 `first-frame`（349.05 ms），全树 `qmlcachegen --dump-aot-stats` 命中率从
+   `5700 / 10508`（`54.24%`，回退 `4808`）提升至 `6227 / 10510`（`59.25%`，回退 `4283`），
+   `"return type var cannot be resolved"` 归零（`0`）。
+
+
+

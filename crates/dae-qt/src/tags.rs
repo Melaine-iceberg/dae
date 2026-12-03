@@ -168,14 +168,15 @@ impl TagStore {
     }
 
     /// Replaces the tags of every path with `ids`. Empty `ids` clears.
-    /// Returns the empty string on success.
     #[qslot]
-    fn set_tags(&mut self, paths: Vec<String>, ids: Vec<String>) -> String {
+    fn set_tags(&mut self, paths: Vec<String>, ids: Vec<String>) {
         let Some(store) = store() else {
-            return failure(MISSING_CONFIG_DIR.to_owned());
+            self.note = failure(MISSING_CONFIG_DIR.to_owned());
+            self.note_changed();
+            return;
         };
         if paths.is_empty() {
-            return String::new();
+            return;
         }
         match store.set_tags(&paths, &ids) {
             Ok(report) => {
@@ -194,21 +195,25 @@ impl TagStore {
                 self.tags_json_changed();
                 self.definitions_changed();
                 self.tags_changed(paths);
-                String::new()
             }
-            Err(error) => failure(error.to_string()),
+            Err(error) => {
+                self.note = failure(error.to_string());
+                self.note_changed();
+            }
         }
     }
 
     /// Adds `id` to every path that lacks it, removes it from every path
     /// that has it — one call for a mixed selection.
     #[qslot]
-    fn toggle_tag(&mut self, paths: Vec<String>, id: String) -> String {
+    fn toggle_tag(&mut self, paths: Vec<String>, id: String) {
         let Some(store) = store() else {
-            return failure(MISSING_CONFIG_DIR.to_owned());
+            self.note = failure(MISSING_CONFIG_DIR.to_owned());
+            self.note_changed();
+            return;
         };
         if paths.is_empty() || id.is_empty() {
-            return String::new();
+            return;
         }
         // Read once for the batch, then write each path with the one id
         // flipped. A mixed selection converges on "all tagged" or "all clear"
@@ -248,16 +253,17 @@ impl TagStore {
         self.tags_json_changed();
         self.definitions_changed();
         self.tags_changed(paths);
-        String::new()
     }
 
     #[qslot]
-    fn clear_tags(&mut self, paths: Vec<String>) -> String {
+    fn clear_tags(&mut self, paths: Vec<String>) {
         let Some(store) = store() else {
-            return failure(MISSING_CONFIG_DIR.to_owned());
+            self.note = failure(MISSING_CONFIG_DIR.to_owned());
+            self.note_changed();
+            return;
         };
         if paths.is_empty() {
-            return String::new();
+            return;
         }
         match store.set_tags(&paths, &[]) {
             Ok(_) => {
@@ -267,9 +273,11 @@ impl TagStore {
                 self.tags_json_changed();
                 self.definitions_changed();
                 self.tags_changed(paths);
-                String::new()
             }
-            Err(error) => failure(error.to_string()),
+            Err(error) => {
+                self.note = failure(error.to_string());
+                self.note_changed();
+            }
         }
     }
 

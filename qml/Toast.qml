@@ -43,7 +43,7 @@ Item {
         root.nextId += 1
     }
 
-    function dismiss(uid) {
+    function dismiss(uid: int): void {
         for (let index = 0; index < messages.count; index += 1) {
             if (messages.get(index).uid === uid) {
                 messages.remove(index)
@@ -55,7 +55,7 @@ Item {
     /// Drops every bubble at once. The shell does not use it today; it exists
     /// because a window closing with a toast up should not leave a timer
     /// writing into a dead model.
-    function dismissAll() {
+    function dismissAll(): void {
         messages.clear()
     }
 

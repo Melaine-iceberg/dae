@@ -214,16 +214,37 @@ fn rustc_llvm_major() -> Option<u32> {
 /// `PATH`), which surfaced as `DAE_QML_AOT=1` failing the release build with
 /// "qmlcachegen was not found" on a machine where qmake had just been used to
 /// compile the C++ bridge.
+fn find_qmake() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("QMAKE") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    if let Some(found) = which(&exe_name("qmake6")).or_else(|| which(&exe_name("qmake"))) {
+        return Some(found);
+    }
+    for key in ["QT_ROOT_DIR", "QTDIR"] {
+        let Some(root) = std::env::var_os(key) else {
+            continue;
+        };
+        for sub in ["bin", "libexec"] {
+            for name in ["qmake6", "qmake"] {
+                let candidate = Path::new(&root).join(sub).join(exe_name(name));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn find_qt_tool(override_var: &str, name: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(override_var) {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
     }
 
-    let qmake = std::env::var_os("QMAKE")
-        .map(PathBuf::from)
-        .or_else(|| which("qmake6").or_else(|| which("qmake")));
-    if let Some(qmake) = qmake {
+    if let Some(qmake) = find_qmake() {
         // `QT_INSTALL_*` is the Qt being built against, `QT_HOST_*` the one
         // providing the tools; for a native build they are the same prefix,
         // and asking both costs one `qmake -query` each.
@@ -282,9 +303,7 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn query_qmake(key: &str) -> Option<PathBuf> {
-    let qmake = std::env::var_os("QMAKE")
-        .map(PathBuf::from)
-        .or_else(|| which("qmake6").or_else(|| which("qmake")))?;
+    let qmake = find_qmake()?;
     let output = Command::new(qmake).args(["-query", key]).output().ok()?;
     if !output.status.success() {
         return None;
@@ -313,20 +332,28 @@ fn prepare_dae_module(out_dir: &Path) -> Result<PathBuf, String> {
     Ok(out_dir.join("modules"))
 }
 
+/// A `#[qslot]` or `#[qsignal]` exposed by a Qt Bridge type.
+struct BridgedMethod {
+    name: String,
+    return_type: Option<String>,
+    params: Vec<(String, String)>,
+}
+
 /// One type that Qt Bridge registers at runtime, as its `QmlElement` impl and
 /// its `#[qobject]` impl declare it.
 struct PortedElement {
     uri: String,
     name: String,
+    meta_name: String,
     major: u8,
     minor: u8,
     singleton: bool,
     prototype: String,
     /// Properties, as (QML name, QML type, optional NOTIFY signal name).
     properties: Vec<(String, String, Option<String>)>,
-    /// Slots and signals, as (QML name, parameter count).
-    slots: Vec<(String, usize)>,
-    signals: Vec<(String, usize)>,
+    /// Slots and signals, with parameter types and optional non-void return type.
+    slots: Vec<BridgedMethod>,
+    signals: Vec<BridgedMethod>,
 }
 
 /// The ported types that are missing from cxx-qt's `plugin.qmltypes`.
@@ -406,10 +433,12 @@ fn ported_qml_elements() -> Vec<PortedElement> {
             } else {
                 "QObject".to_owned()
             };
+            let meta_name = qobject_meta_name(&path, scope, &name);
 
             elements.push(PortedElement {
                 uri,
                 name: name.clone(),
+                meta_name,
                 major,
                 minor,
                 singleton,
@@ -421,6 +450,33 @@ fn ported_qml_elements() -> Vec<PortedElement> {
         }
     }
     elements
+}
+
+fn qobject_meta_name(path: &Path, scope: &str, name: &str) -> String {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let submod = scope
+        .trim_start()
+        .starts_with("#[qobject")
+        .then(|| scope.find('{').map(|open| &scope[..open]))
+        .flatten()
+        .and_then(|header| {
+            header.lines().find_map(|line| {
+                let trimmed = line.trim_start();
+                let rest = trimmed
+                    .strip_prefix("mod ")
+                    .or_else(|| trimmed.strip_prefix("pub mod "))?;
+                let ident = rest.split_whitespace().next()?;
+                (!ident.is_empty()
+                    && ident
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then_some(ident)
+            })
+        });
+    match submod {
+        Some(submod) => format!("dae_qt::{stem}::{submod}::{name}"),
+        None => format!("dae_qt::{stem}::{name}"),
+    }
 }
 
 fn split_qobject_blocks(text: &str) -> Vec<String> {
@@ -451,13 +507,14 @@ fn split_qobject_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
-/// The `#[qslot]`/`#[qsignal]` functions of a file, as (QML name, arity).
+/// The `#[qslot]`/`#[qsignal]` functions of a file, with parameter and return
+/// types mapped to QML metadata names.
 ///
 /// One file carries one ported type, so the markers do not need to be tied back
 /// to an impl block. The QML name follows the same rule the macro applies: with
 /// `ConvertToCamelCase` the identifier is camelCased, otherwise it is exported
 /// verbatim.
-fn bridged_members(text: &str, marker: &str, camel_case: bool) -> Vec<(String, usize)> {
+fn bridged_members(text: &str, marker: &str, camel_case: bool) -> Vec<BridgedMethod> {
     let mut members = Vec::new();
     let mut rest = text;
     while let Some(index) = rest.find(marker) {
@@ -471,12 +528,12 @@ fn bridged_members(text: &str, marker: &str, camel_case: bool) -> Vec<(String, u
         } else {
             name.to_owned()
         };
-        let params = &rest[open + 1..];
+        let params_src = &rest[open + 1..];
         // Match the closing parenthesis: a parameter type can nest parentheses
         // (`Option<...>` no, but a closure or tuple in a default could).
         let mut depth = 1usize;
         let mut end = None;
-        for (offset, byte) in params.bytes().enumerate() {
+        for (offset, byte) in params_src.bytes().enumerate() {
             match byte {
                 b'(' => depth += 1,
                 b')' => {
@@ -490,17 +547,67 @@ fn bridged_members(text: &str, marker: &str, camel_case: bool) -> Vec<(String, u
             }
         }
         let Some(end) = end else { break };
-        let arity = params[..end]
-            .split(',')
-            .filter(|param| {
-                let param = param.trim();
-                !matches!(param, "" | "&self" | "&mut self" | "self" | "mut self")
-            })
-            .count();
-        rest = &params[end..];
-        members.push((name, arity));
+        let mut params = Vec::new();
+        for raw_param in split_top_level_commas(&params_src[..end]) {
+            let trimmed = raw_param.trim();
+            if matches!(trimmed, "" | "&self" | "&mut self" | "self" | "mut self") {
+                continue;
+            }
+            let arg_index = params.len();
+            if let Some((raw_name, raw_ty)) = trimmed.split_once(':') {
+                let cleaned = raw_name.trim().strip_prefix("mut ").unwrap_or(raw_name.trim()).trim();
+                let param_name = if cleaned.is_empty() || cleaned == "_" {
+                    format!("arg{arg_index}")
+                } else {
+                    cleaned.to_owned()
+                };
+                params.push((param_name, qml_type(raw_ty)));
+            } else {
+                params.push((format!("arg{arg_index}"), "var".to_owned()));
+            }
+        }
+
+        let after_params = params_src[end + 1..].trim_start();
+        let return_type = after_params.strip_prefix("->").and_then(|tail| {
+            let body_end = tail.find(['{', ';']).unwrap_or(tail.len());
+            let rust_ret = tail[..body_end].trim();
+            if rust_ret.is_empty() || rust_ret == "()" {
+                None
+            } else {
+                Some(qml_type(rust_ret))
+            }
+        });
+
+        rest = &params_src[end..];
+        members.push(BridgedMethod {
+            name,
+            return_type,
+            params,
+        });
     }
     members
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut angle_depth = 0usize;
+    let mut paren_depth = 0usize;
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b'<' => angle_depth += 1,
+            b'>' => angle_depth = angle_depth.saturating_sub(1),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b',' if angle_depth == 0 && paren_depth == 0 => {
+                parts.push(&text[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 /// The macro's own rule (`qtbridge-gen`'s `case_conv`): the first token keeps a
@@ -636,7 +743,8 @@ fn struct_field_types(text: &str, struct_name: &str) -> HashMap<String, String> 
 /// The QML spelling of a Rust type the bridge can carry. Anything else stays
 /// `var`.
 fn qml_type(rust: &str) -> String {
-    match rust {
+    let normalized: String = rust.chars().filter(|ch| !ch.is_whitespace()).collect();
+    match normalized.as_str() {
         "String" => "QString",
         "bool" => "bool",
         "i32" => "int",
@@ -675,14 +783,13 @@ fn rust_bool_const(body: &str, key: &str) -> Option<bool> {
     }
 }
 
-/// Appends the placeholders for `elements` to a `plugin.qmltypes` document.
+/// Appends the metadata entries for `elements` to a `plugin.qmltypes` document.
 ///
-/// `isTypeOpaque: true` says "this type's property list is not described here":
-/// a binding to one resolves at run time instead of being compiled, which is
-/// exactly the situation — Qt Bridge builds the metaobject at run time. qmllint
-/// still looks call sites up, so the invokables and signals are listed; their
-/// parameter types are `var`, because the Rust signatures are not available here
-/// and only the arity has to match for the lookup to resolve.
+/// Qt Bridge builds the metaobject at run time and writes no `.qmltypes` of its
+/// own, so `qmlcachegen`, `qmltc` and `qmllint` see every `#[qproperty]`,
+/// `#[qslot]` and `#[qsignal]` through these synthesized descriptors. Parameter
+/// and return types are mapped from the Rust signatures via [`qml_type`], while
+/// unmapped Rust types stay `var` and `void` slots omit `type`.
 ///
 /// A singleton is not instantiable, so it mirrors what cxx-qt wrote for the ones
 /// it still owns.
@@ -695,6 +802,7 @@ fn with_port_placeholders(text: &str, elements: &[PortedElement]) -> String {
         let PortedElement {
             uri,
             name,
+            meta_name,
             major,
             minor,
             singleton,
@@ -706,7 +814,7 @@ fn with_port_placeholders(text: &str, elements: &[PortedElement]) -> String {
         let creatable = !singleton;
         blocks.push_str(&format!(
             "    Component {{\n\
-             \x20       name: \"{name}\"\n\
+             \x20       name: \"{meta_name}\"\n\
              \x20       accessSemantics: \"reference\"\n\
              \x20       prototype: \"{prototype}\"\n\
              \x20       exports: [\"{uri}/{name} {major}.{minor}\"]\n\
@@ -729,20 +837,27 @@ fn with_port_placeholders(text: &str, elements: &[PortedElement]) -> String {
                 ));
             }
         }
-        for (name, arity) in slots {
+        for BridgedMethod {
+            name,
+            return_type,
+            params,
+        } in slots
+        {
             blocks.push_str("        Method {\n");
             blocks.push_str(&format!("            name: \"{name}\"\n"));
-            blocks.push_str("            type: \"var\"\n");
-            push_parameters(&mut blocks, *arity);
+            if let Some(ret) = return_type {
+                blocks.push_str(&format!("            type: \"{ret}\"\n"));
+            }
+            push_parameters(&mut blocks, params);
             blocks.push_str("        }\n");
         }
-        for (name, arity) in signals {
-            if *arity == 0 {
+        for BridgedMethod { name, params, .. } in signals {
+            if params.is_empty() {
                 blocks.push_str(&format!("        Signal {{ name: \"{name}\" }}\n"));
             } else {
                 blocks.push_str("        Signal {\n");
                 blocks.push_str(&format!("            name: \"{name}\"\n"));
-                push_parameters(&mut blocks, *arity);
+                push_parameters(&mut blocks, params);
                 blocks.push_str("        }\n");
             }
         }
@@ -755,10 +870,14 @@ fn with_port_placeholders(text: &str, elements: &[PortedElement]) -> String {
     }
 }
 
-fn push_parameters(block: &mut String, arity: usize) {
-    for index in 0..arity {
+// qtbridge's `DynamicMetaObjectBuilder` registers signals and slots without
+// `setParameterNames`, so `QMetaMethod::parameterNames()` are empty at runtime.
+// Omitting `name` (just like Qt's `builtins.qmltypes`) keeps `qmlcachegen`
+// AOT lookup signatures aligned with runtime `validateLookupSignatures`.
+fn push_parameters(block: &mut String, params: &[(String, String)]) {
+    for (_, param_type) in params {
         block.push_str(&format!(
-            "            Parameter {{ name: \"arg{index}\"; type: \"var\" }}\n"
+            "            Parameter {{ type: \"{param_type}\" }}\n"
         ));
     }
 }

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
@@ -65,7 +66,7 @@ FocusScope {
         function onConflictJobIdChanged() { root.applyToAll = false }
     }
 
-    function answer(action) {
+    function answer(action: string): void {
         Workspace.resolveConflict(Workspace.conflictJobId, action, root.applyToAll)
     }
 

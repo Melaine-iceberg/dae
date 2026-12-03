@@ -249,7 +249,7 @@ mod window_impl {
             requested: String,
             blur: bool,
             dark: bool,
-        ) -> bool {
+        ) {
             let material = crate::material::resolve(blur, &requested);
             let token = self.token.borrow().clone();
             let applied = ffi::apply_window_backdrop(&token, material.code(), dark);
@@ -278,7 +278,6 @@ mod window_impl {
                     });
                 }
             }
-            applied
         }
 
         #[qslot]
@@ -289,9 +288,9 @@ mod window_impl {
             right: f64,
             plus_left: f64,
             plus_right: f64,
-        ) -> bool {
+        ) {
             let token = self.token.borrow().clone();
-            ffi::set_window_caption_client(&token, left, right, plus_left, plus_right)
+            let _ = ffi::set_window_caption_client(&token, left, right, plus_left, plus_right);
         }
 
         #[qslot]
@@ -319,10 +318,10 @@ mod window_impl {
 
         #[qslot]
 
-        pub fn set_taskbar_progress(&self, state: String, progress: f64) -> bool {
+        pub fn set_taskbar_progress(&self, state: String, progress: f64) {
             #[cfg(windows)]
             {
-                return windows_taskbar::set_progress(
+                let _ = windows_taskbar::set_progress(
                     ffi::native_window_handle(&self.token.borrow()),
                     state.as_str(),
                     progress,
@@ -331,7 +330,6 @@ mod window_impl {
             #[cfg(not(windows))]
             {
                 let _ = (state, progress);
-                false
             }
         }
     }

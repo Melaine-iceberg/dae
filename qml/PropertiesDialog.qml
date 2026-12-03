@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
@@ -86,7 +85,7 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("属性")
 
-    function open(path) {
+    function open(path: string): void {
         root.path = path
         root.tab = "general"
         root.recursive = false
@@ -110,7 +109,7 @@ FocusScope {
     }
 
     /// The controller's stable token as the one sentence the tab shows.
-    function signatureStatusText() {
+    function signatureStatusText(): string {
         switch (controller.signatureStatus) {
         case "valid": return qsTr("有效")
         case "unsigned": return qsTr("未签名")
@@ -123,7 +122,7 @@ FocusScope {
     /// Re-syncs the ACL draft from the latest snapshot. The JSON lands after
     /// `loading` clears, so it gets its own change handler rather than riding
     /// `onLoadingChanged`.
-    function syncAclDraft() {
+    function syncAclDraft(): void {
         let entries = []
         if (controller.aclEntriesJson !== "") {
             try {
@@ -138,7 +137,7 @@ FocusScope {
 
     /// Replaces one field of one draft entry. The array is reassigned rather
     /// than mutated in place so the Repeater sees the change.
-    function updateAclEntry(index, key, value) {
+    function updateAclEntry(index: int, key: string, value: var): void {
         const draft = root.aclDraft.slice()
         const entry = Object.assign({}, draft[index])
         entry[key] = value
@@ -146,13 +145,13 @@ FocusScope {
         root.aclDraft = draft
     }
 
-    function removeAclEntry(index) {
+    function removeAclEntry(index: int): void {
         const draft = root.aclDraft.slice()
         draft.splice(index, 1)
         root.aclDraft = draft
     }
 
-    function addAclEntry() {
+    function addAclEntry(): void {
         const name = root.aclNewName.trim()
         if (name === "")
             return
@@ -176,7 +175,7 @@ FocusScope {
 
     /// Writes the draft's explicit entries back. Inherited and base entries
     /// are shown but never sent: the core keeps them itself.
-    function saveAcl() {
+    function saveAcl(): void {
         const specs = []
         for (let index = 0; index < root.aclDraft.length; index += 1) {
             const entry = root.aclDraft[index]
@@ -193,7 +192,7 @@ FocusScope {
 
     /// The preset labels differ per platform: Windows speaks Explorer's
     /// read/modify/full control, POSIX speaks the rwx triplets.
-    function aclRightsLabel(preset) {
+    function aclRightsLabel(preset: string): string {
         if (root.aclWindows) {
             switch (preset) {
             case "read": return qsTr("读取")
@@ -210,13 +209,13 @@ FocusScope {
         return preset
     }
 
-    function close() {
+    function close(): void {
         controller.close()
         root.visible = false
         root.closed()
     }
 
-    function save() {
+    function save(): void {
         if (!root.canSave)
             return
         if (root.tab === "security") {
@@ -228,7 +227,7 @@ FocusScope {
                         root.draftSystem, root.recursive)
     }
 
-    function copyValue(text) {
+    function copyValue(text: string): void {
         if (text !== "" && Workspace.copyText(text))
             root.copiedAlgorithm = text
         copyTimer.restart()

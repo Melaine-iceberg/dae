@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 
 // The navigation column: the five places people reach for, then extra places
@@ -59,12 +58,13 @@ Item {
     /// §7.3.2: folded groups, remembered across launches. The value is the
     /// same comma-separated list the preference stores, so there is one
     /// spelling of "Pinned is folded" in the process.
-    readonly property var foldedSections: {
+    readonly property list<string> emptyList: []
+    readonly property list<string> foldedSections: {
         const raw = ExplorerPrefs.foldedSidebarSections
-        return raw === "" ? [] : raw.split(",")
+        return raw === "" ? root.emptyList : raw.split(",")
     }
 
-    function isFolded(section) {
+    function isFolded(section: string): bool {
         if (section === "")
             return false
         return root.foldedSections.indexOf(section) >= 0
@@ -72,7 +72,7 @@ Item {
 
     /// Folds or unfolds a group and persists the whole list. The order is the
     /// sidebar's own section order, so the stored value is stable.
-    function toggleSection(section) {
+    function toggleSection(section: string): void {
         if (section === "")
             return
         const next = root.foldedSections.slice()
@@ -89,7 +89,7 @@ Item {
 
     /// The section of a row, asked of the model rather than of a delegate:
     /// folded rows have no delegate to ask.
-    function sectionAtRow(row) {
+    function sectionAtRow(row: int): string {
         if (!sidebarModel || row < 0 || row >= list.count)
             return ""
         return sidebarModel.sectionAt(row)
@@ -120,7 +120,7 @@ Item {
         id: sidebarModel
     }
 
-    function pathEquals(left, right) {
+    function pathEquals(left: string, right: string): bool {
         if (left === "" || right === "")
             return false
         let a = left.replace(/[\\/]+$/, "")
@@ -136,7 +136,7 @@ Item {
     /// model had to fall back; an unmounted one has no mount point, so its
     /// capacity is the only handle it has — the same "476 GB Volume" GNOME
     /// Files shows.
-    function volumeTitle(row) {
+    function volumeTitle(row: var): string {
         if (!row.isVolume || row.name !== "")
             return row.name
         if (row.detail !== "")
@@ -144,15 +144,15 @@ Item {
         return qsTr("未挂载的卷")
     }
 
-    function volumeExpanded(path) {
+    function volumeExpanded(path: string): bool {
         return volumeRevision >= 0 && expandedVolumes[path] === true
     }
 
-    function volumeOpened(path) {
+    function volumeOpened(path: string): bool {
         return volumeRevision >= 0 && openedVolumes[path] === true
     }
 
-    function toggleVolume(path) {
+    function toggleVolume(path: string): void {
         if (path === "")
             return
         const next = ({})
@@ -176,7 +176,7 @@ Item {
 
     /// §8.3: where F6 puts focus when the ring reaches the sidebar. The list
     /// holds the keyboard cursor, so focus goes there rather than to the pane.
-    function takeFocus() {
+    function takeFocus(): void {
         list.forceActiveFocus()
     }
 
@@ -185,7 +185,7 @@ Item {
     /// at 1 — otherwise the first press after tabbing in would skip a row.
     /// Rows inside a folded group are stepped over: a cursor nobody can see is
     /// a cursor nobody can use.
-    function moveCursor(delta) {
+    function moveCursor(delta: int): void {
         if (list.count === 0)
             return
         let index = list.currentIndex
@@ -203,7 +203,7 @@ Item {
     }
 
     /// Runs the row under the cursor through the same branch the pointer uses.
-    function activateCursor() {
+    function activateCursor(): void {
         const item = list.currentItem
         // qmllint disable missing-property
         if (item !== null && item.activate !== undefined)
@@ -213,7 +213,7 @@ Item {
 
     /// → opens a volume's tree, ← closes it. On any other row the key does
     /// nothing: a sidebar has no depth to walk into.
-    function unfoldCursor(open) {
+    function unfoldCursor(open: bool): void {
         const item = list.currentItem
         // qmllint disable missing-property
         if (item === null || item.isVolume !== true)
@@ -224,7 +224,7 @@ Item {
         // qmllint enable missing-property
     }
 
-    function sectionLabel(value) {
+    function sectionLabel(value: string): string {
         switch (value) {
         case "Pinned": return qsTr("已固定")
         case "Disks": return Qt.platform.os === "osx" ? qsTr("宗卷") : qsTr("磁盘")
@@ -236,7 +236,7 @@ Item {
 
     /// `name` comes from `SidebarModel`; translating only the built-in places
     /// and action rows keeps a favourite entry named "文档" intact.
-    function rowLabel(name) {
+    function rowLabel(name: string): string {
         switch (name) {
         case "Home": return qsTr("主目录")
         case "Desktop": return qsTr("桌面")
@@ -253,7 +253,7 @@ Item {
         }
     }
 
-    function detailLabel(value) {
+    function detailLabel(value: string): string {
         const count = /^(\d+) items?$/.exec(value)
         if (count)
             return qsTr("%1 项").arg(count[1])
@@ -267,7 +267,7 @@ Item {
     /// which drawn glyph that name becomes. A favourite is a star, a disk is a
     /// drive, and a WSL distro is a network location because that is how it is
     /// reached.
-    function glyphKind(icon) {
+    function glyphKind(icon: string): string {
         switch (icon) {
         case "home": return "home"
         case "desktop": return "desktop"
@@ -289,7 +289,7 @@ Item {
 
     /// A folder drag lands here from the listing or Explorer. Only local
     /// folders are pinned; `addFavoritePaths` drops the rest.
-    function dropFavorites(drag) {
+    function dropFavorites(drag: var): void {
         const paths = Workspace.localDropPaths(drag.urls)
         if (paths.length === 0) {
             drag.accepted = false
@@ -301,7 +301,7 @@ Item {
     }
 
     /// Accepts a file drag for one destination and lights that row.
-    function armDrop(path, drag) {
+    function armDrop(path: string, drag: var): void {
         root.dropTargetPath = path
         drag.accept(Qt.MoveAction)
     }
@@ -1242,7 +1242,7 @@ Item {
             }
         }
 
-        function dropTag(drag, tagId) {
+        function dropTag(drag: var, tagId: string): void {
             const paths = Workspace.localDropPaths(drag.urls)
             if (paths.length === 0) {
                 drag.accepted = false

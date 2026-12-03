@@ -55,36 +55,36 @@ Item {
         root.visible = false
     }
 
-    function dismiss() {
+    function dismiss(): void {
         root.visible = false
         root.canceled()
     }
 
-    function setProvider(value) {
+    function setProvider(value: string): void {
         if (root.provider === value)
             return
         root.provider = value
         root.errorText = ""
     }
 
-    function setAuthorizing(value) {
+    function setAuthorizing(value: bool): void {
         root.authorizing = value
         if (value)
             root.errorText = ""
     }
 
-    function applyResult(ok, message) {
+    function applyResult(ok: bool, message: string): void {
         root.authorizing = false
         if (!ok)
             root.errorText = Localize.message(message)
     }
 
-    function applyError(message) {
+    function applyError(message: string): void {
         root.authorizing = false
         root.errorText = Localize.message(message)
     }
 
-    function guideText() {
+    function guideText(): string {
         switch (root.provider) {
         case "onedrive":
             return qsTr("在 Azure 门户的「应用注册」中创建应用（支持任何组织目录和个人账户），并在「移动和桌面应用程序」平台下添加重定向 URI。")
@@ -95,7 +95,7 @@ Item {
         }
     }
 
-    function secretLabel() {
+    function secretLabel(): string {
         return root.provider === "onedrive" ? "Client Secret" : qsTr("Client Secret（可选）")
     }
 

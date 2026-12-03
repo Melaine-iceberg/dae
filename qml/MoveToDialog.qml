@@ -19,7 +19,7 @@ FocusScope {
     property color accent: Theme.accent
 
     /// The paths being moved.
-    property var paths: []
+    property list<string> paths: []
     /// The folder the list is showing.
     property string current: ""
     /// The folder the user picked, empty when they typed nothing else.
@@ -60,21 +60,21 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: root.actionTitle
 
-    function open(destination, moving) {
+    function open(destination: string, moving: list<string>): void {
         root.extractSource = ""
-        root.paths = (moving || []).slice()
+        root.paths = moving
         root.present(destination)
     }
 
     /// "解压到新文件夹…": the archive replaces the moved paths as the
     /// subject, and the picked folder is handed to `extractArchive`.
-    function openExtract(destination, source) {
+    function openExtract(destination: string, source: string): void {
         root.extractSource = source
         root.paths = []
         root.present(destination)
     }
 
-    function present(destination) {
+    function present(destination: string): void {
         root.origin = destination
         root.picked = ""
         root.pathError = ""
@@ -87,12 +87,12 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.closed()
     }
 
-    function browse(path) {
+    function browse(path: string): void {
         const clean = root.normalize(path)
         if (clean === "")
             return
@@ -103,7 +103,7 @@ FocusScope {
         browser.load(clean)
     }
 
-    function normalize(path) {
+    function normalize(path: string): string {
         let next = (path || "").trim()
         if (next === "")
             return ""
@@ -111,11 +111,11 @@ FocusScope {
         // drive's working directory, not its root.
         while (next.length > 1 && /[\\/]$/.test(next)
                && !/^[A-Za-z]:[\\/]$/.test(next))
-            next = next.slice(0, -1)
+            next = next.substring(0, next.length - 1)
         return next
     }
 
-    function parentOf(path) {
+    function parentOf(path: string): string {
         if (/^[A-Za-z]:[\\/]$/.test(path))
             return path
         if (path === "/" || path === "")
@@ -124,11 +124,11 @@ FocusScope {
         if (index <= 0)
             return path
         if (index === 2 && /^[A-Za-z]:/.test(path))
-            return path.slice(0, 3)
-        return path.slice(0, index)
+            return path.substring(0, 3)
+        return path.substring(0, index)
     }
 
-    function accept() {
+    function accept(): void {
         const target = root.normalize(root.picked !== "" ? root.picked : pathInput.text)
         if (target === "") {
             root.pathError = qsTr("请输入目标路径")

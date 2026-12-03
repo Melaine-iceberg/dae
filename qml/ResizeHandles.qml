@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Frameless windows have no native resize border. On Windows the hit test in

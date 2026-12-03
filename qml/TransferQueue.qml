@@ -71,7 +71,7 @@ Item {
         }
     }
 
-    function syncTransfers() {
+    function syncTransfers(): void {
         const rows = JSON.parse(root.transfersJson)
         for (let i = transferModel.count - 1; i >= 0; i -= 1) {
             const id = transferModel.get(i).jobId
@@ -118,12 +118,12 @@ Item {
     /// Kept for the shell's call site. The plate is anchored to the bottom of
     /// the window rather than to the chip: at 326 px it would otherwise jump
     /// sideways every time the progress digits changed width.
-    function openAbove(x, y) {
+    function openAbove(x: real, y: real): void {
         root.visible = true
         root.forceActiveFocus()
     }
 
-    function close() {
+    function close(): void {
         root.speedMenuOpen = false
         root.visible = false
     }

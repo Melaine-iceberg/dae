@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 // The search field's filter row: which mode is searching, how strictly, and
 // which kinds of file may answer.

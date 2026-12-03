@@ -78,7 +78,7 @@ Item {
     /// Opens with protocol, host and port filled — the shape a discovered
     /// server arrives in. Credentials are never pre-filled: nothing an
     /// advertiser publishes is trusted as a secret.
-    function openWith(protocol, host, port) {
+    function openWith(protocol: string, host: string, port: var): void {
         root.open()
         root.protocol = protocol
         hostField.value = host
@@ -86,27 +86,27 @@ Item {
         root.clearStatus()
     }
 
-    function dismiss() {
+    function dismiss(): void {
         if (root.saving)
             return
         root.visible = false
         root.canceled()
     }
 
-    function setProtocol(value) {
+    function setProtocol(value: string): void {
         if (root.protocol === value)
             return
         root.protocol = value
         root.clearStatus()
     }
 
-    function clearStatus() {
+    function clearStatus(): void {
         root.testOk = false
         root.testMessage = ""
         root.errorText = ""
     }
 
-    function setTesting(value) {
+    function setTesting(value: bool): void {
         root.testing = value
         if (value) {
             root.testOk = false
@@ -115,7 +115,7 @@ Item {
         }
     }
 
-    function applyTestResult(ok, message) {
+    function applyTestResult(ok: bool, message: string): void {
         root.testing = false
         root.testOk = ok
         root.testMessage = Localize.message(message)
@@ -123,13 +123,13 @@ Item {
             root.errorText = ""
     }
 
-    function setSaving(value) {
+    function setSaving(value: bool): void {
         root.saving = value
         if (value)
             root.errorText = ""
     }
 
-    function applySaveError(message) {
+    function applySaveError(message: string): void {
         root.saving = false
         root.errorText = Localize.message(message)
     }

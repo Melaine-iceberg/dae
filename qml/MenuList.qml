@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 // The rows of a menu.
 //
@@ -44,7 +43,7 @@ FocusScope {
     /// column that breaks for the selected row reads as a fault rather than as
     /// a mark. `widthFor` needs the same answer before any row exists, which is
     /// why this is a question about the entries rather than about the rows.
-    function gutterFor(entries) {
+    function gutterFor(entries: var): bool {
         const rows = entries || []
         for (let index = 0; index < rows.length; index += 1) {
             const entry = rows[index]
@@ -66,7 +65,7 @@ FocusScope {
     /// 212–286 range the design uses — below it a two-word menu looks like a
     /// stamp, above it a long entry turns the menu into a banner and pushes
     /// the pointer away from the list it belongs to.
-    function widthFor(entries) {
+    function widthFor(entries: var): real {
         const rows = entries || []
         const indent = root.gutterFor(rows) ? 34 : 12
         let widest = 0
@@ -123,7 +122,7 @@ FocusScope {
     onItemsChanged: root.recomputeWidth()
     Component.onCompleted: root.recomputeWidth()
 
-    function recomputeWidth() {
+    function recomputeWidth(): void {
         root.naturalWidth = root.widthFor(root.items)
     }
 
@@ -152,7 +151,7 @@ FocusScope {
     implicitHeight: Math.min(root.contentHeight, root.maxHeight)
     implicitWidth: root.naturalWidth
 
-    function isSelectable(index) {
+    function isSelectable(index: int): bool {
         const entry = root.items[index]
         if (entry === undefined || entry === null)
             return false
@@ -161,7 +160,7 @@ FocusScope {
         return entry.disabled !== true && entry.enabled !== false
     }
 
-    function firstSelectable() {
+    function firstSelectable(): int {
         for (let index = 0; index < root.items.length; index += 1) {
             if (root.isSelectable(index))
                 return index
@@ -169,7 +168,7 @@ FocusScope {
         return -1
     }
 
-    function moveCurrent(delta) {
+    function moveCurrent(delta: int): void {
         if (root.items.length === 0)
             return
         let index = root.currentIndex
@@ -185,7 +184,7 @@ FocusScope {
         }
     }
 
-    function activateCurrent() {
+    function activateCurrent(): void {
         if (root.isSelectable(root.currentIndex))
             root.triggered(root.currentIndex)
     }
@@ -193,7 +192,7 @@ FocusScope {
     /// The delegate for a row, so a host can anchor a submenu to it. Rows are
     /// not a uniform height (a separator is 9, a group label 22), so the index
     /// cannot be multiplied by a constant.
-    function rowItemAt(index) {
+    function rowItemAt(index: int): Item {
         return rowRepeater.itemAt(index)
     }
 
@@ -202,7 +201,7 @@ FocusScope {
     /// the panel, so Enter works immediately; an already-valid highlight is
     /// kept, because hovering a row must not send the highlight back to the
     /// top of the list.
-    function takeFocus() {
+    function takeFocus(): void {
         root.forceActiveFocus()
         if (!root.isSelectable(root.currentIndex))
             root.currentIndex = root.firstSelectable()
@@ -212,7 +211,7 @@ FocusScope {
     /// Back to the first row. The panels are reused between openings, so
     /// without this a menu opened near the window's bottom edge would start
     /// scrolled to wherever the last one left off.
-    function resetScroll() {
+    function resetScroll(): void {
         flick.contentY = 0
     }
 
@@ -220,7 +219,7 @@ FocusScope {
     /// a row reached by the pointer is already on screen. A zero height means
     /// the panel has not been laid out yet, and scrolling then would leave the
     /// list one row off before it ever appeared.
-    function revealCurrent() {
+    function revealCurrent(): void {
         if (flick.height <= 0)
             return
         const row = rowRepeater.itemAt(root.currentIndex)

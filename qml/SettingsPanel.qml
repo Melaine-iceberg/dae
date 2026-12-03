@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQuick.Dialogs
 import QtQml.Models
 import Qt.labs.synchronizer
@@ -66,7 +65,7 @@ FocusScope {
     /// in another window shows up here too.
     property int tagRevision: 0
 
-    function createTag(name, color) {
+    function createTag(name: string, color: string): void {
         root.tagError = ""
         if (TagStore.createTag(name, color) === "") {
             root.tagError = TagStore.note !== "" ? root.backendError(TagStore.note)
@@ -76,14 +75,14 @@ FocusScope {
         draftName.text = ""
     }
 
-    function updateTag(id, name, color) {
+    function updateTag(id: string, name: string, color: string): void {
         root.tagError = ""
         const error = TagStore.updateTag(id, name, color)
         if (error !== "")
             root.tagError = root.backendError(error)
     }
 
-    function removeTag(id) {
+    function removeTag(id: string): void {
         root.tagError = ""
         const error = TagStore.removeTag(id)
         if (error !== "")
@@ -92,7 +91,7 @@ FocusScope {
 
     /// The tag store's one reply shape: JSON, with `ok` deciding whether the
     /// other keys are counters or an `error`.
-    function tagReply(raw) {
+    function tagReply(raw: string): var {
         try {
             return JSON.parse(String(raw))
         } catch (error) {
@@ -100,7 +99,7 @@ FocusScope {
         }
     }
 
-    function exportTags(path) {
+    function exportTags(path: string): void {
         const reply = root.tagReply(TagStore.exportDefinitions(path))
         root.tagTaskFailed = !reply.ok
         root.tagTaskStatus = reply.ok
@@ -108,7 +107,7 @@ FocusScope {
             : root.backendError(String(reply.error))
     }
 
-    function importTags(path) {
+    function importTags(path: string): void {
         const reply = root.tagReply(TagStore.importDefinitions(path))
         if (!reply.ok) {
             root.tagTaskFailed = true
@@ -126,7 +125,7 @@ FocusScope {
         root.tagTaskStatus = text
     }
 
-    function rebuildTagIndex() {
+    function rebuildTagIndex(): void {
         const reply = root.tagReply(TagStore.rebuildIndex())
         if (!reply.ok) {
             root.tagTaskFailed = true
@@ -367,7 +366,7 @@ FocusScope {
         return rows
     }
 
-    function open() {
+    function open(): void {
         root.visible = true
         root.page = "appearance"
         root.captureId = ""
@@ -386,25 +385,25 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.captureId = ""
         root.closed()
     }
 
-    function syncTerminalFields() {
+    function syncTerminalFields(): void {
         sizeInput.text = Workspace.terminalFontSize
         heightInput.text = Workspace.terminalLineHeight.toFixed(2)
         familyInput.text = Workspace.terminalFontFamily
         shellInput.text = ExplorerPrefs.terminalShell
     }
 
-    function syncFontFields() {
+    function syncFontFields(): void {
         uiFontInput.text = Appearance.uiFontFamily
         monoFontInput.text = Appearance.monoFontFamily
     }
 
-    function saveFonts() {
+    function saveFonts(): void {
         const ui = uiFontInput.text.trim()
         const mono = monoFontInput.text.trim()
         const installed = Theme.installedFontFamilies()
@@ -436,7 +435,7 @@ FocusScope {
     /// True when the landing page hides `section`. The stored value is a
     /// comma-separated list of hidden names, so an empty string means all four
     /// widgets are on.
-    function homeSectionHidden(section) {
+    function homeSectionHidden(section: string): bool {
         const parts = ExplorerPrefs.hiddenHomeSections.split(",")
         for (let index = 0; index < parts.length; index += 1) {
             if (parts[index].trim() === section)
@@ -445,7 +444,7 @@ FocusScope {
         return false
     }
 
-    function toggleHomeSection(section) {
+    function toggleHomeSection(section: string): void {
         const parts = []
         const stored = ExplorerPrefs.hiddenHomeSections.split(",")
         for (let index = 0; index < stored.length; index += 1) {
@@ -458,7 +457,7 @@ FocusScope {
         ExplorerPrefs.setString("hiddenHomeSections", parts.join(","))
     }
 
-    function refreshActions() {
+    function refreshActions(): void {
         try {
             root.actionDefinitions = JSON.parse(Workspace.customActionDefinitions())
         } catch (error) {
@@ -466,13 +465,13 @@ FocusScope {
         }
     }
 
-    function bindingText(binding) {
+    function bindingText(binding: string): string {
         return binding ? ShortcutJS.display(binding, root.isMac) : qsTr("未绑定")
     }
 
     /// Recognise fixed backend messages so the panel can translate them; a
     /// save error with a path suffix is kept verbatim.
-    function backendError(text) {
+    function backendError(text: string): string {
         switch (text) {
         case "Unknown shortcut action": return qsTr("未知的快捷键操作")
         case "Invalid shortcut format": return qsTr("快捷键格式无效")
@@ -486,7 +485,7 @@ FocusScope {
     }
 
     /// The platform layer reports the manual follow-up as a fixed sentence.
-    function localizeDetail(text) {
+    function localizeDetail(text: string): string {
         switch (text) {
         case "Confirm dae on the Default apps page in Windows Settings.":
             return qsTr("Windows 需要你在系统设置的「默认应用」页确认 dae。")
@@ -498,11 +497,11 @@ FocusScope {
         }
     }
 
-    function bindingFor(id) {
+    function bindingFor(id: string): string {
         return root.shortcutMap && root.shortcutMap[id] ? root.shortcutMap[id] : ""
     }
 
-    function conflictFor(id, binding) {
+    function conflictFor(id: string, binding: string): string {
         if (!binding)
             return ""
         for (let groupIndex = 0; groupIndex < shortcutGroups.length; ++groupIndex) {
@@ -519,19 +518,19 @@ FocusScope {
 
     readonly property bool capturing: root.captureId !== ""
 
-    function beginCapture(id, label) {
+    function beginCapture(id: string, label: string): void {
         root.captureId = id
         root.captureLabel = label
         root.shortcutError = ""
         captureLayer.forceActiveFocus()
     }
 
-    function cancelCapture() {
+    function cancelCapture(): void {
         root.captureId = ""
         root.forceActiveFocus()
     }
 
-    function commitCapture(binding) {
+    function commitCapture(binding: string): void {
         const id = root.captureId
         if (id === "")
             return
@@ -549,7 +548,7 @@ FocusScope {
         root.forceActiveFocus()
     }
 
-    function handleCaptureKey(event) {
+    function handleCaptureKey(event: var): void {
         if (event.key === Qt.Key_Escape) {
             root.cancelCapture()
             event.accepted = true
@@ -569,7 +568,7 @@ FocusScope {
         event.accepted = true
     }
 
-    function saveTerminal() {
+    function saveTerminal(): void {
         const size = parseInt(sizeInput.text, 10)
         const lineHeight = parseFloat(heightInput.text)
         if (!(size >= 8 && size <= 24)) {
@@ -3189,7 +3188,7 @@ FocusScope {
 
     /// The dialog hands back a URL; the preference stores a native path so the
     /// INI stays readable and `Image.source` can rebuild the URL.
-    function localPath(url) {
+    function localPath(url: var): string {
         let text = String(url)
         if (text.startsWith("file:///"))
             text = text.substring(8)

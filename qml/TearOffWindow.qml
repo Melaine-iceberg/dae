@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // A second window is the same object as the first. Gate 4 measured this shape:

@@ -3178,7 +3178,7 @@ mod rows {
         }
 
         #[qslot]
-        fn invert_selection(&mut self) -> i32 {
+        fn invert_selection(&mut self) {
             let runs = {
                 let Self {
                     rows, selection, ..
@@ -3186,7 +3186,6 @@ mod rows {
                 selection.invert(rows)
             };
             self.publish_selection(runs);
-            self.selection.count()
         }
 
         #[qslot]

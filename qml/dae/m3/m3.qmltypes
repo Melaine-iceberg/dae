@@ -6,7 +6,7 @@ Module {
     Component {
         file: "m3_items.h"
         lineNumber: 34
-        name: "M3ProgressItem"
+        name: "dae_qt::M3ProgressItem"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.m3/ProgressIndicator 1.0"]
@@ -29,7 +29,7 @@ Module {
     Component {
         file: "m3_items.h"
         lineNumber: 96
-        name: "M3LoaderItem"
+        name: "dae_qt::M3LoaderItem"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.m3/LoadingIndicator 1.0"]
@@ -46,7 +46,7 @@ Module {
     Component {
         file: "m3_items.h"
         lineNumber: 147
-        name: "ChromeTabShape"
+        name: "dae_qt::ChromeTabShape"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.m3/ChromeTabShape 1.0"]
@@ -67,7 +67,7 @@ Module {
     Component {
         file: "m3_items.h"
         lineNumber: 192
-        name: "InkRippleItem"
+        name: "dae_qt::InkRippleItem"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.m3/InkRippleEffect 1.0"]
@@ -89,7 +89,7 @@ Module {
     Component {
         file: "m3_items.h"
         lineNumber: 233
-        name: "ChromeSpinnerItem"
+        name: "dae_qt::ChromeSpinnerItem"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.m3/ChromeSpinner 1.0"]

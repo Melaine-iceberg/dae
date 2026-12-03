@@ -1,4 +1,5 @@
 pragma Singleton
+pragma ComponentBehavior: Bound
 import QtQuick
 // The Rust singletons (`Appearance`, `Workspace`) live in module `dae`, which
 // the shell's own files reach through the qrc path's implicit import. A
@@ -90,16 +91,16 @@ QtObject {
     /// shows a dozen selected things side by side and a grey pill reads as
     /// "disabled" rather than "chosen".
     readonly property color secondaryContainer: dark
-        ? hslColor(accentHue, 0.36, 0.25)
-        : hslColor(accentHue, 0.72, 0.90)
+        ? hslColor(accentHue, 0.36, 0.25, 1)
+        : hslColor(accentHue, 0.72, 0.90, 1)
     /// Tertiary is the seed rotated 60°: the expressive counterweight used for
     /// badges, pinned marks and one-off emphasis.
     readonly property color tertiary: dark
-        ? hslColor(accentHue + 60, 0.42, 0.78)
-        : hslColor(accentHue + 60, 0.38, 0.36)
+        ? hslColor(accentHue + 60, 0.42, 0.78, 1)
+        : hslColor(accentHue + 60, 0.38, 0.36, 1)
     readonly property color tertiaryContainer: dark
-        ? hslColor(accentHue + 60, 0.38, 0.27)
-        : hslColor(accentHue + 60, 0.52, 0.90)
+        ? hslColor(accentHue + 60, 0.38, 0.27, 1)
+        : hslColor(accentHue + 60, 0.52, 0.90, 1)
 
     /// Error roles. The filled error colour stays the shell's existing red;
     /// the containers are the M3 pairing.
@@ -129,12 +130,12 @@ QtObject {
         dark ? mix(accent, white, 0.82) : mix(accent, black, 0.72))
     readonly property color inkOnSecondary: readableInk(secondary)
     readonly property color inkOnSecondaryContainer: readableInk(secondaryContainer,
-        dark ? hslColor(accentHue, 0.55, 0.93)
-             : hslColor(accentHue, 0.55, 0.13))
+        dark ? hslColor(accentHue, 0.55, 0.93, 1)
+             : hslColor(accentHue, 0.55, 0.13, 1))
     readonly property color inkOnTertiary: readableInk(tertiary)
     readonly property color inkOnTertiaryContainer: readableInk(tertiaryContainer,
-        dark ? hslColor(accentHue + 60, 0.65, 0.90)
-             : hslColor(accentHue + 60, 0.60, 0.14))
+        dark ? hslColor(accentHue + 60, 0.65, 0.90, 1)
+             : hslColor(accentHue + 60, 0.60, 0.14, 1))
     readonly property color inkOnError: readableInk(error, errorSolidInk)
     readonly property color inkOnErrorContainer: readableInk(errorContainer,
         errorContainerInk)
@@ -227,7 +228,7 @@ QtObject {
     /// The veil painted over a native backdrop. Only the chrome bar (`panel`
     /// false) stays translucent so the backdrop reads through it; every panel
     /// surface is solid, which confines the material to the tab bar alone.
-    function backdropTint(material, isDark, panel) {
+    function backdropTint(material: string, isDark: bool, panel: bool): color {
         if (material === "none" || panel)
             return isDark ? theme.window : theme.chrome
         const blur = material === "blur"
@@ -327,7 +328,7 @@ QtObject {
 
     /// The mark colour for a file family. `family` is what
     /// `dae-qt::model::category_of()` reports; an unknown value is `other`.
-    function fileColor(family) {
+    function fileColor(family: string): color {
         const table = dark ? fileFamiliesDark : fileFamiliesLight
         return table[family] !== undefined ? table[family] : table["other"]
     }
@@ -342,15 +343,15 @@ QtObject {
 
     /// The eight tag colours: fixed options at one lightness, because a free
     /// picker cannot promise that any two tags stay legible on both themes.
-    readonly property var tagPaletteLight: [
+    readonly property list<string> tagPaletteLight: [
         "#a3392f", "#9a5a20", "#7d6a12", "#2f6b34",
         "#1d6560", "#2b5590", "#5b3f92", "#5c6169"
     ]
-    readonly property var tagPaletteDark: [
+    readonly property list<string> tagPaletteDark: [
         "#e08585", "#e0a377", "#ddc274", "#8fc48c",
         "#7fc3bd", "#82a9dd", "#ab93dd", "#a8adb4"
     ]
-    readonly property var tagColors: dark ? tagPaletteDark : tagPaletteLight
+    readonly property list<string> tagColors: dark ? tagPaletteDark : tagPaletteLight
     readonly property var tagLegacyMap: ({
             "#4c8dff": 5,
             "#e0524d": 0,
@@ -364,7 +365,7 @@ QtObject {
 
     /// The option index a stored colour stands for, or -1 for a hand-edited
     /// value outside the fixed eight.
-    function tagColorIndex(value) {
+    function tagColorIndex(value: string): int {
         const key = String(value).toLowerCase()
         let index = tagPaletteLight.indexOf(key)
         if (index < 0)
@@ -375,14 +376,14 @@ QtObject {
     }
 
     /// The current theme's paint for one of the eight options.
-    function tagColor(index) {
+    function tagColor(index: int): color {
         const clamped = Math.max(0, Math.min(tagColors.length - 1, index))
         return tagColors[clamped]
     }
 
     /// The colour to paint for a stored tag value. An out-of-palette value is
     /// kept verbatim so a hand-edited file is not silently recoloured.
-    function tagColorFor(value) {
+    function tagColorFor(value: string): color {
         const index = tagColorIndex(value)
         return index < 0 ? String(value) : tagColors[index]
     }
@@ -537,7 +538,7 @@ QtObject {
     readonly property int radiusFull: 999
 
     /// The width of a structural rule: one device pixel.
-    function ruleWidth(dpr) {
+    function ruleWidth(dpr: real): real {
         return 1 / Math.max(1, dpr)
     }
 
@@ -579,14 +580,14 @@ QtObject {
 
     // ── Colour helpers ──────────────────────────────────────────────────────
     /// Linear interpolation in sRGB. `t` is the weight of `a`.
-    function mix(a, b, t) {
+    function mix(a: color, b: color, t: real): color {
         return Qt.rgba(a.r * t + b.r * (1 - t),
                        a.g * t + b.g * (1 - t),
                        a.b * t + b.b * (1 - t),
                        a.a * t + b.a * (1 - t))
     }
 
-    function rgbToHsl(c) {
+    function rgbToHsl(c: color): var {
         const r = c.r
         const g = c.g
         const b = c.b
@@ -609,13 +610,13 @@ QtObject {
         return { "h": hue, "s": saturation, "l": lightness, "a": c.a }
     }
 
-    function hslColor(hue, saturation, lightness, alpha) {
+    function hslColor(hue: real, saturation: real, lightness: real, alpha: real): color {
         const h = (((hue % 360) + 360) % 360) / 360
         const s = Math.max(0, Math.min(1, saturation))
         const l = Math.max(0, Math.min(1, lightness))
         const q = l < 0.5 ? l * (1 + s) : l + s - l * s
         const p = 2 * l - q
-        function channel(t) {
+        function channel(t: real): real {
             let value = t
             if (value < 0)
                 value += 1
@@ -629,36 +630,35 @@ QtObject {
                 return p + (q - p) * (2 / 3 - value) * 6
             return p
         }
-        return Qt.rgba(channel(h + 1 / 3), channel(h), channel(h - 1 / 3),
-                       alpha === undefined ? 1 : alpha)
+        return Qt.rgba(channel(h + 1 / 3), channel(h), channel(h - 1 / 3), alpha)
     }
 
-    function withLightness(c, lightness) {
+    function withLightness(c: color, lightness: real): color {
         const hsl = rgbToHsl(c)
         return hslColor(hsl.h, hsl.s, lightness, hsl.a)
     }
 
-    function desaturate(c, factor) {
+    function desaturate(c: color, factor: real): color {
         const hsl = rgbToHsl(c)
         return hslColor(hsl.h, hsl.s * factor, hsl.l, hsl.a)
     }
 
-    function shiftHue(c, degrees) {
+    function shiftHue(c: color, degrees: real): color {
         const hsl = rgbToHsl(c)
         return hslColor(hsl.h + degrees, hsl.s, hsl.l, hsl.a)
     }
 
-    function linear(channel) {
+    function linear(channel: real): real {
         return channel <= 0.03928
             ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4)
     }
 
-    function luminance(c) {
+    function luminance(c: color): real {
         return 0.2126 * linear(c.r) + 0.7152 * linear(c.g)
             + 0.0722 * linear(c.b)
     }
 
-    function contrastRatio(a, b) {
+    function contrastRatio(a: color, b: color): real {
         const first = luminance(a)
         const second = luminance(b)
         return (Math.max(first, second) + 0.05)

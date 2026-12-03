@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -48,7 +47,7 @@ Item {
         : contentTotalHeight
     implicitHeight: listHeight + notice.height
 
-    function pathEquals(left, right) {
+    function pathEquals(left: string, right: string): bool {
         if (left === "" || right === "")
             return false
         let a = left.replace(/[\\/]+$/, "")
@@ -60,7 +59,7 @@ Item {
         return a === b
     }
 
-    function reload() {
+    function reload(): void {
         if (root.rootPath === "")
             return
         treeModel.load(root.rootPath, root.showHidden)
@@ -69,11 +68,13 @@ Item {
     /// The folder's own name for the failure message. Paths arrive with either
     /// separator, and a drive or filesystem root has no trailing segment worth
     /// showing, so the path itself is the fallback.
-    function leafName(path) {
-        const parts = path.split(/[\\/]/).filter(function (part) {
-            return part !== ""
-        })
-        return parts.length > 0 ? parts[parts.length - 1] : path
+    function leafName(path: string): string {
+        const parts = path.split(/[\\/]/)
+        for (let index = parts.length - 1; index >= 0; index -= 1) {
+            if (parts[index] !== "")
+                return parts[index]
+        }
+        return path
     }
 
     onRootPathChanged: reload()

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The M3 Expressive slider: a thin vertical handle in `primary` with a gap in

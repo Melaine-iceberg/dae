@@ -11,7 +11,7 @@ Module {
     Component {
         file: "activation.h"
         lineNumber: 32
-        name: "Activation"
+        name: "dae_qt::Activation"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["dae.activation/Activation 1.0"]

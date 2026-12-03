@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import dae.m3 1.0
 import "Shell.js" as ShellState
@@ -12,10 +11,10 @@ import "Shell.js" as ShellState
 Item {
     id: root
 
-    property var window: null
+    property Window window: null
     /// The window's `WindowController`. macOS reads the double-click
     /// preference through it; the other platforms never call it.
-    property var controller: null
+    property WindowController controller: null
     property bool dark: true
     property string material: "none"
     /// Mirrors `Window.active` so the strip softens when unfocused like Chrome.
@@ -25,7 +24,7 @@ Item {
 
     property var tabs: []
     property int activeIndex: 0
-    property var hostWindow: null
+    property Window hostWindow: null
     property color accent: Theme.accent
 
     // QStringList exposes `.length` and indexing to QML; qmllint's type model does not.
@@ -140,7 +139,7 @@ Item {
         return Math.max(tabMinWidth, Math.min(tabMaxWidth, ideal))
     }
 
-    function tabWidthFor(tab) {
+    function tabWidthFor(tab: var): real {
         return tab && tab.pinned === true ? tabPinnedWidth : normalTabWidth
     }
 
@@ -181,14 +180,14 @@ Item {
         ? Math.max(tabLeft, plusLeft)
         : Math.min(tabLeft + tabsWidth + flareWidth, plusLeft)
 
-    function urlsOf(drag) {
+    function urlsOf(drag: var): list<string> {
         const urls = []
         for (let index = 0; index < drag.urls.length; index += 1)
             urls.push(String(drag.urls[index]))
         return urls
     }
 
-    function tabX(index) {
+    function tabX(index: int): real {
         let x = 0
         const limit = Math.min(index, tabs.length)
         for (let i = 0; i < limit; i += 1) {
@@ -197,7 +196,7 @@ Item {
         return x
     }
 
-    function indexAt(x) {
+    function indexAt(x: real): int {
         const content = x - tabViewportLeft + tabFlick.contentX
         let cursor = 0
         for (let i = 0; i < tabs.length; i += 1) {
@@ -209,7 +208,7 @@ Item {
         return tabs.length
     }
 
-    function indicatorX(index) {
+    function indicatorX(index: int): real {
         if (index <= 0)
             return root.flareWidth
         if (index >= tabs.length)
@@ -217,7 +216,7 @@ Item {
         return root.flareWidth + tabX(index)
     }
 
-    function scrollStrip(delta) {
+    function scrollStrip(delta: real): void {
         const max = Math.max(0, tabFlick.contentWidth - tabFlick.width)
         const step = delta * (normalTabWidth + tabGap)
         tabFlick.contentX = Math.max(0, Math.min(max,
@@ -228,7 +227,7 @@ Item {
     readonly property bool canScrollRight: tabFlick.contentX + tabFlick.width
         < tabFlick.contentWidth - 0.5
 
-    function baseName(path) {
+    function baseName(path: string): string {
         const text = String(path || "")
         let end = text.length
         while (end > 0 && (text[end - 1] === "/" || text[end - 1] === "\\"))
@@ -241,7 +240,7 @@ Item {
         return slash < 0 ? trimmed : trimmed.substring(slash + 1)
     }
 
-    function parentName(path) {
+    function parentName(path: string): string {
         const text = String(path || "")
         let end = text.length
         while (end > 0 && (text[end - 1] === "/" || text[end - 1] === "\\"))
@@ -254,7 +253,7 @@ Item {
         return baseName(trimmed.substring(0, slash + 1))
     }
 
-    function tabLabel(index) {
+    function tabLabel(index: int): string {
         const tab = root.tabs[index]
         if (!tab)
             return ""
@@ -275,7 +274,7 @@ Item {
         return parent === "" ? name : parent + " · " + name
     }
 
-    function tabGlyphKind(tab) {
+    function tabGlyphKind(tab: var): string {
         if (!tab)
             return "folder"
         if (tab.overview === true)
@@ -290,18 +289,18 @@ Item {
         return "folder"
     }
 
-    function showDrop(x) {
+    function showDrop(x: real): void {
         dropX = x
     }
 
     onActiveIndexChanged: Qt.callLater(function () { tabFlick.revealTab(root.activeIndex) })
     onTabsChanged: Qt.callLater(function () { tabFlick.revealTab(root.activeIndex) })
 
-    function clearDrop() {
+    function clearDrop(): void {
         dropX = -1
     }
 
-    function beginDrag(index, grabX, grabY) {
+    function beginDrag(index: int, grabX: real, grabY: real): void {
         if (hostWindow === null || index < 0 || index >= tabs.length)
             return
 
@@ -349,7 +348,7 @@ Item {
             tabTornOff(index, globalX, globalY)
     }
 
-    function toggleMacFullScreen() {
+    function toggleMacFullScreen(): void {
         if (window === null)
             return
         if (fullScreen)
@@ -358,7 +357,7 @@ Item {
             window.showFullScreen()
     }
 
-    function toggleMacZoom() {
+    function toggleMacZoom(): void {
         if (window === null || fullScreen)
             return
         maximized ? window.showNormal() : window.showMaximized()
@@ -576,7 +575,7 @@ Item {
             }
         }
 
-        function revealTab(index) {
+        function revealTab(index: int): void {
             if (index < 0 || index >= root.tabs.length || contentWidth <= width)
                 return
             const left = root.flareWidth + root.tabX(index) - root.flareWidth

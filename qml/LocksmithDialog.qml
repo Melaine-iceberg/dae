@@ -12,7 +12,7 @@ Dialog {
     id: root
 
     /// The paths the dialog is about, in the order they were selected.
-    property var paths: []
+    property list<string> paths: []
     /// JSON spelling of `paths`, echoed by `fileHoldersFound`.
     property string request: ""
     property var holders: []
@@ -34,8 +34,8 @@ Dialog {
 
     onCancelRequested: root.close()
 
-    function open(paths) {
-        root.paths = (paths || []).slice()
+    function open(paths: list<string>): void {
+        root.paths = paths
         root.request = JSON.stringify(root.paths)
         root.holders = []
         root.scanned = 0
@@ -48,12 +48,12 @@ Dialog {
         Workspace.fileHolders(root.paths)
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.closed()
     }
 
-    function reload() {
+    function reload(): void {
         if (root.loading)
             return
         root.loading = true
@@ -62,7 +62,7 @@ Dialog {
         Workspace.fileHolders(root.paths)
     }
 
-    function applyReport(request, report, error) {
+    function applyReport(request: string, report: string, error: string): void {
         if (request !== root.request)
             return
         root.loading = false

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQuick.Dialogs
 import dae 1.0
 import dae.activation 1.0
@@ -70,8 +69,8 @@ Window {
     readonly property int closedTabLimit: 16
     /// Toolbar action ids in display order. The defaults match the components
     /// declared in the path bar; `syncToolbarOrder` reconciles a stored value.
-    property var toolbarLeadingItems: ["back", "forward", "up", "refresh"]
-    property var toolbarTrailingItems: ["search", "trash", "view", "more"]
+    property list<string> toolbarLeadingItems: ["back", "forward", "up", "refresh"]
+    property list<string> toolbarTrailingItems: ["search", "trash", "view", "more"]
     /// The tab the open tab menu belongs to.
     property int tabMenuIndex: -1
     property int activeIndex: 0
@@ -175,12 +174,12 @@ Window {
     property string contextTrashId: ""
     property string contextTrashParent: ""
     property string confirmMode: ""
-    property var confirmTrashIds: []
+    property list<string> confirmTrashIds: []
     property string archiveMode: ""
     property string archiveTarget: ""
     property string archiveDestination: ""
     property string archiveFormat: ""
-    property var archivePaths: []
+    property list<string> archivePaths: []
     /// True while the cloud dialog owns an in-flight browser round trip. If the
     /// user dismisses the dialog first, a late success only refreshes the
     /// sidebar instead of navigating away from what they are doing.
@@ -191,7 +190,7 @@ Window {
     readonly property string activePath: activeTab !== null ? activeTab.listing.path : ""
     /// The primary pane's Git view. The status bar and branch panel bind to the
     /// listing model because that model owns the repository the pane shows.
-    readonly property var gitListing: activeTab !== null ? activeTab.listing : null
+    readonly property DirectoryListModel gitListing: activeTab !== null ? activeTab.listing : null
     readonly property bool trashActive: activeTab !== null && activeTab.trash
     readonly property bool overviewActive: activeTab !== null && activeTab.overview
     readonly property bool folderActive: activeTab !== null && activeTab.folder
@@ -212,7 +211,7 @@ Window {
     readonly property bool remoteLocation: folderActive
         && (activeTab.listing.remote || root.isRemotePath(activeTab.listing.path))
     property bool currentFavorite: false
-    function syncFavorite() {
+    function syncFavorite(): void {
         root.currentFavorite = root.folderActive && root.activePath !== ""
             ? Workspace.isFavorite(root.activePath) : false
     }
@@ -288,22 +287,23 @@ Window {
             return ({})
         }
     }
-    function shortcutBinding(id) {
-        return root.shortcutMap && root.shortcutMap[id] ? root.shortcutMap[id] : ""
+    function shortcutBinding(id: string): string {
+        const value = root.shortcutMap ? root.shortcutMap[id] : undefined
+        return value !== undefined ? String(value) : ""
     }
-    function shortcutDisplay(id) {
+    function shortcutDisplay(id: string): string {
         return ShortcutJS.display(root.shortcutBinding(id), root.isMac)
     }
     /// A chord the shell fixes itself, with no row in `settings.toml`. It
     /// prints through the same formatter, so `Mod+Shift+N` reads `⇧⌘N` on
     /// macOS instead of leaking the internal `Meta` spelling into a menu.
-    function chord(binding) {
+    function chord(binding: string): string {
         return ShortcutJS.display(binding, root.isMac)
     }
-    function shortcutSequence(id) {
+    function shortcutSequence(id: string): string {
         return ShortcutJS.qtSequence(root.shortcutBinding(id), root.isMac)
     }
-    function shortcutMatches(event, id) {
+    function shortcutMatches(event: var, id: string): bool {
         return ShortcutJS.matches(event, root.shortcutBinding(id))
     }
 
@@ -311,7 +311,7 @@ Window {
     /// also feeds the Tauri shell. Translate the fixed shapes here rather than
     /// making the backend pick a language; anything unrecognised is passed
     /// through untouched.
-    function localizeBackend(text) {
+    function localizeBackend(text: string): string {
         if (!text)
             return text
         let match = /^Items: (\d+) · (.+)$/.exec(text)
@@ -424,7 +424,7 @@ Window {
     /// number is the part that says how much is left. Until the operation knows
     /// its size — a trash purge is still listing the bin — `progressTotal` is 0,
     /// and printing "0/0" would be worse than printing nothing.
-    function operationProgressText() {
+    function operationProgressText(): string {
         const label = root.localizeBackend(Workspace.progressLabel)
         const total = Workspace.progressTotal
         if (total <= 0)
@@ -446,7 +446,7 @@ Window {
     /// counts come from the same single pass that already fills the type
     /// breakdown, so this line costs no extra walk. A listing that ended in an
     /// error has no counts to show and keeps its status message instead.
-    function listingSummary(listing) {
+    function listingSummary(listing: DirectoryListModel): string {
         if (!listing.finished)
             return listing.loaded + qsTr(" 项 · 读取中…")
         if (!/^\d+ items?$/.test(listing.status))
@@ -873,13 +873,13 @@ Window {
         if (hasNewWindows) {
             for (let index = 0; index < newWindows.length; index += 1) {
                 const sibling = root.newWindowAt(newWindows[index])
-                if (sibling !== null)
-                    Shell.focusWindow(sibling.token)
+                // Branch on result: qtbridge 0.4.1 requires non-null AOT return storage.
+                if (sibling !== null && Shell.focusWindow(sibling.token)) {}
             }
         }
     }
 
-    function openActivationPath(path) {
+    function openActivationPath(path: string): void {
         if (!path)
             return
 
@@ -888,7 +888,7 @@ Window {
             const existingWindow = ShellState.windowFor(existing.token)
             if (existingWindow !== null) {
                 existingWindow.activeIndex = existing.index
-                Shell.focusWindow(existingWindow.token)
+                if (Shell.focusWindow(existingWindow.token)) {}
                 return
             }
         }
@@ -902,7 +902,7 @@ Window {
     /// restore a tab that already shows the directory, in any window, else add
     /// one here — and the selection waits for the row to stream in. A target
     /// from `FileManager1.ShowItemProperties` also opens the inspector.
-    function openRevealTarget(entry) {
+    function openRevealTarget(entry: var): void {
         if (!entry || !entry.directory)
             return
 
@@ -914,7 +914,7 @@ Window {
                 existingWindow.revealSelection(entry.select)
                 if (entry.properties)
                     existingWindow.openInspectorFor(entry.select)
-                Shell.focusWindow(existingWindow.token)
+                if (Shell.focusWindow(existingWindow.token)) {}
                 return
             }
         }
@@ -929,21 +929,21 @@ Window {
     /// Shows the inspector for a path that the activation pipeline named
     /// before its row necessarily arrived. `Inspector.showPaths` reads the
     /// path itself, so the selection does not have to resolve first.
-    function openInspectorFor(path) {
+    function openInspectorFor(path: string): void {
         if (!path)
             return
         root.inspectorVisible = true
         inspector.showPaths([path])
     }
 
-    function revealSelection(select) {
+    function revealSelection(select: string): void {
         if (select)
             fileList.focusPath(select)
     }
 
     /// Pulls what the native side buffered. `focusAlways` is for the signal:
     /// a second launch with no openable argument still raises the window.
-    function consumePendingActivation(focusAlways) {
+    function consumePendingActivation(focusAlways: bool): void {
         if (ShellState.activationTarget() !== root)
             return
         const paths = Activation.takePending()
@@ -963,7 +963,7 @@ Window {
     /// The part of a tab a session record carries. Selections are not stored:
     /// a path in a history entry may not exist any more, and a restored
     /// selection would point at rows the new listing does not contain.
-    function tabState(tab) {
+    function tabState(tab: var): var {
         if (tab === null)
             return null
         const back = []
@@ -981,11 +981,11 @@ Window {
         }
     }
 
-    function historyEntryFor(path) {
+    function historyEntryFor(path: string): var {
         return { "path": path, "selected": [], "anchor": "" }
     }
 
-    function restoreTabState(tab, state) {
+    function restoreTabState(tab: var, state: var): void {
         if (tab === null || !state)
             return
         tab.pinned = state.pinned === true
@@ -1012,7 +1012,7 @@ Window {
         tab.forwardStack = forward
     }
 
-    function rememberClosed(tab) {
+    function rememberClosed(tab: var): void {
         if (tab === null)
             return
         const entry = root.tabState(tab)
@@ -1025,7 +1025,7 @@ Window {
         root.closedTabs = next
     }
 
-    function reopenClosedTab() {
+    function reopenClosedTab(): void {
         if (root.closedTabs.length === 0)
             return
         const entry = root.closedTabs[root.closedTabs.length - 1]
@@ -1037,7 +1037,7 @@ Window {
         root.insertTab(tab)
     }
 
-    function duplicateTab(index) {
+    function duplicateTab(index: int): void {
         if (index < 0 || index >= root.tabs.length)
             return
         const tab = root.createTab("")
@@ -1050,14 +1050,14 @@ Window {
         root.activeIndex = index + 1
     }
 
-    function toggleTabPin(index) {
+    function toggleTabPin(index: int): void {
         if (index < 0 || index >= root.tabs.length)
             return
         root.tabs[index].pinned = !root.tabs[index].pinned
     }
 
     /// Closes every tab except `index` and the pinned ones.
-    function closeOtherTabs(index) {
+    function closeOtherTabs(index: int): void {
         if (index < 0 || index >= root.tabs.length)
             return
         const target = root.tabs[index]
@@ -1076,7 +1076,7 @@ Window {
     }
 
     /// `direction` is -1 for the tabs to the left of `index`, +1 for the right.
-    function closeTabsBeside(index, direction) {
+    function closeTabsBeside(index: int, direction: int): void {
         if (index < 0 || index >= root.tabs.length)
             return
         const target = root.tabs[index]
@@ -1095,7 +1095,7 @@ Window {
         root.activeIndex = Math.max(0, kept.indexOf(target))
     }
 
-    function showTabSwitcherMenu(x, y) {
+    function showTabSwitcherMenu(x: real, y: real): void {
         const entries = []
         for (let i = 0; i < root.tabs.length; i += 1) {
             const tab = root.tabs[i]
@@ -1128,7 +1128,7 @@ Window {
         menu.openAt(point.x, point.y, entries)
     }
 
-    function showTabMenu(index, x, y) {
+    function showTabMenu(index: int, x: real, y: real): void {
         if (index < 0 || index >= root.tabs.length)
             return
         root.tabMenuIndex = index
@@ -1154,7 +1154,7 @@ Window {
     }
 
     /// The window's session record, written when it closes.
-    function sessionRecord() {
+    function sessionRecord(): var {
         const tabs = []
         for (let index = 0; index < root.tabs.length; index += 1)
             tabs.push(root.tabState(root.tabs[index]))
@@ -1172,7 +1172,7 @@ Window {
 
     /// Rebuilds the previous run's windows. Runs in the first window only, and
     /// consumes the document so a second window cannot restore it again.
-    function restoreSessionWindows() {
+    function restoreSessionWindows(): bool {
         if (!ExplorerPrefs.restoreSession)
             return false
         const raw = Session.take()
@@ -1250,7 +1250,7 @@ Window {
         return restoredMain
     }
 
-    function closeTab(index) {
+    function closeTab(index: int): void {
         if (index < 0 || index >= root.tabs.length)
             return
         const closing = root.tabs[index]
@@ -1273,7 +1273,7 @@ Window {
             closing.dispose()
     }
 
-    function moveTab(from, to) {
+    function moveTab(from: int, to: int): void {
         if (from === to || from < 0 || from >= root.tabs.length || to < 0 || to >= root.tabs.length)
             return
         const next = root.tabs.slice()
@@ -1320,7 +1320,7 @@ Window {
         return name
     }
 
-    function cycleTab(delta) {
+    function cycleTab(delta: int): void {
         if (root.tabs.length < 2)
             return
         root.activeIndex = (root.activeIndex + delta + root.tabs.length) % root.tabs.length
@@ -1339,7 +1339,7 @@ Window {
         root.tabs = next
         root.activeIndex = at
         root.requestActivate()
-        Shell.focusWindow(root.token)
+        if (Shell.focusWindow(root.token)) {}
     }
 
     /// Creates the gate-4 window and moves this tab into it. The source window
@@ -1409,7 +1409,7 @@ Window {
         })
     }
 
-    function isRemotePath(path) {
+    function isRemotePath(path: string): bool {
         // `archive:` has no `//` of its own, so it gets its own test: the
         // container is local, but the view inside is read-only and rides the
         // remote gating.
@@ -1420,7 +1420,7 @@ Window {
     /// Local-only surfaces are switched off when the active tab moves to a
     /// network backend. An already running terminal is hidden, not killed:
     /// hiding was never closing, and it keeps its local working directory.
-    function applyRemotePolicy() {
+    function applyRemotePolicy(): void {
         if (!root.remoteLocation)
             return
         root.terminalActive = false
@@ -1429,7 +1429,7 @@ Window {
         root.searchMode = "name"
     }
 
-    function navigate(path) {
+    function navigate(path: string): void {
         if (root.activeTab === null || !path || path.length === 0)
             return
         root.resetSearchState()
@@ -1443,7 +1443,7 @@ Window {
     /// Opens the path editor seeded with the current path and selected, so
     /// typing overtypes it and Enter replaces the whole thing. Shared by the
     /// bar's own click target and the path-jump shortcut.
-    function beginPathEditing() {
+    function beginPathEditing(): void {
         if (!root.folderActive || root.activeTab === null)
             return
         // Search and editing are states of the same frame (§7.2), so opening
@@ -1472,7 +1472,7 @@ Window {
 
     /// The split pane keeps its own trail: navigating it never moves the
     /// primary tab, and vice versa.
-    function navigateSplit(path) {
+    function navigateSplit(path: string): void {
         if (root.splitTab === null || !path || path.length === 0)
             return
         root.splitTab.navigate(path)
@@ -1483,7 +1483,7 @@ Window {
         })
     }
 
-    function goUpSplit() {
+    function goUpSplit(): void {
         if (root.splitTab === null)
             return
         const parent = root.parentOf(root.splitTab.listing.path)
@@ -1491,7 +1491,7 @@ Window {
             root.navigateSplit(parent)
     }
 
-    function ensureSplitTab() {
+    function ensureSplitTab(): void {
         root.splitLoaded = true
         if (root.splitTabs.length === 0) {
             const tab = root.createTab(root.activePath)
@@ -1655,15 +1655,15 @@ Window {
         return root.contextTrashId !== "" ? [root.contextTrashId] : []
     }
 
-    function restoreTrash(ids) {
-        if (!ids || ids.length === 0 || Workspace.busy)
+    function restoreTrash(ids: list<string>): void {
+        if (ids.length === 0 || Workspace.busy)
             return
         trashView.clearSelection()
         Workspace.restoreTrashEntries(ids)
     }
 
-    function requestTrashPurge(ids) {
-        if (!ids || ids.length === 0 || Workspace.busy)
+    function requestTrashPurge(ids: list<string>): void {
+        if (ids.length === 0 || Workspace.busy)
             return
         root.confirmMode = "purge"
         root.confirmTrashIds = ids
@@ -1674,8 +1674,8 @@ Window {
 
     /// A network entry has no path through the local recycle bin, so Delete
     /// asks before permanently deleting it instead of calling the trash.
-    function requestRemoteDelete(paths) {
-        if (!paths || paths.length === 0 || Workspace.busy)
+    function requestRemoteDelete(paths: list<string>): void {
+        if (paths.length === 0 || Workspace.busy)
             return
         root.confirmMode = "remoteDelete"
         root.confirmTrashIds = paths
@@ -1684,7 +1684,7 @@ Window {
                            qsTr("永久删除"), true)
     }
 
-    function requestEmptyTrash() {
+    function requestEmptyTrash(): void {
         if (Workspace.busy)
             return
         root.confirmMode = "empty"
@@ -1694,7 +1694,7 @@ Window {
                            qsTr("清空回收站"), true)
     }
 
-    function acceptConfirm() {
+    function acceptConfirm(): void {
         const mode = root.confirmMode
         const ids = root.confirmTrashIds
         root.confirmMode = ""
@@ -1711,7 +1711,7 @@ Window {
         root.modalClosed()
     }
 
-    function resetSearchState() {
+    function resetSearchState(): void {
         searchTimer.stop()
         for (let index = 0; index < root.tabs.length; index += 1) {
             if (root.tabs[index])
@@ -1755,7 +1755,7 @@ Window {
     // appears for someone with an old preference file.
 
     /// Reconciles a stored comma list against `defaults`.
-    function toolbarIds(value, defaults) {
+    function toolbarIds(value: string, defaults: list<string>): list<string> {
         const result = []
         const parts = String(value || "").split(",")
         for (let index = 0; index < parts.length; index += 1) {
@@ -1770,7 +1770,7 @@ Window {
         return result
     }
 
-    function syncToolbarOrder() {
+    function syncToolbarOrder(): void {
         const leading = root.toolbarIds(ExplorerPrefs.toolbarLeading,
                                         ["back", "forward", "up", "refresh"])
         const trailing = root.toolbarIds(ExplorerPrefs.toolbarTrailing,
@@ -1784,7 +1784,7 @@ Window {
     /// The loaded delegate for `id`, or null when the action is not on the
     /// bar. Menus opened from a shortcut anchor to this instead of an id that
     /// only exists while the component is instantiated.
-    function toolbarItem(id) {
+    function toolbarItem(id: string): Item {
         const groups = [
             { model: root.toolbarLeadingItems, repeater: leadingToolbarRepeater },
             { model: root.toolbarTrailingItems, repeater: trailingToolbarRepeater }
@@ -1803,7 +1803,7 @@ Window {
     /// Moves one action inside its group and persists the new order. `to` is
     /// the insertion point in the list as it looked before the move, so a
     /// rightward move needs the index shifted back after the removal.
-    function moveToolbarItem(group, from, to) {
+    function moveToolbarItem(group: string, from: int, to: int): void {
         const current = (group === "leading"
                          ? root.toolbarLeadingItems
                          : root.toolbarTrailingItems).slice()
@@ -1825,7 +1825,7 @@ Window {
 
     /// The index a drag that ends at `sceneX` should insert into: one past
     /// every item whose centre is left of the pointer.
-    function toolbarDropIndex(group, sceneX) {
+    function toolbarDropIndex(group: string, sceneX: real): int {
         const repeater = group === "leading" ? leadingToolbarRepeater : trailingToolbarRepeater
         let index = 0
         for (let item = 0; item < repeater.count; item += 1) {
@@ -1836,13 +1836,13 @@ Window {
         return index
     }
 
-    function finishToolbarDrag(group, from, sceneX) {
+    function finishToolbarDrag(group: string, from: int, sceneX: real): void {
         root.moveToolbarItem(group, from, root.toolbarDropIndex(group, sceneX))
     }
 
     // The three menus the toolbar owns. They anchor to the live delegate so a
     // reordered or missing action cannot make a shortcut point at nothing.
-    function openDisplayMenu() {
+    function openDisplayMenu(): void {
         const anchor = root.toolbarItem("view")
         if (anchor === null)
             return
@@ -1850,7 +1850,7 @@ Window {
         displayMenu.openAbove(point.x + anchor.width - 252, point.y)
     }
 
-    function openFiltersMenu() {
+    function openFiltersMenu(): void {
         const anchor = root.toolbarItem("more")
         if (anchor === null)
             return
@@ -1858,7 +1858,7 @@ Window {
         filterMenu.openAbove(point.x + anchor.width - 252, point.y)
     }
 
-    function openMoreMenu() {
+    function openMoreMenu(): void {
         const anchor = root.toolbarItem("more")
         if (anchor === null)
             return
@@ -1988,7 +1988,7 @@ Window {
 
     /// A tag is a fact about the disk, not about the open folder, so its
     /// search runs over every local volume with the tag filter already typed.
-    function searchTag(name) {
+    function searchTag(name: string): void {
         if (root.remoteLocation)
             return
         if (!root.folderActive) {
@@ -2007,7 +2007,7 @@ Window {
     /// The status bar's 标签 entry. With no selection the useful action is to
     /// find files carrying a tag, which is exactly what `searchTag` does; with
     /// a selection the row menu owns toggling, so this stays a filter door.
-    function openTagsMenu(anchor) {
+    function openTagsMenu(anchor: Item): void {
         let tags = []
         try {
             tags = JSON.parse(TagStore.tagsJson)
@@ -2027,12 +2027,12 @@ Window {
     /// The filter row's "保存" chip. The name comes from the shell's one-line
     /// prompt; the query and its settings are read from the live bar, so what
     /// is stored is what produced the results on screen.
-    function requestSaveSearch() {
+    function requestSaveSearch(): void {
         const query = root.searchQuery.trim()
         if (query.length === 0 || root.modalOpen)
             return
         root.promptMode = "saveSearch"
-        const suggestion = query.length > 40 ? query.slice(0, 40) : query
+        const suggestion = query.length > 40 ? query.substring(0, 40) : query
         namePrompt.open(qsTr("保存搜索"), suggestion, qsTr("名称"))
     }
 
@@ -2040,7 +2040,7 @@ Window {
     /// kind/date/size buckets are all part of the query, so every one of them
     /// is restored before the text is accepted: the results must not come from
     /// a half-restored bar.
-    function applySavedSearch(id) {
+    function applySavedSearch(id: string): void {
         if (root.modalOpen)
             return
         if (root.remoteLocation) {
@@ -2276,7 +2276,7 @@ Window {
         Workspace.authorizeCloudAccount(provider, clientId, clientSecret)
     }
 
-    function parentOf(path) {
+    function parentOf(path: string): string {
         if (!path)
             return ""
         // Inside an archive: the inner path climbs first, and the archive
@@ -2284,17 +2284,17 @@ Window {
         const archive = /^archive:(.*)$/i.exec(path)
         if (archive !== null) {
             const bang = path.indexOf("!")
-            const inner = path.slice(bang + 1).replace(/^\/+|\/+$/g, "")
+            const inner = path.substring(bang + 1).replace(/^\/+|\/+$/g, "")
             if (inner !== "") {
                 const cut = inner.lastIndexOf("/")
-                return path.slice(0, bang) + "!" + (cut > 0 ? "/" + inner.slice(0, cut) : "")
+                return path.substring(0, bang) + "!" + (cut > 0 ? "/" + inner.substring(0, cut) : "")
             }
             return root.parentOf(archive[1])
         }
         let trimmed = path
         while (trimmed.length > 1
                && (trimmed.endsWith("/") || trimmed.endsWith("\\")))
-            trimmed = trimmed.slice(0, -1)
+            trimmed = trimmed.substring(0, trimmed.length - 1)
         // `smb://host:445`, `sftp://host:22` and `cloud://provider:email` are
         // roots. Without this guard the next cut would produce `smb:/`.
         if (/^[a-z][a-z0-9+.-]*:\/\/[^/]+$/i.test(trimmed))
@@ -2302,13 +2302,13 @@ Window {
         const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
         if (cut < 0)
             return ""
-        let parent = trimmed.slice(0, cut)
+        let parent = trimmed.substring(0, cut)
         if (parent.length === 2 && parent.charAt(1) === ":")
             parent += "\\"
         return parent
     }
 
-    function goUp() {
+    function goUp(): void {
         if (root.trashActive)
             return
         const parent = root.parentOf(root.activePath)
@@ -2318,7 +2318,7 @@ Window {
 
     /// A history move is not a new place, so it does not feed the recents list
     /// the way `navigate` does; everything else around it is the same teardown.
-    function goBack() {
+    function goBack(): void {
         if (root.activeTab === null || !root.activeTab.canGoBack)
             return
         root.pathEditing = false
@@ -2329,7 +2329,7 @@ Window {
         Qt.callLater(fileList.takeFocus)
     }
 
-    function goForward() {
+    function goForward(): void {
         if (root.activeTab === null || !root.activeTab.canGoForward)
             return
         root.pathEditing = false
@@ -2340,7 +2340,7 @@ Window {
         Qt.callLater(fileList.takeFocus)
     }
 
-    function disposeTabs() {
+    function disposeTabs(): void {
         if (root.closingDisposed)
             return
         root.closingDisposed = true
@@ -2357,7 +2357,7 @@ Window {
         root.tabs = []
     }
 
-    function currentSelection() {
+    function currentSelection(): list<string> {
         const list = root.contextList !== null ? root.contextList : fileList
         const paths = list.selectedPathList()
         if (paths.length > 0)
@@ -2370,13 +2370,13 @@ Window {
     /// The selection a window-level shortcut acts on. Deliberately not
     /// `currentSelection()`: that one may still point at the row whose context
     /// menu was open, and a shortcut must never act on a stale menu target.
-    function shortcutSelection() {
+    function shortcutSelection(): list<string> {
         const list = root.splitActive && root.splitFocused && root.splitList !== null
             ? root.splitList : fileList
         return list.selectedPathList()
     }
 
-    function shortcutPath() {
+    function shortcutPath(): string {
         const paths = root.shortcutSelection()
         return paths.length > 0 ? paths[0] : root.activePath
     }
@@ -2435,7 +2435,7 @@ Window {
         return formats
     }
 
-    function isArchivePath(path) {
+    function isArchivePath(path: string): bool {
         const builtin = /\.(zip|tar|tar\.gz|tgz|7z)$/i.test(path)
         if (builtin)
             return true
@@ -2447,14 +2447,14 @@ Window {
         return false
     }
 
-    function displayNameOfPath(path) {
+    function displayNameOfPath(path: string): string {
         const parts = path.split(/[\\/]/)
         return parts.length > 0 ? parts[parts.length - 1] : path
     }
 
     /// A `FolderDialog` answers with a URL; the backend and settings store a
     /// native path. Mirrors the helper the settings panel uses.
-    function localPath(url) {
+    function localPath(url: var): string {
         let text = String(url)
         if (text.startsWith("file:///"))
             text = text.substring(8)
@@ -2743,7 +2743,7 @@ Window {
         } else if (id === "paste") {
             Workspace.pasteInto(root.activePath)
         } else if (id === "copy-path") {
-            Workspace.copyText(root.currentSelection().join("\n"))
+            if (Workspace.copyText(root.currentSelection().join("\n"))) {}
         } else if (id === "select-all") {
             fileList.selectAll()
         } else if (id === "refresh") {
@@ -5139,10 +5139,8 @@ Window {
                             Workspace.toggleFavorite(root.activePath)
                     }
                     onCopyPathRequested: {
-                        if (root.folderActive && root.activePath !== "") {
-                            Workspace.copyText(root.activePath)
+                        if (root.folderActive && root.activePath !== "" && Workspace.copyText(root.activePath))
                             toast.show(qsTr("已复制路径"), false)
-                        }
                     }
                 }
             }
@@ -6013,12 +6011,12 @@ Window {
                 visible: width > 0
 
                 property bool onceShown: false
-                property var pendingPaths: []
+                property list<string> pendingPaths: []
                 property string pendingBreakdown: ""
-                property var pendingNeighbors: []
+                property list<string> pendingNeighbors: []
                 property var pendingTrash: null
                 /// What the shell reads to ask what the pane is showing.
-                readonly property var paths: pendingPaths
+                readonly property list<string> paths: pendingPaths
 
                 onVisibleChanged: if (visible)
                     onceShown = true
@@ -6517,7 +6515,7 @@ Window {
                         radius: Theme.radiusSm
                     }
 
-                    function openPanel() {
+                    function openPanel(): void {
                         const point = gitStatus.mapToItem(null, 0, 0)
                         gitPanel.openAbove(point.x, point.y)
                     }
@@ -7124,10 +7122,10 @@ Window {
                 onClosed: root.modalClosed()
             }
         }
-        function open(path) {
+        function open(path: string): void {
             instantiate().open(path);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7146,10 +7144,10 @@ Window {
                 onClosed: root.modalClosed()
             }
         }
-        function open(paths) {
+        function open(paths: list<string>): void {
             instantiate().open(paths);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7168,13 +7166,13 @@ Window {
                 onClosed: root.modalClosed()
             }
         }
-        function open(destination, moving) {
+        function open(destination: string, moving: list<string>): void {
             instantiate().open(destination, moving);
         }
-        function openExtract(destination, source) {
+        function openExtract(destination: string, source: string): void {
             instantiate().openExtract(destination, source);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7192,7 +7190,7 @@ Window {
                 onClosed: root.modalClosed()
             }
         }
-        function open(paths) {
+        function open(paths: list<string>): void {
             instantiate().open(paths);
         }
     }
@@ -7213,10 +7211,10 @@ Window {
                 onCanceled: root.modalClosed()
             }
         }
-        function open(title, initial, placeholder) {
+        function open(title: string, initial: string, placeholder: string): void {
             instantiate().open(title, initial, placeholder);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7239,10 +7237,10 @@ Window {
                 }
             }
         }
-        function open(title, text, label, isDanger) {
+        function open(title: string, text: string, label: string, isDanger: bool): void {
             instantiate().open(title, text, label, isDanger);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7266,15 +7264,15 @@ Window {
                 }
             }
         }
-        function open(mode, archiveName, error) {
+        function open(mode: string, archiveName: string, error: string): void {
             instantiate().open(mode, archiveName, error);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
         // A failed open arrives while the dialog is up, so the surface exists.
-        function showError(message) {
+        function showError(message: string): void {
             if (content !== null)
                 content.showError(message);
         }
@@ -7299,10 +7297,10 @@ Window {
         // Read from the Escape shortcut's `enabled`, which has to answer while
         // the panel does not exist.
         readonly property bool capturing: content !== null && content.capturing
-        function open() {
+        function open(): void {
             instantiate().open();
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
@@ -7334,14 +7332,14 @@ Window {
                 onClosed: root.modalClosed()
             }
         }
-        function openPalette() {
+        function openPalette(): void {
             instantiate().openPalette();
         }
-        function closePalette() {
+        function closePalette(): void {
             if (content !== null)
                 content.closePalette();
         }
-        function rebuild() {
+        function rebuild(): void {
             if (content !== null)
                 content.rebuild();
         }
@@ -7366,7 +7364,7 @@ Window {
                 onCanceled: root.modalClosed()
             }
         }
-        function open() {
+        function open(): void {
             instantiate().open();
         }
         /// A discovered server opens the dialog with protocol, host and port
@@ -7374,29 +7372,29 @@ Window {
         function openWith(protocol, host, port) {
             instantiate().openWith(protocol, host, port);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
-        function dismiss() {
+        function dismiss(): void {
             if (content !== null)
                 content.dismiss();
         }
         // Replies from the connection test land after `open()`, so the surface
         // already exists; the guards cover a reply racing the first open.
-        function setTesting(busy) {
+        function setTesting(busy: bool): void {
             if (content !== null)
                 content.setTesting(busy);
         }
-        function setSaving(busy) {
+        function setSaving(busy: bool): void {
             if (content !== null)
                 content.setSaving(busy);
         }
-        function applyTestResult(ok, message) {
+        function applyTestResult(ok: bool, message: string): void {
             if (content !== null)
                 content.applyTestResult(ok, message);
         }
-        function applySaveError(message) {
+        function applySaveError(message: string): void {
             if (content !== null)
                 content.applySaveError(message);
         }
@@ -7421,22 +7419,22 @@ Window {
                 }
             }
         }
-        function open() {
+        function open(): void {
             instantiate().open();
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
-        function dismiss() {
+        function dismiss(): void {
             if (content !== null)
                 content.dismiss();
         }
-        function setAuthorizing(busy) {
+        function setAuthorizing(busy: bool): void {
             if (content !== null)
                 content.setAuthorizing(busy);
         }
-        function applyError(message) {
+        function applyError(message: string): void {
             if (content !== null)
                 content.applyError(message);
         }
@@ -7455,18 +7453,18 @@ Window {
                 onCanceled: root.modalClosed()
             }
         }
-        function open(targetPath) {
+        function open(targetPath: string): void {
             instantiate().open(targetPath);
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
-        function dismiss() {
+        function dismiss(): void {
             if (content !== null)
                 content.dismiss();
         }
-        function showError(message) {
+        function showError(message: string): void {
             if (content !== null)
                 content.showError(message);
         }
@@ -7485,14 +7483,14 @@ Window {
                 onCanceled: root.modalClosed()
             }
         }
-        function open() {
+        function open(): void {
             instantiate().open();
         }
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close();
         }
-        function dismiss() {
+        function dismiss(): void {
             if (content !== null)
                 content.dismiss();
         }
@@ -7546,11 +7544,11 @@ Window {
             }
         }
 
-        function openAbove(x, y) {
+        function openAbove(x: real, y: real): void {
             instantiate().openAbove(x, y)
         }
 
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close()
         }
@@ -7573,11 +7571,11 @@ Window {
             }
         }
 
-        function openAbove(x, y) {
+        function openAbove(x: real, y: real): void {
             instantiate().openAbove(x, y)
         }
 
-        function close() {
+        function close(): void {
             if (content !== null)
                 content.close()
         }
@@ -7601,7 +7599,7 @@ Window {
             }
         }
         readonly property bool creating: content !== null && content.creating
-        function openAbove(x, y) {
+        function openAbove(x: real, y: real): void {
             instantiate().openAbove(x, y);
         }
     }

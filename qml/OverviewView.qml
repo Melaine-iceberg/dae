@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Window
 import QtQml.Models
 import dae 1.0
 
@@ -50,7 +49,7 @@ Item {
         property Item firstEntry: null
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         if (quickAccessRepeater.count > 0) {
             const firstChip = quickAccessRepeater.itemAt(0)
             if (firstChip !== null) {
@@ -67,7 +66,7 @@ Item {
         }
     }
 
-    function glyphKind(icon) {
+    function glyphKind(icon: string): string {
         switch (icon) {
         case "home": return "home"
         case "desktop": return "desktop"
@@ -86,7 +85,7 @@ Item {
         }
     }
 
-    function openNote(kind, path, isDir) {
+    function openNote(kind: string, path: string, isDir: bool): void {
         if (kind === "tag")
             root.openRequested("tag", path)
         else if (kind === "recent" && !isDir)
@@ -95,7 +94,7 @@ Item {
             root.openRequested("navigate", path)
     }
 
-    function sectionLabel(value) {
+    function sectionLabel(value: string): string {
         switch (value) {
         case "Projects": return qsTr("项目")
         case "Favorites": return qsTr("已固定")
@@ -106,7 +105,7 @@ Item {
         }
     }
 
-    function placeLabel(icon) {
+    function placeLabel(icon: string): string {
         switch (icon) {
         case "home": return qsTr("主目录")
         case "desktop": return qsTr("桌面")
@@ -119,14 +118,14 @@ Item {
         }
     }
 
-    function detailLabel(value) {
+    function detailLabel(value: string): string {
         const count = /^(\d+) items?$/.exec(value)
         if (count)
             return qsTr("%1 项").arg(count[1])
         return value
     }
 
-    function changeLabel(value) {
+    function changeLabel(value: string): string {
         if (value === "Clean")
             return qsTr("干净")
         if (value === "Untracked")
@@ -137,7 +136,7 @@ Item {
         return value
     }
 
-    function timeLabel(value) {
+    function timeLabel(value: string): string {
         if (value === "Today")
             return qsTr("今天")
         if (value === "Yesterday")
@@ -152,7 +151,7 @@ Item {
     /// the item's own path with the home prefix dropped (`code\dae`); anything
     /// outside home stays absolute (`K:\backup`). Recents spell separators as
     /// `/` even on Windows, so the comparison normalizes them.
-    function relativePath(value) {
+    function relativePath(value: string): string {
         const home = String(Workspace.homeDirectory)
         if (home === "" || value.length <= home.length)
             return value
@@ -160,16 +159,16 @@ Item {
         const separator = value.charAt(home.length)
         if (separator !== "/" && separator !== "\\")
             return value
-        const head = slashed(value.slice(0, home.length))
+        const head = slashed(value.substring(0, home.length))
         if (Qt.platform.os === "windows"
                 ? head.toLowerCase() !== slashed(home).toLowerCase()
                 : head !== slashed(home))
             return value
-        return value.slice(home.length + 1)
+        return value.substring(home.length + 1)
     }
 
     /// `NTFS · 265 GB / 476 GB` → the filled part of the capacity bar.
-    function driveParts(detail) {
+    function driveParts(detail: string): var {
         const chunks = detail.split(" · ")
         const filesystem = chunks.length > 0 ? chunks[0] : ""
         const capacity = chunks.length > 1 ? chunks[1] : ""
@@ -181,7 +180,7 @@ Item {
         }
     }
 
-    function sizeBytes(text) {
+    function sizeBytes(text: string): real {
         // Sidebar models spell binary units as `GiB`, so the optional `i`
         // before the `B` is what makes these figures parse at all.
         const match = /^([\d.]+)\s*([KMGTP]?)i?B$/i.exec(text.trim())
@@ -191,7 +190,7 @@ Item {
         return Number(match[1]) * Math.pow(1024, exponent)
     }
 
-    function driveRatio(detail) {
+    function driveRatio(detail: string): real {
         const parts = root.driveParts(detail)
         const free = root.sizeBytes(parts.free)
         const total = root.sizeBytes(parts.total)

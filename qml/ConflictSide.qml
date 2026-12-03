@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // One side of a transfer conflict: which entry, what kind, how big, when it was

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQml.Models
 import dae 1.0
 import "Localize.js" as Localize
@@ -15,7 +14,7 @@ import "Localize.js" as Localize
 Item {
     id: root
 
-    property var repo: null
+    property DirectoryListModel repo: null
     property bool dark: true
     property color accent: Theme.accent
     property real openX: 0
@@ -37,8 +36,10 @@ Item {
     readonly property color fieldColor: Theme.field
     readonly property color hoverColor: Theme.hover
     readonly property bool hasRepo: repo !== null && repo.gitRoot !== ""
+    // qmllint disable missing-property
     readonly property bool canNetwork: hasRepo && repo.gitRemotes.length > 0
         && !repo.gitBusy
+    // qmllint enable missing-property
     readonly property bool busy: hasRepo && repo.gitBusy
     readonly property real listHeight: Math.min(260, branchModel.preferredHeight)
 
@@ -46,7 +47,7 @@ Item {
         id: branchModel
     }
 
-    function syncBranches() {
+    function syncBranches(): void {
         if (!root.hasRepo) {
             branchModel.sync(false, [], [], "")
             return
@@ -57,11 +58,11 @@ Item {
 
     Component.onCompleted: root.syncBranches()
 
-    function currentBranch() {
+    function currentBranch(): string {
         return hasRepo ? repo.gitBranch : ""
     }
 
-    function branchHint() {
+    function branchHint(): string {
         if (!hasRepo)
             return ""
         if (repo.gitDetached)
@@ -78,7 +79,7 @@ Item {
         return parts.join(" ")
     }
 
-    function openAbove(x, y) {
+    function openAbove(x: real, y: real): void {
         root.openX = x
         root.openY = y
         root.creating = false
@@ -92,14 +93,14 @@ Item {
             root.repo.refreshGit()
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.creating = false
         root.createPending = false
         root.createError = ""
     }
 
-    function beginCreate() {
+    function beginCreate(): void {
         root.creating = true
         root.createPending = false
         root.createError = ""
@@ -107,7 +108,7 @@ Item {
         branchInput.forceActiveFocus()
     }
 
-    function submitCreate() {
+    function submitCreate(): void {
         if (root.repo === null || root.createPending)
             return
         const name = branchInput.text.trim()
@@ -120,7 +121,7 @@ Item {
         root.repo.gitCreateBranch(name, root.createCheckout)
     }
 
-    function runAction(action) {
+    function runAction(action: string): void {
         if (root.repo === null || root.repo.gitBusy)
             return
         if (action === "create") {
@@ -139,7 +140,7 @@ Item {
             target.gitSync()
     }
 
-    function checkout(name, remote) {
+    function checkout(name: string, remote: bool): void {
         if (root.repo === null || root.repo.gitBusy)
             return
         const target = root.repo

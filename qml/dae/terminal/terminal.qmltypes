@@ -12,7 +12,7 @@ Module {
     Component {
         file: "terminal_item.h"
         lineNumber: 53
-        name: "TerminalItem"
+        name: "dae_qt::TerminalItem"
         accessSemantics: "reference"
         prototype: "QQuickItem"
         exports: ["dae.terminal/TerminalItem 1.0"]

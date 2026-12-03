@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 // The one-line label shown when the pointer rests on a control.
 //
@@ -64,7 +63,7 @@ Item {
         onTriggered: root.reveal()
     }
 
-    function scheduleFor(targetItem, tipText) {
+    function scheduleFor(targetItem: Item, tipText: string): void {
         if (!targetItem || !tipText || tipText === "") {
             hide()
             return
@@ -78,14 +77,14 @@ Item {
         wait.restart()
     }
 
-    function hide() {
+    function hide(): void {
         wait.stop()
         root.sharedTarget = null
         root.sharedText = ""
         root.shown = false
     }
 
-    function reveal() {
+    function reveal(): void {
         const activeTarget = root.sharedTarget !== null ? root.sharedTarget : root.target
         const activeText = root.sharedTarget !== null ? root.sharedText : root.text
         if (activeText === "" || activeTarget === null)
@@ -121,7 +120,7 @@ Item {
             width: 0
             height: 0
 
-            function showFor(anchor, tipText) {
+            function showFor(anchor: Item, tipText: string): void {
                 label.text = tipText
                 plate.width = Math.min(360, label.implicitWidth + 16)
                 plate.height = 24
@@ -159,7 +158,7 @@ Item {
             /// Above the target by default; below it when the window's top edge
             /// would cut the label off. Both axes are clamped, so a control at the
             /// window's corner still gets a readable tooltip.
-            function place(anchor) {
+            function place(anchor: Item): void {
                 if (anchor === null || plate.parent === null)
                     return
                 const point = anchor.mapToItem(plate.parent, 0, 0)

@@ -1,5 +1,5 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 // A drawn mark, keyed by what it means (proposal §6.3.1, §12.3).
 //
@@ -83,7 +83,7 @@ Item {
     /// The provider takes the colour without the leading `#`: a `#` in the URL
     /// would start a fragment and swallow `ink`. Eight hex digits are kept
     /// (AARRGGBB) because the title bar's traffic lights are drawn at 45 %.
-    function hex(color) {
-        return color.toString().slice(1)
+    function hex(color: color): string {
+        return color.toString().substring(1)
     }
 }

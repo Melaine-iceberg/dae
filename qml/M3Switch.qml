@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The M3 Expressive switch: a wide tonal track and a handle that grows when

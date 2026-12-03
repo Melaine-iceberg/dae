@@ -49,7 +49,7 @@ Item {
         }
     }
 
-    function openAbove(x, y) {
+    function openAbove(x: real, y: real): void {
         historyModel.sync()
         root.visible = true
         // Opening the panel is what clears the badge; the rows stay until the
@@ -58,17 +58,17 @@ Item {
         root.forceActiveFocus()
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function statusText(status, detail) {
+    function statusText(status: string, detail: string): string {
         if (status === "failed")
             return detail !== "" ? detail : qsTr("失败")
         return detail
     }
 
-    function timeText(finished) {
+    function timeText(finished: double): string {
         const stamp = new Date(finished)
         return Qt.formatDateTime(stamp, "MM-dd HH:mm")
     }

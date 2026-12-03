@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -28,7 +27,8 @@ Item {
     /// Directories opened by each column, left to right: `chain[0]` is the
     /// folder the first column drilled into. The number of columns is
     /// `chain.length + 1`.
-    property var chain: []
+    property list<string> chain: []
+    readonly property list<string> emptyList: []
 
     /// The column with the keyboard and the current command target. Miller
     /// columns keep selection in every column; this index says which one the
@@ -60,21 +60,21 @@ Item {
         root.focusActivePane()
     })
 
-    function paneAt(index) {
+    function paneAt(index: int): ColumnPane {
         if (index < 0 || index >= panes.count)
             return null
-        return panes.itemAt(index)
+        return panes.itemAt(index) as ColumnPane
     }
 
-    function clampedActivePane() {
+    function clampedActivePane(): int {
         return Math.max(0, Math.min(panes.count - 1, root.activePaneIndex))
     }
 
-    function activePane() {
+    function activePane(): ColumnPane {
         return root.paneAt(root.clampedActivePane())
     }
 
-    function scrollActiveIntoView() {
+    function scrollActiveIntoView(): void {
         const index = root.clampedActivePane()
         const left = index * root.columnWidth
         if (left < flick.contentX)
@@ -83,34 +83,34 @@ Item {
             flick.contentX = left + root.columnWidth - flick.width
     }
 
-    function focusActivePane() {
+    function focusActivePane(): void {
         const pane = root.activePane()
         if (pane !== null)
             pane.takeFocus()
         root.scrollActiveIntoView()
     }
 
-    function currentModel() {
+    function currentModel(): DirectoryListModel {
         const pane = root.activePane()
         return pane !== null ? pane.listing : null
     }
 
-    function currentIndex() {
+    function currentIndex(): int {
         const pane = root.activePane()
         return pane !== null ? pane.currentIndex() : -1
     }
 
-    function currentPath() {
+    function currentPath(): string {
         const pane = root.activePane()
         return pane !== null ? pane.currentPath() : ""
     }
 
-    function pathAtIndex(index) {
+    function pathAtIndex(index: int): string {
         const pane = root.activePane()
         return pane !== null ? pane.listing.pathAt(index) : ""
     }
 
-    function activateIndex(index) {
+    function activateIndex(index: int): void {
         const pane = root.activePane()
         if (pane === null)
             return
@@ -119,7 +119,7 @@ Item {
             root.activateRequested(path, pane.listing.isDirectoryAt(index))
     }
 
-    function activatePath(path) {
+    function activatePath(path: string): void {
         const pane = root.paneForPath(path)
         if (pane === null) {
             Workspace.openPath(path)
@@ -132,20 +132,18 @@ Item {
     /// The pane that owns `path`, searched from the deepest column outward.
     /// A selected path is unique to one directory listing, so the first hit is
     /// also its parent model.
-    function paneForPath(path) {
-        if (path === undefined || path === null || String(path) === "")
+    function paneForPath(path: string): ColumnPane {
+        if (path === "")
             return null
         for (let index = panes.count - 1; index >= 0; index -= 1) {
-            const pane = panes.itemAt(index)
-            // qmllint disable missing-property
-            if (pane !== null && pane.listing.indexOfPath(String(path)) >= 0)
+            const pane = panes.itemAt(index) as ColumnPane
+            if (pane !== null && pane.listing.indexOfPath(path) >= 0)
                 return pane
-            // qmllint enable missing-property
         }
         return null
     }
 
-    function modelForPath(path) {
+    function modelForPath(path: string): DirectoryListModel {
         const pane = root.paneForPath(path)
         if (pane !== null)
             return pane.listing
@@ -153,25 +151,32 @@ Item {
         return active !== null ? active.listing : null
     }
 
-    function drill(path, depth) {
-        if (!path)
+    function drill(path: string, depth: int): void {
+        if (path === "")
             return
-        const next = root.chain.slice(0, depth)
+        const next = []
+        const limit = Math.min(depth, root.chain.length)
+        for (let index = 0; index < limit; index += 1)
+            next.push(root.chain[index])
         next.push(path)
         root.chain = next
         root.activePaneIndex = next.length
     }
 
-    function pop(depth) {
+    function pop(depth: int): void {
         if (depth <= 0)
             return
-        root.chain = root.chain.slice(0, depth - 1)
+        const next = []
+        const limit = Math.min(depth - 1, root.chain.length)
+        for (let index = 0; index < limit; index += 1)
+            next.push(root.chain[index])
+        root.chain = next
         root.activePaneIndex = Math.max(0, depth - 1)
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         const pane = root.paneAt(root.clampedActivePane())
-        if (pane)
+        if (pane !== null)
             pane.takeFocus()
         root.scrollActiveIntoView()
     }
@@ -179,14 +184,14 @@ Item {
     /// Every column owns its own model, so the selection spans several of
     /// them. The shell asks this view once and gets the union, the same way it
     /// asked the tab's map before.
-    function selectedPathList() {
+    function selectedPathList(): list<string> {
         const paths = []
         for (let index = 0; index < panes.count; index += 1) {
-            const pane = panes.itemAt(index)
+            const pane = panes.itemAt(index) as ColumnPane
             if (pane !== null) {
-                // qmllint disable missing-property
-                paths.push.apply(paths, pane.listing.selectedPaths())
-                // qmllint enable missing-property
+                const selected = pane.listing.selectedPaths()
+                for (let j = 0; j < selected.length; j += 1)
+                    paths.push(selected[j])
             }
         }
         return paths
@@ -201,12 +206,9 @@ Item {
         void selectionRevision
         let total = 0
         for (let index = 0; index < panes.count; index += 1) {
-            const pane = panes.itemAt(index)
-            if (pane !== null) {
-                // qmllint disable missing-property
+            const pane = panes.itemAt(index) as ColumnPane
+            if (pane !== null)
                 total += pane.listing.selectedCount
-                // qmllint enable missing-property
-            }
         }
         return total
     }
@@ -220,25 +222,22 @@ Item {
             ? Workspace.selectionSizeText(root.selectedPathList()) : ""
     }
 
-    function clearSelection() {
+    function clearSelection(): void {
         for (let index = 0; index < panes.count; index += 1) {
-            const pane = panes.itemAt(index)
-            if (pane !== null) {
-                // qmllint disable missing-property
+            const pane = panes.itemAt(index) as ColumnPane
+            if (pane !== null)
                 pane.listing.clearSelection()
-                // qmllint enable missing-property
-            }
         }
     }
 
-    function isArchiveRoot(path) {
-        return /^archive:.*!$/i.test(String(path || ""))
+    function isArchiveRoot(path: string): bool {
+        return /^archive:.*!$/i.test(path)
     }
 
-    function nameOf(path) {
-        let text = String(path).replace(/[\\/]+$/, "")
+    function nameOf(path: string): string {
+        let text = path.replace(/[\\/]+$/, "")
         if (/^archive:.*!$/i.test(text))
-            text = text.slice(0, -1)
+            text = text.substring(0, text.length - 1)
         const parts = text.split(/[\\/]/)
         return parts.length > 0 ? parts[parts.length - 1] : text
     }
@@ -336,10 +335,10 @@ Item {
         property int dragIndex: -1
         property real dragStartX: 0
         property real dragStartY: 0
-        property var dragPaths: []
+        property list<string> dragPaths: []
         property bool suppressClick: false
 
-        function resetDrag() {
+        function resetDrag(): void {
             dragArmed = false
             dragStarted = false
             dragIndex = -1
@@ -349,7 +348,7 @@ Item {
             suppressClick = false
         }
 
-        function modeFor(modifiers) {
+        function modeFor(modifiers: int): string {
             const ctrl = (modifiers & Qt.ControlModifier) !== 0
             const shift = (modifiers & Qt.ShiftModifier) !== 0
             if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
@@ -361,7 +360,7 @@ Item {
             return "any"
         }
 
-        function prepareDrag(index, filePath, selected, mouse) {
+        function prepareDrag(index: int, filePath: string, selected: bool, mouse: var): void {
             resetDrag()
             if (pane.tab === null || pane.listing.remote)
                 return
@@ -375,7 +374,7 @@ Item {
             dragArmed = true
         }
 
-        function continueDrag(mouse) {
+        function continueDrag(mouse: var): void {
             if (!dragArmed || dragStarted)
                 return
             if ((mouse.buttons & Qt.LeftButton) === 0) {
@@ -421,7 +420,7 @@ Item {
             }
         }
 
-        readonly property var listing: pane.depth === 0 && pane.tab !== null
+        readonly property DirectoryListModel listing: pane.depth === 0 && pane.tab !== null
             ? pane.tab.listing : ownModel
 
         readonly property string title: root.nameOf(pane.depth === 0 && pane.tab !== null
@@ -430,19 +429,19 @@ Item {
             pane.depth === 0 && pane.tab !== null ? pane.tab.listing.path : pane.path)
         readonly property bool empty: pane.listing.finished && pane.listing.loaded === 0
 
-        function isArchiveDrillable(filePath, isDir) {
+        function isArchiveDrillable(filePath: string, isDir: bool): bool {
             return !isDir && !pane.listing.remote && filePath !== ""
                 && Workspace.isBrowsableArchive(filePath)
         }
 
-        function drillTarget(filePath, isDir) {
+        function drillTarget(filePath: string, isDir: bool): string {
             return isDir ? filePath : "archive:" + filePath + "!"
         }
         readonly property bool emptyFiltered: pane.empty && pane.listing.entryFiltersActive
         readonly property bool emptyError: pane.empty && pane.listing.status !== ""
             && !/^\d+ items?$/.test(pane.listing.status)
 
-        function applyPreferences() {
+        function applyPreferences(): void {
             if (pane.depth === 0)
                 return
             listing.setOrder(ExplorerPrefs.sortKey, ExplorerPrefs.sortOrder,
@@ -453,23 +452,23 @@ Item {
                                ExplorerPrefs.nameFilter)
         }
 
-        function takeFocus() {
+        function takeFocus(): void {
             root.activePaneIndex = pane.depth
             list.forceActiveFocus()
         }
 
-        function currentIndex() {
+        function currentIndex(): int {
             return list.currentIndex
         }
 
-        function currentPath() {
+        function currentPath(): string {
             return list.currentIndex >= 0 ? pane.listing.pathAt(list.currentIndex) : ""
         }
 
         /// Arrow keys follow the same rule as the detail list: move the cursor,
         /// select with it, Shift extends from the click anchor and Ctrl moves
         /// without changing the selection.
-        function moveCursor(event) {
+        function moveCursor(event: var): bool {
             if (pane.listing.loaded <= 0)
                 return false
             let step = 0
@@ -496,7 +495,7 @@ Item {
             return target >= 0 && pane.selectCursor(target, event.modifiers)
         }
 
-        function selectCursor(target, modifiers) {
+        function selectCursor(target: int, modifiers: int): bool {
             const path = pane.listing.pathAt(target)
             if (path === "")
                 return false
@@ -551,11 +550,11 @@ Item {
 
         /// The drag takes the whole trail's selection, not just this column's:
         /// a Ctrl-click in another column is part of the same gesture.
-        function selectedPathList() {
+        function selectedPathList(): list<string> {
             return root.selectedPathList()
         }
 
-        function handleClick(index, ctrl, shift) {
+        function handleClick(index: int, ctrl: bool, shift: bool): void {
             if (tab === null)
                 return
             root.activePaneIndex = pane.depth
@@ -593,7 +592,7 @@ Item {
 
         /// The same prefix match the detail list uses: one letter cycles from
         /// the row after the cursor, a longer buffer refines from the cursor.
-        function typeAhead(text) {
+        function typeAhead(text: string): void {
             if (text.length !== 1)
                 return
             pane.typeAheadBuffer += text

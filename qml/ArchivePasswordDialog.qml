@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
@@ -32,7 +33,7 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: root.heading
 
-    function open(mode, archiveName, error) {
+    function open(mode: string, archiveName: string, error: string): void {
         root.mode = mode
         root.archiveName = archiveName || ""
         passwordInput.text = ""
@@ -45,15 +46,15 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function showError(message) {
+    function showError(message: string): void {
         errorText.text = Localize.message(message) || ""
     }
 
-    function submit() {
+    function submit(): void {
         if (passwordInput.text.length === 0) {
             errorText.text = qsTr("请输入密码")
             return

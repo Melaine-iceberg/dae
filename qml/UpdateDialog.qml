@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
@@ -28,7 +29,7 @@ FocusScope {
 
     signal canceled()
 
-    function open() {
+    function open(): void {
         root.visible = true
         if (!Updater.checking && !Updater.downloading && !Updater.available
                 && !Updater.checked)
@@ -43,18 +44,18 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function dismiss() {
+    function dismiss(): void {
         if (Updater.restarting || !root.visible)
             return
         root.close()
         root.canceled()
     }
 
-    function checkNow() {
+    function checkNow(): void {
         if (!root.busy)
             Updater.check(true)
     }

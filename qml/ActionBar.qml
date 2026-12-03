@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 // The status strip's second state: as soon as the listing has a selection the
 // 28 dp status bar becomes a 36 dp row of named actions **in place**. The bar
@@ -204,7 +203,7 @@ Item {
                         button.trigger()
                     }
 
-                    function trigger() {
+                    function trigger(): void {
                         if (!modelData.enabled)
                             return
                         if (modelData.menu === true) {

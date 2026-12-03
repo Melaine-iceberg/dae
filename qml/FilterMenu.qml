@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 
 // Entry filters: which rows exist, as opposed to how they are arranged.
@@ -53,24 +52,24 @@ Menu {
 
     rows: root.everOpened ? root.normalized() : []
 
-    function openAbove(x, y) {
+    function openAbove(x: real, y: real): void {
         root.openX = x
         root.openY = y
         root.above = true
         root.show()
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function checked(item) {
+    function checked(item: var): bool {
         if (item.kind === "toggle")
             return ExplorerPrefs[item.property] === true
         return ExplorerPrefs[item.group] === item.value
     }
 
-    function choose(item) {
+    function choose(item: var): void {
         if (item === undefined)
             return
         if (item.kind === "toggle") {

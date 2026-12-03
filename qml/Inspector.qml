@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQml.Models
 import dae 1.0
 import "Localize.js" as Localize
@@ -20,11 +19,11 @@ import "Localize.js" as Localize
 Item {
     id: root
 
-    property var paths: []
+    property list<string> paths: []
     /// The rows around the selection, in the order the shell expects to reach
     /// them. `showPaths` receives them from the listing model; the Space
     /// overlay has no model to ask and leaves them empty.
-    property var neighbors: []
+    property list<string> neighbors: []
     /// One recycle-bin row, or null. The trash lists entries that no longer
     /// exist on disk, so the controller cannot describe them; the shell hands
     /// the row's strings over instead.
@@ -33,7 +32,7 @@ Item {
     /// The listing on screen, or null outside a folder. The no-selection state
     /// reads the directory's own numbers from it rather than restating them in
     /// the shell.
-    property var listing: null
+    property DirectoryListModel listing: null
     /// `selectionBreakdown()` of the list that produced `paths`: the folder and
     /// family counts for the multi-selection state. Empty when the shell has no
     /// model to ask (a history restore, a search result).
@@ -105,9 +104,7 @@ Item {
     readonly property var directoryFamilies: {
         if (root.listing === null)
             return []
-        // qmllint disable missing-property
         const raw = root.listing.familyCounts
-        // qmllint enable missing-property
         if (!raw)
             return []
         try {
@@ -157,7 +154,7 @@ Item {
     /// well say so instead of ending mid-file without a word.
     readonly property string plainSource: controller.content !== ""
         ? controller.content : qsTr("（空文件）")
-    readonly property var plainLines: plainSource.split("\n")
+    readonly property list<string> plainLines: plainSource.split("\n")
     readonly property bool plainCapped: plainLines.length > 500
     readonly property string plainText: plainCapped
         ? plainLines.slice(0, 500).join("\n") : plainSource
@@ -236,7 +233,7 @@ Item {
         markdownModel.loadRevision(controller.markdownRevision)
     }
 
-    function activateMarkdownLink(link) {
+    function activateMarkdownLink(link: string): void {
         if (!link || link.charAt(0) === "#")
             return
         if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(link))
@@ -247,7 +244,7 @@ Item {
 
     /// §8.3: where F6 puts focus when the ring reaches the inspector. The
     /// pane itself is a column of text, so the scroll surface is the stop.
-    function takeFocus() {
+    function takeFocus(): void {
         scroller.forceActiveFocus()
     }
 
@@ -261,7 +258,7 @@ Item {
     /// A one-line permission read-out. Unix keeps the mode in the low bits and
     /// resolves the names in the properties controller; Windows reports the
     /// DOS flags, which is the whole model it has.
-    function permissionSummary() {
+    function permissionSummary(): string {
         if (detailsController.platformKind === "unix") {
             const mode = (detailsController.mode & 0o7777).toString(8)
             return "0" + ("000" + mode).slice(-4)
@@ -281,7 +278,7 @@ Item {
         return ""
     }
 
-    function ownerSummary() {
+    function ownerSummary(): string {
         if (detailsController.platformKind !== "unix")
             return ""
         if (detailsController.userName === "" && detailsController.groupName === "")
@@ -292,8 +289,8 @@ Item {
     /// The same ladder `dae-qt::format::size_with()` draws, in the units the
     /// user chose. Only the directory summary needs it in QML: every row size
     /// was already formatted by the backend.
-    function sizeText(bytes) {
-        if (bytes === undefined || bytes === null || bytes < 0)
+    function sizeText(bytes: real): string {
+        if (bytes < 0)
             return ""
         const decimal = ExplorerPrefs.sizeUnits !== "binary"
         const base = decimal ? 1000 : 1024
@@ -310,25 +307,25 @@ Item {
         return value.toFixed(1) + " " + labels[unit]
     }
 
-    function measureDirectorySize() {
+    function measureDirectorySize(): void {
         if (root.directoryPath === "" || root.directoryRemote || root.measuring)
             return
         root.measuring = true
         Workspace.measureFolders([root.directoryPath])
     }
 
-    function showTrash(item) {
+    function showTrash(item: var): void {
         paths = []
         breakdown = ""
         trashItem = item && item.name !== undefined && item.name !== "" ? item : null
         controller.clear()
     }
 
-    function clear() {
+    function clear(): void {
         showPaths([])
     }
 
-    function archiveRowGlyph(isDir, category) {
+    function archiveRowGlyph(isDir: bool, category: string): string {
         if (isDir)
             return "folder"
         switch (category) {
@@ -348,7 +345,7 @@ Item {
         }
     }
 
-    function archiveSummaryText() {
+    function archiveSummaryText(): string {
         if (controller.archiveEncrypted)
             return qsTr("已加密")
         if (controller.archiveError !== "")
@@ -370,7 +367,7 @@ Item {
     /// Scrolls the column by `dy` pixels. The quick-preview overlay maps its
     /// arrow and page keys here: in the docked pane the flickable is reachable
     /// with the pointer, but an overlay that traps focus has to move it too.
-    function scrollBy(dy) {
+    function scrollBy(dy: real): void {
         const inner = root.showsMarkdown ? markdownList
             : (root.showsRich ? richScroller
                 : (root.showsText ? plainScroller
@@ -2237,7 +2234,7 @@ Item {
     Connections {
         target: Workspace
 
-        function onFolderSizesMeasured(sizes) {
+        function onFolderSizesMeasured(sizes: string): void {
             if (!root.measuring)
                 return
             root.measuring = false
@@ -2259,11 +2256,11 @@ Item {
     Connections {
         target: TagStore
 
-        function onTagsChanged(paths) {
+        function onTagsChanged(paths: var): void {
             root.tagRevision += 1
         }
 
-        function onDefinitionsChanged() {
+        function onDefinitionsChanged(): void {
             root.tagRevision += 1
         }
     }

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQuick.Shapes
 import dae 1.0
 import dae.m3 1.0
@@ -23,7 +22,7 @@ Item {
     /// code then work for search rows, which expose the listing's roles plus
     /// `relativePath`. Search always uses the list: sorting and drilling are
     /// listing operations, not result operations.
-    property var searchModel: null
+    property SearchModel searchModel: null
     /// The query and mode behind `searchModel`, supplied by the shell. The
     /// empty state names the query and offers a content search when the name
     /// search found nothing.
@@ -74,25 +73,31 @@ Item {
     readonly property int contentWidth: width
     /// The details columns as stored in preferences, padded to a stable length
     /// for positional widths.
-    readonly property var columnIds: ["type", "size", "modified", "created", "tags"]
+    readonly property list<string> columnIds: ["type", "size", "modified", "created", "tags"]
     /// Display order (§7.1.2): size, type, modified, created, tags. Widths stay
     /// keyed by `columnIds`, so an existing preference keeps its meaning.
-    readonly property var columnOrder: ["size", "type", "modified", "created", "tags"]
+    readonly property list<string> columnOrder: ["size", "type", "modified", "created", "tags"]
     /// When the pane narrows, columns retreat in this order (§7.1.2): path
     /// (search only), created, tags, type, modified, size. The name column is
     /// the last thing standing.
-    readonly property var columnRetreat: ["created", "tags", "type", "modified", "size"]
-    readonly property var visibleColumns: {
+    readonly property list<string> columnRetreat: ["created", "tags", "type", "modified", "size"]
+    readonly property list<string> visibleColumns: {
         const configured = (ExplorerPrefs.columns || "").split(",")
-        return root.columnOrder.filter(function (id) {
-            return configured.indexOf(id) >= 0
-        })
+        const out = []
+        for (let index = 0; index < root.columnOrder.length; index += 1) {
+            const id = root.columnOrder[index]
+            if (configured.indexOf(id) >= 0)
+                out.push(id)
+        }
+        return out
     }
     /// The name column keeps this much room (§7.1.2). Without the floor, a
     /// narrow pane squeezes the one column the table exists for into zero.
     readonly property int nameMinWidth: 260
-    readonly property var shownColumns: {
-        const list = visibleColumns.slice()
+    readonly property list<string> shownColumns: {
+        const list = []
+        for (let index = 0; index < visibleColumns.length; index += 1)
+            list.push(visibleColumns[index])
         while (list.length > 0) {
             let used = 0
             for (let index = 0; index < list.length; index += 1)
@@ -109,7 +114,7 @@ Item {
         }
         return list
     }
-    readonly property var parsedColumnWidths: {
+    readonly property list<int> parsedColumnWidths: {
         const parts = (ExplorerPrefs.columnWidths || "").split(",")
         const widths = []
         for (let i = 0; i < root.columnIds.length; i += 1) {
@@ -118,23 +123,23 @@ Item {
         }
         return widths
     }
-    function columnWidthAt(index) {
+    function columnWidthAt(index: int): int {
         if (index < 0 || index >= root.parsedColumnWidths.length)
             return 100
         return root.parsedColumnWidths[index]
     }
-    function columnWidth(id) {
+    function columnWidth(id: string): int {
         return root.columnWidthAt(root.columnIds.indexOf(id))
     }
     /// A resize drag updates the painted width here and only writes the
     /// preference on release: a document write per pointer move is a write per
     /// pixel, and the preference file is not a render target.
     property var columnOverrides: ({})
-    function effectiveColumnWidth(id) {
+    function effectiveColumnWidth(id: string): int {
         const live = root.columnOverrides[id]
         return live === undefined ? root.columnWidth(id) : live
     }
-    function columnVisible(id) {
+    function columnVisible(id: string): bool {
         return root.shownColumns.indexOf(id) >= 0
     }
     readonly property bool showSizeCol: shownColumns.indexOf("size") >= 0
@@ -147,7 +152,7 @@ Item {
     readonly property int modifiedColWidth: effectiveColumnWidth("modified")
     readonly property int createdColWidth: effectiveColumnWidth("created")
     readonly property int tagsColWidth: effectiveColumnWidth("tags")
-    function setColumnWidth(id, width, live) {
+    function setColumnWidth(id: string, width: real, live: bool): void {
         const index = root.columnIds.indexOf(id)
         if (index < 0)
             return
@@ -167,10 +172,13 @@ Item {
         root.columnOverrides = ({})
         ExplorerPrefs.setString("columnWidths", parts.join(","))
     }
-    function toggleColumn(id) {
-        const configured = (ExplorerPrefs.columns || "").split(",").filter(function (value) {
-            return value.length > 0
-        })
+    function toggleColumn(id: string): void {
+        const parts = (ExplorerPrefs.columns || "").split(",")
+        const configured = []
+        for (let index = 0; index < parts.length; index += 1) {
+            if (parts[index].length > 0)
+                configured.push(parts[index])
+        }
         const index = configured.indexOf(id)
         if (index >= 0)
             configured.splice(index, 1)
@@ -186,7 +194,7 @@ Item {
         font.family: Theme.uiFamily
         font.pixelSize: Theme.typeCaption
     }
-    function autoFitColumn(id) {
+    function autoFitColumn(id: string): void {
         const samples = {
             "type": qsTr("PowerPoint 演示文稿"),
             "size": "888.8 MiB",
@@ -197,17 +205,17 @@ Item {
         const label = root.columnLabel(id) + "  "
         const sample = label.length > (samples[id] || "").length ? label : samples[id]
         columnAutoFitMetrics.text = sample || ""
-        root.setColumnWidth(id, Math.ceil(columnAutoFitMetrics.advanceWidth) + 28)
+        root.setColumnWidth(id, Math.ceil(columnAutoFitMetrics.advanceWidth) + 28, false)
     }
-    readonly property var columnLabels: ({
-        "type": qsTr("类型"),
-        "size": qsTr("大小"),
-        "modified": qsTr("修改时间"),
-        "created": qsTr("创建时间"),
-        "tags": qsTr("标签")
-    })
-    function columnLabel(id) {
-        return root.columnLabels[id] || id
+    function columnLabel(id: string): string {
+        switch (id) {
+        case "type": return qsTr("类型")
+        case "size": return qsTr("大小")
+        case "modified": return qsTr("修改时间")
+        case "created": return qsTr("创建时间")
+        case "tags": return qsTr("标签")
+        default: return id
+        }
     }
     /// Section headers are a rendering of the model's `groupLabel`, translated
     /// here so the Rust side keeps language-neutral keys.
@@ -223,7 +231,7 @@ Item {
     }
 
     property real dpr: Screen.devicePixelRatio
-    readonly property var emptyList: []
+    readonly property list<string> emptyList: []
     readonly property int rowGlyphPixelEdge: Math.max(12, Math.round(18 * root.dpr))
     readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
     readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
@@ -232,7 +240,7 @@ Item {
     property string _glyphCacheKey: ""
     property var _glyphUrlCache: ({})
 
-    function extensionAdvance(extensionText) {
+    function extensionAdvance(extensionText: string): real {
         if (extensionText === "")
             return 0
         const family = Theme.uiFamily
@@ -250,7 +258,7 @@ Item {
         return cached
     }
 
-    function rowFileGlyphUrl(category, isDir) {
+    function rowFileGlyphUrl(category: string, isDir: bool): string {
         const fam = category
         const size = root.rowGlyphPixelEdge
         const ink = isDir ? root.rowFolderInkHex : root.rowFileInkHex
@@ -269,7 +277,7 @@ Item {
         return url
     }
 
-    function escapeMarkup(text) {
+    function escapeMarkup(text: string): string {
         return String(text)
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
@@ -282,13 +290,13 @@ Item {
             + Math.round(color.g * 255) + ","
             + Math.round(color.b * 255) + "," + color.a.toFixed(3) + ")"
     }
-    function accentWashCss() {
+    function accentWashCss(): string {
         return root.accentWashCssValue
     }
 
     /// `text` with every case-insensitive occurrence of the query wrapped in a
     /// background span. Empty needle returns the plain text, escaped.
-    function highlighted(text) {
+    function highlighted(text: string): string {
         const needle = root.highlightNeedle
         const plain = String(text)
         if (needle === "")
@@ -311,7 +319,7 @@ Item {
         return out
     }
 
-    function groupLabelText(label) {
+    function groupLabelText(label: string): string {
         // A search result's section is its relative directory, so no bucket
         // vocabulary applies; the root's own hits are the empty label.
         if (root.searchModel !== null)
@@ -370,7 +378,7 @@ Item {
     /// The label the pinned header shows. It follows the first row under the
     /// column header, so a new section replaces the old label as it arrives.
     property string stickyGroupLabel: ""
-    function updateStickyGroup() {
+    function updateStickyGroup(): void {
         if (!root.showSectionHeaders || root.viewMode !== "list"
                 || root.model === null) {
             root.stickyGroupLabel = ""
@@ -385,25 +393,6 @@ Item {
             ? root.model.groupLabelAt(row) : ""
     }
     onShowSectionHeadersChanged: Qt.callLater(root.updateStickyGroup)
-    /// The name without its extension, for the "show extensions" preference.
-    /// The model still reports the full name, so sorting, search and rename
-    /// are unaffected.
-    function cellText(r, id) {
-        if (id === "type")
-            return Localize.typeName(r.typeName)
-        if (id === "size")
-            return r.sizeText
-        if (id === "modified")
-            return root.relativeTime(r.modifiedAt)
-        if (id === "created") {
-            if (!r.createdAt)
-                return "—"
-            return root.relativeTime(r.createdAt)
-        }
-        if (id === "tags")
-            return r.tagNames
-        return ""
-    }
     property double cachedDayStartMs: {
         const now = new Date()
         return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
@@ -418,7 +407,7 @@ Item {
     /// localised short date. Computed from the raw epoch stamp in the user's
     /// time zone rather than from the model's UTC text, so "today" means the
     /// user's today.
-    function relativeTime(milliseconds) {
+    function relativeTime(milliseconds: double): string {
         if (!milliseconds || milliseconds <= 0)
             return "—"
         const nowMs = Date.now()
@@ -462,7 +451,7 @@ Item {
         return label
     }
     /// The tooltip: the full local stamp, which is what a relative label hides.
-    function fullTimestamp(milliseconds) {
+    function fullTimestamp(milliseconds: double): string {
         if (!milliseconds || milliseconds <= 0)
             return "—"
         return Qt.formatDateTime(new Date(milliseconds), "yyyy-MM-dd HH:mm")
@@ -472,15 +461,19 @@ Item {
     /// extension widens the tail so it is never cut; a stem shorter than the
     /// rule's 14 characters falls back to eliding the whole string, because
     /// keeping two fragments at that length reads worse than one.
-    function middleElide(name, stem, extensionSuffix) {
+    function middleElide(name: string, stem: string, extensionSuffix: string): string {
         const tailLength = Math.max(6, extensionSuffix.length)
-        return stem.slice(0, 8) + "…" + name.slice(-tailLength)
+        return stem.substring(0, 8) + "…" + name.substring(Math.max(0, name.length - tailLength))
     }
-    function displayName(name, extension) {
+    /// The name without its extension, for the "show extensions" preference.
+    /// The model still reports the full name, so sorting, search and rename
+    /// are unaffected.
+    function displayName(name: string, extension: string): string {
         if (ExplorerPrefs.showExtensions || extension === "")
             return name
         const suffix = "." + extension
-        return name.endsWith(suffix) ? name.slice(0, -suffix.length) : name
+        return name.endsWith(suffix)
+            ? name.substring(0, name.length - suffix.length) : name
     }
     /// The printed heading is gone (§6.7.1): the shell's path is the heading,
     /// and the count lives in the status bar. Only the table remains.
@@ -648,11 +641,11 @@ Item {
     property real parkedContentY: 0
     property int parkedIndex: -1
     property bool restoringParked: false
-    function forgetParkedScroll() {
+    function forgetParkedScroll(): void {
         root.parkedContentY = 0
         root.parkedIndex = -1
     }
-    function restoreParkedScroll() {
+    function restoreParkedScroll(): void {
         if (root.viewMode !== "list" || root.scrollPending
                 || root.searchModel !== null || list.count <= 0)
             return
@@ -689,13 +682,13 @@ Item {
     property bool dragStarted: false
     property real dragStartX: 0
     property real dragStartY: 0
-    property var dragPaths: []
+    property list<string> dragPaths: []
     /// A native drag ran, so the release it ended with must not select a row.
     property bool suppressClick: false
 
     /// A file drag is hovering the listing: where it would land, and which
     /// action the source proposes. Empty when the drop is not allowed.
-    property var dropSourcePaths: []
+    property list<string> dropSourcePaths: []
     property string dropTargetPath: ""
     property string dropAction: ""
     /// The directory row the pointer is resting on during a file drag. After
@@ -765,28 +758,28 @@ Item {
     /// but the key belongs to the focused list.
     signal previewRequested(string path)
 
-    function selectedPathList() {
+    function selectedPathList(): list<string> {
         if (root.viewMode === "column")
-            return columnView !== null ? columnView.selectedPathList() : []
-        return root.model !== null ? root.model.selectedPaths() : []
+            return columnView !== null ? columnView.selectedPathList() : root.emptyList
+        return root.model !== null ? root.model.selectedPaths() : root.emptyList
     }
 
     /// The model that owns the selection the action bar is about to change.
     /// Miller columns have one model per column; asking the tab's root model
     /// for a path selected in a deeper column used to produce an index of -1.
-    function selectionModel(paths) {
+    function selectionModel(paths: list<string>): var {
         if (root.viewMode === "column" && columnView !== null) {
-            const first = paths && paths.length > 0 ? paths[0] : columnView.currentPath()
+            const first = paths.length > 0 ? paths[0] : columnView.currentPath()
             return columnView.modelForPath(first)
         }
         return root.model
     }
 
-    function selectionIndex(model, path) {
+    function selectionIndex(model: var, path: string): int {
         return model !== null && model !== undefined ? model.indexOfPath(path) : -1
     }
 
-    function selectionIsDirectory(path) {
+    function selectionIsDirectory(path: string): bool {
         const model = root.selectionModel([path])
         const index = root.selectionIndex(model, path)
         return index >= 0 && model.isDirectoryAt(index)
@@ -795,7 +788,7 @@ Item {
     /// The directory a selection-based command should write into. In Miller
     /// columns that is the active column, even when part of the selection
     /// lives in an earlier one; elsewhere it is the selected path's parent.
-    function actionDirectory(paths) {
+    function actionDirectory(paths: list<string>): string {
         if (root.viewMode === "column" && columnView !== null) {
             const current = columnView.currentModel()
             if (current !== null && current !== undefined
@@ -810,7 +803,7 @@ Item {
 
     /// Opens one selected path through the same route as Enter, so remote
     /// preview and archive entry are not bypassed by the footer.
-    function activateSelectionPath(path) {
+    function activateSelectionPath(path: string): void {
         if (path === "")
             return
         if (root.viewMode === "column" && columnView !== null) {
@@ -826,7 +819,7 @@ Item {
 
     /// The model the keyboard is working in: the active Miller column, the
     /// search result model, or the tab's listing.
-    function activeModel() {
+    function activeModel(): var {
         if (root.viewMode === "column" && columnView !== null) {
             const model = columnView.currentModel()
             if (model !== null && model !== undefined)
@@ -835,7 +828,7 @@ Item {
         return root.model
     }
 
-    function clearSelection() {
+    function clearSelection(): void {
         if (root.viewMode === "column") {
             if (columnView !== null)
                 columnView.clearSelection()
@@ -844,18 +837,19 @@ Item {
         }
     }
 
-    function binding(id) {
-        return root.shortcutMap && root.shortcutMap[id] ? root.shortcutMap[id] : ""
+    function binding(id: string): string {
+        const value = root.shortcutMap ? root.shortcutMap[id] : undefined
+        return value !== undefined ? String(value) : ""
     }
 
-    function matches(id, event) {
+    function matches(id: string, event: var): bool {
         return ShortcutJS.matches(event, root.binding(id))
     }
 
     /// Pushes the display preferences into the tab's model. Ordering is
     /// applied in place; a filter change re-reads the directory, because the
     /// rows that survive the predicate are a different listing.
-    function applyViewPreferences() {
+    function applyViewPreferences(): void {
         if (root.tab === null)
             return
         root.tab.listing.setOrder(ExplorerPrefs.sortKey, ExplorerPrefs.sortOrder,
@@ -871,7 +865,7 @@ Item {
     /// into the model, starting two worker sorts for one click. Same-turn
     /// writes coalesce into a single apply before the next frame.
     property bool prefsApplyPending: false
-    function scheduleApplyViewPreferences() {
+    function scheduleApplyViewPreferences(): void {
         if (root.prefsApplyPending)
             return
         root.prefsApplyPending = true
@@ -938,7 +932,7 @@ Item {
     /// Asks the model for the tags of the rows currently on screen. The
     /// listing itself never reads tags while enumerating, so this is the only
     /// moment a tag is fetched for display.
-    function updateVisibleTags() {
+    function updateVisibleTags(): void {
         if (root.model === null || root.searchModel !== null || root.tab === null)
             return
         const view = root.viewMode === "grid" ? root.gridView
@@ -973,7 +967,7 @@ Item {
     }
 
     /// Keyboard focus lives on the view that is showing, not on this container.
-    function takeFocus() {
+    function takeFocus(): void {
         if (viewMode === "grid" && gridView !== null)
             gridView.takeFocus()
         else if (viewMode === "column" && columnView !== null)
@@ -987,7 +981,7 @@ Item {
     /// of its scrollable height. A scripted PGO run has no wheel, and
     /// scrolling is what creates delegates and asks for the visible rows'
     /// tags. The column view has no single scroll offset and is left alone.
-    function scrollToFraction(fraction) {
+    function scrollToFraction(fraction: real): void {
         if (viewMode === "grid" && gridView !== null) {
             gridView.scrollToFraction(fraction)
             return
@@ -1000,7 +994,7 @@ Item {
         list.contentY = Math.max(0, Math.min(range, fraction * range))
     }
 
-    function cursorIndex() {
+    function cursorIndex(): int {
         if (viewMode === "grid" && gridView !== null)
             return gridView.cursorIndex()
         if (viewMode === "column" && columnView !== null)
@@ -1008,11 +1002,11 @@ Item {
         return list.currentIndex
     }
 
-    function currentPath() {
+    function currentPath(): string {
         return root.pathAtIndex(root.cursorIndex())
     }
 
-    function pathAtIndex(index) {
+    function pathAtIndex(index: int): string {
         if (root.viewMode === "column" && columnView !== null)
             return columnView.pathAtIndex(index)
         if (root.model === null || index < 0)
@@ -1022,13 +1016,13 @@ Item {
 
     /// Rows one PageUp/PageDown travels. One row short of the viewport so
     /// the landing row is always one the user already saw.
-    function listPageStep() {
+    function listPageStep(): int {
         return Math.max(1, Math.floor(list.height / root.rowHeight) - 1)
     }
 
     /// The row a direction key lands on in the list view, or -1 when the key
     /// is not one of ours. The grid answers in its own geometry.
-    function cursorKeyTarget(event, from) {
+    function cursorKeyTarget(event: var, from: int): int {
         let step = 0
         switch (event.key) {
         case Qt.Key_Up: step = -1; break
@@ -1046,7 +1040,7 @@ Item {
     /// semantics, and the pointer already had all three gestures: a plain
     /// arrow selects as it moves, Shift extends from the click anchor, Ctrl
     /// moves without touching the selection.
-    function handleCursorKey(event) {
+    function handleCursorKey(event: var): bool {
         if (root.model === null || root.viewMode === "column")
             return false
         // Alt and Meta stay with the platform (window menu, workspace
@@ -1108,7 +1102,7 @@ Item {
     /// starting one row past the cursor for a single repeated letter so that
     /// "f", "f", "f" cycles, and on the cursor for a longer buffer so typing
     /// refines the current match. Matching wraps and ignores case.
-    function typeAhead(text) {
+    function typeAhead(text: string): void {
         if (text.length !== 1 || root.model === null || root.tab === null)
             return
         root.typeAheadBuffer += text
@@ -1147,7 +1141,7 @@ Item {
     /// had chosen is kept when it survived the new query; otherwise the first
     /// visible result takes the anchor, so the preview can never describe a
     /// file the results no longer show.
-    function syncSearchSelection() {
+    function syncSearchSelection(): void {
         const results = root.searchModel
         if (results === null || !results.finished || results.loaded === 0)
             return
@@ -1166,7 +1160,7 @@ Item {
         root.selectionChanged()
     }
 
-    function pasteIntoCurrent() {
+    function pasteIntoCurrent(): void {
         const model = root.activeModel()
         if (model !== null && model !== undefined && model.path !== "")
             Workspace.pasteInto(model.path)
@@ -1174,7 +1168,7 @@ Item {
 
     /// Clicking the active column toggles direction; a new column starts at
     /// its conventional direction, matching the detail view in the old shell.
-    function applySort(key) {
+    function applySort(key: string): void {
         if (ExplorerPrefs.sortKey === key) {
             ExplorerPrefs.setString("sortOrder",
                                     ExplorerPrefs.sortOrder === "asc" ? "desc" : "asc")
@@ -1185,11 +1179,11 @@ Item {
                                 (key === "modified" || key === "size") ? "desc" : "asc")
     }
 
-    function toggleHiddenFiles() {
+    function toggleHiddenFiles(): void {
         ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
     }
 
-    function handleClick(index, ctrl, shift) {
+    function handleClick(index: int, ctrl: bool, shift: bool): void {
         if (root.model === null)
             return
         // A row that is already the only selection and is clicked again after
@@ -1234,7 +1228,7 @@ Item {
         root.selectionChanged()
     }
 
-    function handleActivate(index) {
+    function handleActivate(index: int): void {
         const path = root.pathAtIndex(index)
         if (path === "")
             return
@@ -1245,7 +1239,7 @@ Item {
         root.activatePath(path, root.model.isDirectoryAt(index))
     }
 
-    function activatePath(path, isDir) {
+    function activatePath(path: string, isDir: bool): void {
         if (isDir)
             root.navigateRequested(path)
         else if (!root.remote && Workspace.isBrowsableArchive(path))
@@ -1263,7 +1257,7 @@ Item {
     property var enterArchive: null
 
 
-    function selectAll() {
+    function selectAll(): void {
         const model = root.activeModel()
         if (model === null || model === undefined)
             return
@@ -1273,7 +1267,7 @@ Item {
 
     /// 反选, from the palette (§10.1). The flip happens in Rust, over the row
     /// flags, so a 120k-row directory costs one call rather than one per row.
-    function invertSelection() {
+    function invertSelection(): void {
         const model = root.activeModel()
         if (model === null || model === undefined)
             return
@@ -1283,7 +1277,7 @@ Item {
 
     /// 按类型选择: replaces the selection with one family and reports how many
     /// rows that left selected.
-    function selectFamily(id) {
+    function selectFamily(id: string): int {
         const model = root.activeModel()
         if (model === null || model === undefined)
             return 0
@@ -1296,7 +1290,7 @@ Item {
     /// `{ id, count }` entries. `familyCounts` comes from the same single pass
     /// that fills the status line; folders get their own entry so "按类型选择"
     /// can pick them too.
-    function familyList() {
+    function familyList(): var {
         const model = root.activeModel()
         if (model === null || model === undefined || model.familyCounts === undefined)
             return []
@@ -1315,7 +1309,7 @@ Item {
 
     /// Reloads and, once the listing finishes, selects `path` and scrolls to
     /// it. Used after create/rename so the new row is visible and selected.
-    function focusPath(path) {
+    function focusPath(path: string): void {
         root.pendingFocus = path
         if (root.model !== null && root.model.finished)
             root.applyFocus()
@@ -1323,12 +1317,12 @@ Item {
 
     /// The shell calls this after a paste or a creation lands: the new row is
     /// selected, scrolled to, and highlighted for one beat (§7.1.7).
-    function flashRow(path) {
+    function flashRow(path: string): void {
         root.flashPath = path
         flashTimer.restart()
     }
 
-    function applyFocus() {
+    function applyFocus(): void {
         const path = root.pendingFocus
         if (path === "" || root.model === null)
             return
@@ -1353,7 +1347,7 @@ Item {
     /// reset that follows drops both the rows and the position, so this is the
     /// last moment it exists. Stored on the tab, keyed by the directory.
     /// Returns whether there was a position to remember.
-    function saveScroll() {
+    function saveScroll(): bool {
         if (root.tab === null || root.searchModel !== null || viewMode !== "list")
             return false
         const path = root.tab.listing.path
@@ -1372,7 +1366,7 @@ Item {
     /// under it have streamed in — not only when the whole listing finished,
     /// which on a large directory would leave the list at the top for the
     /// length of the read. Called again on every batch until it succeeds.
-    function restoreScroll() {
+    function restoreScroll(): void {
         if (!root.scrollPending || root.tab === null || root.searchModel !== null
                 || root.pendingFocus !== "" || viewMode !== "list")
             return
@@ -1413,7 +1407,7 @@ Item {
     /// selection when it is part of it, otherwise the pressed row alone —
     /// selecting it first unless a modifier says the gesture is extending the
     /// selection instead.
-    function prepareDrag(index, selected, mouse) {
+    function prepareDrag(index: int, selected: bool, mouse: var): void {
         root.suppressClick = false
         root.dragArmed = false
         root.dragStarted = false
@@ -1439,7 +1433,7 @@ Item {
     /// Turns the armed press into a native drag once the pointer has moved
     /// far enough. `"any"` offers copy, move and link and lets the target
     /// choose; a held modifier pins the effect, like Explorer.
-    function continueDrag(mouse) {
+    function continueDrag(mouse: var): void {
         if (!root.dragArmed || root.dragStarted)
             return
         if ((mouse.buttons & Qt.LeftButton) === 0) {
@@ -1463,7 +1457,7 @@ Item {
     /// §10.3's ghost line: the verb and the count. `"any"` predicts a move,
     /// because that is the same-volume default the OS will apply for a drag
     /// that starts and lands in this window; a held modifier pins the verb.
-    function dragVerdictText(mode, count) {
+    function dragVerdictText(mode: string, count: int): string {
         const verb = mode === "copy" ? qsTr("复制")
             : mode === "link" ? qsTr("创建快捷方式") : qsTr("移动")
         return qsTr("%1 %2 项").arg(verb).arg(count)
@@ -1471,15 +1465,15 @@ Item {
 
     /// The one entry point for a file drag: the platform draws the ghost, the
     /// count badge and the verdict line from these numbers (§10.3).
-    function startDrag(paths, mode) {
-        if (!paths || paths.length === 0)
+    function startDrag(paths: list<string>, mode: string): void {
+        if (paths.length === 0)
             return
         Workspace.startDragOut(paths, mode, String(Theme.accent), paths.length,
                               root.dragVerdictText(mode, paths.length),
                               String(Theme.ink), String(Theme.canvas))
     }
 
-    function dragOutMode(modifiers) {
+    function dragOutMode(modifiers: int): string {
         const ctrl = (modifiers & Qt.ControlModifier) !== 0
         const shift = (modifiers & Qt.ShiftModifier) !== 0
         if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
@@ -1491,14 +1485,14 @@ Item {
         return "any"
     }
 
-    function dropUrls(drag) {
+    function dropUrls(drag: var): list<string> {
         const urls = []
         for (let index = 0; index < drag.urls.length; index += 1)
             urls.push(String(drag.urls[index]))
         return urls
     }
 
-    function dropActionName(action) {
+    function dropActionName(action: int): string {
         if (action & Qt.LinkAction)
             return "link"
         if (action & Qt.MoveAction)
@@ -1508,12 +1502,12 @@ Item {
         return "copy"
     }
 
-    function qtAction(name) {
+    function qtAction(name: string): int {
         return name === "move" ? Qt.MoveAction
             : name === "link" ? Qt.LinkAction : Qt.CopyAction
     }
 
-    function parentPath(path) {
+    function parentPath(path: string): string {
         const text = String(path).replace(/[\\/]+$/, "")
         const index = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"))
         if (index < 0)
@@ -1528,7 +1522,7 @@ Item {
     /// duplicate the rows on screen; a mixed batch still has something to
     /// transfer. A link drop into the same folder is a normal operation —
     /// that is where shortcutting a file next to itself lands.
-    function canDrop(paths, destination, action) {
+    function canDrop(paths: list<string>, destination: string, action: string): bool {
         if (paths.length === 0 || destination === "")
             return false
         let allHere = true
@@ -1543,7 +1537,7 @@ Item {
 
     /// The folder under `x`,`y`: a directory row is the target, anything else
     /// (a file row, the empty area) means the directory on screen.
-    function dropTargetAt(x, y) {
+    function dropTargetAt(x: real, y: real): string {
         if (root.model === null || root.model.path === "")
             return ""
         if (root.viewMode === "grid")
@@ -1556,7 +1550,7 @@ Item {
         return root.model.path
     }
 
-    function updateDropTarget(drag) {
+    function updateDropTarget(drag: var): bool {
         if (root.searchModel !== null) {
             root.dropTargetPath = ""
             root.dropAction = ""
@@ -1581,7 +1575,7 @@ Item {
     /// 600 ms opens it, and the ghost keeps following the pointer in the new
     /// folder. The timer is keyed to the row, so sliding across a row of
     /// folders never accumulates — only staying still opens something.
-    function armSpring(target) {
+    function armSpring(target: string): void {
         if (root.model === null || root.searchModel !== null
                 || target === "" || target === root.model.path) {
             root.springPath = ""
@@ -1594,7 +1588,7 @@ Item {
         }
     }
 
-    function clearDrop() {
+    function clearDrop(): void {
         springTimer.stop()
         root.springPath = ""
         root.dropSourcePaths = []
@@ -1602,7 +1596,7 @@ Item {
         root.dropAction = ""
     }
 
-    function copySelection(cut) {
+    function copySelection(cut: bool): void {
         let paths = root.selectedPathList()
         if (paths.length === 0) {
             const path = root.currentPath()
@@ -1613,7 +1607,7 @@ Item {
             Workspace.setClipboard(cut ? "cut" : "copy", paths)
     }
 
-    function deleteSelection(permanent) {
+    function deleteSelection(permanent: bool): void {
         const paths = root.selectedPathList()
         if (paths.length === 0)
             return
@@ -1631,7 +1625,7 @@ Item {
     /// name without guessing which one the base uses. The separator is read
     /// from the path itself: `indexOfPath` compares against the backend's own
     /// spelling, so a `/` in a Windows path would never match a row.
-    function joinName(directory, name) {
+    function joinName(directory: string, name: string): string {
         if (directory === "")
             return name
         if (/[\\/]$/.test(directory))
@@ -1642,7 +1636,7 @@ Item {
     /// Whether `name` is already taken in the directory that holds `path`.
     /// `indexOfPath` is one call into the model, which already holds every
     /// row, so this never touches the disk and works while a listing streams.
-    function nameTaken(path, name) {
+    function nameTaken(path: string, name: string): bool {
         if (root.model === null || name === "")
             return false
         const directory = root.parentPath(path)
@@ -1658,7 +1652,7 @@ Item {
     /// reserves a wider set of characters; POSIX filesystems only reserve the
     /// separator and NUL, so applying the Windows rule everywhere rejected
     /// perfectly legal macOS and Linux names before the backend saw them.
-    function checkRename(text) {
+    function checkRename(text: string): bool {
         if (text.trim() === "") {
             root.renameError = qsTr("名称不能为空")
             return false
@@ -1682,7 +1676,7 @@ Item {
     /// Starts an in-row rename. Returns false when this surface has no row to
     /// edit (grid, column, a search result, a remote listing), which is when
     /// the caller falls back to the modal prompt.
-    function beginRename(path) {
+    function beginRename(path: string): bool {
         if (path === "" || root.model === null || root.searchModel !== null
                 || root.viewMode !== "list" || root.remote)
             return false
@@ -1711,14 +1705,14 @@ Item {
 
     /// F2, the slow double click and the row menu all land here. Surfaces
     /// without a row keep the old prompt; everything else edits in place.
-    function requestRename(path) {
+    function requestRename(path: string): void {
         if (path === "")
             return
         if (!root.beginRename(path))
             root.renameRequested(path, path.split(/[\\/]/).pop())
     }
 
-    function cancelRename() {
+    function cancelRename(): void {
         root.renamePath = ""
         root.renameDraft = ""
         root.renameError = ""
@@ -1727,7 +1721,7 @@ Item {
         root.renameIsDir = false
     }
 
-    function commitRename() {
+    function commitRename(): void {
         const path = root.renamePath
         if (path === "")
             return
@@ -1738,7 +1732,7 @@ Item {
         root.renameSubmitted(path, text)
     }
 
-    function handleKey(event) {
+    function handleKey(event: var): bool {
         const index = root.cursorIndex()
 
         // The file operations below are the actions the settings panel edits.
@@ -2351,9 +2345,9 @@ Item {
                     && root.flashPath === row.filePath
                 readonly property bool measuring: row.isDir && row.selected
                     && root.measuringSizes
-                readonly property var tagColorsList: row.tagColors !== ""
+                readonly property list<string> tagColorsList: row.tagColors !== ""
                     ? row.tagColors.split(",") : root.emptyList
-                readonly property var tagNamesList: root.showTagsCol && row.tagNames !== ""
+                readonly property list<string> tagNamesList: root.showTagsCol && row.tagNames !== ""
                     ? row.tagNames.split(", ") : root.emptyList
                 readonly property int tagDotCount: Math.min(3, row.tagColorsList.length)
                 readonly property real tagDotsWidth: row.tagDotCount === 0 ? 0
@@ -2872,13 +2866,13 @@ Item {
                                         height: 5
                                         radius: 2.5
                                         anchors.verticalCenter: parent.verticalCenter
-                                        color: Theme.tagColorFor(row.tagColorsList[0] || "")
+                                        color: Theme.tagColorFor(row.tagColorsList.length > 0 ? row.tagColorsList[0] : "")
                                     }
 
                                     Text {
                                         width: Math.min(30, implicitWidth)
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: row.tagNamesList[0] || ""
+                                        text: row.tagNamesList.length > 0 ? row.tagNamesList[0] : ""
                                         color: Theme.inkSecondary
                                         font.pixelSize: Theme.typeMicro
                                         textFormat: Text.PlainText
@@ -2907,13 +2901,13 @@ Item {
                                         height: 5
                                         radius: 2.5
                                         anchors.verticalCenter: parent.verticalCenter
-                                        color: Theme.tagColorFor(row.tagColorsList[1] || "")
+                                        color: Theme.tagColorFor(row.tagColorsList.length > 1 ? row.tagColorsList[1] : "")
                                     }
 
                                     Text {
                                         width: Math.min(30, implicitWidth)
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: row.tagNamesList[1] || ""
+                                        text: row.tagNamesList.length > 1 ? row.tagNamesList[1] : ""
                                         color: Theme.inkSecondary
                                         font.pixelSize: Theme.typeMicro
                                         textFormat: Text.PlainText
@@ -2935,7 +2929,7 @@ Item {
                     }
                 }
 
-                function updateCellTooltip(mouseX) {
+                function updateCellTooltip(mouseX: real): void {
                     if (mouseX < detailsRow.x) {
                         cellToolTip.hide()
                         return
@@ -3044,7 +3038,7 @@ Item {
 
                     /// The selection the field opens with: the stem only, so
                     /// typing replaces the name but keeps `.qml`/`.rs`/`.png`.
-                    function openField() {
+                    function openField(): void {
                         if (root.renamePath === "")
                             return
                         const fileName = root.renameOriginalName
@@ -3248,7 +3242,7 @@ Item {
                 FileGrid {
                     anchors.fill: parent
                     tab: root.tab
-                    model: root.model
+                    model: root.searchModel === null && root.tab !== null ? root.tab.listing : null
                     dpr: root.dpr
                     dropTargetPath: root.dropTargetPath
                     keyHandler: root.handleKey

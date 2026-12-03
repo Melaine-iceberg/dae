@@ -1127,21 +1127,19 @@ impl ExplorerPrefs {
     fn background_dim_changed(&mut self);
 
     /// `grid`, `column` or `list` for a directory with no stored layout,
-    /// from its contents. Returns the mode it applied, or an empty string
-    /// when the user has a stored layout or adaptive layout is off.
+    /// from its contents.
     #[qslot]
-    fn apply_adaptive_view(&mut self, path: String, images: i32, files: i32, depth: i32) -> String {
+    fn apply_adaptive_view(&mut self, path: String, images: i32, files: i32, depth: i32) {
         if self.sync_layout || !self.adaptive_layout || path.trim().is_empty() {
-            return String::default();
+            return;
         }
         if read_views().views.contains_key(&view_key(&path)) {
-            return String::default();
+            return;
         }
         let mode = suggest_view(images, files, depth);
         self.set_current_path(path);
         self.set_view_mode(String::from(mode));
         self.persist_layout();
-        String::from(mode)
     }
 
     /// Drops a directory's stored layout, returning it to the defaults.
@@ -1645,19 +1643,18 @@ impl ExplorerPrefs {
     }
 
     #[qslot]
-    fn delete_saved_search(&mut self, id: String) -> bool {
+    fn delete_saved_search(&mut self, id: String) {
         if id.is_empty() {
-            return false;
+            return;
         }
         let mut entries = decode_saved_searches(&self.saved_searches);
         let before = entries.len();
         entries.retain(|entry| entry.id != id);
         if entries.len() == before {
-            return false;
+            return;
         }
         self.set_saved_searches(encode_saved_searches(&entries));
         save(&self.stored());
-        true
     }
 
     #[qslot]

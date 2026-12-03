@@ -123,7 +123,7 @@ mod session_impl {
             cols: i32,
             rows: i32,
             shell: String,
-        ) -> bool {
+        ) {
             if let Some(previous) = self.session.take() {
                 previous.kill();
             }
@@ -176,33 +176,29 @@ mod session_impl {
                     self.set_running(true);
                     self.set_exit_code(-1);
                     self.set_title("Terminal".to_owned());
-                    true
                 }
                 Err(error) => {
                     self.set_running(false);
                     self.set_exit_code(-1);
                     self.set_title(error.to_owned());
-                    false
                 }
             }
         }
 
         #[qslot]
 
-        fn write(&mut self, data: String) -> bool {
-            let Some(session) = self.session.as_ref() else {
-                return false;
-            };
-            session.write(data.as_bytes()).is_ok()
+        fn write(&mut self, data: String) {
+            if let Some(session) = self.session.as_ref() {
+                let _ = session.write(data.as_bytes());
+            }
         }
 
         #[qslot]
 
-        fn paste_text(&mut self, data: String) -> bool {
-            let Some(session) = self.session.as_ref() else {
-                return false;
-            };
-            session.paste(&data).is_ok()
+        fn paste_text(&mut self, data: String) {
+            if let Some(session) = self.session.as_ref() {
+                let _ = session.paste(&data);
+            }
         }
 
         #[qslot]
@@ -219,11 +215,10 @@ mod session_impl {
 
         #[qslot]
 
-        fn write_bytes(&mut self, data: Vec<u8>) -> bool {
-            let Some(session) = self.session.as_ref() else {
-                return false;
-            };
-            session.write(&data).is_ok()
+        fn write_bytes(&mut self, data: Vec<u8>) {
+            if let Some(session) = self.session.as_ref() {
+                let _ = session.write(&data);
+            }
         }
 
         #[qslot]
@@ -277,14 +272,14 @@ mod session_impl {
 
         // The QML-side names; the bridge expects them verbatim.
         #[qslot]
-        fn search_next(&mut self) -> bool {
-            self.search_step(true)
+        fn search_next(&mut self) {
+            self.search_step(true);
         }
 
         #[qslot]
 
-        fn search_prev(&mut self) -> bool {
-            self.search_step(false)
+        fn search_prev(&mut self) {
+            self.search_step(false);
         }
 
         fn search_step(&mut self, forward: bool) -> bool {

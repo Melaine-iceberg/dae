@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Window
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -13,7 +12,8 @@ import "Localize.js" as Localize
 Item {
     id: root
 
-    property var model: null
+    property TrashModel model: null
+    readonly property list<string> emptyList: []
     property color headerColor: Theme.canvas
     property real dpr: Screen.devicePixelRatio
 
@@ -53,7 +53,7 @@ Item {
     /// Pushes the cursor's row to the preview. The cursor is the row a click or
     /// an arrow key landed on, which is the one the user means when exactly one
     /// entry is selected.
-    function pushPreview() {
+    function pushPreview(): void {
         if (root.model === null || root.selectionCount !== 1 || list.currentIndex < 0) {
             root.previewRequested(null)
             return
@@ -90,50 +90,50 @@ Item {
         }
     }
 
-    function selectedIdList() {
-        return root.model !== null ? root.model.selectedIds() : []
+    function selectedIdList(): list<string> {
+        return root.model !== null ? root.model.selectedIds() : root.emptyList
     }
 
-    function isSelectedAt(index) {
+    function isSelectedAt(index: int): bool {
         return root.model !== null && root.model.isSelectedAt(index)
     }
 
-    function clearSelection() {
+    function clearSelection(): void {
         if (root.model !== null)
             root.model.clearSelection()
         anchorIndex = -1
     }
 
-    function idAt(index) {
+    function idAt(index: int): string {
         return root.model !== null ? root.model.idAt(index) : ""
     }
 
-    function currentId() {
+    function currentId(): string {
         return list.currentIndex >= 0 ? root.idAt(list.currentIndex) : ""
     }
 
     /// Delete acts on the whole selection when the cursor is inside it,
     /// otherwise only on the cursor — the same rule the file list uses, so a
     /// Delete press never destroys rows the user can see highlighted.
-    function targetIds() {
+    function targetIds(): list<string> {
         const active = root.currentId()
         if (active === "")
-            return []
+            return root.emptyList
         return root.isSelectedAt(list.currentIndex) ? root.selectedIdList() : [active]
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         if (root.model !== null && list.currentIndex < 0 && root.model.count > 0)
             list.currentIndex = 0
         list.forceActiveFocus()
     }
 
-    function selectAll() {
+    function selectAll(): void {
         if (root.model !== null)
             root.model.selectAll()
     }
 
-    function handleClick(index, shift, ctrl) {
+    function handleClick(index: int, shift: bool, ctrl: bool): void {
         if (root.model === null)
             return
         root.keyboardCursor = false
@@ -151,7 +151,7 @@ Item {
         root.anchorIndex = index
     }
 
-    function handleKey(event) {
+    function handleKey(event: var): bool {
         const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
         if (event.key === Qt.Key_Delete) {
             const ids = root.targetIds()

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae
 
 /// The built-in file glyph (proposal §6.3.2, §12.3): one page shape for every
@@ -95,7 +94,8 @@ Item {
 
     /// The provider takes colours without the leading `#`, which keeps the URL
     /// free of percent-encoding. Alpha is dropped: a glyph is never translucent.
-    function hex(color) {
-        return color.toString().slice(-6)
+    function hex(color: color): string {
+        const s = color.toString()
+        return s.substring(s.length - 6)
     }
 }

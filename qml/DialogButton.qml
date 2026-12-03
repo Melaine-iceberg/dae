@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The Chrome GM3 desktop dialog button: 32 high full pill (`radius: height / 2`),

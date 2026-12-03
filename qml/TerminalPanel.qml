@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import dae.terminal 1.0
 
@@ -127,7 +126,7 @@ Item {
     /// Absolute stays absolute; a relative link resolves against the
     /// session's OSC-reported directory, falling back to where the shell
     /// started.
-    function openLink(target) {
+    function openLink(target: string): void {
         if (/^https?:\/\//i.test(target)) {
             Qt.openUrlExternally(target)
             return
@@ -145,7 +144,7 @@ Item {
     }
 
     /// Opens a new session in the active tab's folder and focuses it.
-    function newSession() {
+    function newSession(): void {
         root.sessions = root.sessions.concat(sessionComponent.createObject(root))
         root.activeIndex = root.sessions.length - 1
         Qt.callLater(root.start)
@@ -155,7 +154,7 @@ Item {
 
     /// The shell a session runs, by file name — the pills need it without
     /// touching the panel's "which session is active" state.
-    function shellOf(named) {
+    function shellOf(named: var): string {
         const shell = String(named.shell).trim()
         if (shell !== "")
             return shell.split(/[\\/]/).pop().replace(/\.exe$/i, "")
@@ -168,7 +167,7 @@ Item {
         TerminalSession {}
     }
 
-    function closeSession(index) {
+    function closeSession(index: int): void {
         if (index < 0 || index >= root.sessions.length)
             return
         const victim = root.sessions[index]

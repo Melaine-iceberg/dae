@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 import dae.m3 1.0
 
@@ -26,8 +25,8 @@ Item {
     property bool isFavorite: false
 
     /// The listed directory's ancestors, outermost first.
-    property var names: []
-    property var paths: []
+    property list<string> names: []
+    property list<string> paths: []
 
     property bool dark: true
     property color accent: Theme.accent
@@ -71,21 +70,21 @@ Item {
     readonly property real trailingReserve: bar.showTrailingActions
         ? (bar.isRemote ? 34 : 62) : (bar.searching ? 34 : 10)
 
-    function focusAddress() {
+    function focusAddress(): void {
         if (mode !== "address")
             return
         addressInput.forceActiveFocus()
         addressInput.selectAll()
     }
 
-    function focusSearch() {
+    function focusSearch(): void {
         if (mode !== "search")
             return
         searchInput.forceActiveFocus()
         searchInput.selectAll()
     }
 
-    function setSearchText(value) {
+    function setSearchText(value: string): void {
         if (searchInput.text !== value)
             searchInput.text = value
     }
@@ -246,16 +245,16 @@ Item {
         + bar.crumbGap * 2
 
     property var crumbs: []
-    property var hiddenNames: []
-    property var hiddenPaths: []
+    property list<string> hiddenNames: []
+    property list<string> hiddenPaths: []
 
-    function gapAfter(entry) {
+    function gapAfter(entry: var): real {
         if (!bar.interactive || entry.ellipsis === true)
             return bar.unit
         return bar.crumbGap
     }
 
-    function crumbWidth(name, current) {
+    function crumbWidth(name: string, current: bool): real {
         const measure = current ? nameMeasureEmphasis : nameMeasureNormal
         measure.text = name
         const measured = Math.ceil(measure.implicitWidth) + 1
@@ -266,7 +265,7 @@ Item {
             + (bar.interactive ? (4 + bar.chevronWidth) : bar.crumbPad)
     }
 
-    function fit(all) {
+    function fit(all: var): var {
         const count = all.length
         if (count <= 2)
             return { "visible": all, "hidden": [] }
@@ -300,7 +299,7 @@ Item {
         return { "visible": visible, "hidden": all.slice(1, start) }
     }
 
-    function place(entries) {
+    function place(entries: var): var {
         let x = 0
         for (let index = 0; index < entries.length; index += 1) {
             const entry = entries[index]
@@ -320,7 +319,7 @@ Item {
         return entries
     }
 
-    function sameCrumbs(left, right) {
+    function sameCrumbs(left: var, right: var): bool {
         if (left.length !== right.length)
             return false
         for (let index = 0; index < left.length; index += 1) {
@@ -338,7 +337,7 @@ Item {
 
     property bool rebuildQueued: false
 
-    function scheduleRebuild() {
+    function scheduleRebuild(): void {
         if (!bar.breadcrumb || bar.width <= 0 || trail.width <= 0)
             return
         if (bar.rebuildQueued)
@@ -347,7 +346,7 @@ Item {
         Qt.callLater(bar.rebuild)
     }
 
-    function rebuild() {
+    function rebuild(): void {
         bar.rebuildQueued = false
         if (!bar.breadcrumb || bar.width <= 0 || trail.width <= 0)
             return
@@ -789,13 +788,13 @@ Item {
     }
 
     /// ── Address completion ─────────────────────────────────────────────────
-    property var completions: []
+    property list<string> completions: []
     property int completionIndex: -1
     property string completionDir: ""
-    property var completionNames: []
-    property var recentPaths: []
+    property list<string> completionNames: []
+    property list<string> recentPaths: []
 
-    function splitTypedPath(text) {
+    function splitTypedPath(text: string): var {
         let cut = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"))
         if (cut < 0)
             return { "parent": "", "prefix": "" }
@@ -805,12 +804,12 @@ Item {
         }
     }
 
-    function closeCompletions() {
+    function closeCompletions(): void {
         bar.completions = []
         bar.completionIndex = -1
     }
 
-    function updateCompletions() {
+    function updateCompletions(): void {
         if (!bar.editing || !bar.interactive) {
             bar.closeCompletions()
             return
@@ -845,14 +844,14 @@ Item {
         bar.completionIndex = matches.length > 0 ? 0 : -1
     }
 
-    function moveCompletion(step) {
+    function moveCompletion(step: int): void {
         if (bar.completions.length === 0)
             return
         const count = bar.completions.length
         bar.completionIndex = (bar.completionIndex + step + count) % count
     }
 
-    function acceptCompletion(continueEditing) {
+    function acceptCompletion(continueEditing: bool): bool {
         if (bar.completions.length === 0 || bar.completionIndex < 0)
             return false
         const target = bar.completions[bar.completionIndex]

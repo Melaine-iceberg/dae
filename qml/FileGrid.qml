@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import dae 1.0
 
 // The grid is the same listing with its rows laid out as tiles.
@@ -19,7 +18,7 @@ Item {
     id: root
 
     property var tab: null
-    property var model: null
+    property DirectoryListModel model: null
     property real dpr: Screen.devicePixelRatio
     property string dropTargetPath: ""
     property var keyHandler: null
@@ -32,10 +31,11 @@ Item {
     property int dragIndex: -1
     property real dragStartX: 0
     property real dragStartY: 0
-    property var dragPaths: []
+    property list<string> dragPaths: []
+    readonly property list<string> emptyList: []
     property bool suppressClick: false
 
-    function resetDrag() {
+    function resetDrag(): void {
         dragArmed = false
         dragStarted = false
         dragIndex = -1
@@ -45,7 +45,7 @@ Item {
         suppressClick = false
     }
 
-    function dragOutMode(modifiers) {
+    function dragOutMode(modifiers: int): string {
         const ctrl = (modifiers & Qt.ControlModifier) !== 0
         const shift = (modifiers & Qt.ShiftModifier) !== 0
         if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
@@ -57,7 +57,7 @@ Item {
         return "any"
     }
 
-    function prepareDrag(index, filePath, selected, mouse) {
+    function prepareDrag(index: int, filePath: string, selected: bool, mouse: var): void {
         resetDrag()
         if (root.model === null || root.model.remote)
             return
@@ -71,7 +71,7 @@ Item {
         dragArmed = true
     }
 
-    function continueDrag(mouse) {
+    function continueDrag(mouse: var): void {
         if (!dragArmed || dragStarted)
             return
         if ((mouse.buttons & Qt.LeftButton) === 0) {
@@ -137,11 +137,11 @@ Item {
     readonly property int flowColumns: Math.max(1, Math.floor(
         Math.max(0, width - padding * 2) / (tileWidth + gapX)))
 
-    function selectedPathList() {
-        return model !== null ? model.selectedPaths() : []
+    function selectedPathList(): list<string> {
+        return model !== null ? model.selectedPaths() : root.emptyList
     }
 
-    function handleClick(index, ctrl, shift) {
+    function handleClick(index: int, ctrl: bool, shift: bool): void {
         if (model === null)
             return
         grid.forceActiveFocus()
@@ -169,7 +169,7 @@ Item {
         root.selectionChanged()
     }
 
-    function activate(index) {
+    function activate(index: int): void {
         if (model === null)
             return
         const path = model.pathAt(index)
@@ -178,7 +178,7 @@ Item {
         root.activateRequested(path, model.isDirectoryAt(index))
     }
 
-    function currentPath() {
+    function currentPath(): string {
         if (model === null || grid.currentIndex < 0)
             return ""
         return model.pathAt(grid.currentIndex)
@@ -190,25 +190,25 @@ Item {
     /// caller's point is inset from the pane's left edge, so add the padding
     /// back before hitting the grid's own content coordinates.
     readonly property real contentY: grid.contentY
-    function indexAt(x, y) {
+    function indexAt(x: real, y: real): int {
         return grid.indexAt(x + root.padding, y)
     }
 
-    function cursorIndex() {
+    function cursorIndex(): int {
         return grid.currentIndex
     }
 
-    function setCursor(index) {
+    function setCursor(index: int): void {
         grid.currentIndex = index
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         grid.forceActiveFocus()
     }
 
     /// `FileList.scrollToFraction` reaches the grid through this; see that
     /// function for why the training driver scrolls at all.
-    function scrollToFraction(fraction) {
+    function scrollToFraction(fraction: real): void {
         const range = grid.contentHeight - grid.height
         if (range <= 0)
             return
@@ -217,7 +217,7 @@ Item {
 
     /// The folder under a drop point: a directory tile is the target,
     /// anything else means the directory on screen.
-    function dropDirectoryAt(x, y) {
+    function dropDirectoryAt(x: real, y: real): string {
         if (model === null || model.path === "")
             return ""
         const index = grid.indexAt(x - padding, grid.contentY + y - padding)
@@ -226,7 +226,7 @@ Item {
         return model.path
     }
 
-    function positionCursor(index) {
+    function positionCursor(index: int): void {
         if (index < 0)
             return
         grid.currentIndex = index
@@ -235,14 +235,14 @@ Item {
 
     /// Rows one PageUp/PageDown travels; whole tiles, one row short of the
     /// viewport so the landing row was already on screen.
-    function visibleRows() {
+    function visibleRows(): int {
         return Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1)
     }
 
     /// The tile a direction key lands on, or -1 when the key is not one of
     /// ours. Left and Right cross row ends the way Explorer's grid does: the
     /// row below's first tile, not a stop.
-    function cursorKeyTarget(event, from) {
+    function cursorKeyTarget(event: var, from: int): int {
         let step = 0
         switch (event.key) {
         case Qt.Key_Left: step = -1; break
@@ -320,7 +320,7 @@ Item {
         }
     }
 
-    function applyMarquee() {
+    function applyMarquee(): void {
         if (!marqueeActive || model === null)
             return
         const range = marqueeRange()
@@ -596,7 +596,8 @@ Item {
                             return cell.fileName
                         const suffix = "." + cell.extension
                         return cell.fileName.endsWith(suffix)
-                            ? cell.fileName.slice(0, -suffix.length) : cell.fileName
+                            ? cell.fileName.substring(0, cell.fileName.length - suffix.length)
+                            : cell.fileName
                     }
                     color: cell.hidden ? Theme.inkTertiary
                         : (cell.selected ? Theme.selectionInk : Theme.ink)

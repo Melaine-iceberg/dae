@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import QtQuick.Effects
 
 // The frosted backdrop under a floating plate (dialogs, menus, tooltips,

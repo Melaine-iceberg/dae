@@ -1,6 +1,6 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Window
 
 /// One list row. Every list-like page — overview, trash and the column
 /// browser — mounts this instead of restating the row grammar: 40 dp tall by

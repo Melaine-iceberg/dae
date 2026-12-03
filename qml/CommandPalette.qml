@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 import Qt.labs.synchronizer
 import dae 1.0
 import "Shortcut.js" as ShortcutJS
@@ -23,7 +22,7 @@ import "Shortcut.js" as ShortcutJS
 Item {
     id: root
 
-    property var overviewModel: null
+    property OverviewModel overviewModel: null
     property bool folderActive: false
     property bool remoteLocation: false
     property string scopePath: ""
@@ -45,8 +44,8 @@ Item {
     /// `query` from the input on paste, and a `query.trim()` binding evaluated
     /// from `onQueryChanged` can still hold the previous text when the handler
     /// runs. A direct read is always the text the user sees.
-    function trimmedQuery() { return root.query.trim() }
-    function pathLike() { return root.isPathLike(root.query.trim()) }
+    function trimmedQuery(): string { return root.query.trim() }
+    function pathLike(): bool { return root.isPathLike(root.query.trim()) }
     readonly property bool searchingFiles: visible && !root.remoteLocation
         && root.query.trim().length >= 2 && !root.pathLike()
         && paletteSearchModel.busy
@@ -79,7 +78,7 @@ Item {
     property var cachedOverview: []
     property bool overviewDirty: true
 
-    function openPalette() {
+    function openPalette(): void {
         if (root.visible) {
             input.forceActiveFocus()
             return
@@ -101,7 +100,7 @@ Item {
         })
     }
 
-    function closePalette() {
+    function closePalette(): void {
         if (!root.visible)
             return
         root.visible = false
@@ -112,7 +111,7 @@ Item {
         root.closed()
     }
 
-    function escapeHtml(text) {
+    function escapeHtml(text: string): string {
         return String(text)
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
@@ -122,9 +121,9 @@ Item {
 
     /// Basic `<b>` highlighting for the characters fuzzyMatch consumed. The
     /// label stays StyledText so QML's own eliding still applies.
-    function styledLabel(label, indices) {
+    function styledLabel(label: string, indices: list<int>): string {
         const text = String(label)
-        if (!indices || indices.length === 0)
+        if (indices.length === 0)
             return root.escapeHtml(text)
         const marked = ({})
         for (let index = 0; index < indices.length; index += 1)
@@ -139,11 +138,11 @@ Item {
 
     /// Drive letter, home alias, UNC share or POSIX root. A path-shaped query
     /// is a jump target, not a filename to search for.
-    function isPathLike(text) {
+    function isPathLike(text: string): bool {
         return /^([a-zA-Z]:[\\/]|~(?=$|[\\/])|\\\\|\/)/.test(text)
     }
 
-    function isWordStart(text, index) {
+    function isWordStart(text: string, index: int): bool {
         if (index === 0)
             return true
         const previous = text.charAt(index - 1)
@@ -156,7 +155,7 @@ Item {
     /// Ordered subsequence matching, scored the way the React shell scored its
     /// palette: earlier matches, word starts and consecutive runs rank higher;
     /// shorter targets win otherwise-equal ties.
-    function fuzzyMatch(queryText, target) {
+    function fuzzyMatch(queryText: string, target: string): var {
         const q = queryText.toLowerCase()
         if (q.length === 0)
             return { score: 0, indices: [] }
@@ -187,7 +186,7 @@ Item {
 
     /// Rows print the chord the user actually has, through the same formatter
     /// the menus use, so `Mod+K` reads `⌘K` on macOS and never `Meta+K`.
-    function shortcutHint(id, fallback) {
+    function shortcutHint(id: string, fallback: string): string {
         const binding = root.shortcutMap ? root.shortcutMap[id] : undefined
         if (binding === undefined)
             return fallback === "" ? "" : ShortcutJS.display(fallback, root.isMac)
@@ -197,11 +196,11 @@ Item {
     /// Chords the shell decides for itself instead of reading from
     /// `settings.toml` — new tab, close tab, new folder — still print through
     /// the shared formatter, so a macOS palette reads `⌘T` and not `Ctrl+T`.
-    function chord(binding) {
+    function chord(binding: string): string {
         return ShortcutJS.display(binding, root.isMac)
     }
 
-    function command(id, label, hint, glyph, group) {
+    function command(id: string, label: string, hint: string, glyph: string, group: string): var {
         return {
             group: group,
             label: label,
@@ -467,7 +466,7 @@ Item {
     /// The candidate vocabulary is finer than that (favorites, recents,
     /// projects, jump, search), so the sections are derived from
     /// what a row *is* rather than from the group it was registered under.
-    function displayGroup(item) {
+    function displayGroup(item: var): string {
         if (item.kind === "command")
             return qsTr("命令")
         // The filename search is the only source that registers under 文件
@@ -477,7 +476,7 @@ Item {
         return qsTr("位置")
     }
 
-    function groupRank(label) {
+    function groupRank(label: string): int {
         if (label === qsTr("文件"))
             return 0
         if (label === qsTr("命令"))
@@ -489,7 +488,7 @@ Item {
     /// tail `remove`, avoiding `results.clear()` full-model resets while typing.
     /// Headers come from `groupLabel` and the ListView's section support, so
     /// the keyboard index space stays one row per result.
-    function rebuild() {
+    function rebuild(): void {
         const candidates = []
         const direct = root.pathCandidate()
         if (direct !== null)
@@ -571,7 +570,7 @@ Item {
             list.positionViewAtBeginning()
     }
 
-    function syncResultsModel(ordered) {
+    function syncResultsModel(ordered: var): void {
         const existingCount = results.count
         const sharedCount = Math.min(existingCount, ordered.length)
         for (let index = 0; index < sharedCount; index += 1) {
@@ -615,7 +614,7 @@ Item {
             results.remove(ordered.length, existingCount - ordered.length)
     }
 
-    function scheduleUpdate() {
+    function scheduleUpdate(): void {
         root.rebuild()
         const q = root.trimmedQuery()
         if (!root.remoteLocation && q.length >= 2 && !root.pathLike()) {
@@ -626,7 +625,7 @@ Item {
         }
     }
 
-    function runFileSearch() {
+    function runFileSearch(): void {
         if (!root.visible || root.remoteLocation)
             return
         const q = root.trimmedQuery()
@@ -640,11 +639,11 @@ Item {
         paletteSearchModel.search(scope, q, "current", "all", "any", "any")
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         input.forceActiveFocus()
     }
 
-    function moveCurrent(delta) {
+    function moveCurrent(delta: int): void {
         if (results.count === 0)
             return
         const next = (list.currentIndex + delta + results.count) % results.count
@@ -653,7 +652,7 @@ Item {
         list.positionViewAtIndex(next, ListView.Contain)
     }
 
-    function activateCurrent() {
+    function activateCurrent(): void {
         if (list.currentIndex < 0 || list.currentIndex >= results.count)
             return
         const row = results.get(list.currentIndex)

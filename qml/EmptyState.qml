@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The one empty state: an emphasized sentence, an optional quiet reason, and

@@ -39,7 +39,7 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("打开方式")
 
-    function open(targetPath) {
+    function open(targetPath: string): void {
         root.path = targetPath
         root.selectedId = ""
         root.setDefault = false
@@ -58,30 +58,30 @@ FocusScope {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function dismiss() {
+    function dismiss(): void {
         if (root.opening)
             return
         root.close()
         root.canceled()
     }
 
-    function showError(message) {
+    function showError(message: string): void {
         root.opening = false
         root.errorText = Localize.message(message) || qsTr("无法打开这个项目")
     }
 
-    function choose(appId) {
+    function choose(appId: string): void {
         if (appId === "" || root.opening)
             return
         root.selectedId = appId
         root.errorText = ""
     }
 
-    function ensureSelection() {
+    function ensureSelection(): void {
         for (let index = 0; index < appList.count; index++) {
             if (apps.appIdAt(index) === root.selectedId)
                 return
@@ -101,7 +101,7 @@ FocusScope {
         }
     }
 
-    function moveSelection(delta) {
+    function moveSelection(delta: int): void {
         if (appList.count === 0)
             return
         let index = appList.currentIndex
@@ -119,7 +119,7 @@ FocusScope {
         }
     }
 
-    function confirm() {
+    function confirm(): void {
         if (root.opening || root.selectedId === "")
             return
         root.opening = true

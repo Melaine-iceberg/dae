@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The first shipping window. Everything the spikes measured is in ShellWindow:

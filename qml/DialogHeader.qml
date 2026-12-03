@@ -1,5 +1,5 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Window
 
 /// The 44px title strip that every dialog starts with.
 ///

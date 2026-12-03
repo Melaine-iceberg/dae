@@ -24,7 +24,7 @@ Dialog {
     /// The sentence is the whole body, so the panel grows with it.
     bodyHeight: messageText.implicitHeight
 
-    function open(title, text, label, isDanger) {
+    function open(title: string, text: string, label: string, isDanger: bool): void {
         root.heading = title
         root.message = text
         root.confirmLabel = label || qsTr("确定")
@@ -35,16 +35,16 @@ Dialog {
         root.show()
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 
-    function confirm() {
+    function confirm(): void {
         root.close()
         root.accepted()
     }
 
-    function cancel() {
+    function cancel(): void {
         root.close()
         root.canceled()
     }
