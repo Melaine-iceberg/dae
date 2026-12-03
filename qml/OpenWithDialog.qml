@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQml.Models
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
@@ -271,121 +272,141 @@ FocusScope {
                             positionViewAtIndex(currentIndex, ListView.Contain)
                     }
 
-                    delegate: Item {
-                        id: entry
+                    delegate: DelegateChooser {
+                        id: appChooser
+                        role: "kind"
 
-                        required property int index
-                        required property string kind
-                        required property string label
-                        required property string appId
-                        required property string iconName
-                        required property bool isDefault
+                        DelegateChoice {
+                            roleValue: "header"
 
-                        width: appList.width
-                        height: kind === "header" ? 24 : 32
-                        opacity: kind === "header" || appId !== "" ? 1 : 0
+                            Item {
+                                id: headerRow
 
-                        Text {
-                            visible: entry.kind === "header"
-                            anchors.left: parent.left
-                            anchors.leftMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: entry.kind === "header" ? Localize.message(entry.label) : ""
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeMicro
-                            font.weight: Font.Medium
-                            textFormat: Text.PlainText
-                        }
+                                required property string label
 
-                        Rectangle {
-                            id: rowBackground
-                            visible: entry.kind !== "header"
-                            anchors.fill: parent
-                            anchors.leftMargin: 2
-                            anchors.rightMargin: 2
-                            radius: Theme.radiusSm
-                            color: root.selectedId === entry.appId
-                                ? Theme.selection
-                                : (rowMouse.containsMouse
-                                    ? Theme.hover
-                                    : "transparent")
-                        }
+                                width: appList.width
+                                height: 24
 
-                        Image {
-                            id: appIcon
-                            visible: entry.kind !== "header" && entry.iconName !== ""
-                                && status === Image.Ready
-                            x: 12
-                            width: 18
-                            height: Theme.controlXs
-                            anchors.verticalCenter: parent.verticalCenter
-                            source: entry.iconName === "" ? ""
-                                : "image://fileicon/name/" + encodeURIComponent(entry.iconName) + "?size=36"
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                            cache: true
-                        }
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: Localize.message(headerRow.label)
 
-                        Rectangle {
-                            visible: entry.kind !== "header" && !appIcon.visible
-                            x: 12
-                            width: 18
-                            height: Theme.controlXs
-                            radius: Theme.radiusSm
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Theme.line
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: entry.label.length > 0
-                                    ? entry.label.charAt(0).toUpperCase() : "?"
-                                color: root.mutedColor
-                                font.pixelSize: Theme.typeMicro
-                                font.preferShaping: false
-                                textFormat: Text.PlainText
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: Localize.message(headerRow.label)
+                                    color: root.mutedColor
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.Medium
+                                    textFormat: Text.PlainText
+                                }
                             }
                         }
 
-                        Text {
-                            visible: entry.kind !== "header"
-                            anchors.left: parent.left
-                            anchors.leftMargin: 40
-                            anchors.right: defaultBadge.left
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: entry.kind === "header" ? "" : entry.label
-                            color: root.textColor
-                            font.pixelSize: Theme.typeBody
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                        }
+                        DelegateChoice {
+                            roleValue: "app"
 
-                        Text {
-                            id: defaultBadge
-                            visible: entry.kind !== "header" && entry.isDefault
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("默认")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeMicro
-                            textFormat: Text.PlainText
-                        }
+                            Item {
+                                id: entry
 
-                        MouseArea {
-                            id: rowMouse
-                            Accessible.role: Accessible.ListItem
-                            Accessible.name: entry.label
-                            visible: entry.kind !== "header"
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: {
-                                appList.currentIndex = entry.index
-                                root.choose(entry.appId)
-                            }
-                            onDoubleClicked: {
-                                root.choose(entry.appId)
-                                root.confirm()
+                                required property int index
+                                required property string label
+                                required property string appId
+                                required property string iconName
+                                required property bool isDefault
+
+                                width: appList.width
+                                height: 32
+                                opacity: entry.appId !== "" ? 1 : 0
+
+                                Rectangle {
+                                    id: rowBackground
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 2
+                                    anchors.rightMargin: 2
+                                    radius: Theme.radiusSm
+                                    color: root.selectedId === entry.appId
+                                        ? Theme.selection
+                                        : (rowMouse.containsMouse
+                                            ? Theme.hover
+                                            : "transparent")
+                                }
+
+                                Image {
+                                    id: appIcon
+                                    visible: entry.iconName !== ""
+                                        && status === Image.Ready
+                                    x: 12
+                                    width: 18
+                                    height: Theme.controlXs
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    source: entry.iconName === "" ? ""
+                                        : "image://fileicon/name/" + encodeURIComponent(entry.iconName) + "?size=36"
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    cache: true
+                                }
+
+                                Rectangle {
+                                    visible: !appIcon.visible
+                                    x: 12
+                                    width: 18
+                                    height: Theme.controlXs
+                                    radius: Theme.radiusSm
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: Theme.line
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: entry.label.length > 0
+                                            ? entry.label.charAt(0).toUpperCase() : "?"
+                                        color: root.mutedColor
+                                        font.pixelSize: Theme.typeMicro
+                                        font.preferShaping: false
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 40
+                                    anchors.right: defaultBadge.left
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: entry.label
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeBody
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    id: defaultBadge
+                                    visible: entry.isDefault
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("默认")
+                                    color: root.mutedColor
+                                    font.pixelSize: Theme.typeMicro
+                                    textFormat: Text.PlainText
+                                }
+
+                                MouseArea {
+                                    id: rowMouse
+                                    Accessible.role: Accessible.ListItem
+                                    Accessible.name: entry.label
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        appList.currentIndex = entry.index
+                                        root.choose(entry.appId)
+                                    }
+                                    onDoubleClicked: {
+                                        root.choose(entry.appId)
+                                        root.confirm()
+                                    }
+                                }
                             }
                         }
                     }

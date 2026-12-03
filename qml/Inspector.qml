@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import QtQml.Models
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -1061,116 +1062,19 @@ Item {
                         cacheBuffer: 400
                         model: markdownModel
 
-                        delegate: Item {
-                            id: mdBlock
-                            required property string kind
-                            required property string html
-                            required property int level
-                            required property string marker
-                            required property string language
-                            required property string rawText
-                            required property string imageUrl
-                            required property string alt
+                        delegate: DelegateChooser {
+                            id: markdownChooser
+                            role: "kind"
 
-                            readonly property real innerWidth: markdownList.width
-                            readonly property bool isTextBlock: kind === "heading" || kind === "paragraph"
-                            width: innerWidth
-                            height: {
-                                if (kind === "rule")
-                                    return 9
-                                if (kind === "code")
-                                    return codeLoader.item ? (codeLoader.item as Item).implicitHeight : 36
-                                if (kind === "table")
-                                    return tableLoader.item ? (tableLoader.item as Item).implicitHeight : 36
-                                if (kind === "image")
-                                    return mdImageBox.implicitHeight
-                                if (kind === "quote")
-                                    return mdQuoteRow.implicitHeight
-                                if (kind === "listItem")
-                                    return mdListRow.implicitHeight
-                                return mdBlockText.implicitHeight
-                            }
-
-                            Text {
-                                id: mdBlockText
-                                visible: mdBlock.isTextBlock
-                                width: mdBlock.innerWidth
-                                text: visible ? mdBlock.html : ""
-                                color: root.textColor
-                                font.family: Theme.uiFamily
-                                font.pixelSize: mdBlock.kind === "heading"
-                                    ? (mdBlock.level === 1 ? 18
-                                        : mdBlock.level === 2 ? 15.5
-                                        : mdBlock.level === 3 ? 13.5
-                                        : 12.5)
-                                    : Theme.typeCaption
-                                font.weight: mdBlock.kind === "heading" ? Font.DemiBold : Font.Normal
-                                lineHeight: mdBlock.kind === "heading" ? 1.3 : 1.5
-                                wrapMode: Text.Wrap
-                                textFormat: Text.RichText
-                                onLinkActivated: function (link) {
-                                    root.activateMarkdownLink(link)
-                                }
-                            }
-
-                            Item {
-                                id: mdQuoteRow
-                                visible: mdBlock.kind === "quote"
-                                width: mdBlock.innerWidth
-                                implicitHeight: mdQuoteText.implicitHeight
-                                readonly property int indent: Math.max(0, mdBlock.level - 1) * 12
-
-                                Rectangle {
-                                    x: mdQuoteRow.indent
-                                    y: 2
-                                    width: 2
-                                    height: Math.max(12, mdQuoteText.implicitHeight - 4)
-                                    radius: 1
-                                    color: root.hairline
-                                }
+                            DelegateChoice {
+                                roleValue: "paragraph"
 
                                 Text {
-                                    id: mdQuoteText
-                                    x: mdQuoteRow.indent + 10
-                                    width: Math.max(0, mdBlock.innerWidth - x)
-                                    text: mdQuoteRow.visible ? mdBlock.html : ""
-                                    color: root.mutedColor
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeCaption
-                                    lineHeight: 1.5
-                                    wrapMode: Text.Wrap
-                                    textFormat: Text.RichText
-                                    onLinkActivated: function (link) {
-                                        root.activateMarkdownLink(link)
-                                    }
-                                }
-                            }
+                                    id: mdParagraph
+                                    required property string html
 
-                            Item {
-                                id: mdListRow
-                                visible: mdBlock.kind === "listItem"
-                                width: mdBlock.innerWidth
-                                implicitHeight: Math.max(mdMarkerText.implicitHeight, mdListText.implicitHeight)
-                                readonly property int indent: Math.max(0, mdBlock.level) * 14
-
-                                Text {
-                                    id: mdMarkerText
-                                    x: mdListRow.indent
-                                    width: 18
-                                    text: mdBlock.marker
-                                    color: mdBlock.marker === "☑" ? root.accent : root.mutedColor
-                                    horizontalAlignment: Text.AlignRight
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeCaption
-                                    lineHeight: 1.5
-                                    textFormat: Text.PlainText
-                                }
-
-                                Text {
-                                    id: mdListText
-                                    x: mdListRow.indent + 24
-                                    width: Math.max(0, mdBlock.innerWidth - x)
-                                    text: mdListRow.visible ? mdBlock.html : ""
+                                    width: markdownList.width
+                                    text: mdParagraph.html
                                     color: root.textColor
                                     font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeCaption
@@ -1183,78 +1087,286 @@ Item {
                                 }
                             }
 
-                            Item {
-                                visible: mdBlock.kind === "rule"
-                                width: mdBlock.innerWidth
-                                height: 9
-
-                                Rectangle {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width
-                                    height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                    color: root.hairline
-                                }
-                            }
-
-                            Item {
-                                id: mdImageBox
-                                visible: mdBlock.kind === "image"
-                                width: mdBlock.innerWidth
-                                implicitHeight: mdImage.status === Image.Error
-                                    ? mdImageAlt.implicitHeight
-                                    : (mdImage.sourceSize.width > 0 && mdImage.sourceSize.height > 0
-                                        ? Math.max(24, Math.round(mdImage.width
-                                            * mdImage.sourceSize.height / mdImage.sourceSize.width))
-                                        : 120)
-
-                                Image {
-                                    id: mdImage
-                                    visible: mdBlock.kind === "image" && status !== Image.Error
-                                    width: Math.min(mdBlock.innerWidth,
-                                        sourceSize.width > 0 ? sourceSize.width : mdBlock.innerWidth)
-                                    height: parent.implicitHeight
-                                    source: mdBlock.kind === "image" ? mdBlock.imageUrl : ""
-                                    fillMode: Image.PreserveAspectFit
-                                    asynchronous: true
-                                    cache: false
-                                }
+                            DelegateChoice {
+                                roleValue: "heading"
 
                                 Text {
-                                    id: mdImageAlt
-                                    visible: mdBlock.kind === "image" && mdImage.status === Image.Error
-                                    width: mdBlock.innerWidth
-                                    text: mdBlock.alt !== "" ? mdBlock.alt : qsTr("图片无法加载")
-                                    color: root.faintColor
-                                    font.pixelSize: Theme.typeCaption
+                                    id: mdHeading
+                                    required property string html
+                                    required property int level
+
+                                    width: markdownList.width
+                                    text: mdHeading.html
+                                    color: root.textColor
+                                    font.family: Theme.uiFamily
+                                    font.pixelSize: mdHeading.level === 1 ? 18
+                                        : mdHeading.level === 2 ? 15.5
+                                        : mdHeading.level === 3 ? 13.5
+                                        : 12.5
+                                    font.weight: Font.DemiBold
+                                    lineHeight: 1.3
                                     wrapMode: Text.Wrap
-                                    textFormat: Text.PlainText
+                                    textFormat: Text.RichText
+                                    onLinkActivated: function (link) {
+                                        root.activateMarkdownLink(link)
+                                    }
                                 }
                             }
 
-                            Loader {
-                                id: codeLoader
-                                width: mdBlock.innerWidth
-                                active: mdBlock.kind === "code"
-                                sourceComponent: mdCodeBlockComponent
+                            DelegateChoice {
+                                roleValue: "quote"
 
-                                onLoaded: {
-                                    // qmllint disable missing-property
-                                    item.blockHtml = Qt.binding(function () { return mdBlock.html })
-                                    item.blockLanguage = Qt.binding(function () { return mdBlock.language })
-                                    // qmllint enable missing-property
+                                Item {
+                                    id: mdQuoteRow
+                                    required property string html
+                                    required property int level
+                                    readonly property int indent: Math.max(0, mdQuoteRow.level - 1) * 12
+
+                                    width: markdownList.width
+                                    height: mdQuoteText.implicitHeight
+
+                                    Rectangle {
+                                        x: mdQuoteRow.indent
+                                        y: 2
+                                        width: 2
+                                        height: Math.max(12, mdQuoteText.implicitHeight - 4)
+                                        radius: 1
+                                        color: root.hairline
+                                    }
+
+                                    Text {
+                                        id: mdQuoteText
+                                        x: mdQuoteRow.indent + 10
+                                        width: Math.max(0, mdQuoteRow.width - x)
+                                        text: mdQuoteRow.html
+                                        color: root.mutedColor
+                                        font.family: Theme.uiFamily
+                                        font.pixelSize: Theme.typeCaption
+                                        lineHeight: 1.5
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.RichText
+                                        onLinkActivated: function (link) {
+                                            root.activateMarkdownLink(link)
+                                        }
+                                    }
                                 }
                             }
 
-                            Loader {
-                                id: tableLoader
-                                width: mdBlock.innerWidth
-                                active: mdBlock.kind === "table"
-                                sourceComponent: mdTableBlockComponent
+                            DelegateChoice {
+                                roleValue: "listItem"
 
-                                onLoaded: {
-                                    // qmllint disable missing-property
-                                    item.tableHtml = Qt.binding(function () { return mdBlock.html })
-                                    // qmllint enable missing-property
+                                Item {
+                                    id: mdListRow
+                                    required property string html
+                                    required property int level
+                                    required property string marker
+                                    readonly property int indent: Math.max(0, mdListRow.level) * 14
+
+                                    width: markdownList.width
+                                    height: Math.max(mdMarkerText.implicitHeight, mdListText.implicitHeight)
+
+                                    Text {
+                                        id: mdMarkerText
+                                        x: mdListRow.indent
+                                        width: 18
+                                        text: mdListRow.marker
+                                        color: mdListRow.marker === "☑" ? root.accent : root.mutedColor
+                                        horizontalAlignment: Text.AlignRight
+                                        font.family: Theme.uiFamily
+                                        font.pixelSize: Theme.typeCaption
+                                        lineHeight: 1.5
+                                        textFormat: Text.PlainText
+                                    }
+
+                                    Text {
+                                        id: mdListText
+                                        x: mdListRow.indent + 24
+                                        width: Math.max(0, mdListRow.width - x)
+                                        text: mdListRow.html
+                                        color: root.textColor
+                                        font.family: Theme.uiFamily
+                                        font.pixelSize: Theme.typeCaption
+                                        lineHeight: 1.5
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.RichText
+                                        onLinkActivated: function (link) {
+                                            root.activateMarkdownLink(link)
+                                        }
+                                    }
+                                }
+                            }
+
+                            DelegateChoice {
+                                roleValue: "rule"
+
+                                Item {
+                                    width: markdownList.width
+                                    height: 9
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width
+                                        height: Theme.ruleWidth(Screen.devicePixelRatio)
+                                        color: root.hairline
+                                    }
+                                }
+                            }
+
+                            DelegateChoice {
+                                roleValue: "image"
+
+                                Item {
+                                    id: mdImageBox
+                                    required property string imageUrl
+                                    required property string alt
+                                    property bool pooled: false
+
+                                    ListView.onPooled: mdImageBox.pooled = true
+                                    ListView.onReused: mdImageBox.pooled = false
+
+                                    width: markdownList.width
+                                    height: mdImage.status === Image.Error
+                                        ? mdImageAlt.implicitHeight
+                                        : (mdImage.sourceSize.width > 0 && mdImage.sourceSize.height > 0
+                                            ? Math.max(24, Math.round(mdImage.width
+                                                * mdImage.sourceSize.height / mdImage.sourceSize.width))
+                                            : 120)
+
+                                    Image {
+                                        id: mdImage
+                                        visible: status !== Image.Error
+                                        width: Math.min(mdImageBox.width,
+                                            sourceSize.width > 0 ? sourceSize.width : mdImageBox.width)
+                                        height: mdImageBox.height
+                                        source: mdImageBox.pooled ? "" : mdImageBox.imageUrl
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                        cache: false
+                                    }
+
+                                    Text {
+                                        id: mdImageAlt
+                                        visible: mdImage.status === Image.Error
+                                        width: mdImageBox.width
+                                        text: mdImageBox.alt !== "" ? mdImageBox.alt : qsTr("图片无法加载")
+                                        color: root.faintColor
+                                        font.pixelSize: Theme.typeCaption
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+
+                            DelegateChoice {
+                                roleValue: "code"
+
+                                Rectangle {
+                                    id: codeCard
+                                    required property string html
+                                    required property string language
+
+                                    width: markdownList.width
+                                    height: codeEdit.contentHeight + 16
+                                    radius: Theme.radiusSm
+                                    color: root.dark ? "#101216" : "#f7f7f9"
+                                    border.width: 1
+                                    border.color: root.hairline
+                                    clip: true
+
+                                    onHtmlChanged: codeFlick.contentX = 0
+                                    ListView.onReused: codeFlick.contentX = 0
+
+                                    Flickable {
+                                        id: codeFlick
+                                        anchors.fill: parent
+                                        anchors.margins: 1
+                                        contentWidth: Math.max(width, codeEdit.contentWidth + 20)
+                                        contentHeight: height
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        flickableDirection: Flickable.HorizontalFlick
+
+                                        WheelHandler {
+                                            acceptedModifiers: Qt.ShiftModifier
+                                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+
+                                            onWheel: function (event) {
+                                                const step = event.pixelDelta.x !== 0
+                                                    ? event.pixelDelta.x
+                                                    : (event.angleDelta.x !== 0
+                                                        ? event.angleDelta.x * 0.4
+                                                        : -event.angleDelta.y * 0.4)
+                                                const maximum = Math.max(0, codeFlick.contentWidth - codeFlick.width)
+                                                codeFlick.contentX = Math.max(0, Math.min(maximum, codeFlick.contentX + step))
+                                                event.accepted = true
+                                            }
+                                        }
+
+                                        TextEdit {
+                                            id: codeEdit
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: codeCard.language !== ""
+                                                ? qsTr("代码块：%1").arg(codeCard.language)
+                                                : qsTr("代码块")
+                                            x: 10
+                                            y: 8
+                                            width: Math.max(codeFlick.width - 20, codeEdit.contentWidth)
+                                            height: Math.max(contentHeight, codeFlick.height - 16)
+                                            readOnly: true
+                                            selectByMouse: true
+                                            text: codeCard.html
+                                            color: root.textColor
+                                            selectionColor: root.accent
+                                            selectedTextColor: Theme.inkOnAccent
+                                            font.pixelSize: Theme.typeCaption
+                                            textFormat: TextEdit.RichText
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 6
+                                        visible: codeCard.language !== ""
+                                        text: codeCard.language
+                                        color: root.faintColor
+                                        font.family: Theme.monoFamily
+                                        font.pixelSize: Theme.typeMicro
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+
+                            DelegateChoice {
+                                roleValue: "table"
+
+                                Flickable {
+                                    id: tableFlick
+                                    required property string html
+
+                                    width: markdownList.width
+                                    height: tableText.contentHeight + 4
+                                    contentWidth: Math.max(width, tableText.contentWidth)
+                                    contentHeight: height
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    flickableDirection: Flickable.HorizontalFlick
+
+                                    onHtmlChanged: tableFlick.contentX = 0
+                                    ListView.onReused: tableFlick.contentX = 0
+
+                                    Text {
+                                        id: tableText
+                                        width: Math.max(tableFlick.width, tableText.contentWidth)
+                                        text: tableFlick.html
+                                        color: root.textColor
+                                        font.family: Theme.uiFamily
+                                        font.pixelSize: Theme.typeCaption
+                                        textFormat: Text.RichText
+                                        onLinkActivated: function (link) {
+                                            root.activateMarkdownLink(link)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2105,115 +2217,6 @@ Item {
         anchors.rightMargin: 2
         anchors.top: header.bottom
         anchors.bottom: parent.bottom
-    }
-
-    Component {
-        id: mdCodeBlockComponent
-
-        Rectangle {
-            id: codeCard
-            property string blockHtml: ""
-            property string blockLanguage: ""
-
-            implicitHeight: codeEdit.contentHeight + 16
-            radius: Theme.radiusSm
-            color: root.dark ? "#101216" : "#f7f7f9"
-            border.width: 1
-            border.color: root.hairline
-            clip: true
-
-            onBlockHtmlChanged: codeFlick.contentX = 0
-
-            Flickable {
-                id: codeFlick
-                anchors.fill: parent
-                anchors.margins: 1
-                contentWidth: Math.max(width, codeEdit.contentWidth + 20)
-                contentHeight: height
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                flickableDirection: Flickable.HorizontalFlick
-
-                WheelHandler {
-                    acceptedModifiers: Qt.ShiftModifier
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-
-                    onWheel: function (event) {
-                        const step = event.pixelDelta.x !== 0
-                            ? event.pixelDelta.x
-                            : (event.angleDelta.x !== 0
-                                ? event.angleDelta.x * 0.4
-                                : -event.angleDelta.y * 0.4)
-                        const maximum = Math.max(0, codeFlick.contentWidth - codeFlick.width)
-                        codeFlick.contentX = Math.max(0, Math.min(maximum, codeFlick.contentX + step))
-                        event.accepted = true
-                    }
-                }
-
-                TextEdit {
-                    id: codeEdit
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: codeCard.blockLanguage !== ""
-                        ? qsTr("代码块：%1").arg(codeCard.blockLanguage)
-                        : qsTr("代码块")
-                    x: 10
-                    y: 8
-                    width: Math.max(codeFlick.width - 20, codeEdit.contentWidth)
-                    height: Math.max(contentHeight, codeFlick.height - 16)
-                    readOnly: true
-                    selectByMouse: true
-                    text: codeCard.blockHtml
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeCaption
-                    textFormat: TextEdit.RichText
-                }
-            }
-
-            Text {
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 6
-                visible: codeCard.blockLanguage !== ""
-                text: codeCard.blockLanguage
-                color: root.faintColor
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.typeMicro
-                textFormat: Text.PlainText
-            }
-        }
-    }
-
-    Component {
-        id: mdTableBlockComponent
-
-        Flickable {
-            id: tableFlick
-            property string tableHtml: ""
-
-            implicitHeight: tableText.contentHeight + 4
-            contentWidth: Math.max(width, tableText.contentWidth)
-            contentHeight: implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.HorizontalFlick
-
-            onTableHtmlChanged: tableFlick.contentX = 0
-
-            Text {
-                id: tableText
-                width: Math.max(tableFlick.width, tableText.contentWidth)
-                text: tableFlick.tableHtml
-                color: root.textColor
-                font.family: Theme.uiFamily
-                font.pixelSize: Theme.typeCaption
-                textFormat: Text.RichText
-                onLinkActivated: function (link) {
-                    root.activateMarkdownLink(link)
-                }
-            }
-        }
     }
 
     Connections {

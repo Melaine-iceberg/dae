@@ -894,6 +894,7 @@ Item {
                         dark: root.dark
                         material: root.material
                         dpr: root.dpr
+                        maxTreeHeight: Math.max(192, Math.floor(list.height * 0.55))
                         activePath: root.activePath
                         showHidden: ExplorerPrefs.showHiddenFiles
 

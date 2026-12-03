@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Dialogs
+import QtQml.Models
 import dae 1.0
 import "Localize.js" as Localize
 import "Shortcut.js" as ShortcutJS
@@ -1590,75 +1591,81 @@ FocusScope {
                     wrapMode: Text.WordWrap
                 }
 
-                Flickable {
-                    id: shortcutFlick
+                ListView {
+                    id: shortcutList
                     x: 24
                     y: root.shortcutError !== "" ? 92 : 76
                     width: content.width - 48
                     height: content.height - y - 8
-                    contentWidth: width
-                    contentHeight: shortcutColumn.implicitHeight
+                    spacing: 2
                     clip: true
-                    flickableDirection: Flickable.VerticalFlick
+                    reuseItems: true
+                    cacheBuffer: 320
                     boundsBehavior: Flickable.StopAtBounds
+                    model: root.shortcutRows
 
-                    Column {
-                        id: shortcutColumn
-                        width: parent.width
-                        spacing: 2
+                    delegate: DelegateChooser {
+                        id: shortcutChooser
+                        role: "header"
 
-                        Repeater {
-                            model: root.shortcutRows
+                        DelegateChoice {
+                            roleValue: true
 
-                            delegate: Item {
-                                id: shortcutRow
+                            Item {
+                                id: headerRow
 
                                 required property var modelData
-                                width: shortcutColumn.width
-                                height: modelData.header ? 34 : 40
+                                width: shortcutList.width
+                                height: 34
 
-                                /// The group is the header text; the rows below
-                                /// expose their own key pills. Giving the text
-                                /// an explicit name keeps AT-SPI from reading
-                                /// the delegate's missing `title` field.
+                                /// The group is the header text; giving it an
+                                /// explicit name keeps AT-SPI clean.
                                 Text {
-                                    visible: shortcutRow.modelData.header
                                     anchors.left: parent.left
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 8
-                                    text: shortcutRow.modelData.header
-                                        ? shortcutRow.modelData.title : ""
+                                    text: headerRow.modelData.title
                                     color: Theme.inkSecondary
                                     font.pixelSize: Theme.typeCaption
                                     font.weight: Font.DemiBold
+                                    textFormat: Text.PlainText
                                     Accessible.role: Accessible.StaticText
                                     Accessible.name: text
-                                    Accessible.ignored: !visible
                                 }
+                            }
+                        }
+
+                        DelegateChoice {
+                            roleValue: false
+
+                            Item {
+                                id: shortcutRow
+
+                                required property var modelData
+                                width: shortcutList.width
+                                height: 40
 
                                 Rectangle {
-                                    visible: !shortcutRow.modelData.header
                                     anchors.fill: parent
-                                    anchors.margins: 0
                                     radius: Theme.radiusSm
                                     color: rowMouse.containsMouse ? root.hoverFill : "transparent"
 
                                     Text {
                                         x: 0
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: shortcutRow.modelData.header
-                                            ? "" : shortcutRow.modelData.label
+                                        text: shortcutRow.modelData.label
                                         color: root.textColor
                                         font.pixelSize: Theme.typeRow
+                                        textFormat: Text.PlainText
                                     }
                                     Text {
                                         x: Math.min(190, parent.width * 0.35)
                                         width: parent.width - x - 180
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: shortcutRow.modelData.header
-                                            ? "" : shortcutRow.modelData.detail
+                                        text: shortcutRow.modelData.detail
                                         color: root.faintColor
                                         font.pixelSize: Theme.typeCaption
+                                        textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
 
@@ -1679,12 +1686,12 @@ FocusScope {
                                             anchors.centerIn: parent
                                             width: parent.width - 12
                                             horizontalAlignment: Text.AlignHCenter
-                                            text: shortcutRow.modelData.header ? ""
-                                                : root.bindingText(root.bindingFor(shortcutRow.modelData.id))
+                                            text: root.bindingText(root.bindingFor(shortcutRow.modelData.id))
                                             color: root.bindingFor(shortcutRow.modelData.id)
                                                 ? root.textColor : root.faintColor
                                             font.pixelSize: Theme.typeCaption
                                             font.family: Theme.monoFamily
+                                            textFormat: Text.PlainText
                                             elide: Text.ElideRight
                                         }
 
@@ -1692,10 +1699,6 @@ FocusScope {
                                             id: keyMouse
                                             Accessible.role: Accessible.Button
                                             Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
-                                            /// A group header has no key pill;
-                                            /// its hidden control must not surface
-                                            /// as "设置快捷键：undefined".
-                                            Accessible.ignored: shortcutRow.modelData.header
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             onClicked: root.beginCapture(shortcutRow.modelData.id,
@@ -1711,14 +1714,12 @@ FocusScope {
                                         width: 28
                                         height: Theme.controlSm
                                         radius: Theme.radiusSm
-                                        visible: !shortcutRow.modelData.header
                                         color: resetMouse.containsMouse ? root.hoverFill : "transparent"
 
                                         /// A glyph-only button: the arrow is the
                                         /// picture, the name is the meaning.
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("恢复默认快捷键")
-                                        Accessible.ignored: shortcutRow.modelData.header
                                         Accessible.onPressAction: {
                                             root.shortcutError = ""
                                             Workspace.resetShortcut(shortcutRow.modelData.id)
@@ -1756,13 +1757,9 @@ FocusScope {
                                     Accessible.ignored: true
                                     z: -1
                                     anchors.fill: parent
-                                    enabled: !shortcutRow.modelData.header
                                     hoverEnabled: true
-                                    onClicked: {
-                                        if (!shortcutRow.modelData.header)
-                                            root.beginCapture(shortcutRow.modelData.id,
-                                                shortcutRow.modelData.label)
-                                    }
+                                    onClicked: root.beginCapture(shortcutRow.modelData.id,
+                                        shortcutRow.modelData.label)
                                 }
                             }
                         }
@@ -1773,10 +1770,10 @@ FocusScope {
                 /// header; its bar is the shared capsule, not a thinner
                 /// special case.
                 ScrollBar {
-                    target: shortcutFlick
-                    x: shortcutFlick.x + shortcutFlick.width + 2
-                    y: shortcutFlick.y
-                    height: shortcutFlick.height
+                    target: shortcutList
+                    x: shortcutList.x + shortcutList.width + 2
+                    y: shortcutList.y
+                    height: shortcutList.height
                 }
             }
 

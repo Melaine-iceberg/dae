@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQml.Models
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -102,158 +103,193 @@ Item {
             }
         }
 
-        delegate: Item {
-            id: row
+        delegate: DelegateChooser {
+            id: resultChooser
+            role: "isHeader"
 
-            required property int index
-            required property bool isHeader
-            required property string fileName
-            required property string filePath
-            required property string relativePath
-            required property int lineNumber
-            required property string lineText
-            required property string lineHtml
-            required property int matchCount
+            DelegateChoice {
+                roleValue: true
 
-            width: ListView.view.width
-            height: isHeader ? 30 : 24
+                Item {
+                    id: headerRow
 
-            /// A hit is read as "file, line, text"; a group header is a label
-            /// over the hits, and the only thing to press in it is 定位, which
-            /// is its own button below.
-            Accessible.role: row.isHeader ? Accessible.StaticText : Accessible.ListItem
-            Accessible.name: row.isHeader
-                ? (row.relativePath || row.fileName)
-                : row.fileName + " · " + qsTr("%1 行").arg(row.lineNumber)
-            Accessible.description: row.isHeader ? "" : row.lineText
-            Accessible.selectable: !row.isHeader
-            Accessible.selected: !row.isHeader && row.index === list.currentIndex
-            Accessible.onPressAction: {
-                if (row.isHeader)
-                    return
-                list.forceActiveFocus()
-                list.currentIndex = row.index
-                root.currentIndex = row.index
-                root.previewRequested(row.filePath)
-            }
+                    required property int index
+                    required property string fileName
+                    required property string filePath
+                    required property string relativePath
+                    required property int matchCount
 
-            Rectangle {
-                anchors.fill: parent
-                // Group headers keep a quiet plate; result rows use only hover
-                // and selection, never zebra stripes.
-                color: !row.isHeader && row.index === list.currentIndex
-                    ? Theme.accentSoft
-                    : (rowMouse.containsMouse ? Theme.hover
-                        : (row.isHeader ? Theme.inset : "transparent"))
-            }
+                    width: list.width
+                    height: 30
 
-            Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: 3
-                color: Theme.accent
-                visible: !row.isHeader && row.index === list.currentIndex
-            }
+                    /// A group header is a label over the hits, and the only
+                    /// thing to press in it is 定位, which is its own button.
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: headerRow.relativePath || headerRow.fileName
 
-            Text {
-                visible: row.isHeader
-                x: 16
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, row.width - 230)
-                text: row.isHeader ? row.relativePath || row.fileName : ""
-                color: root.textColor
-                font.pixelSize: Theme.typeCaption
-                font.weight: Font.Medium
-                textFormat: Text.PlainText
-                elide: Text.ElideMiddle
-            }
+                    Rectangle {
+                        anchors.fill: parent
+                        color: headerMouse.containsMouse ? Theme.hover : Theme.inset
+                    }
 
-            Text {
-                visible: row.isHeader
-                anchors.right: revealButton.left
-                anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                text: row.matchCount + qsTr(" 处")
-                color: root.mutedColor
-                font.pixelSize: Theme.typeMicro
-                textFormat: Text.PlainText
-            }
+                    Text {
+                        x: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, headerRow.width - 230)
+                        text: headerRow.relativePath || headerRow.fileName
+                        color: root.textColor
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.Medium
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                    }
 
-            Item {
-                id: revealButton
-                visible: row.isHeader
-                z: 2
-                anchors.right: parent.right
-                anchors.rightMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                width: 34
-                height: Theme.controlXs
+                    Text {
+                        anchors.right: revealButton.left
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: headerRow.matchCount + qsTr(" 处")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        textFormat: Text.PlainText
+                    }
 
-                /// "定位" is drawn as text inside a strip; the strip is the
-                /// control, and it reveals the file in the listing.
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("定位")
-                Accessible.onPressAction: Workspace.reveal(row.filePath)
+                    Item {
+                        id: revealButton
+                        z: 2
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 34
+                        height: Theme.controlXs
 
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("定位")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeMicro
-                    textFormat: Text.PlainText
-                }
+                        /// "定位" is drawn as text inside a strip; the strip is
+                        /// the control, and it reveals the file in the listing.
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("定位")
+                        Accessible.onPressAction: Workspace.reveal(headerRow.filePath)
 
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Workspace.reveal(row.filePath)
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("定位")
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                            textFormat: Text.PlainText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Workspace.reveal(headerRow.filePath)
+                        }
+                    }
+
+                    MouseArea {
+                        id: headerMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton
+                        onClicked: {
+                            list.forceActiveFocus()
+                            list.currentIndex = headerRow.index
+                            root.currentIndex = headerRow.index
+                            root.previewRequested(headerRow.filePath)
+                        }
+                        onDoubleClicked: Workspace.openPath(headerRow.filePath)
+                    }
                 }
             }
 
-            Text {
-                visible: !row.isHeader
-                anchors.left: parent.left
-                anchors.leftMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                width: 42
-                horizontalAlignment: Text.AlignRight
-                text: row.isHeader ? "" : row.lineNumber
-                color: root.mutedColor
-                font.pixelSize: Theme.typeMicro
-                font.family: Theme.monoFamily
-                font.preferShaping: false
-                textFormat: Text.PlainText
-            }
+            DelegateChoice {
+                roleValue: false
 
-            Text {
-                visible: !row.isHeader
-                anchors.left: parent.left
-                anchors.leftMargin: 66
-                anchors.right: parent.right
-                anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                text: row.isHeader ? "" : row.lineHtml
-                color: root.textColor
-                font.pixelSize: Theme.typeCaption
-                font.family: Theme.monoFamily
-                textFormat: Text.StyledText
-                elide: Text.ElideRight
-                clip: true
-            }
+                Item {
+                    id: matchRow
 
-            MouseArea {
-                id: rowMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.LeftButton
-                onClicked: {
-                    list.forceActiveFocus()
-                    list.currentIndex = row.index
-                    root.currentIndex = row.index
-                    root.previewRequested(row.filePath)
+                    required property int index
+                    required property string fileName
+                    required property string filePath
+                    required property int lineNumber
+                    required property string lineText
+                    required property string lineHtml
+
+                    readonly property bool selected: matchRow.index === list.currentIndex
+
+                    width: list.width
+                    height: 24
+
+                    /// A hit is read as "file, line, text".
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: matchRow.fileName + " · " + qsTr("%1 行").arg(matchRow.lineNumber)
+                    Accessible.description: matchRow.lineText
+                    Accessible.selectable: true
+                    Accessible.selected: matchRow.selected
+                    Accessible.onPressAction: {
+                        list.forceActiveFocus()
+                        list.currentIndex = matchRow.index
+                        root.currentIndex = matchRow.index
+                        root.previewRequested(matchRow.filePath)
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: matchRow.selected
+                            ? Theme.accentSoft
+                            : (matchMouse.containsMouse ? Theme.hover : "transparent")
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 3
+                        color: Theme.accent
+                        visible: matchRow.selected
+                    }
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 42
+                        horizontalAlignment: Text.AlignRight
+                        text: matchRow.lineNumber
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        font.family: Theme.monoFamily
+                        font.preferShaping: false
+                        textFormat: Text.PlainText
+                    }
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 66
+                        anchors.right: parent.right
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: matchRow.lineHtml
+                        color: root.textColor
+                        font.pixelSize: Theme.typeCaption
+                        font.family: Theme.monoFamily
+                        textFormat: Text.StyledText
+                        elide: Text.ElideRight
+                        clip: true
+                    }
+
+                    MouseArea {
+                        id: matchMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton
+                        onClicked: {
+                            list.forceActiveFocus()
+                            list.currentIndex = matchRow.index
+                            root.currentIndex = matchRow.index
+                            root.previewRequested(matchRow.filePath)
+                        }
+                        onDoubleClicked: Workspace.openPath(matchRow.filePath)
+                    }
                 }
-                onDoubleClicked: Workspace.openPath(row.filePath)
             }
         }
 

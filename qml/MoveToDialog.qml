@@ -1,15 +1,17 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQml.Models
 import dae 1.0
 import "DialogFocus.js" as DialogFocus
 
 // "移动到": pick a destination folder, then hand the selection to the same
 // transfer queue a paste uses.
 //
-// The folder list is a `DirectoryListModel`, the same model the explorer reads
-// a directory with, filtered to directories in the delegate. That keeps one
-// reader for local and network paths and one scroll behaviour; the dialog only
-// adds the destination field and the confirm step.
+// The folder list wraps a `DirectoryListModel` in `SortFilterProxyModel` +
+// `ValueFilter` so only directory rows enter `folderList` without creating
+// collapsed delegates for files. That keeps one reader for local and network
+// paths and one scroll behaviour; the dialog only adds the destination field
+// and the confirm step.
 FocusScope {
     id: root
 
@@ -167,6 +169,17 @@ FocusScope {
 
     DirectoryListModel {
         id: browser
+    }
+
+    SortFilterProxyModel {
+        id: dirModel
+        model: browser
+        filters: [
+            ValueFilter {
+                roleName: "isDir"
+                value: true
+            }
+        ]
     }
 
     Rectangle {
@@ -347,7 +360,7 @@ FocusScope {
                     id: folderList
                     anchors.fill: parent
                     anchors.margins: 4
-                    model: browser
+                    model: dirModel
                     clip: true
                     reuseItems: true
                     cacheBuffer: 400
@@ -358,13 +371,9 @@ FocusScope {
                         id: folderRow
                         required property string fileName
                         required property string filePath
-                        required property bool isDir
 
-                        // Files are rows in the model but never in this list;
-                        // collapsing them keeps the model's own ordering.
                         width: folderList.width
-                        height: folderRow.isDir ? 26 : 0
-                        visible: folderRow.isDir
+                        height: 26
 
                         Rectangle {
                             anchors.fill: parent

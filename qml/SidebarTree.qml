@@ -6,9 +6,9 @@ import "Localize.js" as Localize
 
 // The folder tree under one sidebar volume.
 //
-// The tree itself is a flat `Repeater`: `SidebarTreeModel` already flattened
-// the expanded nodes into depth-tagged rows, so nesting here would only
-// duplicate state. Expansion is owned by the model, which is what lets a
+// The tree itself is a virtualized `ListView`: `SidebarTreeModel` already
+// flattened the expanded nodes into depth-tagged rows, so nesting here would
+// only duplicate state. Expansion is owned by the model, which is what lets a
 // collapsed volume come back the way the user left it after delegate
 // recycling. Children are read only when a node is expanded.
 Item {
@@ -20,6 +20,10 @@ Item {
     property bool dark: true
     property string material: "none"
     property real dpr: Screen.devicePixelRatio
+    /// Caps the embedded list height when hosted inside `Sidebar` so a
+    /// thousand-folder expansion stays virtualized instead of sizing to
+    /// `contentHeight`. `0` leaves the tree unbounded.
+    property real maxTreeHeight: 0
 
     signal navigateRequested(string path)
     signal contextRequested(string path, real x, real y)
@@ -32,13 +36,17 @@ Item {
 
     /// The row height is a constant, so the tree's height comes from the row
     /// count rather than from the delegates it currently holds. Measuring the
-    /// `Repeater` made the tree collapse to zero for one frame when the model
-    /// reset on expand, which the sidebar showed as a flicker: every row below
-    /// the volume jumped up and back down. This must stay equal to the delegate
-    /// height below; a shorter figure here lets the last row paint under the
-    /// next section's header.
+    /// delegates directly made the tree collapse to zero for one frame when the
+    /// model reset on expand, which the sidebar showed as a flicker: every row
+    /// below the volume jumped up and back down. This must stay equal to the
+    /// delegate height below; a shorter figure here lets the last row paint
+    /// under the next section's header.
     readonly property int rowHeight: 32
-    implicitHeight: treeModel.count * root.rowHeight + notice.height
+    readonly property real contentTotalHeight: treeModel.count * root.rowHeight
+    readonly property real listHeight: root.maxTreeHeight > 0
+        ? Math.min(contentTotalHeight, Math.max(root.rowHeight, root.maxTreeHeight - notice.height))
+        : contentTotalHeight
+    implicitHeight: listHeight + notice.height
 
     function pathEquals(left, right) {
         if (left === "" || right === "")
@@ -88,151 +96,168 @@ Item {
         }
     }
 
-    Column {
-        id: content
+    ListView {
+        id: treeList
 
         width: root.width
+        height: root.listHeight
+        model: treeModel
+        reuseItems: true
+        cacheBuffer: 256
+        clip: true
+        interactive: contentHeight > height + 1
+        boundsBehavior: Flickable.StopAtBounds
 
-        Repeater {
-            model: treeModel
+        delegate: Item {
+            id: node
 
-            delegate: Item {
-                id: node
+            required property string treeName
+            required property string treePath
+            required property int depth
+            required property bool expanded
+            required property bool mayHaveChildren
+            required property bool loaded
+            property bool reusing: false
 
-                required property string treeName
-                required property string treePath
-                required property int depth
-                required property bool expanded
-                required property bool mayHaveChildren
-                required property bool loaded
+            width: treeList.width
+            height: root.rowHeight
 
-                width: content.width
-                height: root.rowHeight
+            readonly property bool current: root.pathEquals(node.treePath, root.activePath)
+            readonly property int indent: 16 + node.depth * 13
 
-                readonly property bool current: root.pathEquals(node.treePath, root.activePath)
-                readonly property int indent: 16 + node.depth * 13
+            ListView.onPooled: {
+                node.reusing = true
+                treeRowRipple.release()
+            }
+            ListView.onReused: node.reusing = false
 
-                /// A row stands for a folder. The tree view's own chevron is a
-                /// separate control, so the row says what it is and where it
-                /// leads rather than swallowing the expand action with it.
-                Accessible.role: Accessible.TreeItem
-                Accessible.name: node.treeName
-                Accessible.description: node.treePath
-                Accessible.selectable: true
-                Accessible.selected: node.current
-                Accessible.expandable: node.mayHaveChildren
-                Accessible.expanded: node.expanded
-                Accessible.onPressAction: root.navigateRequested(node.treePath)
+            /// A row stands for a folder. The tree view's own chevron is a
+            /// separate control, so the row says what it is and where it
+            /// leads rather than swallowing the expand action with it.
+            Accessible.role: Accessible.TreeItem
+            Accessible.name: node.treeName
+            Accessible.description: node.treePath
+            Accessible.selectable: true
+            Accessible.selected: node.current
+            Accessible.expandable: node.mayHaveChildren
+            Accessible.expanded: node.expanded
+            Accessible.onPressAction: root.navigateRequested(node.treePath)
 
-                Rectangle {
-                    id: treePlate
-                    x: 8
-                    width: parent.width - 16
-                    height: parent.height
-                    radius: height / 2
-                    color: node.current
-                        ? Theme.selection
-                        : (nodeMouse.containsMouse ? Theme.hover : "transparent")
+            Rectangle {
+                id: treePlate
+                x: 8
+                width: parent.width - 16
+                height: parent.height
+                radius: height / 2
+                color: node.current
+                    ? Theme.selection
+                    : (nodeMouse.containsMouse ? Theme.hover : "transparent")
 
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-
-                    InkRipple {
-                        id: treeRowRipple
-                        radius: treePlate.height / 2
-                    }
+                Behavior on color {
+                    enabled: Theme.motion && !node.reusing
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                 }
 
-                Item {
-                    x: node.indent
-                    width: 14
-                    height: parent.height
-                    visible: node.mayHaveChildren
-                    // The row's click area fills the node, so the chevron hit
-                    // target has to sit above it or expanding a folder would
-                    // always navigate instead.
-                    z: 1
-
-                    /// The disclosure triangle is its own button: left and right
-                    /// on a tree row are open and close in every tree control,
-                    /// and a pointer that presses the chevron expects only the
-                    /// branch to react.
-                    Accessible.role: Accessible.Button
-                    Accessible.name: node.expanded ? qsTr("折叠") : qsTr("展开")
-                    Accessible.onPressAction: treeModel.toggle(node.treePath)
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: 12
-                        height: 12
-                        kind: "chevron"
-                        dpr: root.dpr
-                        tint: node.expanded || nodeMouse.containsMouse
-                            ? Theme.inkSecondary : Theme.inkTertiary
-                        rotation: node.expanded ? 90 : 0
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: treeModel.toggle(node.treePath)
-                    }
+                InkRipple {
+                    id: treeRowRipple
+                    radius: treePlate.height / 2
                 }
+            }
+
+            Item {
+                x: node.indent
+                width: 14
+                height: parent.height
+                visible: node.mayHaveChildren
+                // The row's click area fills the node, so the chevron hit
+                // target has to sit above it or expanding a folder would
+                // always navigate instead.
+                z: 1
+
+                /// The disclosure triangle is its own button: left and right
+                /// on a tree row are open and close in every tree control,
+                /// and a pointer that presses the chevron expects only the
+                /// branch to react.
+                Accessible.role: Accessible.Button
+                Accessible.name: node.expanded ? qsTr("折叠") : qsTr("展开")
+                Accessible.onPressAction: treeModel.toggle(node.treePath)
 
                 Glyph {
-                    x: node.indent + 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 14
-                    height: 14
-                    kind: "folder"
+                    anchors.centerIn: parent
+                    width: 12
+                    height: 12
+                    kind: "chevron"
                     dpr: root.dpr
-                    tint: node.current ? Theme.selectionInk
-                        : (nodeMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
-                }
-
-                Text {
-                    anchors.left: parent.left
-                    anchors.leftMargin: node.indent + 36
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: node.treeName
-                    color: node.current ? Theme.selectionInk : Theme.inkSecondary
-                    font.pixelSize: Theme.typeBody
-                    font.weight: node.current ? Theme.weightEmphasis : Font.Normal
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
+                    tint: node.expanded || nodeMouse.containsMouse
+                        ? Theme.inkSecondary : Theme.inkTertiary
+                    rotation: node.expanded ? 90 : 0
                 }
 
                 MouseArea {
-                    id: nodeMouse
-
                     anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
-                    onPressed: function (event) {
-                        if (event.button === Qt.LeftButton) {
-                            const pt = treePlate.mapFromItem(nodeMouse, event.x, event.y)
-                            treeRowRipple.burst(pt.x, pt.y)
-                        }
+                    onClicked: treeModel.toggle(node.treePath)
+                }
+            }
+
+            Glyph {
+                x: node.indent + 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                kind: "folder"
+                dpr: root.dpr
+                tint: node.current ? Theme.selectionInk
+                    : (nodeMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
+            }
+
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: node.indent + 36
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: node.treeName
+                color: node.current ? Theme.selectionInk : Theme.inkSecondary
+                font.pixelSize: Theme.typeBody
+                font.weight: node.current ? Theme.weightEmphasis : Font.Normal
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+
+            MouseArea {
+                id: nodeMouse
+
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function (event) {
+                    if (event.button === Qt.LeftButton) {
+                        const pt = treePlate.mapFromItem(nodeMouse, event.x, event.y)
+                        treeRowRipple.burst(pt.x, pt.y)
                     }
-                    onReleased: treeRowRipple.release()
-                    onCanceled: treeRowRipple.release()
-                    onClicked: function (event) {
-                        if (event.button === Qt.RightButton) {
-                            const point = node.mapToItem(null, event.x, event.y)
-                            root.contextRequested(node.treePath, point.x, point.y)
-                        } else {
-                            root.navigateRequested(node.treePath)
-                        }
+                }
+                onReleased: treeRowRipple.release()
+                onCanceled: treeRowRipple.release()
+                onClicked: function (event) {
+                    if (event.button === Qt.RightButton) {
+                        const point = node.mapToItem(null, event.x, event.y)
+                        root.contextRequested(node.treePath, point.x, point.y)
+                    } else {
+                        root.navigateRequested(node.treePath)
                     }
                 }
             }
         }
+    }
+
+    ScrollBar {
+        target: treeList
+        anchors.right: parent.right
+        anchors.rightMargin: 2
+        y: treeList.y
     }
 
     // Empty and error states live under the rows, at the first indent level,
@@ -241,7 +266,7 @@ Item {
     Text {
         id: notice
 
-        anchors.top: content.bottom
+        anchors.top: treeList.bottom
         x: 31
         width: parent.width - 41
         height: visible ? 20 : 0
