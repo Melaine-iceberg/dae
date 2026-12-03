@@ -51,6 +51,8 @@ const MSIX_TARGETS = [
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_ENTRY_SIGNATURE = 0x02014b50;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
 
 const { values } = parseArgs({
   options: {
@@ -162,9 +164,10 @@ if (Number.isNaN(Date.parse(pubDate))) {
 
 /**
  * Reads the zip's central directory without depending on `unzip` being
- * installed on the runner. Qt zips stay far below the Zip64 thresholds, so a
- * plain central-directory read is enough; Zip64 is rejected rather than
- * silently publishing an artifact that cannot be inspected.
+ * installed on the runner. The Qt archives stay far below the Zip64
+ * thresholds, but the MSIX `winapp pack` writes carries the 64-bit end record
+ * even when the package is small, so that record is followed when present
+ * instead of rejecting the file.
  */
 function zipEntryNames(zipPath) {
   const fd = openSync(zipPath, "r");
@@ -193,21 +196,29 @@ function zipEntryNames(zipPath) {
       fail(`${path.basename(zipPath)} has no zip end-of-central-directory record`);
     }
 
+    const eocdOffset = size - tail.length + eocd;
     const disk = tail.readUInt16LE(eocd + 4);
     const centralDisk = tail.readUInt16LE(eocd + 6);
     const entriesOnDisk = tail.readUInt16LE(eocd + 8);
-    const entries = tail.readUInt16LE(eocd + 10);
-    const centralSize = tail.readUInt32LE(eocd + 12);
-    const centralOffset = tail.readUInt32LE(eocd + 16);
+    let entries = tail.readUInt16LE(eocd + 10);
+    let centralSize = tail.readUInt32LE(eocd + 12);
+    let centralOffset = tail.readUInt32LE(eocd + 16);
+    if (disk !== 0 || centralDisk !== 0) {
+      fail(`${path.basename(zipPath)} is a multi-disk archive`);
+    }
     if (
-      disk !== 0 ||
-      centralDisk !== 0 ||
-      entriesOnDisk !== entries ||
+      entriesOnDisk === 0xffff ||
       entries === 0xffff ||
       centralSize === 0xffffffff ||
       centralOffset === 0xffffffff
     ) {
-      fail(`${path.basename(zipPath)} is a multi-disk or Zip64 archive`);
+      ({ entries, centralSize, centralOffset } = readZip64End(
+        fd,
+        zipPath,
+        eocdOffset,
+      ));
+    } else if (entriesOnDisk !== entries) {
+      fail(`${path.basename(zipPath)} is a multi-disk archive`);
     }
     if (centralOffset + centralSize > size) {
       fail(`${path.basename(zipPath)} has an out-of-range central directory`);
@@ -240,6 +251,51 @@ function zipEntryNames(zipPath) {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Resolves the 64-bit end-of-central-directory record a Zip64 archive points at
+ * through the locator that sits immediately before the plain record.
+ */
+function readZip64End(fd, zipPath, eocdOffset) {
+  const name = path.basename(zipPath);
+  if (eocdOffset < 20) {
+    fail(`${name} has no room for a Zip64 end-of-central-directory locator`);
+  }
+
+  const locator = Buffer.alloc(20);
+  readSync(fd, locator, 0, locator.length, eocdOffset - locator.length);
+  if (locator.readUInt32LE(0) !== ZIP64_LOCATOR_SIGNATURE) {
+    fail(`${name} claims Zip64 but has no Zip64 locator`);
+  }
+  if (locator.readUInt32LE(4) !== 0 || locator.readUInt32LE(16) !== 1) {
+    fail(`${name} is a multi-disk archive`);
+  }
+  const recordOffset = locator.readBigUInt64LE(8);
+  if (recordOffset > BigInt(Number.MAX_SAFE_INTEGER)) {
+    fail(`${name} has an out-of-range Zip64 end-of-central-directory record`);
+  }
+
+  const record = Buffer.alloc(56);
+  readSync(fd, record, 0, record.length, Number(recordOffset));
+  if (record.readUInt32LE(0) !== ZIP64_EOCD_SIGNATURE) {
+    fail(`${name} has a malformed Zip64 end-of-central-directory record`);
+  }
+  if (record.readUInt32LE(16) !== 0 || record.readUInt32LE(20) !== 0) {
+    fail(`${name} is a multi-disk archive`);
+  }
+
+  const toNumber = (value) => {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      fail(`${name} has out-of-range Zip64 sizes`);
+    }
+    return Number(value);
+  };
+  return {
+    entries: toNumber(record.readBigUInt64LE(32)),
+    centralSize: toNumber(record.readBigUInt64LE(40)),
+    centralOffset: toNumber(record.readBigUInt64LE(48)),
+  };
 }
 
 function validateArchiveEntries(zipPath) {
