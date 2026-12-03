@@ -14,7 +14,7 @@
   <Identity
     Name="dae"
     Publisher="CN=Mt342"
-    Version="0.5.1.9" />
+    Version="0.6.0.0" />
 
   <Properties>
     <DisplayName>dae</DisplayName>
