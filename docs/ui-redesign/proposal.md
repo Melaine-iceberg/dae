@@ -982,10 +982,9 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 | 玻璃/模糊背景                         | 三平台能力不同，且与"统一观感"冲突                                                                                                                            | **不做**                                          |
 | 装饰性着色器（噪点、渐变、光晕）      | 与 §6.1.8 的删除清单冲突                                                                                                                                      | **不做**                                          |
 
-**前置条件**：自定义着色器（`ShaderEffect` / `QSGMaterial` / `QQuickRhiItem`）需要 `.qsb`，由 **Qt Shader Tools** 模块的 `qsb` 生成。当前本机 Qt 6.12 安装**没有**该模块（`K:/Qt/6.12.0/msvc2022_64` 下无 `qsb`），CI 的 `install-qt-action` 也只装了 `qtmultimedia`。要走进 GPU 路线，先补两处：
+**前置条件**（已就绪）：自定义着色器（`ShaderEffect` / `QSGMaterial` / `QQuickRhiItem`）需要 `.qsb`，由 **Qt Shader Tools** 模块的 `qsb` 生成。本机 Qt 6.12.1 已装该模块，CI 的 `install-qt-action` 也已加上 `qtshadertools`（`qt-check.yml`、`release.yml`、`perf-check.yml` 三处）。`apps/dae/build.rs` 的 `bake_shaders` 负责烘焙：找不到 `qsb` 时退回源码旁提交的 `.qsb`，所以构建不会被可选插件卡住。
 
-- 本机：Qt Maintenance Tool → Additional Libraries → Qt Shader Tools；
-- CI：`modules: qtmultimedia qtshadertools`（`qt-check.yml`、`release.yml`、`perf-check.yml` 三处）。
+目前树里只有一个 `.qsb`：`qml/shaders/shimmer.frag`（骨架占位的扫光，`Shimmer.qml`）。装饰性着色器（噪点、渐变、光晕）仍然**不做**——见 §6.1.8 的删除清单。
 
 另外两条现实约束：
 

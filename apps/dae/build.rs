@@ -44,6 +44,7 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/ColumnView.qml", "qml/ColumnView.qml"),
     ("../../qml/EmptyState.qml", "qml/EmptyState.qml"),
     ("../../qml/Shadow.qml", "qml/Shadow.qml"),
+    ("../../qml/Shimmer.qml", "qml/Shimmer.qml"),
     ("../../qml/M3Progress.qml", "qml/M3Progress.qml"),
     ("../../qml/M3Loader.qml", "qml/M3Loader.qml"),
     ("../../qml/InkRipple.qml", "qml/InkRipple.qml"),
@@ -898,6 +899,62 @@ fn run_tool(command: &mut Command) -> Result<(), String> {
     })
 }
 
+/// The GLSL sources under `qml/shaders/`, baked to `.qsb` for `ShaderEffect`.
+///
+/// Qt 6 refuses inline GLSL, so every shader in the tree needs a `.qsb` from Qt
+/// Shader Tools' `qsb`. When the addon is installed the source is baked here,
+/// which is what keeps the shader and its `.qsb` from drifting apart. A machine
+/// without the addon falls back to the `.qsb` committed next to the source, so
+/// a build never needs the addon — only the fallback copy can go stale, and
+/// only for the machines that cannot rebake it.
+const SHADERS: &[&str] = &["../../qml/shaders/shimmer.frag"];
+
+fn bake_shaders(out_dir: &Path, manifest: &Path) -> Vec<(String, String)> {
+    println!("cargo:rerun-if-env-changed=DAE_QSB");
+    let qsb = find_qt_tool("DAE_QSB", "qsb");
+    let dir = out_dir.join("shaders");
+    std::fs::create_dir_all(&dir).expect("create the shader output directory");
+
+    let mut entries = Vec::with_capacity(SHADERS.len());
+    for source in SHADERS {
+        println!("cargo:rerun-if-changed={source}");
+        let input = manifest.join(source);
+        let name = input
+            .file_name()
+            .expect("shader file name")
+            .to_string_lossy()
+            .into_owned();
+        let output = dir.join(format!("{name}.qsb"));
+        let alias = format!("qml/shaders/{name}.qsb");
+
+        match &qsb {
+            Some(tool) => {
+                let mut command = Command::new(tool);
+                command.arg("--qt6").arg(&input).arg("-o").arg(&output);
+                if let Err(error) = run_tool(&mut command) {
+                    panic!("qsb failed on {source}: {error}");
+                }
+            }
+            None => {
+                let committed = input.with_extension("frag.qsb");
+                assert!(
+                    committed.is_file(),
+                    "qsb was not found (install Qt Shader Tools or set DAE_QSB) and {} is not committed",
+                    committed.display()
+                );
+                std::fs::copy(&committed, &output).expect("copy the committed shader");
+                println!(
+                    "cargo:warning=qsb was not found; using the committed {}",
+                    committed.display()
+                );
+            }
+        }
+
+        entries.push((output.to_string_lossy().replace('\\', "/"), alias));
+    }
+    entries
+}
+
 fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
     let rcc = find_qt_tool("DAE_RCC", "rcc")
         .expect("rcc was not found (set QMAKE or DAE_RCC)");
@@ -929,7 +986,8 @@ fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
     ];
 
     let mut qrc = String::from("<RCC>\n");
-    let mut push_group = |prefix: &str, entries: &[(&str, &str)]| {
+
+    fn push_group(qrc: &mut String, manifest: &Path, prefix: &str, entries: &[(&str, &str)]) {
         qrc.push_str(&format!("  <qresource prefix=\"{prefix}\">\n"));
         for (source, alias) in entries {
             println!("cargo:rerun-if-changed={source}");
@@ -941,11 +999,21 @@ fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
             qrc.push_str(&format!("    <file alias=\"{alias}\">{clean}</file>\n"));
         }
         qrc.push_str("  </qresource>\n");
-    };
+    }
 
-    push_group(QML_PREFIX, QML_FILES);
-    push_group("/i18n", TRANSLATIONS);
-    push_group("/fonts", FONTS);
+    push_group(&mut qrc, manifest, QML_PREFIX, QML_FILES);
+    // The baked shaders are mounted beside the QML that resolves them, so
+    // `Qt.resolvedUrl("shaders/shimmer.frag.qsb")` inside `qml/` finds them.
+    let shaders = bake_shaders(out_dir, manifest);
+    if !shaders.is_empty() {
+        qrc.push_str(&format!("  <qresource prefix=\"{QML_PREFIX}\">\n"));
+        for (path, alias) in &shaders {
+            qrc.push_str(&format!("    <file alias=\"{alias}\">{path}</file>\n"));
+        }
+        qrc.push_str("  </qresource>\n");
+    }
+    push_group(&mut qrc, manifest, "/i18n", TRANSLATIONS);
+    push_group(&mut qrc, manifest, "/fonts", FONTS);
     qrc.push_str("</RCC>\n");
 
     let qrc_path = out_dir.join("dae_resources.qrc");

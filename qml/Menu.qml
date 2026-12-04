@@ -301,10 +301,18 @@ Item {
                 height: Math.min(list.contentHeight + 8 + menuContent.footerHeight + menuContent.headerHeight,
                                  Math.min(560, root.height - 16))
                 x: Math.max(8, Math.min(root.openX, root.width - width - 8))
+                /// Chrome anchors a menu below the point and flips it above when
+                /// it would not fit: the panel's bottom edge lands on the anchor
+                /// instead of the panel being clamped against the window edge,
+                /// which would otherwise cover the row that was right-clicked.
                 y: (root.above
                     ? Math.max(8, Math.min(root.openY - height - 6,
                                            root.height - height - 8))
-                    : Math.max(8, Math.min(root.openY, root.height - height - 8)))
+                    : (root.openY + height > root.height - 8
+                        && root.openY - height > 8
+                        ? root.openY - height
+                        : Math.max(8, Math.min(root.openY,
+                                               root.height - height - 8))))
                     + (root.visible ? 0 : 2)
                 Behavior on y {
                     enabled: Theme.motion && root.visible

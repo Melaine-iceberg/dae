@@ -139,28 +139,36 @@ QtObject {
     readonly property color inkOnError: readableInk(error, errorSolidInk)
     readonly property color inkOnErrorContainer: readableInk(errorContainer,
         errorContainerInk)
-    readonly property color inkOnSurface: dark ? "#e8eaed" : "#1f1f1f"
-    readonly property color inkOnSurfaceVariant: dark ? "#c4c7c5" : "#444746"
+    /// `kColorSysOnSurface` / `kColorSysOnSurfaceVariant` in Chromium's
+    /// default dark: #E3E3E3 and #C7C7C7 (the toolbar button icon).
+    readonly property color inkOnSurface: dark ? "#e3e3e3" : "#1f1f1f"
+    readonly property color inkOnSurfaceVariant: dark ? "#c7c7c7" : "#444746"
     readonly property color inkOnDanger: inkOnError
 
     // ── M3 surfaces (Chrome Desktop GM3 tonal ladder) ───────────────────────
     /// The tonal surface ladder tuned to Chrome Desktop: iconic periwinkle-blue
-    /// tab strip (`tabStrip` #d3e3fd in light / #1f2024 in dark), pure white /
-    /// lifted slate toolbar + active tab (`toolbar`), soft cool sidebar
-    /// (`chrome`), and `#edf2fa` / `#202124` Omnibox well (`field`).
-    readonly property color surface: dark ? "#202124" : "#ffffff"
-    readonly property color surfaceDim: dark ? "#191a1d" : "#e6ebf4"
-    readonly property color surfaceBright: dark ? "#383b42" : "#ffffff"
-    readonly property color surfaceContainerLowest: dark ? "#17181b" : "#ffffff"
-    readonly property color surfaceContainerLow: dark ? "#25272b" : "#f3f6fc"
-    readonly property color surfaceContainer: dark ? "#2c2e33" : "#edf2fa"
-    readonly property color surfaceContainerHigh: dark ? "#303238" : "#ffffff"
-    readonly property color surfaceContainerHighest: dark ? "#202124" : "#edf2fa"
+    /// tab strip (`tabStrip` #d3e3fd in light / #1f2020 in dark), pure white /
+    /// `#3c3c3c` toolbar + active tab (`toolbar`), soft cool sidebar
+    /// (`chrome`), and `#edf2fa` / `#282828` Omnibox well (`field`).
+    ///
+    /// Dark is Chromium's *default* neutral set — `kColorSysHeader` #1F2020,
+    /// `kColorSysBase` #3C3C3C, `kColorSysOmniboxContainer` #282828 — which is
+    /// warm-neutral, not the bluish `kChromeDarkNeutrals26` variant that is
+    /// still behind a disabled flag. The rungs between those three are
+    /// interpolated, so a future flag flip is a re-tune of this block alone.
+    readonly property color surface: dark ? "#1f2020" : "#ffffff"
+    readonly property color surfaceDim: dark ? "#171717" : "#e6ebf4"
+    readonly property color surfaceBright: dark ? "#3c3c3c" : "#ffffff"
+    readonly property color surfaceContainerLowest: dark ? "#1a1a1a" : "#ffffff"
+    readonly property color surfaceContainerLow: dark ? "#242424" : "#f3f6fc"
+    readonly property color surfaceContainer: dark ? "#282828" : "#edf2fa"
+    readonly property color surfaceContainerHigh: dark ? "#303030" : "#ffffff"
+    readonly property color surfaceContainerHighest: dark ? "#282828" : "#edf2fa"
 
-    readonly property color outline: dark ? "#8e918f" : "#747775"
-    readonly property color outlineVariant: dark ? "#3c4043" : "#e1e3e1"
-    readonly property color inverseSurface: dark ? "#e8eaed" : "#303134"
-    readonly property color inverseOnSurface: dark ? "#202124" : "#f8f9fa"
+    readonly property color outline: dark ? "#8e8e8e" : "#747775"
+    readonly property color outlineVariant: dark ? "#3a3a3a" : "#e1e3e1"
+    readonly property color inverseSurface: dark ? "#e3e3e3" : "#303134"
+    readonly property color inverseOnSurface: dark ? "#1f2020" : "#f8f9fa"
     readonly property color inversePrimary: dark
         ? withLightness(accent, 0.34) : withLightness(accent, 0.76)
 
@@ -172,23 +180,24 @@ QtObject {
     /// The tab row's own band: Chrome Refresh 2023 `#d3e3fd` in default light
     /// mode (and dynamically seed-tinted when custom accent is chosen).
     readonly property color tabStrip: dark
-        ? (Appearance.accent === "brand" ? "#1f2024" : mix(accent, "#1f2024", 0.08))
+        ? (Appearance.accent === "brand" ? "#1f2020" : mix(accent, "#1f2020", 0.08))
         : (Appearance.accent === "brand" ? "#d3e3fd" : mix(accent, "#e9effa", 0.18))
     readonly property color tabStripInactive: dark
-        ? "#292b30"
+        ? "#262626"
         : "#e8eef7"
     /// Leading tab-search button well inside the tab strip.
-    readonly property color tabSearchFill: dark ? "#2d3036" : "#edf2fa"
-    readonly property color tabSearchHover: dark ? "#383c44" : "#dde7fb"
+    readonly property color tabSearchFill: dark ? "#282828" : "#edf2fa"
+    readonly property color tabSearchHover: dark ? "#333333" : "#dde7fb"
     /// The toolbar and active tab share this exact surface so the active tab
     /// connects seamlessly into the toolbar below it without a seam.
-    readonly property color toolbar: dark ? "#35373c" : "#ffffff"
+    readonly property color toolbar: dark ? "#3c3c3c" : "#ffffff"
     readonly property color tabActive: toolbar
     /// Inactive tab hover pill and vertical divider between tabs and before `+`.
     readonly property color tabHover: dark
         ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0.043, 0.341, 0.816, 0.10)
+    /// `kColorSysOnHeaderDivider`: the 2×16 separator between inactive tabs.
     readonly property color tabDivider: dark
-        ? Qt.rgba(1, 1, 1, 0.22) : "#a8c7fa"
+        ? "#3c3c3c" : "#a8c7fa"
     /// Content: the listing, the grid, the preview body.
     readonly property color canvas: surface
     /// A surface that floats above everything: menus, dialogs, the palette.
@@ -199,7 +208,7 @@ QtObject {
     readonly property bool glassEnabled: Appearance.frostedGlass
     /// The frosted-glass veil painted over the blurred scene behind a floating
     /// plate (`Glass.qml`).
-    readonly property color glassTint: dark ? Qt.rgba(0.145, 0.153, 0.176, 0.82)
+    readonly property color glassTint: dark ? Qt.rgba(0.125, 0.125, 0.125, 0.82)
                                             : Qt.rgba(1.0, 1.0, 1.0, 0.86)
     /// The hairline edge of a glass plate.
     readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
@@ -209,7 +218,7 @@ QtObject {
                                                  : Qt.rgba(1, 1, 1, 0.75)
     /// An input well: Omnibox resting, search, path editing.
     readonly property color field: surfaceContainerHighest
-    readonly property color fieldHover: dark ? "#2b2d33" : "#e3eaf6"
+    readonly property color fieldHover: dark ? "#303030" : "#e3eaf6"
     /// A surface *inside* a surface: preview wells, tag pills, cards.
     readonly property color inset: surfaceContainerLow
 
@@ -245,7 +254,7 @@ QtObject {
     readonly property color inkSecondary: inkOnSurfaceVariant
     /// Tertiary text is one step lighter than `onSurfaceVariant` so an 11 px
     /// label still clears 4.5:1 on the canvas.
-    readonly property color inkTertiary: dark ? "#9aa0a6" : "#5f6368"
+    readonly property color inkTertiary: dark ? "#a0a0a0" : "#5f6368"
 
     // ── Lines ───────────────────────────────────────────────────────────────
     /// Region boundaries. `outlineVariant` is the M3 divider role.
@@ -258,11 +267,13 @@ QtObject {
     readonly property color overlayLine: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
 
     // ── State ───────────────────────────────────────────────────────────────
-    /// M3's 8 % on-surface state layer.
+    /// Chrome Desktop's state layers: `kColorSysStateHoverOnSubtle` is
+    /// #FDFCFB @ 10 % in dark / #1F1F1F @ 6 % in light, and the neutral ripple
+    /// `kColorSysStateRippleNeutralOnSubtle` @ 16 % / @ 8 %.
     readonly property color hover: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
-                                          inkOnSurface.b, dark ? 0.08 : 0.06)
+                                          inkOnSurface.b, dark ? 0.10 : 0.06)
     readonly property color ripple: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
-                                           inkOnSurface.b, dark ? 0.14 : 0.11)
+                                           inkOnSurface.b, dark ? 0.16 : 0.08)
     readonly property color accentRipple: Qt.rgba(inkOnAccent.r, inkOnAccent.g,
                                                  inkOnAccent.b, 0.20)
     /// Behind a modal. M3 scrim is 32 % black.
@@ -558,11 +569,20 @@ QtObject {
     readonly property int controlXl: 36
 
     /// The chrome bands. The tab row is 40 dp and the native side's
-    /// `kTitleBarDp` is the same number.
+    /// `kTitleBarDp` is the same number. The toolbar is Chromium's derived
+    /// height: max(location bar 34, toolbar button 34) + 2 × 6 interior margin.
     readonly property int shellTitle: 40
-    readonly property int shellNav: 44
+    readonly property int shellNav: 46
     readonly property int shellStatus: 28
     readonly property int actionBar: 36
+
+    /// Chrome Desktop's toolbar button: 34 dp, fully round, 20 dp icon
+    /// (`kToolbarButtonHeight`, `kToolbarButtonIconSize`).
+    readonly property int toolbarButton: 34
+    readonly property int toolbarIcon: 20
+    /// The Omnibox: 34 dp tall, and `GetBorderRadius()` is min(w, h) / 2.
+    readonly property int locationBarHeight: 34
+    readonly property int locationBarRadius: 17
 
     /// Panel widths. Every one is draggable within its band.
     readonly property int sidebarWidth: 240

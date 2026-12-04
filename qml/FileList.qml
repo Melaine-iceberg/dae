@@ -3229,6 +3229,37 @@ Item {
             Accessible.ignored: true
         }
 
+        /// Until the first batch arrives the canvas is empty, which reads as
+        /// "this folder has nothing in it" rather than "this folder is still
+        /// being read". Skeleton rows say the second: one small shader quad per
+        /// bar (`Shimmer.qml`, `shaders/shimmer.frag`), shown only once the
+        /// load has already outlived the 300 ms line above.
+        Column {
+            id: skeletonRows
+
+            visible: root.listingLoading && root.loadingLineVisible
+                && list.count === 0 && root.viewMode === "list"
+            x: 24
+            y: 28
+            width: Math.max(0, root.contentWidth - 48)
+            spacing: 18
+            z: 12
+            Accessible.ignored: true
+
+            Repeater {
+                model: 8
+
+                Shimmer {
+                    required property int index
+                    /// Deterministic pseudo-random lengths: a column of
+                    /// identical bars reads as a table, not as content.
+                    width: parent.width * (0.34 + 0.07 * ((index * 5) % 9))
+                    height: 12
+                    radius: 6
+                }
+            }
+        }
+
         /// The grid and the column view are built the first time their mode is
         /// shown, and kept afterwards. Both used to be instantiated up front,
         /// so every completion reset destroyed and recreated 177 delegates in

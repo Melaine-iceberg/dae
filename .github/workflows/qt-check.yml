@@ -78,7 +78,7 @@ jobs:
           arch: ${{ matrix.qt_arch }}
           cache: true
           cache-key-prefix: qt-check-6.12.1-${{ matrix.platform }}
-          modules: qtmultimedia
+          modules: qtmultimedia qtshadertools
 
       - uses: dtolnay/rust-toolchain@stable
         with:

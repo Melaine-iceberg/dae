@@ -4511,8 +4511,8 @@ Window {
             Component {
                 id: backToolbarComponent
                 Rectangle {
-                    width: 30
-                    height: 30
+                    width: Theme.toolbarButton
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     radius: width / 2
@@ -4525,14 +4525,14 @@ Window {
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
 
-                    InkRipple { id: backRipple; radius: 15 }
+                    InkRipple { id: backRipple; radius: Theme.toolbarButton / 2 }
 
                     readonly property bool canGo: root.canGoBack
 
                     Glyph {
                         anchors.centerIn: parent
-                        width: 16
-                        height: 16
+                        width: Theme.toolbarIcon
+                        height: Theme.toolbarIcon
                         kind: "arrowLeft"
                         tint: backMouse.containsMouse && parent.canGo
                             ? root.textColor : root.mutedColor
@@ -4576,8 +4576,8 @@ Window {
             Component {
                 id: forwardToolbarComponent
                 Rectangle {
-                    width: 30
-                    height: 30
+                    width: Theme.toolbarButton
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     radius: width / 2
@@ -4590,14 +4590,14 @@ Window {
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
 
-                    InkRipple { id: forwardRipple; radius: 15 }
+                    InkRipple { id: forwardRipple; radius: Theme.toolbarButton / 2 }
 
                     readonly property bool canGo: root.canGoForward
 
                     Glyph {
                         anchors.centerIn: parent
-                        width: 16
-                        height: 16
+                        width: Theme.toolbarIcon
+                        height: Theme.toolbarIcon
                         kind: "arrowRight"
                         tint: forwardMouse.containsMouse && parent.canGo
                             ? root.textColor : root.mutedColor
@@ -4641,8 +4641,8 @@ Window {
             Component {
                 id: upToolbarComponent
                 Rectangle {
-                    width: 30
-                    height: 30
+                    width: Theme.toolbarButton
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     radius: width / 2
@@ -4655,12 +4655,12 @@ Window {
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
 
-                    InkRipple { id: upRipple; radius: 15 }
+                    InkRipple { id: upRipple; radius: Theme.toolbarButton / 2 }
 
                     Glyph {
                         anchors.centerIn: parent
-                        width: 16
-                        height: 16
+                        width: Theme.toolbarIcon
+                        height: Theme.toolbarIcon
                         kind: "arrowUp"
                         tint: upMouse.containsMouse && root.folderActive
                             ? root.textColor : root.mutedColor
@@ -4705,8 +4705,8 @@ Window {
                 id: refreshToolbarComponent
                 Rectangle {
                     id: refreshToolbarButton
-                    width: 30
-                    height: 30
+                    width: Theme.toolbarButton
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     radius: width / 2
@@ -4719,7 +4719,7 @@ Window {
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
 
-                    InkRipple { id: refreshRipple; radius: 15 }
+                    InkRipple { id: refreshRipple; radius: Theme.toolbarButton / 2 }
 
                     function trigger() {
                         if (root.folderActive && root.activeTab !== null)
@@ -4732,8 +4732,8 @@ Window {
 
                     Glyph {
                         anchors.centerIn: parent
-                        width: 15
-                        height: 15
+                        width: Theme.toolbarIcon
+                        height: Theme.toolbarIcon
                         kind: "refresh"
                         tint: refreshMouse.containsMouse && root.folderActive
                             ? root.textColor : root.mutedColor
@@ -4775,8 +4775,8 @@ Window {
                 Item {
                     id: searchSlot
 
-                    height: 30
-                    width: 30
+                    height: Theme.toolbarButton
+                    width: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     visible: root.folderActive
@@ -4807,10 +4807,12 @@ Window {
                             ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                         }
 
-                        InkRipple { id: searchRipple; radius: 15 }
+                        InkRipple { id: searchRipple; radius: Theme.toolbarButton / 2 }
 
                         Glyph {
                             anchors.centerIn: parent
+                            width: Theme.toolbarIcon
+                            height: Theme.toolbarIcon
                             kind: "search"
                             tint: root.searchOpen ? Theme.selectionInk
                                 : (searchIconMouse.containsMouse && !root.remoteLocation
@@ -4887,8 +4889,8 @@ Window {
                 id: viewToolbarComponent
                 Item {
                     id: viewSlot
-                    width: viewGroup.implicitWidth + 22
-                    height: Theme.controlMd
+                    width: viewGroup.implicitWidth + 24
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
                     visible: root.folderActive
@@ -4897,8 +4899,8 @@ Window {
                         id: viewGroup
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        segmentHeight: Theme.controlMd
-                        iconEdge: 15
+                        segmentHeight: Theme.toolbarButton
+                        iconEdge: 18
                         model: [
                             { id: "list", glyph: "list" },
                             { id: "grid", glyph: "grid" },
@@ -4912,8 +4914,8 @@ Window {
                         id: viewMenuButton
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 20
-                        height: Theme.controlMd
+                        width: 24
+                        height: Theme.toolbarButton
 
                         activeFocusOnTab: root.folderActive || activeFocus
                         Keys.onReturnPressed: root.openDisplayMenu()
@@ -4994,10 +4996,12 @@ Window {
                             ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                         }
 
-                        InkRipple { id: moreRipple; radius: 15 }
+                        InkRipple { id: moreRipple; radius: Theme.toolbarButton / 2 }
 
                         Glyph {
                             anchors.centerIn: parent
+                            width: Theme.toolbarIcon
+                            height: Theme.toolbarIcon
                             kind: "more"
                             tint: moreMouse.containsMouse || moreMenu.visible
                                 ? root.textColor : root.mutedColor
@@ -5079,7 +5083,7 @@ Window {
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 // Chrome Desktop Omnibox pill height.
-                height: 34
+                height: Theme.locationBarHeight
 
                 // One Chrome-style capsule Omnibox, three modes + surface state.
                 Locator {

@@ -69,7 +69,7 @@ jobs:
           arch: linux_gcc_64
           cache: true
           cache-key-prefix: qt-perf-6.12.1
-          modules: qtmultimedia
+          modules: qtmultimedia qtshadertools
 
       - uses: oven-sh/setup-bun@v2
         with:

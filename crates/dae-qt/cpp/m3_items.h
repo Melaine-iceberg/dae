@@ -5,9 +5,11 @@
 // Both are QQuickItems that build a QSGGeometryNode with per-vertex colour in
 // `updatePaintNode`, so they render through the scene graph's RHI backend
 // (Direct3D 11 on Windows) as one draw call each. No custom shader and no
-// `.qsb` is involved: `QSGVertexColorMaterial` is a built-in material, which is
-// why this path works on a Qt install without Qt Shader Tools. Edges are
-// feathered with a one-pixel alpha ring rather than relying on MSAA, so the
+// `.qsb` is involved: `QSGVertexColorMaterial` is a built-in material, which
+// keeps a tessellated silhouette like these cheaper than a fragment shader
+// would be. (The tree does ship one `.qsb` — `qml/shaders/shimmer.frag`, the
+// skeleton placeholder — for the cases a per-pixel effect is the point.) Edges
+// are feathered with a one-pixel alpha ring rather than relying on MSAA, so the
 // wave and the blob stay smooth at every device pixel ratio.
 
 #pragma once

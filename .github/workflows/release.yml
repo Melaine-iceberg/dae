@@ -385,7 +385,7 @@ jobs:
           cache: true
           cache-key-prefix: qt-6.12.1-${{ matrix.platform_key }}
           # The preview pane's in-place player imports QtMultimedia.
-          modules: qtmultimedia
+          modules: qtmultimedia qtshadertools
 
       # Same install, spelled out. The cache is what keeps a release from
       # re-downloading 2.9 GB every time; the loop is what keeps a release

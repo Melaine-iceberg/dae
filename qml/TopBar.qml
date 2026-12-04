@@ -101,16 +101,20 @@ Item {
                                               : Qt.rgba(0, 0, 0, 0.09)
 
     // ── Chrome tab metrics ──────────────────────────────────────────────────
-    readonly property int tabMaxWidth: 216
-    readonly property int tabMinWidth: 96
-    readonly property int tabPinnedWidth: 44
+    /// `kTabWidth`, `kPinnedTabWidth`, `GetMinimumInactiveWidth()` and
+    /// `GetMinimumActiveWidth()` from `chrome/browser/ui/tabs/tab_style.cc`.
+    readonly property int tabMaxWidth: 232
+    readonly property int tabMinWidth: 32
+    readonly property int tabMinActiveWidth: 56
+    readonly property int tabPinnedWidth: 64
     /// 34 dp tall starting at y = 6 inside the 40 dp strip so 6 dp of Chrome
-    /// frame sits above the active tab and its 10 dp concave flares merge
+    /// frame sits above the active tab and its 12 dp concave flares merge
     /// seamlessly into `pathBar`.
     readonly property int tabHeightValue: 34
     readonly property int tabTop: 6
     readonly property int tabGap: 0
-    readonly property int flareWidth: 10
+    /// `kTabBottomCornerRadius`, which is also the bottom extension width.
+    readonly property int flareWidth: 12
     /// The strip starts after the leading tab-search button (and traffic lights
     /// on macOS), leaving space for tab 0's left concave flare without overlap.
     readonly property int tabLeft: isMac ? 112 : 48
@@ -139,8 +143,13 @@ Item {
         return Math.max(tabMinWidth, Math.min(tabMaxWidth, ideal))
     }
 
-    function tabWidthFor(tab: var): real {
-        return tab && tab.pinned === true ? tabPinnedWidth : normalTabWidth
+    function tabWidthFor(tab: var, index: int): real {
+        if (tab && tab.pinned === true)
+            return tabPinnedWidth
+        // Chrome keeps the active tab wider than its neighbours once the strip
+        // is squeezed, so its close button and a sliver of title survive.
+        return index === activeIndex
+            ? Math.max(normalTabWidth, tabMinActiveWidth) : normalTabWidth
     }
 
     /// The chips' own total width before overflow scrolling.
@@ -149,7 +158,7 @@ Item {
         for (let i = 0; i < tabs.length; i += 1) {
             if (i > 0)
                 total += tabGap
-            total += tabWidthFor(tabs[i])
+            total += tabWidthFor(tabs[i], i)
         }
         return total
     }
@@ -191,7 +200,7 @@ Item {
         let x = 0
         const limit = Math.min(index, tabs.length)
         for (let i = 0; i < limit; i += 1) {
-            x += tabWidthFor(tabs[i]) + tabGap
+            x += tabWidthFor(tabs[i], i) + tabGap
         }
         return x
     }
@@ -200,7 +209,7 @@ Item {
         const content = x - tabViewportLeft + tabFlick.contentX
         let cursor = 0
         for (let i = 0; i < tabs.length; i += 1) {
-            const w = tabWidthFor(tabs[i])
+            const w = tabWidthFor(tabs[i], i)
             if (content < cursor + w / 2)
                 return i
             cursor += w + tabGap
@@ -459,8 +468,8 @@ Item {
 
         Glyph {
             anchors.centerIn: parent
-            width: 12
-            height: 12
+            width: 16
+            height: 16
             kind: "chevronDown"
             tint: Theme.ink
         }
@@ -591,7 +600,7 @@ Item {
                 return
             const left = root.flareWidth + root.tabX(index) - root.flareWidth
             const right = root.flareWidth + root.tabX(index)
-                + root.tabWidthFor(root.tabs[index]) + root.flareWidth
+                + root.tabWidthFor(root.tabs[index], index) + root.flareWidth
             if (left < contentX)
                 contentX = Math.max(0, left)
             else if (right > contentX + width)
@@ -633,15 +642,22 @@ Item {
                         && tabItem.modelData.listing !== undefined
                         && tabItem.modelData.listing !== null
                         && !tabItem.modelData.listing.finished
-                    readonly property bool showClose: !tabItem.pinned
-                        && (tabItem.isActive || width >= 112 || tabHover.hovered)
+                    /// Chrome lays the close button out for every unpinned tab
+                    /// and only *shows* it on the active or hovered one, so the
+                    /// title never reflows when the pointer arrives. A tab that
+                    /// has shrunk to the 32 dp inactive floor keeps the space
+                    /// for the favicon alone.
+                    readonly property bool closeLaidOut: !tabItem.pinned
+                        && width >= root.tabMinActiveWidth
+                    readonly property bool showClose: tabItem.closeLaidOut
+                        && (tabItem.isActive || tabHover.hovered)
                     readonly property bool showDivider: !tabItem.isActive
                         && !tabHover.hovered
                         && (tabItem.index === root.tabs.length - 1
                             || ((tabItem.index + 1) !== root.activeIndex
                                 && root.hoveredIndex !== tabItem.index + 1))
 
-                    width: root.tabWidthFor(tabItem.modelData)
+                    width: root.tabWidthFor(tabItem.modelData, tabItem.index)
                     height: root.tabHeightValue
                     z: tabItem.isActive ? 3 : (tabHover.hovered ? 2 : 1)
                     opacity: root.dragging && root.dragIndex === index ? 0.45 : 1.0
@@ -668,7 +684,7 @@ Item {
                         anchors.leftMargin: -root.flareWidth
                         anchors.rightMargin: -root.flareWidth
                         topRadius: 10
-                        bottomRadius: 10
+                        bottomRadius: root.flareWidth
                         connected: true
                         color: root.toolbarColor
                         borderColor: Theme.hairline
@@ -877,11 +893,11 @@ Item {
                     }
 
                     Text {
-                        visible: !tabItem.pinned
+                        visible: !tabItem.pinned && width >= 96
                         anchors.left: tabFavicon.right
                         anchors.leftMargin: 8
-                        anchors.right: tabItem.showClose ? closeButton.left : parent.right
-                        anchors.rightMargin: tabItem.showClose ? 4 : 12
+                        anchors.right: tabItem.closeLaidOut ? closeButton.left : parent.right
+                        anchors.rightMargin: tabItem.closeLaidOut ? 4 : 12
                         y: 0
                         height: parent.height
                         verticalAlignment: Text.AlignVCenter
@@ -901,8 +917,11 @@ Item {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         y: Math.round((parent.height - height) / 2)
-                        width: 18
-                        height: 18
+                        /// `kTabCloseButtonSize` with `kRoundedIcons` on. The
+                        /// pointer target stays 20 dp through the negative
+                        /// margins on `closeMouse`.
+                        width: 14
+                        height: 14
                         visible: tabItem.showClose
                         z: 2
 
@@ -933,6 +952,7 @@ Item {
                         MouseArea {
                             id: closeMouse
                             anchors.fill: parent
+                            anchors.margins: -3
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onPressed: function (mouse) {
@@ -947,7 +967,7 @@ Item {
                     MouseArea {
                         id: tabMouse
                         anchors.fill: parent
-                        anchors.rightMargin: tabItem.showClose ? 26 : 0
+                        anchors.rightMargin: tabItem.showClose ? 25 : 0
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                             | Qt.MiddleButton
@@ -1130,8 +1150,8 @@ Item {
 
         Glyph {
             anchors.centerIn: parent
-            width: 14
-            height: 14
+            width: 16
+            height: 16
             kind: "plus"
             tint: Theme.ink
         }
