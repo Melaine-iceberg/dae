@@ -235,25 +235,32 @@ Item {
     readonly property int rowGlyphPixelEdge: Math.max(12, Math.round(18 * root.dpr))
     readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
     readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
-    property string _extCacheKey: ""
-    property var _extAdvanceCache: ({})
-    property string _glyphCacheKey: ""
-    property var _glyphUrlCache: ({})
+    /// Memo tables filled from inside bindings (`extensionAdvance`,
+    /// `rowFileGlyphUrl`, `relativeTime`). The container is created once and
+    /// only ever mutated in place, never reassigned. A notifying `property`
+    /// written from a binding that also reads it invalidates every dependent
+    /// binding, and the glyph cache key used to carry the ink, which differs
+    /// between folder and file rows: in a listing holding both, the two kinds
+    /// of row flipped the key back and forth forever, each flip a "Binding
+    /// loop detected" warning on stderr (over a million in one session) and
+    /// the GUI thread stalled on the synchronous `WriteFile`.
+    readonly property var _memo: ({})
 
     function extensionAdvance(extensionText: string): real {
         if (extensionText === "")
             return 0
         const family = Theme.uiFamily
         const size = Theme.typeCaption
+        const memo = root._memo
         const key = family + "|" + size
-        if (root._extCacheKey !== key) {
-            root._extCacheKey = key
-            root._extAdvanceCache = ({})
+        if (memo.extKey !== key) {
+            memo.extKey = key
+            memo.ext = ({})
         }
-        let cached = root._extAdvanceCache[extensionText]
+        let cached = memo.ext[extensionText]
         if (cached === undefined) {
             cached = Shell.measureAdvance(extensionText, size, Font.Normal, family)
-            root._extAdvanceCache[extensionText] = cached
+            memo.ext[extensionText] = cached
         }
         return cached
     }
@@ -262,17 +269,18 @@ Item {
         const fam = category
         const size = root.rowGlyphPixelEdge
         const ink = isDir ? root.rowFolderInkHex : root.rowFileInkHex
-        const key = (Theme.dark ? "1" : "0") + "|" + size + "|" + ink
-        if (root._glyphCacheKey !== key) {
-            root._glyphCacheKey = key
-            root._glyphUrlCache = ({})
+        const memo = root._memo
+        const key = (Theme.dark ? "1" : "0") + "|" + size
+        if (memo.glyphKey !== key) {
+            memo.glyphKey = key
+            memo.glyphUrls = ({})
         }
-        const cacheKey = (isDir ? "d:" : "f:") + fam
-        let url = root._glyphUrlCache[cacheKey]
+        const cacheKey = (isDir ? "d:" : "f:") + ink + "|" + fam
+        let url = memo.glyphUrls[cacheKey]
         if (url === undefined) {
             const fc = Theme.fileColor(fam).toString().slice(-6)
             url = "image://fileglyph/" + fam + "?size=" + size + "&ink=" + ink + "&fc=" + fc
-            root._glyphUrlCache[cacheKey] = url
+            memo.glyphUrls[cacheKey] = url
         }
         return url
     }
@@ -393,33 +401,29 @@ Item {
             ? root.model.groupLabelAt(row) : ""
     }
     onShowSectionHeadersChanged: Qt.callLater(root.updateStickyGroup)
-    property double cachedDayStartMs: {
-        const now = new Date()
-        return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-    }
     readonly property var cachedLocale: Qt.locale()
-    property string _dateCacheLocaleName: ""
-    property var _dateLabelCache: ({})
-    property int _dateLabelCacheCount: 0
 
     /// The relative stamp the modified and created columns print (§7.1.4):
     /// today's time, "yesterday", a weekday inside seven days, then the
     /// localised short date. Computed from the raw epoch stamp in the user's
     /// time zone rather than from the model's UTC text, so "today" means the
-    /// user's today.
+    /// user's today. The day start and the label table live in `_memo` (see
+    /// above): a rollover at midnight must not re-run every row's text.
     function relativeTime(milliseconds: double): string {
         if (!milliseconds || milliseconds <= 0)
             return "—"
         const nowMs = Date.now()
-        if (nowMs - root.cachedDayStartMs >= 86400000 || nowMs < root.cachedDayStartMs) {
+        const memo = root._memo
+        if (memo.dayStart === undefined || nowMs - memo.dayStart >= 86400000
+                || nowMs < memo.dayStart) {
             const now = new Date(nowMs)
-            root.cachedDayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+            memo.dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
         }
         const then = new Date(milliseconds)
         const localTimeOfDay = ((then.getHours() * 60 + then.getMinutes()) * 60
             + then.getSeconds()) * 1000 + then.getMilliseconds()
         const startOfThen = milliseconds - localTimeOfDay
-        const days = Math.round((root.cachedDayStartMs - startOfThen) / 86400000)
+        const days = Math.round((memo.dayStart - startOfThen) / 86400000)
         if (days >= 0 && days < 7) {
             const hours = then.getHours()
             const mins = then.getMinutes()
@@ -432,21 +436,21 @@ Item {
         }
         const loc = root.cachedLocale
         const locName = loc.name
-        if (root._dateCacheLocaleName !== locName) {
-            root._dateCacheLocaleName = locName
-            root._dateLabelCache = ({})
-            root._dateLabelCacheCount = 0
+        if (memo.dateLocale !== locName) {
+            memo.dateLocale = locName
+            memo.dateLabels = ({})
+            memo.dateLabelCount = 0
         }
         const dayKey = then.getFullYear() * 512 + then.getMonth() * 32 + then.getDate()
-        let label = root._dateLabelCache[dayKey]
+        let label = memo.dateLabels[dayKey]
         if (label === undefined) {
             label = then.toLocaleDateString(loc)
-            if (root._dateLabelCacheCount >= 256) {
-                root._dateLabelCache = ({})
-                root._dateLabelCacheCount = 0
+            if (memo.dateLabelCount >= 256) {
+                memo.dateLabels = ({})
+                memo.dateLabelCount = 0
             }
-            root._dateLabelCache[dayKey] = label
-            root._dateLabelCacheCount += 1
+            memo.dateLabels[dayKey] = label
+            memo.dateLabelCount += 1
         }
         return label
     }
@@ -2449,9 +2453,14 @@ Item {
                     width: 18
                     height: 18
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: (row.showThumbnail || ExplorerPrefs.iconStyle === "system")
-                        ? !row.externalIconReady : true
-                    source: visible ? root.rowFileGlyphUrl(row.category, row.isDir) : ""
+                    /// `wanted` is the row's own decision; `visible` also flips
+                    /// whenever an ancestor (an inactive tab, the window) hides
+                    /// the tree. `source` follows `wanted` so a hidden tab does
+                    /// not blank and reload every glyph on the way back.
+                    readonly property bool wanted: (row.showThumbnail
+                        || ExplorerPrefs.iconStyle === "system") ? !row.externalIconReady : true
+                    visible: wanted
+                    source: wanted ? root.rowFileGlyphUrl(row.category, row.isDir) : ""
                     sourceSize.width: root.rowGlyphPixelEdge
                     sourceSize.height: root.rowGlyphPixelEdge
                     fillMode: Image.Stretch
