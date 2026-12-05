@@ -99,6 +99,11 @@ pub struct ShellCommand {
     /// The provider reports the command greyed out. Windows only, for the same
     /// reason.
     pub disabled: bool,
+    /// True when matched against a concrete file type, ProgID, perceived type,
+    /// or non-wildcard MIME rather than a universal catch-all (`*`,
+    /// `AllFilesystemObjects`, `Directory`).
+    #[serde(default)]
+    pub specific: bool,
 }
 
 /// What was right-clicked, reduced to what the platform's matching needs.
@@ -180,6 +185,7 @@ fn assign_groups(rows: Vec<(String, ShellCommand)>) -> Vec<ShellCommand> {
         let key = |item: &ShellCommand| {
             (
                 item.group.clone().map(|group| group.to_lowercase()),
+                !item.specific,
                 item.label.to_lowercase(),
             )
         };
@@ -275,6 +281,7 @@ mod tests {
             group: None,
             separator_before: false,
             disabled: false,
+            specific: false,
         }
     }
 

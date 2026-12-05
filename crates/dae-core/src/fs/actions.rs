@@ -104,6 +104,24 @@ pub fn selection_allows(action: &CustomAction, selection: &[String], directory: 
         }
     }
 
+    if !action.categories.is_empty() {
+        if selection.is_empty() {
+            let dir_ok = !directory.is_empty()
+                && Path::new(directory).is_dir()
+                && action.categories.iter().any(|c| c == "folder");
+            if !dir_ok {
+                return false;
+            }
+        } else {
+            let matched = selection
+                .iter()
+                .all(|path| category_matches(&action.categories, path));
+            if !matched {
+                return false;
+            }
+        }
+    }
+
     let kinds = |paths: &[String]| -> (usize, usize) {
         let files = paths
             .iter()
@@ -182,8 +200,13 @@ pub fn run(
     }
 
     let args = expand_args(action, selection, directory);
-    let mut command = Command::new(&action.command);
     let working_directory = directory_of(directory);
+
+    if action.terminal {
+        return run_in_terminal(&action.command, &args, &working_directory);
+    }
+
+    let mut command = Command::new(&action.command);
     command
         .args(&args)
         .stdin(Stdio::null())
@@ -204,6 +227,86 @@ pub fn run(
         FileSystemError::Internal(format!("Could not start the action: {error}"))
     })?;
     Ok(action.command.clone())
+}
+
+fn category_matches(categories: &[String], path_str: &str) -> bool {
+    let path = Path::new(path_str);
+    let category = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => "link",
+        Ok(meta) if meta.is_dir() => "folder",
+        _ => path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(crate::types::category_for_extension)
+            .unwrap_or("file"),
+    };
+    categories.iter().any(|candidate| candidate == category)
+}
+
+fn run_in_terminal(
+    program: &str,
+    args: &[String],
+    working_directory: &Path,
+) -> Result<String, FileSystemError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let mut command = Command::new(program);
+        command.args(args).creation_flags(CREATE_NEW_CONSOLE);
+        if !working_directory.as_os_str().is_empty() {
+            command.current_dir(working_directory);
+        }
+        command.spawn().map_err(|error| {
+            FileSystemError::Internal(format!("Could not start the action: {error}"))
+        })?;
+        return Ok(program.to_owned());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for (terminal, flag) in [
+            ("x-terminal-emulator", "-e"),
+            ("gnome-terminal", "--"),
+            ("konsole", "-e"),
+            ("xfce4-terminal", "-e"),
+            ("kitty", "--"),
+            ("alacritty", "-e"),
+            ("foot", "--"),
+            ("xterm", "-e"),
+        ] {
+            if command_available(terminal) {
+                let mut command = Command::new(terminal);
+                command.arg(flag).arg(program).args(args);
+                if !working_directory.as_os_str().is_empty() {
+                    command.current_dir(working_directory);
+                }
+                let mut child = command.spawn().map_err(|error| {
+                    FileSystemError::Internal(format!("Could not start the action: {error}"))
+                })?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(program.to_owned());
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(program);
+        command.args(args);
+        if !working_directory.as_os_str().is_empty() {
+            command.current_dir(working_directory);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            FileSystemError::Internal(format!("Could not start the action: {error}"))
+        })?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(program.to_owned())
+    }
 }
 
 fn directory_of(directory: &str) -> PathBuf {
@@ -228,6 +331,7 @@ mod tests {
             platforms: Vec::new(),
             selection: selection.to_owned(),
             extensions: extensions.iter().map(|value| (*value).to_owned()).collect(),
+            ..Default::default()
         }
     }
 
@@ -288,6 +392,45 @@ mod tests {
             &action("directory", &[]),
             &[],
             &std::env::temp_dir().to_string_lossy()
+        ));
+    }
+
+    #[test]
+    fn category_filters_match_file_families_and_folders() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let image = directory.path().join("photo.png");
+        let note = directory.path().join("readme.txt");
+        std::fs::write(&image, b"").expect("write image");
+        std::fs::write(&note, b"").expect("write note");
+
+        let mut img_action = action("file", &[]);
+        img_action.categories = vec!["image".to_owned()];
+
+        assert!(selection_allows(
+            &img_action,
+            &[image.to_string_lossy().into_owned()],
+            ""
+        ));
+        assert!(!selection_allows(
+            &img_action,
+            &[note.to_string_lossy().into_owned()],
+            ""
+        ));
+        assert!(!selection_allows(
+            &img_action,
+            &[
+                image.to_string_lossy().into_owned(),
+                note.to_string_lossy().into_owned()
+            ],
+            ""
+        ));
+
+        let mut folder_action = action("directory", &[]);
+        folder_action.categories = vec!["folder".to_owned()];
+        assert!(selection_allows(
+            &folder_action,
+            &[],
+            &directory.path().to_string_lossy()
         ));
     }
 }

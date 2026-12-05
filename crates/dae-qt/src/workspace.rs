@@ -853,6 +853,10 @@ mod workspace_impl {
                         "args": action.args.join("\n"),
                         "selection": action.selection,
                         "extensions": action.extensions.join(","),
+                        "categories": action.categories.join(","),
+                        "placement": action.placement,
+                        "glyph": action.glyph,
+                        "terminal": action.terminal,
                         "platforms": action.platforms.join(","),
                     })
                 })
@@ -915,7 +919,14 @@ mod workspace_impl {
             let entries: Vec<serde_json::Value> = actions::available_actions()
                 .into_iter()
                 .filter(|action| actions::selection_allows(action, &selection, &directory))
-                .map(|action| serde_json::json!({"id": action.id, "name": action.name}))
+                .map(|action| {
+                    serde_json::json!({
+                        "id": action.id,
+                        "name": action.name,
+                        "placement": action.placement,
+                        "glyph": action.glyph,
+                    })
+                })
                 .collect();
             let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned());
             json.to_owned()
@@ -977,19 +988,33 @@ mod workspace_impl {
             command: String,
             args: String,
             selection: String,
+            extensions: String,
+            categories: String,
+            placement: String,
+            terminal: bool,
         ) {
             let Ok(mut settings) = dae_core::settings::load_settings() else {
                 return;
             };
             let id = id.to_string();
+            let (platforms, glyph) = settings
+                .actions
+                .iter()
+                .find(|entry| !id.trim().is_empty() && entry.id == id)
+                .map(|entry| (entry.platforms.clone(), entry.glyph.clone()))
+                .unwrap_or_default();
             let action = dae_core::settings::CustomAction {
                 id: id.clone(),
                 name: name.to_string(),
                 command: command.to_string(),
                 args: action_args(&args.to_string()),
-                platforms: Vec::new(),
+                platforms,
                 selection: selection.to_string(),
-                extensions: Vec::new(),
+                extensions: action_csv(&extensions),
+                categories: action_csv(&categories),
+                placement: placement.to_string(),
+                glyph,
+                terminal,
             };
 
             if id.trim().is_empty() {
@@ -4297,9 +4322,26 @@ fn drive_capabilities_json() -> String {
 fn custom_actions_json() -> String {
     let entries: Vec<serde_json::Value> = actions::available_actions()
         .into_iter()
-        .map(|action| serde_json::json!({"id": action.id, "name": action.name}))
+        .map(|action| {
+            serde_json::json!({
+                "id": action.id,
+                "name": action.name,
+                "placement": action.placement,
+                "glyph": action.glyph,
+            })
+        })
         .collect();
     serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// Splits comma- or whitespace-separated action filters cleanly so settings
+/// normalization can canonicalize case and leading dots.
+fn action_csv(text: &str) -> Vec<String> {
+    text.split(|ch: char| ch == ',' || ch == '，' || ch.is_whitespace())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// One argument per line; blank lines are dropped rather than passed as empty

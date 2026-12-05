@@ -81,14 +81,17 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    RegQueryValueExW,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ECF_HASSUBCOMMANDS, ECF_ISDROPDOWN, ECF_SEPARATORBEFORE, ECS_DISABLED, ECS_HIDDEN,
-    IExplorerCommand, IPersistIDList, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
-    SHCreateShellItemArrayFromIDLists, SHDefExtractIconW,
+    ASSOCF_NONE, ASSOCSTR_PROGID, AssocQueryStringW, ECF_HASSUBCOMMANDS, ECF_ISDROPDOWN,
+    ECF_SEPARATORBEFORE, ECS_DISABLED, ECS_HIDDEN, IExplorerCommand, IPersistIDList, IShellItem,
+    IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
+    SHDefExtractIconW, SHLoadIndirectString,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DispatchMessageW, GetIconInfo, HICON, ICONINFO, MSG, MsgWaitForMultipleObjects,
@@ -190,13 +193,17 @@ fn packaged_apps() -> Vec<PackagedApp> {
 }
 
 fn open_key(subkey: &str) -> Option<HKEY> {
+    open_key_in(HKEY_LOCAL_MACHINE, subkey)
+}
+
+fn open_key_in(hive: HKEY, subkey: &str) -> Option<HKEY> {
     let path = wide(subkey);
     let mut handle = HKEY::default();
     // SAFETY: `path` is null-terminated and outlives the call; `handle` is a
     // valid out-pointer.
     let opened = unsafe {
         RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
+            hive,
             PCWSTR(path.as_ptr()),
             Some(0),
             KEY_READ,
@@ -714,25 +721,214 @@ fn logo_candidates(install_dir: &Path, relative: &str) -> Vec<PathBuf> {
     candidates
 }
 
-/// Whether one `desktop5:ItemType/@Type` value covers the current selection.
-///
-/// The grammar is the shell's static-verb grammar. The forms below are the ones
-/// that appear in practice; a value outside them (`ProgID`,
-/// `SystemFileAssociations\…`, `DesktopBackground`) matches nothing rather than
-/// everything — a command offered in the wrong context is worse than one that
-/// does not appear.
-fn item_type_matches(item_type: &str, selection: &Selection) -> bool {
+/// Resolved Windows association context for a right-clicked entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetContext {
+    selection: Selection,
+    prog_id: String,
+    perceived_type: String,
+}
+
+impl TargetContext {
+    fn resolve(primary: &str, paths: &[String]) -> Result<Self, FileSystemError> {
+        let selection = Selection::for_paths(primary, paths)?;
+        if selection.kind == SelectionKind::Directory || selection.extension.is_empty() {
+            return Ok(Self {
+                selection,
+                prog_id: String::new(),
+                perceived_type: String::new(),
+            });
+        }
+        let prog_id = resolve_prog_id(&selection.extension);
+        let perceived_type = resolve_perceived_type(&selection.extension);
+        Ok(Self {
+            selection,
+            prog_id,
+            perceived_type,
+        })
+    }
+}
+
+fn resolve_prog_id(extension: &str) -> String {
+    let user_choice = format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}\UserChoice"
+    );
+    if let Some(prog_id) = read_registry_string(HKEY_CURRENT_USER, &user_choice, Some("ProgId")) {
+        return prog_id;
+    }
+    assoc_query(ASSOCSTR_PROGID, extension)
+        .or_else(|| read_registry_string(HKEY_CLASSES_ROOT, extension, None))
+        .unwrap_or_default()
+}
+
+fn resolve_perceived_type(extension: &str) -> String {
+    if let Some(value) = read_registry_string(HKEY_CLASSES_ROOT, extension, Some("PerceivedType")) {
+        return value;
+    }
+    let ext = extension.trim_start_matches('.');
+    match crate::types::category_for_extension(ext) {
+        "image" => "image".to_owned(),
+        "video" => "video".to_owned(),
+        "audio" => "audio".to_owned(),
+        "text" | "code" => "text".to_owned(),
+        "document" | "spreadsheet" | "presentation" | "pdf" => "document".to_owned(),
+        "archive" => "compressed".to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn assoc_query(kind: windows::Win32::UI::Shell::ASSOCSTR, extension: &str) -> Option<String> {
+    let ext_w = wide(extension);
+    let mut len = 0u32;
+    // SAFETY: length probe with null buffer; `ext_w` outlives the call.
+    let _ = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            kind,
+            PCWSTR(ext_w.as_ptr()),
+            PCWSTR::null(),
+            None,
+            &mut len,
+        )
+    };
+    if len <= 1 || len > 4096 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` UTF-16 code units as requested above.
+    let ok = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            kind,
+            PCWSTR(ext_w.as_ptr()),
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn read_registry_string(hive: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
+    let subkey_w = wide(subkey);
+    let value_w = value_name.map(wide);
+    let mut size = 0u32;
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    // SAFETY: size query with null output pointer; strings stay valid across the call.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(subkey_w.as_ptr()),
+            value_w.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
+            flags,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if !status.is_ok() || size <= 2 || size > 65_536 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: `buf` matches the byte capacity reported by the size query.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(subkey_w.as_ptr()),
+            value_w.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
+            flags,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if !status.is_ok() {
+        return None;
+    }
+    let units = ((size as usize) / 2).min(buf.len());
+    let end = buf[..units].iter().position(|&ch| ch == 0).unwrap_or(units);
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn has_hkcr_value(subkey: &str, value_name: &str) -> bool {
+    let Some(key) = open_key_in(HKEY_CLASSES_ROOT, subkey) else {
+        return false;
+    };
+    let name = wide(value_name);
+    // SAFETY: `key` is open for `KEY_READ`, `name` is null-terminated.
+    let exists = unsafe {
+        RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, None)
+    }
+    .is_ok();
+    // SAFETY: `key` came from `open_key_in` and is closed once.
+    unsafe {
+        let _ = RegCloseKey(key);
+    };
+    exists
+}
+
+fn load_indirect_string(raw: &str) -> String {
+    if !raw.starts_with('@') {
+        return raw.to_owned();
+    }
+    let source = wide(raw);
+    let mut buffer = [0u16; 1024];
+    // SAFETY: `source` is null-terminated and `buffer` capacity is fixed.
+    let ok = unsafe { SHLoadIndirectString(PCWSTR(source.as_ptr()), &mut buffer, None) };
+    if ok.is_err() {
+        return raw.to_owned();
+    }
+    let end = buffer.iter().position(|&ch| ch == 0).unwrap_or(0);
+    let resolved = String::from_utf16_lossy(&buffer[..end]).trim().to_owned();
+    if resolved.is_empty() {
+        raw.to_owned()
+    } else {
+        resolved
+    }
+}
+
+/// Whether one `desktop5:ItemType/@Type` value covers the current selection,
+/// returning `Some(specific)` on match (`true` for concrete extension,
+/// `SystemFileAssociations\...`, or `ProgID`; `false` for wildcards).
+fn item_type_matches(item_type: &str, target: &TargetContext) -> Option<bool> {
+    let selection = &target.selection;
     match item_type {
         // Files only: Explorer's `*` is every file, including extensionless ones.
-        "*" => selection.kind == SelectionKind::File,
-        "AllFilesystemObjects" => true,
-        "Directory" => selection.kind == SelectionKind::Directory,
+        "*" => (selection.kind == SelectionKind::File).then_some(false),
+        "AllFilesystemObjects" => Some(false),
+        "Directory" => (selection.kind == SelectionKind::Directory).then_some(false),
         // A folder's own background is a surface dae's per-entry menu lacks.
-        "Directory\\Background" => false,
+        "Directory\\Background" | "DesktopBackground" => None,
         value if value.starts_with('.') => {
-            selection.kind == SelectionKind::File && selection.extension == value.to_lowercase()
+            (selection.kind == SelectionKind::File && selection.extension == value.to_lowercase())
+                .then_some(true)
         }
-        _ => false,
+        value if value.len() > "SystemFileAssociations\\".len()
+            && value[.."SystemFileAssociations\\".len()]
+                .eq_ignore_ascii_case("SystemFileAssociations\\") =>
+        {
+            if selection.kind != SelectionKind::File {
+                return None;
+            }
+            let suffix = &value["SystemFileAssociations\\".len()..];
+            if suffix.starts_with('.') {
+                (selection.extension == suffix.to_lowercase()).then_some(true)
+            } else {
+                (!target.perceived_type.is_empty()
+                    && target.perceived_type.eq_ignore_ascii_case(suffix))
+                .then_some(true)
+            }
+        }
+        value => (selection.kind == SelectionKind::File
+            && !target.prog_id.is_empty()
+            && target.prog_id.eq_ignore_ascii_case(value))
+        .then_some(true),
     }
 }
 
@@ -828,47 +1024,418 @@ pub(super) async fn warm() -> Result<(), FileSystemError> {
     Ok(())
 }
 
+const STATIC_ID_PREFIX: &str = "static:";
+
+#[derive(Debug, Clone)]
+struct StaticVerb {
+    subkey: String,
+    label: String,
+    icon_spec: Option<String>,
+    specific: bool,
+    separator_before: bool,
+}
+
+fn static_shell_roots(target: &TargetContext) -> Vec<(String, bool)> {
+    let mut roots = Vec::new();
+    if target.selection.kind == SelectionKind::Directory {
+        roots.push((r"Directory\shell".to_owned(), false));
+        roots.push((r"Folder\shell".to_owned(), false));
+        roots.push((r"AllFilesystemObjects\shell".to_owned(), false));
+        return roots;
+    }
+
+    if !target.prog_id.is_empty() {
+        roots.push((format!(r"{}\shell", target.prog_id), true));
+    }
+    if !target.selection.extension.is_empty() {
+        roots.push((format!(r"{}\shell", target.selection.extension), true));
+        roots.push((
+            format!(r"SystemFileAssociations\{}\shell", target.selection.extension),
+            true,
+        ));
+    }
+    if !target.perceived_type.is_empty() {
+        roots.push((
+            format!(r"SystemFileAssociations\{}\shell", target.perceived_type),
+            true,
+        ));
+    }
+    roots.push((r"*\shell".to_owned(), false));
+    roots.push((r"AllFilesystemObjects\shell".to_owned(), false));
+    roots
+}
+
+fn is_skipped_static_verb(verb: &str) -> bool {
+    matches!(
+        verb.to_ascii_lowercase().as_str(),
+        "open"
+            | "opennew"
+            | "openas"
+            | "openwith"
+            | "printto"
+            | "properties"
+            | "explore"
+            | "find"
+            | "cut"
+            | "copy"
+            | "paste"
+            | "delete"
+            | "rename"
+            | "runas"
+            | "runasuser"
+            | "mount"
+            | "eject"
+            | "install"
+            | "installallusers"
+            | "setdesktopwallpaper"
+            | "merge"
+            | "pintostartscreen"
+            | "taskbarpin"
+            | "openinnewtab"
+            | "openinnewwindow"
+            | "copyaspath"
+            | "preview"
+            | "updateencryptionsettings"
+            | "decrypt-file"
+            | "encrypt-file"
+            | "encrypt"
+            | "decrypt"
+    )
+}
+
+fn is_generic_command_host(program: &str) -> bool {
+    let file_name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        file_name.as_str(),
+        "cmd.exe"
+            | "cmd"
+            | "rundll32.exe"
+            | "rundll32"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "regsvr32.exe"
+            | "explorer.exe"
+    )
+}
+
+fn collect_static_verbs(target: &TargetContext, multi_select: bool) -> Vec<StaticVerb> {
+    let mut verbs = Vec::new();
+    let mut seen_verbs = std::collections::HashSet::new();
+
+    for (shell_root, specific) in static_shell_roots(target) {
+        let Some(key) = open_key_in(HKEY_CLASSES_ROOT, &shell_root) else {
+            continue;
+        };
+        let mut index = 0;
+        while let Some(verb_name) = enum_key(key, index) {
+            index += 1;
+            let verb_lower = verb_name.to_ascii_lowercase();
+            if is_skipped_static_verb(&verb_lower) || !seen_verbs.insert(verb_lower) {
+                continue;
+            }
+            let subkey = format!(r"{shell_root}\{verb_name}");
+            if let Some(verb) = read_static_verb(&subkey, specific, multi_select) {
+                verbs.push(verb);
+            }
+        }
+        // SAFETY: `key` came from `open_key_in` and is closed once.
+        unsafe {
+            let _ = RegCloseKey(key);
+        };
+    }
+
+    verbs
+}
+
+fn read_static_verb(subkey: &str, specific: bool, multi_select: bool) -> Option<StaticVerb> {
+    for flag in [
+        "LegacyDisable",
+        "ProgrammaticAccessOnly",
+        "Extended",
+        "OnlyInBrowserWindow",
+        "SubCommands",
+        "CommandStateHandler",
+        "ExplorerCommandHandler",
+    ] {
+        if has_hkcr_value(subkey, flag) {
+            return None;
+        }
+    }
+    if read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("AppliesTo")).is_some() {
+        return None;
+    }
+
+    if multi_select {
+        let model = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("MultiSelectModel"))
+            .unwrap_or_default();
+        if !model.eq_ignore_ascii_case("Document") && !model.eq_ignore_ascii_case("Player") {
+            return None;
+        }
+    }
+
+    let command_key = format!(r"{subkey}\command");
+    if has_hkcr_value(&command_key, "DelegateExecute") {
+        return None;
+    }
+    let command = read_registry_string(HKEY_CLASSES_ROOT, &command_key, None)?;
+
+    let raw_title = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("MUIVerb"))
+        .or_else(|| read_registry_string(HKEY_CLASSES_ROOT, subkey, None))?;
+    let label = strip_label_markup(&load_indirect_string(&raw_title));
+    if label.trim().is_empty() {
+        return None;
+    }
+
+    let icon_spec = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("Icon")).or_else(|| {
+        let argv = split_command(&command);
+        let program = argv.first()?;
+        if is_generic_command_host(program) {
+            None
+        } else {
+            Some(program.clone())
+        }
+    });
+
+    let separator_before = has_hkcr_value(subkey, "SeparatorBefore");
+
+    Some(StaticVerb {
+        subkey: subkey.to_owned(),
+        label,
+        icon_spec,
+        specific,
+        separator_before,
+    })
+}
+
+fn is_valid_static_subkey(subkey: &str) -> bool {
+    if subkey.is_empty() || subkey.contains("..") || subkey.contains('\0') {
+        return false;
+    }
+    let lower = subkey.to_ascii_lowercase();
+    let Some(pos) = lower.rfind(r"\shell\") else {
+        return false;
+    };
+    let verb = &subkey[pos + r"\shell\".len()..];
+    !verb.is_empty() && !verb.contains('\\') && !is_skipped_static_verb(verb)
+}
+
+fn invoke_static_verb(subkey: &str, paths: &[String]) -> Result<(), FileSystemError> {
+    if !is_valid_static_subkey(subkey) {
+        return Err(FileSystemError::InvalidInput(format!(
+            "fs.shell_command_unknown: {subkey}"
+        )));
+    }
+    for flag in [
+        "LegacyDisable",
+        "ProgrammaticAccessOnly",
+        "SubCommands",
+        "CommandStateHandler",
+        "ExplorerCommandHandler",
+    ] {
+        if has_hkcr_value(subkey, flag) {
+            return Err(FileSystemError::InvalidInput(format!(
+                "fs.shell_command_unknown: {subkey}"
+            )));
+        }
+    }
+
+    let command_key = format!(r"{subkey}\command");
+    if has_hkcr_value(&command_key, "DelegateExecute") {
+        return Err(FileSystemError::Unsupported(format!(
+            "fs.shell_command_unsupported: {subkey}"
+        )));
+    }
+    let template = read_registry_string(HKEY_CLASSES_ROOT, &command_key, None).ok_or_else(|| {
+        FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {subkey}"))
+    })?;
+
+    let no_working_dir = has_hkcr_value(subkey, "NoWorkingDirectory");
+    let model = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("MultiSelectModel"))
+        .unwrap_or_default();
+
+    if paths.len() > 1 && model.eq_ignore_ascii_case("Player") {
+        return spawn_static_command(&template, paths, no_working_dir);
+    }
+    if paths.len() > 1 && !model.eq_ignore_ascii_case("Document") {
+        return Err(FileSystemError::InvalidInput(
+            "Selected static verb does not support multiple items".into(),
+        ));
+    }
+
+    for path in paths {
+        spawn_static_command(&template, std::slice::from_ref(path), no_working_dir)?;
+    }
+    Ok(())
+}
+
+fn spawn_static_command(
+    template: &str,
+    paths: &[String],
+    no_working_dir: bool,
+) -> Result<(), FileSystemError> {
+    let argv = expand_static_command(template, paths);
+    let (program, arguments) = argv
+        .split_first()
+        .ok_or_else(|| FileSystemError::Internal("fs.shell_command_empty_exec".into()))?;
+    let mut command = std::process::Command::new(program);
+    command.args(arguments);
+    if !no_working_dir
+        && let Some(first) = paths.first()
+        && let Some(parent) = Path::new(first).parent()
+        && parent.is_dir()
+    {
+        command.current_dir(parent);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| FileSystemError::Internal(format!("fs.shell_command_spawn: {error}")))
+}
+
+fn expand_static_command(template: &str, paths: &[String]) -> Vec<String> {
+    let first = paths.first().map(String::as_str).unwrap_or("");
+    let dir = Path::new(first)
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut raw_args = split_command(template);
+    let mut expanded = Vec::with_capacity(raw_args.len() + paths.len());
+    let mut consumed_paths = false;
+
+    for token in raw_args.drain(..) {
+        if token == "%*" {
+            consumed_paths = true;
+            expanded.extend(paths.iter().cloned());
+            continue;
+        }
+        if matches!(token.as_str(), "%1" | "%L" | "%l" | "%V" | "%v") {
+            consumed_paths = true;
+            if !first.is_empty() {
+                expanded.push(first.to_owned());
+            }
+            continue;
+        }
+        if matches!(token.as_str(), "%W" | "%w") {
+            expanded.push(dir.clone());
+            continue;
+        }
+
+        let mut value = token;
+        for marker in ["%1", "%L", "%l", "%V", "%v"] {
+            if value.contains(marker) {
+                consumed_paths = true;
+                value = value.replace(marker, first);
+            }
+        }
+        for marker in ["%W", "%w"] {
+            if value.contains(marker) {
+                value = value.replace(marker, &dir);
+            }
+        }
+        if value.contains("%*") {
+            consumed_paths = true;
+            for path in paths {
+                expanded.push(value.replace("%*", path));
+            }
+            continue;
+        }
+        expanded.push(value);
+    }
+
+    if !consumed_paths && !first.is_empty() {
+        expanded.push(first.to_owned());
+    }
+    expanded
+}
+
+fn split_command(command: &str) -> Vec<String> {
+    let mut argv = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for character in command.chars() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            whitespace if whitespace.is_whitespace() && !quoted => {
+                if started {
+                    argv.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            _ => {
+                current.push(character);
+                started = true;
+            }
+        }
+    }
+    if started {
+        argv.push(current);
+    }
+    argv
+}
+
 pub(super) async fn list(
     paths: Vec<String>,
     primary: String,
 ) -> Result<Vec<ShellCommand>, FileSystemError> {
     let selection_paths = paths.clone();
-    let candidates = tokio::task::spawn_blocking(move || {
-        let selection = Selection::for_paths(&primary, &selection_paths)?;
+    let (candidates, static_verbs) = tokio::task::spawn_blocking(move || {
+        let target = TargetContext::resolve(&primary, &selection_paths)?;
         // The scan reads the registry and a dozen manifests: real I/O, kept
         // off both the webview's command thread and the COM apartment.
-        let candidates: Vec<Registration> = registrations()
+        let mut by_clsid: HashMap<String, (String, Option<String>, bool)> = HashMap::new();
+        for registration in registrations() {
+            let Some(specific) = item_type_matches(&registration.item_type, &target) else {
+                continue;
+            };
+            by_clsid
+                .entry(registration.clsid)
+                .and_modify(|entry| entry.2 |= specific)
+                .or_insert((registration.app, registration.app_icon, specific));
+        }
+        let candidates: Vec<(String, String, Option<String>, bool)> = by_clsid
             .into_iter()
-            .filter(|registration| item_type_matches(&registration.item_type, &selection))
+            .map(|(clsid, (app, app_icon, specific))| (clsid, app, app_icon, specific))
             .collect();
-        Ok::<_, FileSystemError>(candidates)
+        let static_verbs = collect_static_verbs(&target, selection_paths.len() > 1);
+        Ok::<_, FileSystemError>((candidates, static_verbs))
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))??;
 
-    // Collapse the per-item-type hits: one row per (command, app), so a
-    // provider registered for forty extensions is activated once.
-    let mut seen = std::collections::HashSet::new();
-    let candidates: Vec<(String, String, Option<String>)> = candidates
-        .into_iter()
-        .filter(|registration| seen.insert(registration.clsid.clone()))
-        .map(|registration| (registration.clsid, registration.app, registration.app_icon))
-        .collect();
-
-    if candidates.is_empty() {
+    if candidates.is_empty() && static_verbs.is_empty() {
         return Ok(Vec::new());
     }
 
     host()?
-        .run(move |cache| build_menu(cache, &candidates, &paths))
+        .run(move |cache| build_menu(cache, &candidates, &static_verbs, &paths))
         .await
 }
 
 pub(super) async fn invoke(
     _host: std::sync::Arc<dyn crate::host::Host>,
-    clsid: String,
+    id: String,
     paths: Vec<String>,
 ) -> Result<(), FileSystemError> {
+    if let Some(subkey) = id.strip_prefix(STATIC_ID_PREFIX) {
+        let subkey = subkey.to_owned();
+        return tokio::task::spawn_blocking(move || invoke_static_verb(&subkey, &paths))
+            .await
+            .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+    }
+
+    let clsid = id;
     host()?
         .run(move |cache| {
             let Some(command) = cache.command(&clsid) else {
@@ -890,65 +1457,96 @@ pub(super) async fn invoke(
 /// selection cannot show. Runs on the apartment thread.
 fn build_menu(
     cache: &mut CommandCache,
-    candidates: &[(String, String, Option<String>)],
+    candidates: &[(String, String, Option<String>, bool)],
+    static_verbs: &[StaticVerb],
     paths: &[String],
 ) -> Vec<ShellCommand> {
-    let array = match shell_item_array(paths) {
-        Ok(array) => array,
-        Err(error) => {
-            log::warn!("Unable to build a shell item array: {error}");
-            return Vec::new();
-        }
-    };
-
     let mut rows = Vec::new();
-    for (clsid, app, app_icon) in candidates {
-        let Some(command) = cache.command(clsid) else {
-            continue;
-        };
+    let mut seen_labels = std::collections::HashSet::new();
 
-        let flags = unsafe { command.GetFlags() }.unwrap_or(0);
-        if flags & ECF_HASSUBCOMMANDS.0 as u32 != 0 || flags & ECF_ISDROPDOWN.0 as u32 != 0 {
-            // A flyout parent has no action of its own; rendering it as a
-            // command would be a lie, and `EnumSubCommands` is not wired up
-            // yet (see the module docs).
+    if !candidates.is_empty() {
+        match shell_item_array(paths) {
+            Ok(array) => {
+                for (clsid, app, app_icon, specific) in candidates {
+                    let Some(command) = cache.command(clsid) else {
+                        continue;
+                    };
+
+                    let flags = unsafe { command.GetFlags() }.unwrap_or(0);
+                    if flags & ECF_HASSUBCOMMANDS.0 as u32 != 0
+                        || flags & ECF_ISDROPDOWN.0 as u32 != 0
+                    {
+                        // A flyout parent has no action of its own; rendering it as a
+                        // command would be a lie, and `EnumSubCommands` is not wired up
+                        // yet (see the module docs).
+                        continue;
+                    }
+
+                    // `false` asks for the fast answer, which is what Explorer does while
+                    // assembling a menu.
+                    let state = match unsafe { command.GetState(&array, false) } {
+                        Ok(state) => state,
+                        Err(_) => continue,
+                    };
+                    if state & ECS_HIDDEN.0 as u32 != 0 {
+                        continue;
+                    }
+
+                    let Some(raw_label) = take_pwstr(unsafe { command.GetTitle(&array) }.ok())
+                    else {
+                        continue;
+                    };
+                    let label = strip_label_markup(&raw_label);
+                    if label.trim().is_empty() {
+                        continue;
+                    }
+
+                    let icon_data_url = take_pwstr(unsafe { command.GetIcon(&array) }.ok())
+                        .and_then(|spec| cache.icon(&spec))
+                        // A verb may declare no icon at all. The app's own logo is a
+                        // better answer than an anonymous row, and it is what Explorer
+                        // shows for a packaged command that has none.
+                        .or_else(|| app_icon.clone());
+
+                    seen_labels.insert(label.to_lowercase());
+                    rows.push((
+                        app.clone(),
+                        ShellCommand {
+                            id: clsid.clone(),
+                            label,
+                            icon_data_url,
+                            group: None,
+                            separator_before: flags & ECF_SEPARATORBEFORE.0 as u32 != 0,
+                            disabled: state & ECS_DISABLED.0 as u32 != 0,
+                            specific: *specific,
+                        },
+                    ));
+                }
+            }
+            Err(error) => {
+                log::warn!("Unable to build a shell item array: {error}");
+            }
+        }
+    }
+
+    for verb in static_verbs {
+        if !seen_labels.insert(verb.label.to_lowercase()) {
             continue;
         }
-
-        // `false` asks for the fast answer, which is what Explorer does while
-        // assembling a menu.
-        let state = match unsafe { command.GetState(&array, false) } {
-            Ok(state) => state,
-            Err(_) => continue,
-        };
-        if state & ECS_HIDDEN.0 as u32 != 0 {
-            continue;
-        }
-
-        let Some(raw_label) = take_pwstr(unsafe { command.GetTitle(&array) }.ok()) else {
-            continue;
-        };
-        let label = strip_label_markup(&raw_label);
-        if label.trim().is_empty() {
-            continue;
-        }
-
-        let icon_data_url = take_pwstr(unsafe { command.GetIcon(&array) }.ok())
-            .and_then(|spec| cache.icon(&spec))
-            // A verb may declare no icon at all. The app's own logo is a
-            // better answer than an anonymous row, and it is what Explorer
-            // shows for a packaged command that has none.
-            .or_else(|| app_icon.clone());
-
+        let icon_data_url = verb
+            .icon_spec
+            .as_deref()
+            .and_then(|spec| cache.icon(spec));
         rows.push((
-            app.clone(),
+            verb.label.clone(),
             ShellCommand {
-                id: clsid.clone(),
-                label,
+                id: format!("{STATIC_ID_PREFIX}{}", verb.subkey),
+                label: verb.label.clone(),
                 icon_data_url,
                 group: None,
-                separator_before: flags & ECF_SEPARATORBEFORE.0 as u32 != 0,
-                disabled: state & ECS_DISABLED.0 as u32 != 0,
+                separator_before: verb.separator_before,
+                disabled: false,
+                specific: verb.specific,
             },
         ));
     }
@@ -1113,52 +1711,110 @@ mod tests {
             .block_on(future)
     }
 
-    fn selection(kind: SelectionKind, extension: &str) -> Selection {
-        Selection {
-            kind,
-            extension: extension.to_string(),
+    fn target(kind: SelectionKind, extension: &str, prog_id: &str, perceived_type: &str) -> TargetContext {
+        TargetContext {
+            selection: Selection {
+                kind,
+                extension: extension.to_string(),
+            },
+            prog_id: prog_id.to_string(),
+            perceived_type: perceived_type.to_string(),
         }
     }
 
-    fn file(extension: &str) -> Selection {
-        selection(SelectionKind::File, extension)
+    fn file(extension: &str) -> TargetContext {
+        target(SelectionKind::File, extension, "", "")
     }
 
     #[test]
     fn matches_the_documented_item_types() {
-        let directory = selection(SelectionKind::Directory, "");
+        let directory = target(SelectionKind::Directory, "", "", "");
 
-        assert!(item_type_matches("*", &file(".txt")));
-        assert!(item_type_matches("*", &file("")));
-        assert!(!item_type_matches("*", &directory));
+        assert_eq!(item_type_matches("*", &file(".txt")), Some(false));
+        assert_eq!(item_type_matches("*", &file("")), Some(false));
+        assert_eq!(item_type_matches("*", &directory), None);
 
-        assert!(item_type_matches("AllFilesystemObjects", &file(".txt")));
-        assert!(item_type_matches("AllFilesystemObjects", &directory));
+        assert_eq!(
+            item_type_matches("AllFilesystemObjects", &file(".txt")),
+            Some(false)
+        );
+        assert_eq!(
+            item_type_matches("AllFilesystemObjects", &directory),
+            Some(false)
+        );
 
-        assert!(item_type_matches("Directory", &directory));
-        assert!(!item_type_matches("Directory", &file(".txt")));
+        assert_eq!(item_type_matches("Directory", &directory), Some(false));
+        assert_eq!(item_type_matches("Directory", &file(".txt")), None);
 
-        assert!(item_type_matches(".zip", &file(".zip")));
-        assert!(!item_type_matches(".zip", &file(".tar")));
-        assert!(!item_type_matches(".zip", &directory));
+        assert_eq!(item_type_matches(".zip", &file(".zip")), Some(true));
+        assert_eq!(item_type_matches(".zip", &file(".tar")), None);
+        assert_eq!(item_type_matches(".zip", &directory), None);
+
+        let txt = target(SelectionKind::File, ".txt", "txtfile", "text");
+        assert_eq!(
+            item_type_matches("SystemFileAssociations\\text", &txt),
+            Some(true)
+        );
+        assert_eq!(
+            item_type_matches("SystemFileAssociations\\.txt", &txt),
+            Some(true)
+        );
+        assert_eq!(item_type_matches("txtfile", &txt), Some(true));
+        assert_eq!(
+            item_type_matches("SystemFileAssociations\\image", &txt),
+            None
+        );
     }
 
     #[test]
     fn matches_item_types_case_insensitively() {
-        assert!(item_type_matches(".PNG", &file(".png")));
+        assert_eq!(item_type_matches(".PNG", &file(".png")), Some(true));
+        let img = target(SelectionKind::File, ".png", "pngfile", "IMAGE");
+        assert_eq!(
+            item_type_matches("systemfileassociations\\image", &img),
+            Some(true)
+        );
     }
 
     #[test]
     fn refuses_the_contexts_it_cannot_represent() {
-        let directory = selection(SelectionKind::Directory, "");
-        // dae's menu hangs off an entry, so there is no folder background, and a
-        // ProgID key is not something this module resolves.
-        assert!(!item_type_matches("Directory\\Background", &directory));
-        assert!(!item_type_matches(
-            "SystemFileAssociations\\text",
-            &file(".txt")
+        let directory = target(SelectionKind::Directory, "", "", "");
+        assert_eq!(item_type_matches("Directory\\Background", &directory), None);
+        assert_eq!(
+            item_type_matches("SystemFileAssociations\\text", &file(".txt")),
+            None
+        );
+        assert_eq!(item_type_matches("DesktopBackground", &directory), None);
+    }
+
+    #[test]
+    fn expands_static_command_placeholders_and_validates_subkeys() {
+        assert_eq!(
+            expand_static_command(
+                r#""C:\Program Files\App\app.exe" "%1""#,
+                &[r"C:\a b\pic.png".to_owned()]
+            ),
+            vec![r"C:\Program Files\App\app.exe", r"C:\a b\pic.png"]
+        );
+        assert_eq!(
+            expand_static_command(
+                r#"tool.exe --all %*"#,
+                &[r"C:\a.png".to_owned(), r"C:\b.png".to_owned()]
+            ),
+            vec!["tool.exe", "--all", r"C:\a.png", r"C:\b.png"]
+        );
+        assert_eq!(
+            expand_static_command(r#"tool.exe --flag"#, &[r"C:\a.png".to_owned()]),
+            vec!["tool.exe", "--flag", r"C:\a.png"]
+        );
+
+        assert!(is_valid_static_subkey(r"*\shell\OpenWithSublime"));
+        assert!(is_valid_static_subkey(
+            r"SystemFileAssociations\image\shell\EditInPaint"
         ));
-        assert!(!item_type_matches("DesktopBackground", &directory));
+        assert!(!is_valid_static_subkey(r"*\shell\open"));
+        assert!(!is_valid_static_subkey(r"*\shell\..\evil"));
+        assert!(!is_valid_static_subkey(r"*\shell\a\nested"));
     }
 
     #[test]

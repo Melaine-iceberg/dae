@@ -431,6 +431,10 @@ FocusScope {
     property string newActionCommand: "code"
     property string newActionArgs: "%d"
     property string newActionSelection: "directory"
+    property string newActionExtensions: ""
+    property string newActionCategories: ""
+    property string newActionPlacement: "submenu"
+    property bool newActionTerminal: false
 
     /// True when the landing page hides `section`. The stored value is a
     /// comma-separated list of hidden names, so an empty string means all four
@@ -1825,6 +1829,10 @@ FocusScope {
                             property string editCommand: modelData.command
                             property string editArgs: modelData.args
                             property string editSelection: modelData.selection
+                            property string editExtensions: modelData.extensions !== undefined ? modelData.extensions : ""
+                            property string editCategories: modelData.categories !== undefined ? modelData.categories : ""
+                            property string editPlacement: modelData.placement !== undefined && modelData.placement !== "" ? modelData.placement : "submenu"
+                            property bool editTerminal: modelData.terminal === true
 
                             Rectangle {
                                 width: parent.width
@@ -1930,6 +1938,110 @@ FocusScope {
                             }
 
                             Row {
+                                width: parent.width
+                                spacing: 8
+
+                                FieldFrame {
+                                    width: Math.max(120, (parent.width - 8) / 2)
+                                    height: Theme.controlMd
+
+                                    Text {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: qsTr("扩展名（如 jpg,png）")
+                                        color: root.faintColor
+                                        font.pixelSize: Theme.typeCaption
+                                        elide: Text.ElideRight
+                                        visible: actionRow.editExtensions.length === 0
+                                    }
+
+                                    TextInput {
+                                        Accessible.role: Accessible.EditableText
+                                        Accessible.name: qsTr("动作扩展名")
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editExtensions"
+                                        }
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        color: root.textColor
+                                        selectionColor: root.accent
+                                        selectedTextColor: Theme.inkOnAccent
+                                        font.pixelSize: Theme.typeCaption
+                                        font.family: Theme.monoFamily
+                                        selectByMouse: true
+                                        clip: true
+                                    }
+                                }
+
+                                FieldFrame {
+                                    width: Math.max(120, (parent.width - 8) / 2)
+                                    height: Theme.controlMd
+
+                                    Text {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: qsTr("类别（如 image,archive）")
+                                        color: root.faintColor
+                                        font.pixelSize: Theme.typeCaption
+                                        elide: Text.ElideRight
+                                        visible: actionRow.editCategories.length === 0
+                                    }
+
+                                    TextInput {
+                                        Accessible.role: Accessible.EditableText
+                                        Accessible.name: qsTr("动作类别")
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editCategories"
+                                        }
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        color: root.textColor
+                                        selectionColor: root.accent
+                                        selectedTextColor: Theme.inkOnAccent
+                                        font.pixelSize: Theme.typeCaption
+                                        font.family: Theme.monoFamily
+                                        selectByMouse: true
+                                        clip: true
+                                    }
+                                }
+                            }
+
+                            Flow {
+                                width: parent.width
+                                spacing: 6
+
+                                Repeater {
+                                    model: [
+                                        { value: "submenu", label: qsTr("二级菜单") },
+                                        { value: "inline", label: qsTr("首页上下文") },
+                                        { value: "top", label: qsTr("首页顶部") }
+                                    ]
+                                    delegate: ChoiceChip {
+                                        required property var modelData
+                                        label: modelData.label
+                                        selected: actionRow.editPlacement === modelData.value
+                                        onClicked: actionRow.editPlacement = modelData.value
+                                    }
+                                }
+
+                                ChoiceChip {
+                                    label: qsTr("终端运行")
+                                    selected: actionRow.editTerminal
+                                    onClicked: actionRow.editTerminal = !actionRow.editTerminal
+                                }
+                            }
+
+                            Row {
                                 spacing: 10
 
                                 Text {
@@ -1949,7 +2061,9 @@ FocusScope {
                                         onClicked: {
                                             Workspace.saveCustomAction(actionRow.modelData.id,
                                                 actionRow.editName, actionRow.editCommand,
-                                                actionRow.editArgs, actionRow.editSelection)
+                                                actionRow.editArgs, actionRow.editSelection,
+                                                actionRow.editExtensions, actionRow.editCategories,
+                                                actionRow.editPlacement, actionRow.editTerminal)
                                             root.refreshActions()
                                         }
                                     }
@@ -2095,6 +2209,110 @@ FocusScope {
                     }
 
                     Row {
+                        width: parent.width
+                        spacing: 8
+
+                        FieldFrame {
+                            width: Math.max(120, (parent.width - 8) / 2)
+                            height: Theme.controlMd
+
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                verticalAlignment: Text.AlignVCenter
+                                text: qsTr("扩展名（如 jpg,png）")
+                                color: root.faintColor
+                                font.pixelSize: Theme.typeCaption
+                                elide: Text.ElideRight
+                                visible: root.newActionExtensions.length === 0
+                            }
+
+                            TextInput {
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("新动作扩展名")
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                Synchronizer on text {
+                                    sourceObject: root
+                                    sourceProperty: "newActionExtensions"
+                                }
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: root.textColor
+                                selectionColor: root.accent
+                                selectedTextColor: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeCaption
+                                font.family: Theme.monoFamily
+                                selectByMouse: true
+                                clip: true
+                            }
+                        }
+
+                        FieldFrame {
+                            width: Math.max(120, (parent.width - 8) / 2)
+                            height: Theme.controlMd
+
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                verticalAlignment: Text.AlignVCenter
+                                text: qsTr("类别（如 image,archive）")
+                                color: root.faintColor
+                                font.pixelSize: Theme.typeCaption
+                                elide: Text.ElideRight
+                                visible: root.newActionCategories.length === 0
+                            }
+
+                            TextInput {
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("新动作类别")
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                Synchronizer on text {
+                                    sourceObject: root
+                                    sourceProperty: "newActionCategories"
+                                }
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: root.textColor
+                                selectionColor: root.accent
+                                selectedTextColor: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeCaption
+                                font.family: Theme.monoFamily
+                                selectByMouse: true
+                                clip: true
+                            }
+                        }
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { value: "submenu", label: qsTr("二级菜单") },
+                                { value: "inline", label: qsTr("首页上下文") },
+                                { value: "top", label: qsTr("首页顶部") }
+                            ]
+                            delegate: ChoiceChip {
+                                required property var modelData
+                                label: modelData.label
+                                selected: root.newActionPlacement === modelData.value
+                                onClicked: root.newActionPlacement = modelData.value
+                            }
+                        }
+
+                        ChoiceChip {
+                            label: qsTr("终端运行")
+                            selected: root.newActionTerminal
+                            onClicked: root.newActionTerminal = !root.newActionTerminal
+                        }
+                    }
+
+                    Row {
                         spacing: 10
 
                         Text {
@@ -2116,9 +2334,15 @@ FocusScope {
                                         return
                                     Workspace.saveCustomAction("", root.newActionName,
                                         root.newActionCommand, root.newActionArgs,
-                                        root.newActionSelection)
+                                        root.newActionSelection, root.newActionExtensions,
+                                        root.newActionCategories, root.newActionPlacement,
+                                        root.newActionTerminal)
                                     root.newActionName = ""
                                     root.newActionArgs = "%d"
+                                    root.newActionExtensions = ""
+                                    root.newActionCategories = ""
+                                    root.newActionPlacement = "submenu"
+                                    root.newActionTerminal = false
                                     root.refreshActions()
                                 }
                             }

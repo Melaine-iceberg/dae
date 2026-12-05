@@ -242,26 +242,77 @@ pub(super) fn user_language() -> Option<String> {
 
 /// Whether a service menu's `MimeType` entry covers the selection.
 ///
-/// Handles the three forms that appear in practice, and — like the Windows
-/// module's `item_type_matches` — answers `false` for anything else rather than
-/// guessing. A command offered in the wrong context is worse than one that does
-/// not appear.
-///
-/// The known gap is inheritance: a menu declaring `text/plain` does not match a
-/// `.py` file, though the shared-mime-info database says `text/x-python`
-/// inherits from it. Reading that database is a much larger job than this
-/// section is worth today.
+/// Supports `application/octet-stream` ("any file"), `*/*`, `inode/directory`,
+/// category globs (`image/*`, `text/*`), common MIME aliases, and `text/plain`
+/// inheritance for script/structured-text formats (`application/json`,
+/// `application/xml`, `application/javascript`, `application/x-shellscript`, etc.).
 pub(super) fn mime_matches(declared: &str, mime: &str, kind: SelectionKind) -> bool {
     match declared {
         // KDE's spelling of "any file". A directory is not a file.
-        ANY_FILE => kind == SelectionKind::File,
+        ANY_FILE | "*/*" => kind == SelectionKind::File,
         "inode/directory" => kind == SelectionKind::Directory,
-        _ => match declared.split_once('/') {
-            // The category glob, `image/*` and `text/*`.
-            Some((category, "*")) => mime.split_once('/').is_some_and(|(got, _)| got == category),
-            _ => declared == mime,
-        },
+        _ => {
+            if kind == SelectionKind::Directory {
+                return false;
+            }
+            if let Some((category, "*")) = declared.split_once('/') {
+                return mime
+                    .split_once('/')
+                    .is_some_and(|(got, _)| got == category)
+                    || (category == "text" && is_text_subclass(mime));
+            }
+            if declared == mime || mime_alias_eq(declared, mime) {
+                return true;
+            }
+            declared == "text/plain" && is_text_subclass(mime)
+        }
     }
+}
+
+/// True when `declared` matches any file or directory indiscriminately rather
+/// than a concrete type or category.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn is_generic_mime(declared: &str) -> bool {
+    matches!(declared, ANY_FILE | "*/*" | "inode/directory")
+}
+
+fn is_text_subclass(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/ecmascript"
+                | "application/x-javascript"
+                | "application/x-shellscript"
+                | "application/x-sh"
+                | "application/x-python"
+                | "application/toml"
+                | "application/yaml"
+                | "application/x-yaml"
+                | "image/svg+xml"
+                | "application/xhtml+xml"
+        )
+}
+
+fn mime_alias_eq(a: &str, b: &str) -> bool {
+    const GROUPS: &[&[&str]] = &[
+        &["application/zip", "application/x-zip-compressed"],
+        &["application/x-7z-compressed", "application/7z"],
+        &["application/vnd.rar", "application/x-rar-compressed", "application/x-rar"],
+        &["application/x-tar", "application/tar"],
+        &["application/gzip", "application/x-gzip"],
+        &["image/jpeg", "image/jpg"],
+        &["image/tiff", "image/tif"],
+        &["application/xml", "text/xml"],
+        &["application/javascript", "text/javascript", "application/x-javascript"],
+        &["application/x-shellscript", "text/x-shellscript", "application/x-sh"],
+        &["application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml"],
+    ];
+    GROUPS
+        .iter()
+        .any(|group| group.contains(&a) && group.contains(&b))
 }
 
 // ---------------------------------------------------------------------------
@@ -658,6 +709,12 @@ mod tests {
         assert!(!mime_matches("image/*", "text/plain", File));
 
         assert!(mime_matches("application/zip", "application/zip", File));
+        assert!(mime_matches("application/zip", "application/x-zip-compressed", File));
+        assert!(mime_matches("text/plain", "application/json", File));
+        assert!(mime_matches("text/plain", "text/x-python", File));
+        assert!(mime_matches("text/*", "application/x-shellscript", File));
+        assert!(mime_matches("*/*", "application/pdf", File));
+        assert!(!mime_matches("*/*", "inode/directory", Directory));
         assert!(!mime_matches("application/zip", "application/x-tar", File));
     }
 

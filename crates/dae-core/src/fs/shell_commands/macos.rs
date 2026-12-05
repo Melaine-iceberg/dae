@@ -364,6 +364,12 @@ pub(super) async fn list(
                 if !matches(declaration, &primary, selection.kind) {
                     continue;
                 }
+                let specific = declaration.send_file_types.iter().any(|declared| {
+                    !matches!(
+                        declared.as_str(),
+                        "public.item" | "public.content" | "public.data" | "public.folder"
+                    )
+                });
                 rows.push((
                     bundle.name.clone(),
                     ShellCommand {
@@ -376,6 +382,7 @@ pub(super) async fn list(
                         // Neither concept exists in an `NSServices` declaration.
                         separator_before: false,
                         disabled: false,
+                        specific,
                     },
                 ));
             }

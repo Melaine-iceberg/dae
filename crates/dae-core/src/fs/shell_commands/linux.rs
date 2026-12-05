@@ -46,7 +46,8 @@
 //! rather than obviously broken.
 
 use super::desktop_entry::{
-    ANY_FILE, ServiceMenu, expand_exec, mime_matches, parse_service_menu, split_id, user_language,
+    ANY_FILE, ServiceMenu, expand_exec, is_generic_mime, mime_matches, parse_service_menu,
+    split_id, user_language,
 };
 use super::{Selection, SelectionKind, ShellCommand, assign_groups};
 use crate::error::FileSystemError;
@@ -189,11 +190,17 @@ pub(super) async fn list(
 
         let mut rows = Vec::new();
         for menu in service_menus() {
-            if !menu
-                .mime_types
-                .iter()
-                .any(|declared| mime_matches(declared, &mime, selection.kind))
-            {
+            let mut matched = false;
+            let mut specific = false;
+            for declared in &menu.mime_types {
+                if mime_matches(declared, &mime, selection.kind) {
+                    matched = true;
+                    if !is_generic_mime(declared) {
+                        specific = true;
+                    }
+                }
+            }
+            if !matched {
                 continue;
             }
             for action in menu.actions {
@@ -215,6 +222,7 @@ pub(super) async fn list(
                         // off on this platform.
                         separator_before: false,
                         disabled: false,
+                        specific,
                     },
                 ));
             }

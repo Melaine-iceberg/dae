@@ -6270,6 +6270,56 @@
         <source>颜色、密度、材质与背景都在这里；改动立即生效。</source>
         <translation>顏色、密度、材質與背景都在這裡；變更會立即生效。</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>扩展名（如 jpg,png）</source>
+        <translation>副檔名（如 jpg,png）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>动作扩展名</source>
+        <translation>動作副檔名</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>类别（如 image,archive）</source>
+        <translation>類別（如 image,archive）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>动作类别</source>
+        <translation>動作類別</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>二级菜单</source>
+        <translation>次級選單</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>首页上下文</source>
+        <translation>首頁上下文</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>首页顶部</source>
+        <translation>首頁頂部</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端运行</source>
+        <translation>終端機執行</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>新动作扩展名</source>
+        <translation>新動作副檔名</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>新动作类别</source>
+        <translation>新動作類別</translation>
+    </message>
 </context>
 <context>
     <name>ShellWindow</name>

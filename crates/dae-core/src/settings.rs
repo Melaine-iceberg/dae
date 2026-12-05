@@ -154,6 +154,17 @@ pub struct CustomAction {
     pub selection: String,
     /// Extensions without the dot; empty means every extension.
     pub extensions: Vec<String>,
+    /// File family names (`image`, `video`, `audio`, `archive`, `code`, `text`,
+    /// `document`, `spreadsheet`, `presentation`, `pdf`, `font`, `executable`,
+    /// `folder`, `link`); empty means every family.
+    pub categories: Vec<String>,
+    /// `"submenu"` (default), `"inline"` (first page after Open With), or
+    /// `"top"` (first page primary section).
+    pub placement: String,
+    /// Optional Glyph name for first-page menu items.
+    pub glyph: String,
+    /// When true, run the command in a visible console/terminal window.
+    pub terminal: bool,
 }
 
 impl Default for CustomAction {
@@ -166,6 +177,10 @@ impl Default for CustomAction {
             platforms: Vec::new(),
             selection: "any".to_owned(),
             extensions: Vec::new(),
+            categories: Vec::new(),
+            placement: "submenu".to_owned(),
+            glyph: String::new(),
+            terminal: false,
         }
     }
 }
@@ -181,6 +196,7 @@ pub fn default_actions() -> Vec<CustomAction> {
         platforms: Vec::new(),
         selection: "directory".to_owned(),
         extensions: Vec::new(),
+        ..Default::default()
     }]
 }
 
@@ -487,6 +503,36 @@ fn normalize_actions(raw: Vec<CustomAction>) -> Vec<CustomAction> {
             })
             .filter(|extension| !extension.is_empty())
             .collect();
+        let categories = action
+            .categories
+            .iter()
+            .map(|category| category.trim().to_ascii_lowercase())
+            .filter(|category| {
+                [
+                    "image",
+                    "video",
+                    "audio",
+                    "archive",
+                    "code",
+                    "text",
+                    "document",
+                    "spreadsheet",
+                    "presentation",
+                    "pdf",
+                    "font",
+                    "executable",
+                    "folder",
+                    "link",
+                    "file",
+                ]
+                .contains(&category.as_str())
+            })
+            .collect();
+        let placement = match action.placement.trim().to_ascii_lowercase().as_str() {
+            "top" => "top",
+            "inline" => "inline",
+            _ => "submenu",
+        };
         normalized.push(CustomAction {
             id,
             name,
@@ -504,6 +550,10 @@ fn normalize_actions(raw: Vec<CustomAction>) -> Vec<CustomAction> {
                 .collect(),
             selection: selection.to_owned(),
             extensions,
+            categories,
+            placement: placement.to_owned(),
+            glyph: action.glyph.trim().to_owned(),
+            terminal: action.terminal,
         });
     }
     normalized
@@ -814,6 +864,39 @@ mod tests {
         assert_eq!(saved.terminal.font_size, MAX_FONT_SIZE);
         assert_eq!(saved.terminal.line_height, MAX_LINE_HEIGHT);
         assert_eq!(saved.terminal.ansi_colors, None);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn normalizes_custom_action_categories_and_placement() {
+        let _guard = lock();
+        let dir = temp_config_dir();
+        use_config_dir_for_tests(dir.clone()).expect("init");
+
+        let mut settings = AppSettings::default();
+        settings.actions = vec![CustomAction {
+            id: "optimize-img".to_owned(),
+            name: "Optimize Image".to_owned(),
+            command: "optipng".to_owned(),
+            args: vec!["%f".to_owned()],
+            platforms: vec![],
+            selection: "file".to_owned(),
+            extensions: vec![".PNG".to_owned(), "jpg".to_owned()],
+            categories: vec![" Image ".to_owned(), "bogus".to_owned()],
+            placement: "TOP".to_owned(),
+            glyph: " image ".to_owned(),
+            terminal: true,
+        }];
+
+        let saved = save_settings(settings).expect("save");
+        let loaded = load_settings().expect("load");
+        assert_eq!(saved, loaded);
+        assert_eq!(loaded.actions[0].extensions, vec!["png", "jpg"]);
+        assert_eq!(loaded.actions[0].categories, vec!["image"]);
+        assert_eq!(loaded.actions[0].placement, "top");
+        assert_eq!(loaded.actions[0].glyph, "image");
+        assert!(loaded.actions[0].terminal);
 
         fs::remove_dir_all(&dir).ok();
     }

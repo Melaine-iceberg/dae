@@ -3111,11 +3111,14 @@ Window {
         const browsableArchive = hasPath && !isDir && !remote && Workspace.isBrowsableArchive(path)
         const canExtract = hasPath && !isDir && !remote && !many && root.isArchivePath(path)
         const contextActions = root.contextActionsForSelection(path, isDir)
-        const shellCommands = root.shellCommandSubmenu()
+        const customActions = root.partitionedCustomActions()
+        const shellGroups = root.partitionedShellCommands()
+        const topItems = contextActions.primary.concat(customActions.top)
+        const inlineItems = contextActions.secondary.concat(customActions.inline)
         const items = []
-        for (let index = 0; index < contextActions.primary.length; index += 1)
-            items.push(contextActions.primary[index])
-        if (contextActions.primary.length > 0)
+        for (let index = 0; index < topItems.length; index += 1)
+            items.push(topItems[index])
+        if (topItems.length > 0)
             items.push({ separator: true })
         items.push(
             { id: "open", glyph: isDir ? "folder" : (browsableArchive ? "archive" : "external"),
@@ -3140,10 +3143,10 @@ Window {
                     enabled: hasPath && !remote, submenu: root.openWithSubmenu() }
                 : { id: "openWith", glyph: "exe", label: qsTr("选择打开方式…"),
                     enabled: hasPath && !remote })
-        if (contextActions.secondary.length > 0) {
+        if (inlineItems.length > 0) {
             items.push({ separator: true })
-            for (let index = 0; index < contextActions.secondary.length; index += 1)
-                items.push(contextActions.secondary[index])
+            for (let index = 0; index < inlineItems.length; index += 1)
+                items.push(inlineItems[index])
         }
         items.push(
             { separator: true },
@@ -3182,9 +3185,14 @@ Window {
               shortcut: root.shortcutDisplay("explorer.properties"),
               enabled: hasPath && !many }
         )
-        if (shellCommands.length > 0)
+        if (shellGroups.promoted.length > 0) {
+            items.push({ separator: true })
+            for (let index = 0; index < shellGroups.promoted.length; index += 1)
+                items.push(shellGroups.promoted[index])
+        }
+        if (shellGroups.submenu.length > 0)
             items.push({ id: "shellCommands", glyph: "external",
-                         label: qsTr("应用扩展"), submenu: shellCommands })
+                         label: qsTr("应用扩展"), submenu: shellGroups.submenu })
         items.push({ id: "moreMenu", glyph: "more", label: qsTr("更多…") })
         return items
     }
@@ -3238,10 +3246,9 @@ Window {
         return entries
     }
 
-    /// The user's `[[actions]]` rows that apply to the current selection.
-    /// Availability (platform, program on PATH, selection kind) is decided in
-    /// Rust; the menu only paints what it gets.
-    function customActionSubmenu() {
+    /// Partitions matching `[[actions]]` entries by `placement` (`top`, `inline`,
+    /// or default `submenu`) so page 1 and `更多…` share one source of truth.
+    function partitionedCustomActions() {
         let entries = []
         try {
             entries = JSON.parse(Workspace.customActionsFor(root.currentSelection(),
@@ -3249,11 +3256,32 @@ Window {
         } catch (error) {
             entries = []
         }
-        const items = []
-        for (let index = 0; index < entries.length; index += 1)
-            items.push({ id: "customAction:" + entries[index].id,
-                         label: Localize.message(entries[index].name) })
-        return items
+        const top = []
+        const inline = []
+        const submenu = []
+        for (let index = 0; index < entries.length; index += 1) {
+            const entry = entries[index]
+            const glyph = (entry.glyph && entry.glyph !== "") ? entry.glyph : "exe"
+            const item = {
+                id: "customAction:" + entry.id,
+                glyph: glyph,
+                label: Localize.message(entry.name)
+            }
+            if (entry.placement === "top")
+                top.push(item)
+            else if (entry.placement === "inline")
+                inline.push(item)
+            else
+                submenu.push(item)
+        }
+        return { top: top, inline: inline, submenu: submenu }
+    }
+
+    /// The user's `[[actions]]` rows that remain in `更多… -> 自定义动作`.
+    /// Availability (platform, program on PATH, selection kind, categories,
+    /// extensions) is decided in Rust; the menu only paints what it gets.
+    function customActionSubmenu() {
+        return root.partitionedCustomActions().submenu
     }
 
     /// The row menu's second page. It swaps the panel's rows in place instead
@@ -3324,36 +3352,65 @@ Window {
             ? root.contextList.selectionCount : fileList.selectionCount) > 1
     }
 
-    /// The installed apps' commands as a submenu: inline rows first, then one
-    /// header per app that contributed more than one command.
+    /// Splits `shellCommands` into up to three type-specific commands promoted to
+    /// page 1 and the remaining commands kept under `应用扩展` (with headers
+    /// rebuilt from the unpromoted rows so no empty group header remains).
     ///
     /// A header carries the app's own icon — the first command in the group
     /// that has one, which is always after the backend's app-logo fallback.
-    function shellCommandSubmenu() {
-        const items = []
+    function partitionedShellCommands() {
+        const promoted = []
+        const promotedIndices = ({})
         const groupIcons = ({})
         for (let index = 0; index < shellCommands.count; index += 1) {
             const name = shellCommands.groupAt(index)
-            if (name === "" || groupIcons[name] !== undefined)
-                continue
-            groupIcons[name] = shellCommands.iconAt(index)
+            if (name !== "" && groupIcons[name] === undefined) {
+                const groupIcon = shellCommands.iconAt(index)
+                if (groupIcon !== "")
+                    groupIcons[name] = groupIcon
+            }
+            if (promoted.length < 3
+                    && shellCommands.specificAt(index)
+                    && !shellCommands.disabledAt(index)) {
+                promotedIndices[index] = true
+                const icon = shellCommands.iconAt(index)
+                promoted.push(icon !== ""
+                    ? {
+                        id: "shell:" + shellCommands.idAt(index),
+                        label: shellCommands.labelAt(index),
+                        icon: icon
+                    }
+                    : {
+                        id: "shell:" + shellCommands.idAt(index),
+                        glyph: "external",
+                        label: shellCommands.labelAt(index)
+                    })
+            }
         }
+        const submenu = []
         let group = ""
         for (let index = 0; index < shellCommands.count; index += 1) {
+            if (promotedIndices[index])
+                continue
             const next = shellCommands.groupAt(index)
             if (next !== group) {
                 group = next
                 if (group !== "")
-                    items.push({ header: true, label: group, icon: groupIcons[group] || "" })
+                    submenu.push({ header: true, label: group, icon: groupIcons[group] || "" })
             }
-            items.push({
+            submenu.push({
                 id: "shell:" + shellCommands.idAt(index),
                 label: shellCommands.labelAt(index),
                 icon: shellCommands.iconAt(index),
                 enabled: !shellCommands.disabledAt(index)
             })
         }
-        return items
+        return { promoted: promoted, submenu: submenu }
+    }
+
+    /// The installed apps' commands as a submenu: unpromoted rows grouped per app.
+    function shellCommandSubmenu() {
+        return root.partitionedShellCommands().submenu
     }
 
     /// Windows' Explorer-style "Open with" submenu: the shell's recommended

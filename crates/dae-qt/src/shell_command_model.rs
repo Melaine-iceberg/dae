@@ -24,6 +24,7 @@ const ROLE_ICON: i32 = 0x0402;
 const ROLE_GROUP: i32 = 0x0403;
 const ROLE_SEPARATOR_BEFORE: i32 = 0x0404;
 const ROLE_DISABLED: i32 = 0x0405;
+const ROLE_SPECIFIC: i32 = 0x0406;
 
 #[qobject(Base = QAbstractItemModel, NoQmlElement, ConvertToCamelCase)]
 mod rows {
@@ -84,6 +85,7 @@ mod rows {
                 ROLE_GROUP => QVariant::from(&QString::from(row.group.as_deref().unwrap_or(""))),
                 ROLE_SEPARATOR_BEFORE => QVariant::from(&row.separator_before),
                 ROLE_DISABLED => QVariant::from(&row.disabled),
+                ROLE_SPECIFIC => QVariant::from(&row.specific),
                 _ => QVariant::default(),
             }
         }
@@ -96,6 +98,7 @@ mod rows {
             roles.insert(ROLE_GROUP, QByteArray::from("group"));
             roles.insert(ROLE_SEPARATOR_BEFORE, QByteArray::from("separatorBefore"));
             roles.insert(ROLE_DISABLED, QByteArray::from("disabled"));
+            roles.insert(ROLE_SPECIFIC, QByteArray::from("specific"));
             roles
         }
 
@@ -249,6 +252,14 @@ mod rows {
             self.rows
                 .get(row as usize)
                 .map(|command| command.disabled)
+                .unwrap_or(false)
+        }
+
+        #[qslot]
+        fn specific_at(&self, row: i32) -> bool {
+            self.rows
+                .get(row as usize)
+                .map(|command| command.specific)
                 .unwrap_or(false)
         }
     }

@@ -1345,70 +1345,11 @@ pub(crate) fn extension_of(name: &str) -> &str {
 
 /// The coarse kind the built-in glyph set paints.
 pub(crate) fn category_of(kind: EntryKind, name: &str) -> &'static str {
-    match kind {
-        EntryKind::Directory => "folder",
-        EntryKind::Symlink => "link",
-        EntryKind::Other => "other",
-        EntryKind::File => category_for_extension(extension_of(name)),
-    }
+    dae_core::types::category_of(kind, name)
 }
 
 fn category_for_extension(extension: &str) -> &'static str {
-    const IMAGE: &[&str] = &[
-        "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "heic", "avif",
-    ];
-    const VIDEO: &[&str] = &[
-        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
-    ];
-    const AUDIO: &[&str] = &["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus"];
-    const ARCHIVE: &[&str] = &[
-        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso",
-    ];
-    const CODE: &[&str] = &[
-        "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "qml", "py", "go", "java", "c", "h", "cpp",
-        "hpp", "cc", "cs", "rb", "php", "swift", "kt", "kts", "lua", "sh", "bash", "zsh", "ps1",
-        "bat", "cmd", "sql", "html", "htm", "css", "scss", "less", "json", "yaml", "yml", "toml",
-        "xml",
-    ];
-    const TEXT: &[&str] = &["txt", "md", "markdown", "log", "ini", "conf", "cfg"];
-    const DOCUMENT: &[&str] = &["doc", "docx", "rtf", "odt", "pages"];
-    const SPREADSHEET: &[&str] = &["xls", "xlsx", "xlsm", "ods", "numbers", "csv", "tsv"];
-    const PRESENTATION: &[&str] = &["ppt", "pptx", "pps", "ppsx", "odp", "key"];
-    const PDF: &[&str] = &["pdf", "epub"];
-    const FONT: &[&str] = &["ttf", "otf", "woff", "woff2"];
-    const EXECUTABLE: &[&str] = &["exe", "msi", "appref-ms"];
-
-    let contains = |set: &[&str]| {
-        set.iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-    };
-    if contains(IMAGE) {
-        "image"
-    } else if contains(VIDEO) {
-        "video"
-    } else if contains(AUDIO) {
-        "audio"
-    } else if contains(ARCHIVE) {
-        "archive"
-    } else if contains(CODE) {
-        "code"
-    } else if contains(TEXT) {
-        "text"
-    } else if contains(SPREADSHEET) {
-        "spreadsheet"
-    } else if contains(PRESENTATION) {
-        "presentation"
-    } else if contains(PDF) {
-        "pdf"
-    } else if contains(DOCUMENT) {
-        "document"
-    } else if contains(FONT) {
-        "font"
-    } else if contains(EXECUTABLE) {
-        "executable"
-    } else {
-        "file"
-    }
+    dae_core::types::category_for_extension(extension)
 }
 
 /// The type column's human label (§7.1.6).
