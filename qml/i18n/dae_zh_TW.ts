@@ -3482,6 +3482,111 @@
         <source>请安装 7z、unrar 或 bsdtar 以查看此压缩包格式</source>
         <translation>請安裝 7z、unrar 或 bsdtar 以檢視此壓縮檔格式</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在安装字体…</source>
+        <translation>正在安裝字型…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在挂载镜像…</source>
+        <translation>正在掛載映像檔…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在设置桌面背景…</source>
+        <translation>正在設定桌面背景…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动安装程序…</source>
+        <translation>正在啟動安裝程式…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动卸载程序…</source>
+        <translation>正在啟動解除安裝程式…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在以管理员身份启动…</source>
+        <translation>正在以系統管理員身分啟動…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动…</source>
+        <translation>正在啟動…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在打开注册表编辑器…</source>
+        <translation>正在開啟登錄編輯程式…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在定位目标…</source>
+        <translation>正在定位目標…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在执行动作…</source>
+        <translation>正在執行動作…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已安装字体</source>
+        <translation>已安裝字型</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已为所有用户安装字体</source>
+        <translation>已為所有使用者安裝字型</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已挂载</source>
+        <translation>已掛載</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已设为桌面背景</source>
+        <translation>已設為桌面背景</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动安装程序</source>
+        <translation>已啟動安裝程式</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动卸载程序</source>
+        <translation>已啟動解除安裝程式</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已以管理员身份启动</source>
+        <translation>已以系統管理員身分啟動</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动脚本</source>
+        <translation>已啟動指令碼</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已打开注册表编辑器</source>
+        <translation>已開啟登錄編輯程式</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动应用</source>
+        <translation>已啟動應用程式</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已定位到目标位置</source>
+        <translation>已定位至目標位置</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -7560,6 +7665,76 @@
         <location filename="../ShellWindow.qml"/>
         <source>打开压缩包</source>
         <translation>開啟壓縮檔</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装字体（当前用户，%1 个）</source>
+        <translation>安裝字型（目前使用者，%1 個）</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装字体（当前用户）</source>
+        <translation>安裝字型（目前使用者）</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>为所有用户安装字体（%1 个）</source>
+        <translation>為所有使用者安裝字型（%1 個）</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>为所有用户安装字体</source>
+        <translation>為所有使用者安裝字型</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>设为桌面背景</source>
+        <translation>設為桌面背景</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装</source>
+        <translation>安裝</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>卸载程序</source>
+        <translation>解除安裝程式</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>以管理员身份运行</source>
+        <translation>以系統管理員身分執行</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>使用 PowerShell 运行</source>
+        <translation>使用 PowerShell 執行</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>合并到注册表</source>
+        <translation>合併至登錄檔</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>运行</source>
+        <translation>執行</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>允许作为程序运行</source>
+        <translation>允許作為程式執行</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>在终端中运行</source>
+        <translation>在終端機中執行</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>打开目标所在位置</source>
+        <translation>開啟目標所在位置</translation>
     </message>
 </context>
 <context>

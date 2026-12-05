@@ -22,6 +22,7 @@ pub mod atomic;
 pub mod clipboard;
 pub mod cloud;
 pub mod connections;
+pub mod context_actions;
 pub mod directory_size;
 pub mod discovery;
 pub mod drives;

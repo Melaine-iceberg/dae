@@ -28,6 +28,7 @@ use dae_core::fs::cloud::accounts as cloud_accounts;
 use dae_core::fs::cloud::oauth::{self as cloud_oauth, AuthorizeCloudAccountInput};
 use dae_core::fs::cloud::provider::CloudProviderKind;
 use dae_core::fs::connections::{self, Protocol, SaveConnectionInput};
+use dae_core::fs::context_actions;
 use dae_core::fs::directory_size;
 use dae_core::fs::drives;
 use dae_core::fs::hashing;
@@ -583,19 +584,30 @@ mod workspace_impl {
         }
 
         pub(super) fn finish_operation(&mut self, kind: &str, focus: &str, error: Option<String>) {
-            self.finish_operation_state(kind, focus, error, false);
+            self.finish_operation_state(kind, focus, None, error, false);
         }
 
         /// A transfer the user stopped: no error toast, no failure badge, and a
         /// status-center row whose action is "continue" rather than "retry".
         pub(super) fn finish_cancelled_operation(&mut self, kind: &str) {
-            self.finish_operation_state(kind, "", None, true);
+            self.finish_operation_state(kind, "", None, None, true);
+        }
+
+        fn finish_operation_with_status(
+            &mut self,
+            kind: &str,
+            focus: &str,
+            custom_status: Option<&'static str>,
+            error: Option<String>,
+        ) {
+            self.finish_operation_state(kind, focus, custom_status, error, false);
         }
 
         fn finish_operation_state(
             &mut self,
             kind: &str,
             focus: &str,
+            custom_status: Option<&'static str>,
             error: Option<String>,
             cancelled: bool,
         ) {
@@ -621,7 +633,7 @@ mod workspace_impl {
                     self.operation_failed(kind_value, message_value);
                 }
                 None => {
-                    let status = success_message(kind);
+                    let status = custom_status.unwrap_or_else(|| success_message(kind));
                     self.set_status(status.to_owned());
                     self.operation_finished(kind_value, focus_value);
                 }
@@ -847,6 +859,48 @@ mod workspace_impl {
                 .collect();
             let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned());
             json.to_owned()
+        }
+
+        #[qslot]
+
+        fn context_actions_for(
+            &self,
+            paths: Vec<String>,
+            primary: String,
+            is_dir: bool,
+        ) -> String {
+            let items = context_actions::actions_for_selection(&paths, &primary, is_dir);
+            serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+        }
+
+        #[qslot]
+
+        fn invoke_context_action(&mut self, id: String, paths: Vec<String>) {
+            if id.is_empty() || paths.is_empty() {
+                return;
+            }
+            self.begin_operation(context_action_progress_label(&id));
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                match context_actions::invoke_context_action(id, paths).await {
+                    Ok(outcome) => {
+                        thread.invoke_mut(move |workspace| {
+                            workspace.finish_operation_with_status(
+                                outcome.kind,
+                                &outcome.focus,
+                                Some(outcome.status),
+                                None,
+                            );
+                        });
+                    }
+                    Err(error) => {
+                        let message = friendly_error(&error.to_string());
+                        thread.invoke_mut(move |workspace| {
+                            workspace.finish_operation("contextAction", "", Some(message));
+                        });
+                    }
+                }
+            });
         }
 
         #[qslot]
@@ -4331,6 +4385,21 @@ fn format_eta(seconds: f64) -> String {
         format!("{hours}:{minutes:02}:{secs:02}")
     } else {
         format!("{minutes}:{secs:02}")
+    }
+}
+
+fn context_action_progress_label(id: &str) -> &'static str {
+    match id {
+        "installFontUser" | "installFontSystem" => "Installing fonts…",
+        "mountImage" => "Mounting image…",
+        "setWallpaper" => "Updating desktop background…",
+        "installPackage" | "installInf" => "Launching installer…",
+        "uninstallMsi" => "Launching uninstaller…",
+        "runAsAdmin" => "Launching as administrator…",
+        "runScript" | "runInTerminal" | "runApp" | "makeExecutableAndRun" => "Launching…",
+        "mergeRegistry" => "Opening Registry Editor…",
+        "openTargetLocation" => "Resolving target…",
+        _ => "Running action…",
     }
 }
 

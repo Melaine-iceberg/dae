@@ -55,7 +55,7 @@ pub const JOB_FLAG: &str = "--elevated-job";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElevatedJob {
-    /// `"copy"`, `"move"`, `"delete"` or `"list"`.
+    /// `"copy"`, `"move"`, `"delete"`, `"list"` or `"install_fonts"`.
     pub kind: String,
     pub sources: Vec<TransferItem>,
     /// The target directory for a copy or a move; `None` for a delete or list.
@@ -162,6 +162,26 @@ pub fn run_list(path: &Path) -> Result<DirectoryView, FileSystemError> {
             "The elevated listing did not report a view".to_owned(),
         )),
     }
+}
+
+/// Installs font files into the system-wide font directory using an elevated
+/// child process so the user gets one UAC prompt for the entire selection.
+#[cfg(windows)]
+pub fn run_install_fonts(paths: Vec<String>) -> Result<(), FileSystemError> {
+    let sources = paths
+        .into_iter()
+        .map(|path| TransferItem {
+            path,
+            on_conflict: Default::default(),
+        })
+        .collect();
+    let job = ElevatedJob {
+        kind: "install_fonts".to_owned(),
+        sources,
+        destination: None,
+        rate_limit: None,
+    };
+    run_job(job)?.outcome
 }
 
 /// The blocking, progress-free path, kept for [`run_list`]: a one-shot
@@ -289,6 +309,15 @@ fn execute_job_file(path: &Path) -> Result<JobReport, FileSystemError> {
                 },
             },
         );
+    }
+
+    if job.kind == "install_fonts" {
+        let paths: Vec<String> = job.sources.into_iter().map(|item| item.path).collect();
+        return Ok(JobReport {
+            outcome: super::context_actions::install_fonts_system_elevated(&paths),
+            view: None,
+            journal: Vec::new(),
+        });
     }
 
     let (outcome, journal) = execute(&job, path);

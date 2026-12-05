@@ -98,6 +98,9 @@ windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
+  # `fs::context_actions` mounts `.iso`/`.img`/`.vhd`/`.vhdx` images through
+  # `OpenVirtualDisk` and `AttachVirtualDisk`.
+  "Win32_Storage_Vhd",
   # `fs::file_index::usn` sweeps volumes with FSCTL_ENUM_USN_DATA and follows
   # changes through ReadUsnJournal; both live in the installable-file-systems
   # surface, the USN record types in Win32_Storage_FileSystem.

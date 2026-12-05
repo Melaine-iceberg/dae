@@ -3018,10 +3018,88 @@ Window {
             : root.remoteLocation
     }
 
+    function compressSubmenu() {
+        return [
+            { id: "compressZip", label: qsTr("ZIP 压缩包") },
+            { id: "compressZipEncrypted", label: qsTr("ZIP 压缩包（加密）") },
+            { id: "compressTar", label: qsTr("TAR 归档") },
+            { id: "compressTarGz", label: qsTr("TAR.GZ 压缩包") },
+            { id: "compress7z", label: qsTr("7Z 压缩包") },
+            { id: "compress7zEncrypted", label: qsTr("7Z 压缩包（加密）") }
+        ]
+    }
+
+    function contextActionLabel(id, count) {
+        switch (id) {
+        case "installFontUser":
+            return count > 1
+                ? qsTr("安装字体（当前用户，%1 个）").arg(count)
+                : qsTr("安装字体（当前用户）")
+        case "installFontSystem":
+            return count > 1
+                ? qsTr("为所有用户安装字体（%1 个）").arg(count)
+                : qsTr("为所有用户安装字体")
+        case "mountImage":
+            return qsTr("挂载")
+        case "setWallpaper":
+            return qsTr("设为桌面背景")
+        case "installPackage":
+        case "installInf":
+            return qsTr("安装")
+        case "uninstallMsi":
+            return qsTr("卸载程序")
+        case "runAsAdmin":
+            return qsTr("以管理员身份运行")
+        case "runScript":
+            return qsTr("使用 PowerShell 运行")
+        case "mergeRegistry":
+            return qsTr("合并到注册表")
+        case "runApp":
+            return qsTr("运行")
+        case "makeExecutableAndRun":
+            return qsTr("允许作为程序运行")
+        case "runInTerminal":
+            return qsTr("在终端中运行")
+        case "openTargetLocation":
+            return qsTr("打开目标所在位置")
+        default:
+            return ""
+        }
+    }
+
+    function contextActionsForSelection(path, isDir) {
+        if (path === "" || root.rowMenuRemote())
+            return { primary: [], secondary: [] }
+        let entries = []
+        try {
+            entries = JSON.parse(Workspace.contextActionsFor(root.currentSelection(), path, isDir))
+        } catch (error) {
+            entries = []
+        }
+        const primary = []
+        const secondary = []
+        for (let index = 0; index < entries.length; index += 1) {
+            const entry = entries[index]
+            const label = root.contextActionLabel(entry.id, entry.count || 1)
+            if (label === "")
+                continue
+            const item = {
+                id: "context:" + entry.id,
+                glyph: entry.glyph || "exe",
+                label: label
+            }
+            if (entry.placement === "primary")
+                primary.push(item)
+            else
+                secondary.push(item)
+        }
+        return { primary: primary, secondary: secondary }
+    }
+
     /// The row menu's first page, in the group order §7.5 fixes:
-    /// 打开/打开方式 → 剪切/复制/粘贴 → 重命名/移动到 → 删除 →
-    /// 标签/压缩 → 属性/平台扩展. Everything rarer sits on the second page
-    /// behind "更多…", which stays last so it never moves.
+    /// 类型专属主动作（如有） → 打开/打开方式 → 类型专属辅助动作 → 剪切/复制/粘贴 →
+    /// 重命名/移动到 → 删除 → 标签/压缩 → 属性/平台扩展. Everything rarer sits on the
+    /// second page behind "更多…", which stays last so it never moves.
     function rowMenuItems() {
         const path = root.contextPath
         const isDir = root.contextIsDir
@@ -3031,8 +3109,15 @@ Window {
         const hasClipboard = Workspace.clipboardMode !== ""
         const remote = root.rowMenuRemote()
         const browsableArchive = hasPath && !isDir && !remote && Workspace.isBrowsableArchive(path)
+        const canExtract = hasPath && !isDir && !remote && !many && root.isArchivePath(path)
+        const contextActions = root.contextActionsForSelection(path, isDir)
         const shellCommands = root.shellCommandSubmenu()
-        const items = [
+        const items = []
+        for (let index = 0; index < contextActions.primary.length; index += 1)
+            items.push(contextActions.primary[index])
+        if (contextActions.primary.length > 0)
+            items.push({ separator: true })
+        items.push(
             { id: "open", glyph: isDir ? "folder" : (browsableArchive ? "archive" : "external"),
               label: isDir ? qsTr("打开")
                   : (browsableArchive ? qsTr("打开压缩包") : qsTr("用默认应用打开")),
@@ -3041,7 +3126,13 @@ Window {
               enabled: hasPath && (isDir || browsableArchive) },
             { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开"),
               enabled: hasPath && (isDir || browsableArchive) }
-        ]
+        )
+        if (canExtract) {
+            items.push(
+                { id: "extractHere", glyph: "extract", label: qsTr("解压到此处") },
+                { id: "extractTo", glyph: "folder", label: qsTr("解压到新文件夹…") }
+            )
+        }
         // Folders have no "open with": like Explorer, only files offer it.
         if (!isDir)
             items.push(Qt.platform.os === "windows"
@@ -3049,6 +3140,11 @@ Window {
                     enabled: hasPath && !remote, submenu: root.openWithSubmenu() }
                 : { id: "openWith", glyph: "exe", label: qsTr("选择打开方式…"),
                     enabled: hasPath && !remote })
+        if (contextActions.secondary.length > 0) {
+            items.push({ separator: true })
+            for (let index = 0; index < contextActions.secondary.length; index += 1)
+                items.push(contextActions.secondary[index])
+        }
         items.push(
             { separator: true },
             { id: "cut", glyph: "cut", label: qsTr("剪切"),
@@ -3072,16 +3168,13 @@ Window {
               enabled: hasPath && !remote, danger: true },
             { separator: true },
             { id: "tags", glyph: "star", label: qsTr("标签"),
-              enabled: hasPath, submenu: root.tagSubmenu() },
-            { id: "compress", glyph: "archive", label: qsTr("压缩为…"),
-              enabled: hasPath && !remote, submenu: [
-                { id: "compressZip", label: qsTr("ZIP 压缩包") },
-                { id: "compressZipEncrypted", label: qsTr("ZIP 压缩包（加密）") },
-                { id: "compressTar", label: qsTr("TAR 归档") },
-                { id: "compressTarGz", label: qsTr("TAR.GZ 压缩包") },
-                { id: "compress7z", label: qsTr("7Z 压缩包") },
-                { id: "compress7zEncrypted", label: qsTr("7Z 压缩包（加密）") }
-            ] },
+              enabled: hasPath, submenu: root.tagSubmenu() }
+        )
+        if (!canExtract) {
+            items.push({ id: "compress", glyph: "archive", label: qsTr("压缩为…"),
+                         enabled: hasPath && !remote, submenu: root.compressSubmenu() })
+        }
+        items.push(
             { separator: true },
             { id: "fileLocksmith", glyph: "exe", label: qsTr("查看占用进程"),
               enabled: hasPath && !remote },
@@ -3175,7 +3268,7 @@ Window {
         const remote = root.rowMenuRemote()
         // Archiving streams remote sources into a local container, so the
         // sources may be remote but the destination (here) may not.
-        const canExtract = hasPath && !isDir && !remote && root.isArchivePath(path)
+        const canExtract = hasPath && !isDir && !remote && !manySelection() && root.isArchivePath(path)
         const items = [
             { id: "menuBack", glyph: "chevronLeft", label: qsTr("返回") },
             { separator: true },
@@ -3210,10 +3303,10 @@ Window {
         items.push({ id: "duplicate", glyph: "copy", label: qsTr("创建副本"), enabled: hasPath })
         items.push({ id: "createShortcut", glyph: "link", label: qsTr("创建快捷方式"),
                      enabled: hasPath && !remote })
-        items.push({ id: "extractHere", glyph: "extract", label: qsTr("解压到此处"),
-                     enabled: canExtract })
-        items.push({ id: "extractTo", glyph: "folder", label: qsTr("解压到新文件夹…"),
-                     enabled: canExtract })
+        if (canExtract) {
+            items.push({ id: "compress", glyph: "archive", label: qsTr("压缩为…"),
+                         submenu: root.compressSubmenu() })
+        }
         items.push({ separator: true })
         items.push({ id: "favorite", glyph: "star", label: qsTr("固定到侧边栏"),
                      enabled: hasPath && isDir })
@@ -3800,6 +3893,12 @@ Window {
     }
 
     function runMenuAction(id) {
+        if (id.indexOf("context:") === 0) {
+            Workspace.invokeContextAction(id.substring("context:".length),
+                                          root.currentSelection())
+            root.clearContext()
+            return
+        }
         if (id.indexOf("customAction:") === 0) {
             Workspace.runCustomAction(id.substring("customAction:".length),
                                       root.currentSelection(), root.contextDirectory())
@@ -4133,7 +4232,7 @@ Window {
             trashModel.refresh()
         const reloadKinds = ["create", "rename", "trash", "delete", "copy", "move",
                              "duplicate", "shortcut", "compress", "extract", "undo", "redo",
-                             "properties"]
+                             "properties", "contextReload"]
         if (reloadKinds.indexOf(kind) < 0)
             return
         root.activeTab.listing.reload()
@@ -4248,6 +4347,25 @@ Window {
             if (kind === "drive" && focus !== "") {
                 root.navigate(focus)
                 toast.show(qsTr("已挂载"), false)
+                return
+            }
+            if (kind === "mountImage") {
+                if (focus !== "")
+                    root.addTab(focus)
+                toast.show(root.localizeBackend(Workspace.status !== "" ? Workspace.status : "Mounted"), false)
+                return
+            }
+            if (kind === "openTarget" && focus !== "") {
+                try {
+                    const targetInfo = JSON.parse(focus)
+                    if (targetInfo.isDir) {
+                        root.navigate(targetInfo.target)
+                    } else if (targetInfo.directory) {
+                        root.navigate(targetInfo.directory)
+                        root.revealSelection(targetInfo.target)
+                    }
+                } catch (error) {
+                }
                 return
             }
             root.reloadAfterOperation(kind, focus)

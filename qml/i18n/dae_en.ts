@@ -3482,6 +3482,111 @@
         <source>请安装 7z、unrar 或 bsdtar 以查看此压缩包格式</source>
         <translation>Install 7z, unrar, or bsdtar to open this archive format</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在安装字体…</source>
+        <translation>Installing fonts…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在挂载镜像…</source>
+        <translation>Mounting image…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在设置桌面背景…</source>
+        <translation>Updating desktop background…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动安装程序…</source>
+        <translation>Launching installer…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动卸载程序…</source>
+        <translation>Launching uninstaller…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在以管理员身份启动…</source>
+        <translation>Launching as administrator…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在启动…</source>
+        <translation>Launching…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在打开注册表编辑器…</source>
+        <translation>Opening Registry Editor…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在定位目标…</source>
+        <translation>Resolving target…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在执行动作…</source>
+        <translation>Running action…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已安装字体</source>
+        <translation>Font installed</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已为所有用户安装字体</source>
+        <translation>Installed for all users</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已挂载</source>
+        <translation>Mounted</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已设为桌面背景</source>
+        <translation>Desktop background updated</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动安装程序</source>
+        <translation>Installer launched</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动卸载程序</source>
+        <translation>Uninstaller launched</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已以管理员身份启动</source>
+        <translation>Launched as administrator</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动脚本</source>
+        <translation>Script launched</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已打开注册表编辑器</source>
+        <translation>Registry editor launched</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已启动应用</source>
+        <translation>Application launched</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已定位到目标位置</source>
+        <translation>Opened target location</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -7560,6 +7665,76 @@
         <location filename="../ShellWindow.qml"/>
         <source>打开压缩包</source>
         <translation>Open archive</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装字体（当前用户，%1 个）</source>
+        <translation>Install fonts (current user, %1)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装字体（当前用户）</source>
+        <translation>Install font (current user)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>为所有用户安装字体（%1 个）</source>
+        <translation>Install fonts for all users (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>为所有用户安装字体</source>
+        <translation>Install font for all users</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>设为桌面背景</source>
+        <translation>Set as desktop background</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>安装</source>
+        <translation>Install</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>卸载程序</source>
+        <translation>Uninstall</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>以管理员身份运行</source>
+        <translation>Run as administrator</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>使用 PowerShell 运行</source>
+        <translation>Run with PowerShell</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>合并到注册表</source>
+        <translation>Merge into registry</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>运行</source>
+        <translation>Run</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>允许作为程序运行</source>
+        <translation>Allow launching and run</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>在终端中运行</source>
+        <translation>Run in terminal</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>打开目标所在位置</source>
+        <translation>Open target location</translation>
     </message>
 </context>
 <context>
