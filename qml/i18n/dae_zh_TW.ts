@@ -7462,8 +7462,18 @@
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="2533"/>
+        <source>共享</source>
+        <translation>共用</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2533"/>
         <source>共享…</source>
         <translation>共用…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2533"/>
+        <source>批量重命名</source>
+        <translation>批次重新命名</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="2535"/>

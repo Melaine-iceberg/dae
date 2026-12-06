@@ -24,6 +24,10 @@ FocusScope {
     property var items: []
     property int currentIndex: -1
     property real dpr: Screen.devicePixelRatio
+    property bool menuShown: true
+    property bool hasHeaderBand: false
+    property real minWidth: 212
+    property real maxWidth: 340
 
     signal triggered(int index)
     /// The highlighted row changed, by hover or by key. A host with submenus
@@ -32,6 +36,9 @@ FocusScope {
     signal moved(int index)
     /// Escape with no submenu open, or with one: the host knows which.
     signal escapeRequested()
+    /// Emitted when Up from the first row or Down from the last row hits a
+    /// menu header band (e.g. the horizontal quick-action strip).
+    signal boundaryReached(int direction)
 
     /// M3 Expressive menu rows are one density step above the old 28: 32 dp
     /// gives the 14 px label and the 12 dp selection block room to breathe.
@@ -91,7 +98,7 @@ FocusScope {
                 need += 18
             widest = Math.max(widest, need)
         }
-        return Math.max(212, Math.min(286, widest + 8))
+        return Math.max(root.minWidth, Math.min(root.maxWidth, widest + 8))
     }
 
     /// Two hidden `Text`s used only to measure: setting `.text` and reading
@@ -168,9 +175,26 @@ FocusScope {
         return -1
     }
 
+    function lastSelectable(): int {
+        for (let index = root.items.length - 1; index >= 0; index -= 1) {
+            if (root.isSelectable(index))
+                return index
+        }
+        return -1
+    }
+
     function moveCurrent(delta: int): void {
         if (root.items.length === 0)
             return
+        if (root.hasHeaderBand) {
+            const first = root.firstSelectable()
+            const last = root.lastSelectable()
+            if ((delta < 0 && (root.currentIndex === first || root.currentIndex < 0))
+                    || (delta > 0 && root.currentIndex === last)) {
+                root.boundaryReached(delta)
+                return
+            }
+        }
         let index = root.currentIndex
         for (let step = 0; step < root.items.length; step += 1) {
             index = (index + delta + root.items.length) % root.items.length
@@ -205,6 +229,14 @@ FocusScope {
         root.forceActiveFocus()
         if (!root.isSelectable(root.currentIndex))
             root.currentIndex = root.firstSelectable()
+        root.revealCurrent()
+    }
+
+    function takeFocusLast(): void {
+        root.forceActiveFocus()
+        const last = root.lastSelectable()
+        if (last >= 0)
+            root.currentIndex = last
         root.revealCurrent()
     }
 
@@ -287,7 +319,8 @@ FocusScope {
         contentHeight: column.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         clip: true
-        interactive: root.contentHeight > root.height
+        enabled: root.menuShown
+        interactive: root.menuShown && root.contentHeight > root.height
 
         onContentYChanged: {
             root.scrollGuard = true
@@ -519,7 +552,7 @@ FocusScope {
                         id: hover
 
                         anchors.fill: parent
-                        enabled: entry.selectable
+                        enabled: root.menuShown && entry.selectable
                         hoverEnabled: true
                         cursorShape: entry.selectable ? Qt.PointingHandCursor
                                                       : Qt.ArrowCursor

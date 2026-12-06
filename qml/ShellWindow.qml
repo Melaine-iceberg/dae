@@ -554,7 +554,7 @@ Window {
     }
 
     readonly property var config: configLoader.item
-    readonly property bool modalOpen: menu.visible || namePrompt.shown
+    readonly property bool modalOpen: menu.shown || namePrompt.shown
         || commandPalette.shown
         || passwordDialog.shown || settingsPanel.shown || confirmDialog.shown
         || connectDialog.shown || cloudDialog.shown || openWithDialog.shown
@@ -563,8 +563,8 @@ Window {
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
-        || displayMenu.visible || filterMenu.visible || moreMenu.visible
-        || searchHistoryMenu.visible || searchTypeMenu.visible
+        || displayMenu.shown || filterMenu.shown || moreMenu.shown
+        || tagsMenu.shown || searchHistoryMenu.shown || searchTypeMenu.shown
 
     Timer {
         id: searchTimer
@@ -3008,7 +3008,7 @@ Window {
         if (Qt.platform.os === "windows" && path !== "" && !isDir
                 && !root.rowMenuRemote())
             openWithApps.load(path)
-        menu.openAt(x, y, root.rowMenuItems())
+        menu.openAt(x, y, root.rowMenuItems(), root.rowQuickMenuItems())
     }
 
     /// Whether the right-clicked row lives on a remote listing.
@@ -3096,17 +3096,114 @@ Window {
         return { primary: primary, secondary: secondary }
     }
 
-    /// The row menu's first page, in the group order §7.5 fixes:
-    /// 类型专属主动作（如有） → 打开/打开方式 → 类型专属辅助动作 → 剪切/复制/粘贴 →
-    /// 重命名/移动到 → 删除 → 标签/压缩 → 属性/平台扩展. Everything rarer sits on the
-    /// second page behind "更多…", which stays last so it never moves.
+    function selectionHasDirectory() {
+        if (root.contextIsDir)
+            return true
+        const list = root.contextList !== null ? root.contextList : fileList
+        const paths = root.currentSelection()
+        for (let index = 0; index < paths.length; index += 1) {
+            if (list !== null && typeof list.selectionIsDirectory === "function"
+                    && list.selectionIsDirectory(paths[index]))
+                return true
+        }
+        return false
+    }
+
+    /// Removes unavailable entries (`enabled === false`) and collapses leading,
+    /// trailing, or duplicate separators so the context menu stays compact.
+    function compactMenuItems(items) {
+        const result = []
+        for (let index = 0; index < items.length; index += 1) {
+            const entry = items[index]
+            if (entry === undefined || entry === null)
+                continue
+            if (entry.separator === true) {
+                if (result.length > 0 && result[result.length - 1].separator !== true)
+                    result.push(entry)
+                continue
+            }
+            if (entry.enabled === false && entry.keepDisabled !== true)
+                continue
+            result.push(entry)
+        }
+        while (result.length > 0 && result[result.length - 1].separator === true)
+            result.pop()
+        return result
+    }
+
+    /// The horizontal quick-action strip at the top of the row context menu:
+    /// cut / copy / (paste when targeting a folder with clipboard data) /
+    /// rename / (share for local files only) / delete. Unavailable actions are
+    /// omitted rather than greyed out.
+    function rowQuickMenuItems() {
+        const path = root.contextPath
+        if (path === "")
+            return []
+        const isDir = root.contextIsDir
+        const many = root.manySelection()
+        const hasClipboard = Workspace.clipboardMode !== ""
+        const remote = root.rowMenuRemote()
+        const canShare = !isDir && !remote && Workspace.shareSupported
+            && !root.selectionHasDirectory()
+        const items = [
+            { id: "cut", glyph: "cut", label: qsTr("剪切"),
+              shortcut: root.shortcutDisplay("explorer.cut") },
+            { id: "copy", glyph: "copy", label: qsTr("复制"),
+              shortcut: root.shortcutDisplay("explorer.copy") }
+        ]
+        if (hasClipboard && isDir) {
+            items.push({
+                id: "paste",
+                glyph: "paste",
+                label: qsTr("粘贴"),
+                tooltip: qsTr("粘贴到此处"),
+                shortcut: root.shortcutDisplay("explorer.paste")
+            })
+        }
+        items.push({
+            id: many ? "bulkRename" : "rename",
+            glyph: "pencil",
+            label: many ? qsTr("批量重命名") : qsTr("重命名"),
+            shortcut: many ? "" : root.shortcutDisplay("explorer.rename")
+        })
+        if (canShare) {
+            items.push({
+                id: "share",
+                glyph: "external",
+                label: qsTr("共享")
+            })
+        }
+        if (!remote) {
+            items.push({
+                id: "trash",
+                glyph: "trash",
+                label: qsTr("删除"),
+                tooltip: qsTr("移到回收站"),
+                shortcut: root.shortcutDisplay("explorer.trash"),
+                danger: true
+            })
+        } else {
+            items.push({
+                id: "remoteDelete",
+                glyph: "trash",
+                label: qsTr("删除"),
+                tooltip: qsTr("永久删除"),
+                shortcut: root.shortcutDisplay("explorer.deletePermanent"),
+                danger: true
+            })
+        }
+        return items
+    }
+
+    /// The row menu's first page, with unavailable verbs omitted and high-
+    /// frequency file operations moved into `rowQuickMenuItems()`. Everything
+    /// rarer sits on page 2 behind "更多…", which stays last.
     function rowMenuItems() {
         const path = root.contextPath
         const isDir = root.contextIsDir
         const many = (root.contextList !== null
             ? root.contextList.selectionCount : fileList.selectionCount) > 1
         const hasPath = path !== ""
-        const hasClipboard = Workspace.clipboardMode !== ""
         const remote = root.rowMenuRemote()
         const browsableArchive = hasPath && !isDir && !remote && Workspace.isBrowsableArchive(path)
         const canExtract = hasPath && !isDir && !remote && !many && root.isArchivePath(path)
@@ -3150,25 +3247,8 @@ Window {
         }
         items.push(
             { separator: true },
-            { id: "cut", glyph: "cut", label: qsTr("剪切"),
-              shortcut: root.shortcutDisplay("explorer.cut"), enabled: hasPath },
-            { id: "copy", glyph: "copy", label: qsTr("复制"),
-              shortcut: root.shortcutDisplay("explorer.copy"), enabled: hasPath },
-            { id: "paste", glyph: "paste", label: qsTr("粘贴到此处"),
-              shortcut: root.shortcutDisplay("explorer.paste"),
-              enabled: hasClipboard && isDir },
-            { separator: true },
-            { id: many ? "bulkRename" : "rename",
-              glyph: "pencil",
-              label: many ? qsTr("批量重命名…") : qsTr("重命名"),
-              enabled: hasPath,
-              shortcut: many ? "" : root.shortcutDisplay("explorer.rename") },
             { id: "moveTo", glyph: "arrowRight", label: qsTr("移动到…"),
               enabled: hasPath },
-            { separator: true },
-            { id: "trash", glyph: "trash", label: qsTr("移到回收站"),
-              shortcut: root.shortcutDisplay("explorer.trash"),
-              enabled: hasPath && !remote, danger: true },
             { separator: true },
             { id: "tags", glyph: "star", label: qsTr("标签"),
               enabled: hasPath, submenu: root.tagSubmenu() }
@@ -3194,7 +3274,7 @@ Window {
             items.push({ id: "shellCommands", glyph: "external",
                          label: qsTr("应用扩展"), submenu: shellGroups.submenu })
         items.push({ id: "moreMenu", glyph: "more", label: qsTr("更多…") })
-        return items
+        return root.compactMenuItems(items)
     }
 
     /// The templates submenu, rebuilt every time the menu opens so a template
@@ -3308,12 +3388,11 @@ Window {
               label: root.inspectorShows(path) ? qsTr("隐藏预览") : qsTr("预览"),
               enabled: hasPath && !manySelection(), shortcut: root.shortcutDisplay("explorer.preview") },
             { id: "copyPath", glyph: "copy", label: qsTr("复制路径"), enabled: hasPath },
-            { id: "share", glyph: "external", label: qsTr("共享…"),
-              enabled: hasPath && !remote && Workspace.shareSupported },
             { id: "measureSize", glyph: "info", label: qsTr("计算大小"),
-              enabled: hasPath && (isDir || manySelection()) },
+              enabled: hasPath && !remote && root.selectionHasDirectory() },
             { id: "compareHashes", glyph: "check", label: qsTr("比较 SHA-256"),
-              enabled: root.currentSelection().length === 2 && !remote }
+              enabled: root.currentSelection().length === 2 && !remote
+                  && !root.selectionHasDirectory() }
         ]
 
         // 打开方式、压缩、移动到 and the applications' verbs are on the first
@@ -3342,7 +3421,7 @@ Window {
         items.push({ id: "delete", glyph: "trash", label: qsTr("永久删除"),
                      shortcut: root.shortcutDisplay("explorer.deletePermanent"),
                      enabled: hasPath, danger: true })
-        return items
+        return root.compactMenuItems(items)
     }
 
     /// The row menu opens on the right-clicked selection; the second page can
@@ -3390,7 +3469,7 @@ Window {
         const submenu = []
         let group = ""
         for (let index = 0; index < shellCommands.count; index += 1) {
-            if (promotedIndices[index])
+            if (promotedIndices[index] || shellCommands.disabledAt(index))
                 continue
             const next = shellCommands.groupAt(index)
             if (next !== group) {
@@ -3401,8 +3480,7 @@ Window {
             submenu.push({
                 id: "shell:" + shellCommands.idAt(index),
                 label: shellCommands.labelAt(index),
-                icon: shellCommands.iconAt(index),
-                enabled: !shellCommands.disabledAt(index)
+                icon: shellCommands.iconAt(index)
             })
         }
         return { promoted: promoted, submenu: submenu }
@@ -3678,14 +3756,14 @@ Window {
             items.push({ separator: true })
             items.push({ id: "editPath", glyph: "pencil", label: qsTr("编辑路径") })
         }
-        menu.openAt(x, y, items)
+        menu.openAt(x, y, root.compactMenuItems(items))
     }
 
     function showTrashRowMenu(id, originalParent, x, y) {
         root.contextKind = "trash"
         root.contextTrashId = id
         root.contextTrashParent = originalParent
-        menu.openAt(x, y, [
+        menu.openAt(x, y, root.compactMenuItems([
             { id: "trashRestore", glyph: "undo", label: qsTr("恢复"),
               shortcut: root.chord("Enter") },
             { id: "trashOpenOriginal", glyph: "external", label: qsTr("打开原位置"),
@@ -3693,7 +3771,7 @@ Window {
             { separator: true },
             { id: "trashPurge", glyph: "trash", label: qsTr("永久删除"),
               shortcut: root.chord("Delete"), danger: true }
-        ])
+        ]))
     }
 
     function showEmptyMenu(x, y) {
@@ -3713,7 +3791,7 @@ Window {
         const remote = paneTab !== null
             ? (paneTab.listing.remote || root.isRemotePath(paneTab.listing.path))
             : root.remoteLocation
-        menu.openAt(x, y, [
+        menu.openAt(x, y, root.compactMenuItems([
             { id: "newFolder", glyph: "folder", label: qsTr("新建文件夹"),
               shortcut: root.chord("Mod+Shift+N") },
             { id: "newFile", glyph: "file", label: qsTr("新建文件") },
@@ -3732,7 +3810,7 @@ Window {
             { separator: true },
             { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
               enabled: !remote }
-        ])
+        ]))
     }
 
     /// What the drive menu may offer, read once from the shell. Eject and
@@ -3946,7 +4024,7 @@ Window {
             return
         }
         shellCommands.load(root.currentSelection(), paths[0])
-        menu.openAt(x, y, root.rowMenuItems())
+        menu.openAt(x, y, root.rowMenuItems(), root.rowQuickMenuItems())
     }
 
     function runMenuAction(id) {
@@ -4039,12 +4117,12 @@ Window {
         // coordinates it already occupies.
         if (id === "moreMenu") {
             root.rowMenuMore = true
-            menu.openAt(menu.openX, menu.openY, root.rowMoreMenuItems())
+            menu.openAt(menu.openX, menu.openY, root.rowMoreMenuItems(), [])
             return
         }
         if (id === "menuBack") {
             root.rowMenuMore = false
-            menu.openAt(menu.openX, menu.openY, root.rowMenuItems())
+            menu.openAt(menu.openX, menu.openY, root.rowMenuItems(), root.rowQuickMenuItems())
             return
         }
         if (id.indexOf("tabSwitch:") === 0) {
@@ -4242,6 +4320,9 @@ Window {
                     ? qsTr("已将 %1 项移到回收站").arg(selection.length)
                     : qsTr("已移到回收站"))
             }
+            break
+        case "remoteDelete":
+            root.requestRemoteDelete(root.currentSelection())
             break
         case "delete":
             Workspace.deleteEntries(root.currentSelection())
@@ -5099,7 +5180,7 @@ Window {
                         Rectangle {
                             anchors.fill: parent
                             radius: width / 2
-                            color: viewMenuMouse.containsMouse || displayMenu.visible
+                            color: viewMenuMouse.containsMouse || displayMenu.shown
                                 ? Theme.hover : "transparent"
                             border.width: viewMenuButton.activeFocus ? 2 : 0
                             border.color: Theme.accent
@@ -5109,7 +5190,7 @@ Window {
                                 width: 11
                                 height: 11
                                 kind: "chevronDown"
-                                tint: viewMenuMouse.containsMouse || displayMenu.visible
+                                tint: viewMenuMouse.containsMouse || displayMenu.shown
                                     ? root.textColor : root.mutedColor
                             }
                         }
@@ -5161,7 +5242,7 @@ Window {
                     Rectangle {
                         anchors.fill: parent
                         radius: width / 2
-                        color: moreMouse.containsMouse || moreMenu.visible
+                        color: moreMouse.containsMouse || moreMenu.shown
                             ? Theme.hover : "transparent"
                         border.width: moreSlot.activeFocus ? 2 : 0
                         border.color: Theme.accent
@@ -5178,7 +5259,7 @@ Window {
                             width: Theme.toolbarIcon
                             height: Theme.toolbarIcon
                             kind: "more"
-                            tint: moreMouse.containsMouse || moreMenu.visible
+                            tint: moreMouse.containsMouse || moreMenu.shown
                                 ? root.textColor : root.mutedColor
                         }
                     }
@@ -5285,7 +5366,7 @@ Window {
                     searchMode: root.searchMode
                     searchBusy: root.searchBusy
                     searchText: root.searchQuery
-                    expandedPath: (menu.visible && root.contextKind === "breadcrumb"
+                    expandedPath: (menu.shown && root.contextKind === "breadcrumb"
                         && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
 
                     onCrumbActivated: function (path) {
@@ -5888,7 +5969,7 @@ Window {
                                 textColor: root.textColor
                                 mutedColor: root.mutedColor
                                 accent: root.accent
-                                expandedPath: (menu.visible && root.contextKind === "breadcrumb"
+                                expandedPath: (menu.shown && root.contextKind === "breadcrumb"
                                     && root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
 
                                 onCrumbActivated: function (path) {
@@ -7232,7 +7313,7 @@ Window {
     readonly property int shellCommandRevision: shellCommands.revision
 
     onShellCommandRevisionChanged: {
-        if (menu.visible && root.contextKind === "row" && root.contextPath !== "")
+        if (menu.shown && root.contextKind === "row" && root.contextPath !== "")
             menu.replaceActions(root.rowMenuMore
                 ? root.rowMoreMenuItems() : root.rowMenuItems())
     }
@@ -7242,7 +7323,7 @@ Window {
     Connections {
         target: openWithApps
         function onLoadedChanged() {
-            if (openWithApps.loaded && menu.visible
+            if (openWithApps.loaded && menu.shown
                     && root.contextKind === "row" && root.contextPath !== "")
                 menu.replaceActions(root.rowMenuMore
                     ? root.rowMoreMenuItems() : root.rowMenuItems())
@@ -7268,8 +7349,8 @@ Window {
             root.runMenuAction(id)
             root.modalClosed()
         }
-        onVisibleChanged: {
-            if (!menu.visible) {
+        onShownChanged: {
+            if (!menu.shown) {
                 root.expandedCrumbPath = ""
                 root.modalClosed()
             }
@@ -8065,17 +8146,19 @@ Window {
                 statusCenter.close()
             else if (transferQueue.shown)
                 transferQueue.close()
-            else if (menu.visible)
+            else if (menu.shown)
                 menu.close()
-            else if (displayMenu.visible)
+            else if (displayMenu.shown)
                 displayMenu.close()
-            else if (filterMenu.visible)
+            else if (filterMenu.shown)
                 filterMenu.close()
-            else if (moreMenu.visible)
+            else if (moreMenu.shown)
                 moreMenu.close()
-            else if (searchHistoryMenu.visible)
+            else if (tagsMenu.shown)
+                tagsMenu.close()
+            else if (searchHistoryMenu.shown)
                 searchHistoryMenu.close()
-            else if (searchTypeMenu.visible)
+            else if (searchTypeMenu.shown)
                 searchTypeMenu.close()
         }
     }

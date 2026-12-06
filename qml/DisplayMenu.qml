@@ -105,7 +105,7 @@ Menu {
     }
 
     function close(): void {
-        root.visible = false
+        root.shown = false
     }
 
     function checked(item: var): bool {

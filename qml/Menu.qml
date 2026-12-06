@@ -20,14 +20,18 @@ import QtQuick
 // What every opening also needs, and this file answers:
 //
 //   - the panel stays inside the window on both axes;
+//   - an optional horizontal quick-action strip (`quickActions`) pins above the
+//     rows for high-frequency verbs (cut, copy, paste, rename, share, delete);
 //   - one `footer` band can be pinned under the rows (the icon-size slider,
 //     the clear-filter row) without scrolling with them;
 //   - Escape closes the submenu first and the menu second;
-//   - the panel arrives with opacity plus a 2 dp lift and leaves instantly.
+//   - the panel fades smoothly in and out without sliding vertically.
 Item {
     id: root
 
     property var actions: []
+    /// Horizontal action strip pinned above the rows (e.g. cut/copy/paste/rename/share/delete).
+    property var quickActions: []
     /// Already-normalized rows. Empty means "derive from `actions`".
     property var rows: []
     property real openX: 0
@@ -35,6 +39,9 @@ Item {
     /// Anchored above the point rather than below it (toolbar menus).
     property bool above: false
     property bool dark: true
+    /// Logical open state. Separated from `visible` so the panel can fade out
+    /// smoothly while immediately releasing focus, shortcuts, and pointer capture.
+    property bool shown: false
     /// A band pinned to the bottom of the panel. The item supplies its own
     /// `implicitHeight`; the panel reads it.
     property Component footer: null
@@ -50,24 +57,27 @@ Item {
     property real submenuX: 0
     property real submenuY: 0
 
+    property int quickIndex: -1
+    property int quickHoverIndex: -1
+    property real quickWidth: 0
+    readonly property real dpr: Screen.devicePixelRatio
+
     signal actionTriggered(string id)
     signal rowTriggered(int index)
 
-    visible: false
-    /// Arrives rather than appears. Hiding stays instant: a menu that fades
-    /// out is a menu that ignores the next click.
-    opacity: visible ? 1 : 0
+    visible: root.shown || root.opacity > 0.001
+    opacity: root.shown ? 1 : 0
     Behavior on opacity {
         enabled: Theme.motion
-        OpacityAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
     }
-    focus: visible
+    focus: root.shown
     z: 1000
-    /// A closed menu keeps its delegates (so the next open is instant), and
-    /// hidden QQuickItems are still walked by AT-SPI unless the subtree is
-    /// ignored. Without this a screen reader keeps finding the previous menu's
-    /// rows after the menu has gone.
-    Accessible.ignored: !root.visible
+    /// A closed or fading-out menu keeps its delegates (so the next open is
+    /// instant), and hidden QQuickItems are still walked by AT-SPI unless the
+    /// subtree is ignored. Without this a screen reader keeps finding the
+    /// previous menu's rows after the menu has gone.
+    Accessible.ignored: !root.shown
 
     /// Set on first open so closed menus pay no Shadow/Glass/MenuList/Repeater cost.
     property bool everOpened: false
@@ -76,15 +86,47 @@ Item {
         ? (root.rows.length > 0 ? root.rows : root.normalized(root.actions))
         : []
 
+    Text {
+        id: quickLabelMeasure
+        visible: false
+        font.pixelSize: Theme.typeCaption
+        textFormat: Text.PlainText
+    }
+
+    onQuickActionsChanged: root.recomputeQuickWidth()
+    Component.onCompleted: root.recomputeQuickWidth()
+
+    function widthForQuick(items: var): real {
+        const list = items || []
+        if (list.length === 0)
+            return 0
+        let cellMax = 60
+        for (let index = 0; index < list.length; index += 1) {
+            const entry = list[index]
+            if (entry === undefined || entry === null)
+                continue
+            quickLabelMeasure.text = entry.label || ""
+            cellMax = Math.max(cellMax, quickLabelMeasure.implicitWidth + 16)
+        }
+        const dividers = Math.max(0, list.length - 1) * 5
+        return Math.max(336, Math.min(400, list.length * cellMax + dividers + 8))
+    }
+
+    function recomputeQuickWidth(): void {
+        root.quickWidth = root.widthForQuick(root.quickActions)
+    }
+
     function show(): void {
         root.everOpened = true
         root.closeSubmenu()
+        root.quickIndex = -1
+        root.quickHoverIndex = -1
         if (contentLoader.item !== null) {
             // qmllint disable missing-property
             contentLoader.item.resetScroll()
             // qmllint enable missing-property
         }
-        root.visible = true
+        root.shown = true
         // Deferred: the click that opened the menu is still being delivered to
         // the view underneath, and that view asks for focus on its way out.
         // Taking it now would be undone a moment later, leaving a menu that
@@ -92,8 +134,9 @@ Item {
         Qt.callLater(root.focusRows)
     }
 
-    function openAt(x: real, y: real, items: var): void {
+    function openAt(x: real, y: real, items: var, quickItems: var): void {
         root.actions = items || []
+        root.quickActions = quickItems || []
         root.openX = x
         root.openY = y
         root.above = false
@@ -101,6 +144,7 @@ Item {
     }
 
     function openAbove(x: real, y: real): void {
+        root.quickActions = []
         root.openX = x
         root.openY = y
         root.above = true
@@ -108,17 +152,21 @@ Item {
     }
 
     function close(): void {
-        root.visible = false
-        root.actions = []
-        root.closeSubmenu()
+        root.shown = false
     }
 
     /// Hands the keyboard to the rows, the way `show()` does. The header band
     /// calls it to give the arrow keys back to the menu.
     function focusRows(): void {
-        if (contentLoader.item !== null) {
+        if (!root.shown || contentLoader.item === null)
+            return
+        if (root.entries.length > 0) {
             // qmllint disable missing-property
             contentLoader.item.takeFocus()
+            // qmllint enable missing-property
+        } else if (root.quickActions.length > 0) {
+            // qmllint disable missing-property
+            contentLoader.item.focusQuick(0)
             // qmllint enable missing-property
         }
     }
@@ -127,8 +175,10 @@ Item {
     /// arrive asynchronously, and the menu they belong to is already open.
     /// An open submenu is a snapshot of its parent row, so it is re-read from
     /// the new rows too — the answer may be what it was waiting for.
-    function replaceActions(items: var): void {
+    function replaceActions(items: var, quickItems: var): void {
         root.actions = items
+        if (quickItems !== undefined)
+            root.quickActions = quickItems
         // Re-anchored, not just refilled: the fresh rows may be wider, and the
         // flip decision was made for the old ones.
         if (root.submenuIndex >= 0)
@@ -136,9 +186,10 @@ Item {
     }
 
     function closeSubmenu(): void {
+        const wasOpen = root.submenuIndex >= 0 || root.submenuActions.length > 0
         root.submenuIndex = -1
         root.submenuActions = []
-        if (root.visible)
+        if (wasOpen && root.shown && root.quickIndex < 0 && root.quickHoverIndex < 0)
             root.focusRows()
     }
 
@@ -220,6 +271,17 @@ Item {
         root.rowTriggered(index)
     }
 
+    function triggerQuickIndex(index: int): void {
+        const entry = root.quickActions[index]
+        if (entry === undefined || entry === null)
+            return
+        if (entry.id !== undefined && entry.id !== null) {
+            const id = entry.id
+            root.close()
+            root.actionTriggered(id)
+        }
+    }
+
     function triggerSubmenuIndex(index: int): void {
         const entry = root.submenuActions[index]
         if (entry === undefined)
@@ -240,8 +302,13 @@ Item {
     }
 
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
             root.everOpened = true
+        } else if (!root.shown) {
+            root.actions = []
+            root.quickActions = []
+            root.closeSubmenu()
+        }
     }
 
     Loader {
@@ -260,13 +327,22 @@ Item {
 
             readonly property int footerHeight: footerLoader.implicitHeight
             readonly property int headerHeight: headerLoader.implicitHeight
+            readonly property int quickHeight: quickBar.height
 
             function resetScroll() {
                 list.currentIndex = -1
+                list.hoverIndex = -1
                 list.resetScroll()
             }
             function takeFocus() {
                 list.takeFocus()
+            }
+            function focusQuick(index) {
+                if (root.quickActions.length === 0)
+                    return
+                root.quickHoverIndex = -1
+                root.quickIndex = Math.max(0, Math.min(root.quickActions.length - 1, index))
+                quickBar.forceActiveFocus()
             }
             function takeSubmenuFocus() {
                 if (submenuLoader.item !== null) {
@@ -285,6 +361,7 @@ Item {
             MouseArea {
                 Accessible.ignored: true
                 anchors.fill: parent
+                enabled: root.shown
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                 onClicked: root.close()
                 onWheel: root.close()
@@ -297,27 +374,27 @@ Item {
             Rectangle {
                 id: panel
 
-                width: list.naturalWidth
-                height: Math.min(list.contentHeight + 8 + menuContent.footerHeight + menuContent.headerHeight,
+                readonly property int topPadding: quickBar.visible ? menuContent.quickHeight : 4
+                readonly property int bottomPadding: (quickBar.visible && root.entries.length === 0) ? 0 : 4
+
+                width: Math.min(Math.max(80, root.width - 16),
+                                Math.max(list.naturalWidth, root.quickWidth))
+                height: Math.min(list.contentHeight + topPadding + bottomPadding
+                                 + menuContent.footerHeight + menuContent.headerHeight,
                                  Math.min(560, root.height - 16))
                 x: Math.max(8, Math.min(root.openX, root.width - width - 8))
                 /// Chrome anchors a menu below the point and flips it above when
                 /// it would not fit: the panel's bottom edge lands on the anchor
                 /// instead of the panel being clamped against the window edge,
                 /// which would otherwise cover the row that was right-clicked.
-                y: (root.above
+                y: root.above
                     ? Math.max(8, Math.min(root.openY - height - 6,
                                            root.height - height - 8))
                     : (root.openY + height > root.height - 8
                         && root.openY - height > 8
                         ? root.openY - height
                         : Math.max(8, Math.min(root.openY,
-                                               root.height - height - 8))))
-                    + (root.visible ? 0 : 2)
-                Behavior on y {
-                    enabled: Theme.motion && root.visible
-                    YAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
-                }
+                                               root.height - height - 8)))
                 radius: Theme.radiusLg
                 color: "transparent"
                 border.width: 1
@@ -328,6 +405,7 @@ Item {
                 MouseArea {
                     Accessible.ignored: true
                     anchors.fill: parent
+                    enabled: root.shown
                     onWheel: {}
                 }
 
@@ -339,23 +417,253 @@ Item {
                     sourceComponent: root.header
                 }
 
+                FocusScope {
+                    id: quickBar
+
+                    visible: root.quickActions.length > 0
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: menuContent.headerHeight
+                    height: visible ? (4 + 50 + (root.entries.length > 0 ? 9 : 4)) : 0
+                    Accessible.ignored: !visible || !root.shown
+
+                    Keys.onLeftPressed: function (event) {
+                        if (root.quickActions.length === 0)
+                            return
+                        const count = root.quickActions.length
+                        root.quickHoverIndex = -1
+                        root.quickIndex = (root.quickIndex - 1 + count) % count
+                        event.accepted = true
+                    }
+                    Keys.onRightPressed: function (event) {
+                        if (root.quickActions.length === 0)
+                            return
+                        const count = root.quickActions.length
+                        root.quickHoverIndex = -1
+                        root.quickIndex = (root.quickIndex + 1) % count
+                        event.accepted = true
+                    }
+                    Keys.onDownPressed: function (event) {
+                        if (list.firstSelectable() >= 0) {
+                            root.quickIndex = -1
+                            root.quickHoverIndex = -1
+                            list.takeFocus()
+                        }
+                        event.accepted = true
+                    }
+                    Keys.onUpPressed: function (event) {
+                        if (list.lastSelectable() >= 0) {
+                            root.quickIndex = -1
+                            root.quickHoverIndex = -1
+                            list.takeFocusLast()
+                        }
+                        event.accepted = true
+                    }
+                    Keys.onPressed: function (event) {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (root.quickIndex >= 0 && root.quickIndex < root.quickActions.length)
+                                root.triggerQuickIndex(root.quickIndex)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Escape) {
+                            if (root.submenuActions.length > 0)
+                                root.closeSubmenu()
+                            else
+                                root.close()
+                            event.accepted = true
+                        }
+                    }
+
+                    Row {
+                        id: quickRow
+                        x: 4
+                        y: 4
+                        width: Math.max(0, parent.width - 8)
+                        height: 50
+
+                        Repeater {
+                            model: root.quickActions
+
+                            delegate: Item {
+                                id: quickBtn
+
+                                required property int index
+                                required property var modelData
+
+                                readonly property bool current: root.quickIndex === quickBtn.index
+                                readonly property bool hovered: root.quickHoverIndex === quickBtn.index
+                                readonly property bool danger: quickBtn.modelData.danger === true
+                                readonly property string tipText: {
+                                    const base = quickBtn.modelData.tooltip || quickBtn.modelData.label || ""
+                                    const shortcut = quickBtn.modelData.shortcut || ""
+                                    if (shortcut !== "")
+                                        return base + " (" + shortcut + ")"
+                                    return quickBtn.modelData.tooltip || ""
+                                }
+
+                                width: root.quickActions.length > 0
+                                    ? quickRow.width / root.quickActions.length : 0
+                                height: quickRow.height
+
+                                enabled: root.shown
+                                Accessible.role: Accessible.MenuItem
+                                Accessible.name: quickBtn.modelData.tooltip
+                                    || quickBtn.modelData.label || ""
+                                Accessible.selectable: true
+                                Accessible.selected: quickBtn.current
+                                Accessible.onPressAction: {
+                                    quickTip.hide()
+                                    root.triggerQuickIndex(quickBtn.index)
+                                }
+
+                                Rectangle {
+                                    visible: quickBtn.index > 0
+                                    x: 0
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Theme.ruleWidth(root.dpr)
+                                    height: 24
+                                    color: Theme.hairline
+                                    Accessible.ignored: true
+                                }
+
+                                Rectangle {
+                                    id: quickPlate
+                                    anchors.fill: parent
+                                    anchors.leftMargin: quickBtn.index > 0 ? 3 : 0
+                                    anchors.rightMargin: quickBtn.index < root.quickActions.length - 1 ? 3 : 0
+                                    radius: Theme.radiusMd
+                                    color: quickBtn.current ? Theme.selection
+                                        : (quickBtn.hovered ? Theme.hover : "transparent")
+
+                                    Behavior on color {
+                                        enabled: Theme.motion
+                                        ColorAnimation {
+                                            duration: Theme.motionFast
+                                            easing.type: Theme.motionEaseEffects
+                                        }
+                                    }
+
+                                    InkRipple {
+                                        id: quickRipple
+                                        radius: Theme.radiusMd
+                                    }
+
+                                    Column {
+                                        anchors.centerIn: parent
+                                        width: Math.max(0, quickPlate.width - 6)
+                                        spacing: 3
+
+                                        Glyph {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: 16
+                                            height: 16
+                                            kind: quickBtn.modelData.glyph || ""
+                                            dpr: root.dpr
+                                            tint: quickBtn.danger ? Theme.danger
+                                                : (quickBtn.current ? Theme.selectionInk : Theme.inkSecondary)
+                                        }
+
+                                        Text {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: parent.width
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: quickBtn.modelData.label || ""
+                                            color: quickBtn.danger ? Theme.danger
+                                                : (quickBtn.current ? Theme.selectionInk : Theme.ink)
+                                            font.pixelSize: Theme.typeCaption
+                                            font.weight: quickBtn.current ? Theme.weightEmphasis : Font.Normal
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                ToolTip {
+                                    id: quickTip
+                                    target: root.shown && quickBtn.tipText !== "" ? quickBtn : null
+                                    text: quickBtn.tipText
+                                }
+
+                                Connections {
+                                    target: root
+                                    function onShownChanged() {
+                                        if (!root.shown)
+                                            quickTip.hide()
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: quickMouse
+                                    anchors.fill: parent
+                                    enabled: root.shown
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: {
+                                        root.quickHoverIndex = quickBtn.index
+                                        root.quickIndex = -1
+                                        list.currentIndex = -1
+                                        list.hoverIndex = -1
+                                        root.closeSubmenu()
+                                    }
+                                    onExited: {
+                                        if (root.quickHoverIndex === quickBtn.index)
+                                            root.quickHoverIndex = -1
+                                    }
+                                    onPressed: function (mouse) {
+                                        const pt = quickPlate.mapFromItem(quickMouse, mouse.x, mouse.y)
+                                        quickRipple.burst(pt.x, pt.y)
+                                    }
+                                    onReleased: quickRipple.release()
+                                    onCanceled: quickRipple.release()
+                                    onClicked: {
+                                        quickTip.hide()
+                                        root.triggerQuickIndex(quickBtn.index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: root.entries.length > 0
+                        x: 8
+                        y: 4 + 50 + 4
+                        width: Math.max(0, parent.width - 16)
+                        height: Theme.ruleWidth(root.dpr)
+                        color: Theme.hairline
+                        Accessible.ignored: true
+                    }
+                }
+
                 MenuList {
                     id: list
                     /// `Accessible.ignored` on the host does not necessarily
                     /// prune child nodes from Qt's cache; the row list is the
                     /// node AT-SPI actually walks, so it carries the state too.
-                    Accessible.ignored: !root.visible
+                    Accessible.ignored: !root.shown
+                    menuShown: root.shown
+                    hasHeaderBand: root.quickActions.length > 0
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.topMargin: 4 + menuContent.headerHeight
+                    anchors.topMargin: panel.topPadding + menuContent.headerHeight
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 4 + menuContent.footerHeight
+                    anchors.bottomMargin: panel.bottomPadding + menuContent.footerHeight
                     maxHeight: height
                     items: root.entries
 
                     onTriggered: function (index) { root.triggerIndex(index) }
-                    onMoved: function (index) { root.submenuFor(index) }
+                    onMoved: function (index) {
+                        root.quickIndex = -1
+                        root.quickHoverIndex = -1
+                        root.submenuFor(index)
+                    }
+                    onBoundaryReached: function (direction) {
+                        list.currentIndex = -1
+                        list.hoverIndex = -1
+                        root.closeSubmenu()
+                        menuContent.focusQuick(direction < 0 ? root.quickActions.length - 1 : 0)
+                    }
                     onEscapeRequested: {
                         if (root.submenuActions.length > 0)
                             root.closeSubmenu()
@@ -412,13 +720,15 @@ Item {
                         MouseArea {
                             Accessible.ignored: true
                             anchors.fill: parent
+                            enabled: root.shown
                             onWheel: {}
                         }
 
                         MenuList {
                             id: submenuList
-                            Accessible.ignored: !root.visible
+                            Accessible.ignored: !root.shown
                                 || root.submenuActions.length === 0
+                            menuShown: root.shown
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top

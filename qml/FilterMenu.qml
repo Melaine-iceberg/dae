@@ -60,7 +60,7 @@ Menu {
     }
 
     function close(): void {
-        root.visible = false
+        root.shown = false
     }
 
     function checked(item: var): bool {
@@ -199,8 +199,8 @@ Menu {
 
             Connections {
                 target: root
-                function onVisibleChanged() {
-                    if (!root.visible)
+                function onShownChanged() {
+                    if (!root.shown)
                         return
                     nameInput.text = ExplorerPrefs.nameFilter
                     // `Menu.show()` queues `list.takeFocus` first; a second
