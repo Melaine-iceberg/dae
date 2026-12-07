@@ -43,6 +43,7 @@ pub mod activation;
 pub mod appearance;
 pub mod bulk_rename_bridge;
 pub mod checksum_bridge;
+pub mod compare_bridge;
 pub mod config;
 mod default_manager;
 pub mod duplicate_bridge;
@@ -90,6 +91,7 @@ pub mod shell;
 pub mod shell_command_model;
 pub mod sidebar_model;
 pub mod sidebar_tree_model;
+pub mod space_analyzer_bridge;
 pub mod startup;
 mod system_watch;
 pub mod tags;
@@ -98,6 +100,7 @@ pub mod trash_model;
 pub mod updater;
 pub mod window;
 pub mod workspace;
+pub mod workspace_store;
 
 /// Process-wide setup that must run before the QML engine creates a window.
 pub fn init() {
@@ -116,6 +119,9 @@ pub fn init() {
     bulk_rename_bridge::BulkRenameBridge::register();
     checksum_bridge::ChecksumBridge::register();
     duplicate_bridge::DuplicateBridge::register();
+    space_analyzer_bridge::SpaceAnalyzerBridge::register();
+    compare_bridge::CompareBridge::register();
+    workspace_store::WorkspaceStore::register();
     shelf_model::ShelfStore::register();
     sidebar_model::SidebarModel::register();
     markdown_model::MarkdownModel::register();

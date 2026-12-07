@@ -283,7 +283,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
     } else {
         ("Alt+Left", "Alt+Right")
     };
-    let entries: [(&str, &str); 56] = [
+    let entries: [(&str, &str); 62] = [
         // Global (App.tsx)
         ("app.commandBar", "Mod+K"),
         ("app.pathJump", "Mod+L"),
@@ -358,6 +358,12 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         // to the embedded terminal as keyboard input. Unbound by default —
         // the user decides when the panel's button deserves a chord.
         ("explorer.terminalJumpFolder", ""),
+        ("explorer.analyzeSpace", ""),
+        ("explorer.compareDirectories", ""),
+        ("explorer.toggleSyncBrowsing", ""),
+        ("explorer.toggleTreeInList", ""),
+        ("explorer.toggleTabLock", ""),
+        ("explorer.manageWorkspaces", ""),
     ];
     entries
         .into_iter()
@@ -706,6 +712,12 @@ mod tests {
             "explorer.toggleShelf",
             "explorer.findDuplicates",
             "explorer.terminalJumpFolder",
+            "explorer.analyzeSpace",
+            "explorer.compareDirectories",
+            "explorer.toggleSyncBrowsing",
+            "explorer.toggleTreeInList",
+            "explorer.toggleTabLock",
+            "explorer.manageWorkspaces",
         ];
         assert_eq!(ids.len(), expected.len(), "shortcut count drifted");
         for id in expected {

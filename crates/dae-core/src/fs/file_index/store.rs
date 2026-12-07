@@ -21,7 +21,9 @@
 //! folded on Windows and macOS, verbatim on Linux — via [`fold`], so the
 //! behaviour is identical whether a match is made in SQL or in [`is_under`].
 
-use rusqlite::{Connection, params};
+use crate::fs::search_query::{IndexNameClause, SearchQuery};
+use rusqlite::{Connection, params, params_from_iter, types::Value};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -260,6 +262,93 @@ impl Store {
             }
         }
         out
+    }
+
+    /// Streams indexed paths under `roots` matching the coarse SQLite filename/extension
+    /// plan derived from `query` until `accept` returns [`ControlFlow::Break(())`].
+    pub fn query_advanced(
+        &self,
+        query: &SearchQuery,
+        roots: &[String],
+        mut accept: impl FnMut(&str) -> ControlFlow<()>,
+    ) {
+        if roots.is_empty() || query.is_empty() {
+            return;
+        }
+        let mut sql = String::from("SELECT path FROM entries");
+        let mut where_clauses: Vec<String> = Vec::new();
+        let mut bind_values: Vec<Value> = Vec::new();
+
+        if roots.len() == 1 {
+            let (sub_sql, exact, prefix) = subtree_predicates(&roots[0]);
+            bind_values.push(Value::Text(exact));
+            bind_values.push(Value::Text(prefix));
+            let s = sub_sql
+                .replace("?1", &format!("?{}", bind_values.len() - 1))
+                .replace("?2", &format!("?{}", bind_values.len()));
+            where_clauses.push(format!("({s})"));
+        }
+
+        if let Some(branches) = query.index_candidate_branches() {
+            let mut branch_sqls = Vec::with_capacity(branches.len());
+            for branch in branches {
+                let mut parts = Vec::with_capacity(branch.len());
+                for clause in branch {
+                    match clause {
+                        IndexNameClause::PositiveLike(pat) => {
+                            bind_values.push(Value::Text(pat));
+                            parts.push(format!("lower(name) LIKE ?{} ESCAPE '\\'", bind_values.len()));
+                        }
+                        IndexNameClause::ExcludeLike(pat) => {
+                            bind_values.push(Value::Text(pat));
+                            parts.push(format!(
+                                "lower(name) NOT LIKE ?{} ESCAPE '\\'",
+                                bind_values.len()
+                            ));
+                        }
+                    }
+                }
+                if !parts.is_empty() {
+                    branch_sqls.push(format!("({})", parts.join(" AND ")));
+                }
+            }
+            if !branch_sqls.is_empty() {
+                where_clauses.push(format!("({})", branch_sqls.join(" OR ")));
+            }
+        }
+
+        if !where_clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&where_clauses.join(" AND "));
+        }
+
+        let conn = self.lock();
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(stmt) => stmt,
+            Err(error) => {
+                log::warn!("file index advanced query prepare failed: {error}");
+                return;
+            }
+        };
+        let rows = match stmt.query_map(params_from_iter(bind_values), |row| row.get::<_, String>(0))
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("file index advanced query failed: {error}");
+                return;
+            }
+        };
+        for row in rows {
+            let Ok(path) = row else {
+                break;
+            };
+            if roots.len() > 1 && !roots.iter().any(|r| is_under(&path, r)) {
+                continue;
+            }
+            if accept(&path).is_break() {
+                break;
+            }
+        }
     }
 
     /// Records whether a root's initial population finished. Uncovering does

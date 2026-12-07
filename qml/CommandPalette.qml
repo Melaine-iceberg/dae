@@ -216,14 +216,20 @@ Item {
             // costs the only empty space there is.
             root.command("new-window", qsTr("新建窗口"), "", "", qsTr("导航")),
             root.command("close-tab", qsTr("关闭标签页"), root.chord("Mod+W"), "close", qsTr("导航")),
+            root.command("manage-workspaces", qsTr("命名工作区…"),
+                         root.shortcutHint("explorer.manageWorkspaces", ""), "window", qsTr("标签页")),
             root.command("settings", qsTr("设置"),
                          root.shortcutHint("app.openSettings", "Ctrl+,"),
                          "gear", qsTr("导航"))
         ]
-        if (root.folderActive)
+        if (root.folderActive) {
             items.push(root.command("path-jump", qsTr("跳到路径…"),
                                     root.shortcutHint("app.pathJump", "Ctrl+L"),
                                     "chevron", qsTr("导航")))
+            items.push(root.command("toggle-tab-lock", qsTr("锁定/解锁标签页根目录"),
+                                    root.shortcutHint("explorer.toggleTabLock", ""),
+                                    "star", qsTr("标签页")))
+        }
         return items
     }
 
@@ -270,6 +276,8 @@ Item {
                          root.shortcutHint("explorer.toggleShelf", ""), "plus", qsTr("文件")),
             root.command("find-duplicates", qsTr("查找重复文件…"),
                          root.shortcutHint("explorer.findDuplicates", ""), "copy", qsTr("文件")),
+            root.command("analyze-space", qsTr("空间占用分析…"),
+                         root.shortcutHint("explorer.analyzeSpace", ""), "drive", qsTr("文件")),
             root.command("generate-checksums", qsTr("生成校验清单 (.sha256 / .md5)…"),
                          "", "check", qsTr("文件")),
             root.command("verify-checksum", qsTr("校验当前清单 (.sha256 / .md5 / .sha1)"),
@@ -281,6 +289,7 @@ Item {
             ? items.filter(function (item) {
                 return item.value !== "trash-selection" && item.value !== "open-terminal"
                     && item.value !== "find-duplicates"
+                    && item.value !== "analyze-space"
                     && item.value !== "generate-checksums"
                     && item.value !== "verify-checksum"
             })
@@ -328,6 +337,15 @@ Item {
             root.command("toggle-flatten", qsTr("压平视图（展开子目录）"),
                          root.shortcutHint("explorer.toggleFlatten", "Ctrl+Shift+B"),
                          "branch", qsTr("视图")),
+            root.command("toggle-tree-in-list", qsTr("列表树形折叠展开"),
+                         root.shortcutHint("explorer.toggleTreeInList", ""),
+                         "branch", qsTr("视图")),
+            root.command("toggle-sync-browsing", qsTr("双栏同步浏览"),
+                         root.shortcutHint("explorer.toggleSyncBrowsing", ""),
+                         "link", qsTr("视图")),
+            root.command("compare-directories", qsTr("对比左右目录差异"),
+                         root.shortcutHint("explorer.compareDirectories", ""),
+                         "check", qsTr("视图")),
             root.command("filters-reset", qsTr("清除过滤"), "", "close", qsTr("视图"))
         ]
     }

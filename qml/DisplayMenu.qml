@@ -46,6 +46,8 @@ Menu {
           label: qsTr("终端") },
         { kind: "shellToggle", property: "flattenActive", glyph: "branch",
           label: qsTr("压平视图（展开子目录）") },
+        { kind: "toggle", property: "treeInList", glyph: "folder",
+          label: qsTr("树形展开列表（折叠三角）") },
         { kind: "sep" },
         { kind: "label", label: qsTr("排序") },
         { kind: "radio", group: "sortKey", value: "name", label: qsTr("名称") },

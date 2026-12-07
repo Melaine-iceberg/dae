@@ -16,12 +16,15 @@ FocusScope {
     property string archiveName: ""
 
     readonly property bool compressMode: root.mode === "compress"
+    readonly property bool browseMode: root.mode === "browse"
     readonly property string heading: root.compressMode
         ? qsTr("设置压缩包密码")
-        : qsTr("解压加密压缩包")
+        : (root.browseMode ? qsTr("打开加密压缩包") : qsTr("解压加密压缩包"))
     readonly property string description: root.compressMode
         ? qsTr("为新的压缩包设置打开密码（AES-256 加密）。")
-        : "“" + root.archiveName + qsTr("”已加密，请输入密码后解压。")
+        : (root.browseMode
+            ? "“" + root.archiveName + qsTr("”已加密，请输入密码后浏览。")
+            : "“" + root.archiveName + qsTr("”已加密，请输入密码后解压。"))
 
     signal accepted(string password)
     signal canceled()
@@ -268,7 +271,8 @@ FocusScope {
             Text {
                 id: submitLabel
                 anchors.centerIn: parent
-                text: root.compressMode ? qsTr("压缩") : qsTr("解压")
+                text: root.compressMode ? qsTr("压缩")
+                    : (root.browseMode ? qsTr("打开") : qsTr("解压"))
                 color: Theme.inkOnAccent
                 font.pixelSize: Theme.typeCaption
             }

@@ -101,6 +101,8 @@ Window {
         && splitActiveIndex < splitTabs.length) ? splitTabs[splitActiveIndex] : null
     property real splitRatio: 0.5
     property bool splitFocused: false
+    property bool syncNavigating: false
+    property var archivePendingTab: null
     /// True while the second pane's locator shows its editor instead of the
     /// breadcrumb trail. The pane owns its own path, so it owns its own mode.
     property bool splitPathEditing: false
@@ -565,6 +567,7 @@ Window {
         || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
         || locksmithDialog.shown || duplicateFinderDialog.shown || checksumDialog.shown
+        || spaceAnalyzerDialog.shown || workspaceManagerDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown
@@ -800,6 +803,19 @@ Window {
         const tab = tabComponent.createObject(null) as Tab
         if (tab === null)
             return null
+        tab.listing.archivePasswordRequired.connect(function (target, message) {
+            root.requestArchiveBrowsePassword(target, message, tab)
+        })
+        tab.listing.finishedChanged.connect(function () {
+            if (tab.listing.finished && tab.listing.status === ""
+                    && root.archivePendingTab === tab
+                    && root.archiveMode === "browse"
+                    && passwordDialog.shown) {
+                passwordDialog.close()
+                root.resetArchiveState()
+                root.modalClosed()
+            }
+        })
         if (path && path.length > 0)
             tab.navigate(path)
         return tab
@@ -998,6 +1014,7 @@ Window {
             "surface": tab.surface,
             "path": tab.listing.path,
             "pinned": tab.pinned,
+            "lockedRoot": tab.lockedRoot,
             "back": back,
             "forward": forward
         }
@@ -1011,6 +1028,7 @@ Window {
         if (tab === null || !state)
             return
         tab.pinned = state.pinned === true
+        tab.lockedRoot = state.lockedRoot ? String(state.lockedRoot) : ""
         if (state.surface === "trash") {
             tab.openTrash()
         } else if (state.surface === "overview") {
@@ -1076,6 +1094,18 @@ Window {
         if (index < 0 || index >= root.tabs.length)
             return
         root.tabs[index].pinned = !root.tabs[index].pinned
+    }
+
+    function toggleTabLock(index: int): void {
+        if (index < 0 || index >= root.tabs.length)
+            return
+        const tab = root.tabs[index]
+        if (tab === null || (!tab.locked && !tab.folder))
+            return
+        tab.toggleLock()
+        toast.show(tab.locked
+            ? qsTr("已锁定标签页根目录：%1").arg(root.displayNameOfPath(tab.lockedRoot))
+            : qsTr("已解除标签页根目录锁定"), false)
     }
 
     /// Closes every tab except `index` and the pinned ones.
@@ -1156,10 +1186,17 @@ Window {
         root.tabMenuIndex = index
         const tab = root.tabs[index]
         const point = topBar.mapToItem(null, x, y)
-        menu.openAt(point.x, point.y, [
+        const items = [
             { id: "tabDuplicate", glyph: "copy", label: qsTr("复制标签页") },
             { id: "tabPin", glyph: "star",
               label: tab.pinned ? qsTr("取消固定") : qsTr("固定标签页") },
+            { id: "tabLockRoot", glyph: tab.locked ? "check" : "branch",
+              label: tab.locked ? qsTr("解除根目录锁定") : qsTr("锁定根目录"),
+              enabled: tab.locked || tab.folder }
+        ]
+        if (tab.locked && tab.listing.path !== tab.lockedRoot)
+            items.push({ id: "tabGoLockedRoot", glyph: "arrowUp", label: qsTr("回到锁定根目录") })
+        items.push(
             { separator: true },
             { id: "tabClose", glyph: "close", label: qsTr("关闭标签页") },
             { id: "tabCloseOthers", glyph: "close", label: qsTr("关闭其他标签页"),
@@ -1172,7 +1209,8 @@ Window {
             { id: "tabReopen", glyph: "undo", label: qsTr("重新打开关闭的标签页"),
               shortcut: root.chord("Mod+Shift+T"),
               enabled: root.closedTabs.length > 0 }
-        ])
+        )
+        menu.openAt(point.x, point.y, items)
     }
 
     /// The window's session record, written when it closes.
@@ -1451,14 +1489,112 @@ Window {
         root.searchMode = "name"
     }
 
+    function syncOppositePane(prevPath: string, nextPath: string, targetTab: var): void {
+        if (!ExplorerPrefs.syncBrowsing || root.syncNavigating
+                || !root.splitActive || targetTab === null
+                || prevPath === "" || nextPath === "" || prevPath === nextPath)
+            return
+        const targetPath = targetTab.listing.path
+        if (targetPath === "")
+            return
+        let synced = ""
+        if (nextPath === root.parentOf(prevPath))
+            synced = Workspace.resolveSyncPath(targetPath, "", true)
+        else if (root.parentOf(nextPath) === prevPath)
+            synced = Workspace.resolveSyncPath(targetPath, root.displayNameOfPath(nextPath), false)
+        if (synced === "" || synced === targetPath)
+            return
+        root.syncNavigating = true
+        try {
+            if (targetTab === root.splitTab)
+                root.navigateSplit(synced)
+            else if (targetTab === root.activeTab)
+                root.navigate(synced)
+        } finally {
+            root.syncNavigating = false
+        }
+    }
+
+    function syncCompareToModels(): void {
+        if (root.activeTab !== null && root.activeTab.listing !== null) {
+            root.activeTab.listing.setCompareState(
+                CompareBridge.active,
+                CompareBridge.diffOnly,
+                CompareBridge.leftStatusesJson
+            )
+        }
+        if (root.splitTab !== null && root.splitTab.listing !== null) {
+            root.splitTab.listing.setCompareState(
+                CompareBridge.active,
+                CompareBridge.diffOnly,
+                CompareBridge.rightStatusesJson
+            )
+        }
+    }
+
+    function refreshCompareIfActive(force: bool): void {
+        if (!CompareBridge.active)
+            return
+        if (!root.splitActive || root.activeTab === null || root.splitTab === null) {
+            CompareBridge.clear()
+            return
+        }
+        const leftPath = root.activePath
+        const rightPath = root.splitTab.listing.path
+        if (leftPath === "" || rightPath === "") {
+            CompareBridge.clear()
+            return
+        }
+        if (force || leftPath !== CompareBridge.leftRoot || rightPath !== CompareBridge.rightRoot)
+            CompareBridge.compare(leftPath, rightPath, CompareBridge.checkHashes)
+        else
+            root.syncCompareToModels()
+    }
+
+    function toggleCompareDirectories(): void {
+        if (!root.splitActive || root.activeTab === null || root.splitTab === null) {
+            toast.show(qsTr("请先开启分屏以对比左右目录"), false)
+            return
+        }
+        if (CompareBridge.active) {
+            CompareBridge.clear()
+            return
+        }
+        if (root.activePath === "" || root.splitTab.listing.path === "")
+            return
+        CompareBridge.compare(root.activePath, root.splitTab.listing.path, CompareBridge.checkHashes)
+    }
+
+    function swapSplitPanes(): void {
+        if (!root.splitActive || root.activeTab === null || root.splitTab === null)
+            return
+        const leftPath = root.activePath
+        const rightPath = root.splitTab.listing.path
+        if (leftPath === "" || rightPath === "" || leftPath === rightPath)
+            return
+        const prevSync = root.syncNavigating
+        root.syncNavigating = true
+        try {
+            root.activeTab.navigate(rightPath)
+            root.splitTab.navigate(leftPath)
+        } finally {
+            root.syncNavigating = prevSync
+        }
+        root.applyRemotePolicy()
+        root.refreshCompareIfActive(false)
+    }
+
     function navigate(path: string): void {
         if (root.activeTab === null || !path || path.length === 0)
             return
+        const prevPath = root.activePath
         root.resetSearchState()
         inspector.showPaths([])
         root.activeTab.navigate(path)
         root.applyRemotePolicy()
         Workspace.recordRecent(path, true, false)
+        root.syncOppositePane(prevPath, path, root.splitTab)
+        root.refreshCompareIfActive(false)
         Qt.callLater(fileList.takeFocus)
     }
 
@@ -1493,12 +1629,15 @@ Window {
     }
 
     /// The split pane keeps its own trail: navigating it never moves the
-    /// primary tab, and vice versa.
+    /// primary tab, unless synchronized browsing is toggled on.
     function navigateSplit(path: string): void {
         if (root.splitTab === null || !path || path.length === 0)
             return
+        const prevPath = root.splitTab.listing.path
         root.splitTab.navigate(path)
         Workspace.recordRecent(path, true, false)
+        root.syncOppositePane(prevPath, path, root.activeTab)
+        root.refreshCompareIfActive(false)
         Qt.callLater(function () {
             if (root.splitList !== null)
                 root.splitList.takeFocus()
@@ -2576,11 +2715,24 @@ Window {
         root.archiveMode = "extract"
         root.archiveTarget = target
         root.archiveDestination = ""
+        root.archivePendingTab = null
         if (passwordDialog.shown) {
             passwordDialog.showError(message)
             return
         }
         passwordDialog.open("extract", root.displayNameOfPath(target), "")
+    }
+
+    function requestArchiveBrowsePassword(target, message, tab) {
+        root.archiveMode = "browse"
+        root.archiveTarget = target
+        root.archiveDestination = ""
+        root.archivePendingTab = tab
+        if (passwordDialog.shown) {
+            passwordDialog.showError(message)
+            return
+        }
+        passwordDialog.open("browse", root.displayNameOfPath(target), message)
     }
 
     function acceptArchivePassword(password) {
@@ -2589,6 +2741,12 @@ Window {
                                       root.archiveFormat, password)
         else if (root.archiveMode === "extract")
             Workspace.extractArchive(root.archiveTarget, root.archiveDestination, password)
+        else if (root.archiveMode === "browse") {
+            const targetTab = root.archivePendingTab
+            Workspace.setArchiveBrowsePassword(root.archiveTarget, password)
+            if (targetTab !== null && targetTab.listing !== null)
+                targetTab.listing.reload()
+        }
     }
 
     function resetArchiveState() {
@@ -2597,6 +2755,7 @@ Window {
         root.archiveDestination = ""
         root.archiveFormat = ""
         root.archivePaths = []
+        root.archivePendingTab = null
     }
 
     function promptCreate(folder) {
@@ -2781,6 +2940,8 @@ Window {
         else if (id === "path-jump") {
             if (root.folderActive)
                 root.beginPathEditing()
+        } else if (id === "manage-workspaces") {
+            root.openWorkspaceManager()
         } else if (!root.folderActive) {
             return
         } else if (id === "new-folder") {
@@ -2880,10 +3041,20 @@ Window {
             ExplorerPrefs.resetFilters()
         } else if (id === "toggle-flatten") {
             root.toggleFlatten()
+        } else if (id === "toggle-tree-in-list") {
+            ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
+        } else if (id === "toggle-sync-browsing") {
+            ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+        } else if (id === "compare-directories") {
+            root.toggleCompareDirectories()
+        } else if (id === "toggle-tab-lock") {
+            root.toggleTabLock(root.activeIndex)
         } else if (id === "toggle-shelf") {
             root.toggleShelf()
         } else if (id === "find-duplicates") {
             root.openFindDuplicates("")
+        } else if (id === "analyze-space") {
+            root.openSpaceAnalyzer("")
         } else if (id === "generate-checksums") {
             root.openGenerateChecksums(undefined, "")
         } else if (id === "verify-checksum") {
@@ -2906,6 +3077,24 @@ Window {
             { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
               enabled: root.folderActive && !root.remoteLocation,
               shortcut: root.shortcutDisplay("explorer.findDuplicates") },
+            { id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…"),
+              enabled: root.folderActive && !root.remoteLocation,
+              shortcut: root.shortcutDisplay("explorer.analyzeSpace") },
+            { separator: true },
+            { id: "toggleTreeInList", glyph: "branch", label: qsTr("列表树形折叠展开"),
+              checked: ExplorerPrefs.treeInList,
+              enabled: root.folderActive && ExplorerPrefs.viewMode === "list" && !root.searchActive,
+              shortcut: root.shortcutDisplay("explorer.toggleTreeInList") },
+            { id: "toggleSyncBrowsing", glyph: "link", label: qsTr("双栏同步浏览"),
+              checked: ExplorerPrefs.syncBrowsing,
+              enabled: root.splitActive,
+              shortcut: root.shortcutDisplay("explorer.toggleSyncBrowsing") },
+            { id: "compareDirectories", glyph: "check", label: qsTr("对比左右目录"),
+              checked: CompareBridge.active,
+              enabled: root.splitActive,
+              shortcut: root.shortcutDisplay("explorer.compareDirectories") },
+            { id: "manageWorkspaces", glyph: "window", label: qsTr("命名工作区…"),
+              shortcut: root.shortcutDisplay("explorer.manageWorkspaces") },
             { separator: true },
             { id: "settings", glyph: "gear", label: qsTr("设置"),
               shortcut: root.shortcutDisplay("app.openSettings") }
@@ -3008,6 +3197,16 @@ Window {
             root.openFiltersMenu()
         } else if (id === "findDuplicates") {
             root.openFindDuplicates("")
+        } else if (id === "analyzeSpace") {
+            root.openSpaceAnalyzer("")
+        } else if (id === "toggleTreeInList") {
+            ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
+        } else if (id === "toggleSyncBrowsing") {
+            ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+        } else if (id === "compareDirectories") {
+            root.toggleCompareDirectories()
+        } else if (id === "manageWorkspaces") {
+            root.openWorkspaceManager()
         } else if (id === "settings") {
             settingsPanel.open()
         } else if (id === "checkUpdates") {
@@ -3208,17 +3407,22 @@ Window {
         const isDir = root.contextIsDir
         const many = root.manySelection()
         const remote = root.rowMenuRemote()
+        const ctxPath = root.contextTab !== null ? root.contextTab.listing.path : root.activePath
+        const isArchiveCtx = /^archive:/i.test(ctxPath)
+        const readOnlyCtx = (remote && !isArchiveCtx)
+            || (isArchiveCtx && !Workspace.isWritableArchive(ctxPath))
         const hasClipboard = Workspace.clipboardMode !== ""
             || (!remote && Workspace.clipboardPastable)
         const canShare = !isDir && !remote && Workspace.shareSupported
             && !root.selectionHasDirectory()
-        const items = [
-            { id: "cut", glyph: "cut", label: qsTr("剪切"),
-              shortcut: root.shortcutDisplay("explorer.cut") },
-            { id: "copy", glyph: "copy", label: qsTr("复制"),
-              shortcut: root.shortcutDisplay("explorer.copy") }
-        ]
-        if (hasClipboard && isDir) {
+        const items = []
+        if (!readOnlyCtx) {
+            items.push({ id: "cut", glyph: "cut", label: qsTr("剪切"),
+                         shortcut: root.shortcutDisplay("explorer.cut") })
+        }
+        items.push({ id: "copy", glyph: "copy", label: qsTr("复制"),
+                     shortcut: root.shortcutDisplay("explorer.copy") })
+        if (hasClipboard && isDir && !readOnlyCtx) {
             items.push({
                 id: "paste",
                 glyph: "paste",
@@ -3227,12 +3431,14 @@ Window {
                 shortcut: root.shortcutDisplay("explorer.paste")
             })
         }
-        items.push({
-            id: many ? "bulkRename" : "rename",
-            glyph: "pencil",
-            label: many ? qsTr("批量重命名") : qsTr("重命名"),
-            shortcut: many ? "" : root.shortcutDisplay("explorer.rename")
-        })
+        if (!readOnlyCtx) {
+            items.push({
+                id: many ? "bulkRename" : "rename",
+                glyph: "pencil",
+                label: many ? qsTr("批量重命名") : qsTr("重命名"),
+                shortcut: many ? "" : root.shortcutDisplay("explorer.rename")
+            })
+        }
         if (canShare) {
             items.push({
                 id: "share",
@@ -3249,7 +3455,7 @@ Window {
                 shortcut: root.shortcutDisplay("explorer.trash"),
                 danger: true
             })
-        } else {
+        } else if (!readOnlyCtx || !isArchiveCtx) {
             items.push({
                 id: "remoteDelete",
                 glyph: "trash",
@@ -3761,6 +3967,98 @@ Window {
         duplicateFinderDialog.open(targetDir)
     }
 
+    function openSpaceAnalyzer(directory) {
+        const targetDir = directory !== undefined && directory !== ""
+            ? directory : root.activeDirectory()
+        if (targetDir === "" || root.isRemotePath(targetDir)) {
+            toast.show(qsTr("空间占用分析仅支持本地磁盘或文件夹"), true)
+            return
+        }
+        spaceAnalyzerDialog.open(targetDir)
+    }
+
+    function openWorkspaceManager() {
+        workspaceManagerDialog.open()
+    }
+
+    function captureWorkspaceSnapshotJson(): string {
+        const mainTabs = []
+        for (let i = 0; i < root.tabs.length; i += 1)
+            mainTabs.push(root.tabState(root.tabs[i]))
+        const splitTabStates = []
+        for (let j = 0; j < root.splitTabs.length; j += 1)
+            splitTabStates.push(root.tabState(root.splitTabs[j]))
+        return JSON.stringify({
+            "activeIndex": root.activeIndex,
+            "tabs": mainTabs,
+            "splitEnabled": ExplorerPrefs.splitEnabled,
+            "splitRatio": root.splitRatio,
+            "splitActiveIndex": root.splitActiveIndex,
+            "splitTabs": splitTabStates
+        })
+    }
+
+    function applyWorkspaceLayout(id: string, name: string, layoutJson: string): void {
+        let layout = null
+        try {
+            layout = JSON.parse(layoutJson)
+        } catch (error) {
+            toast.show(qsTr("工作区配置解析失败"), true)
+            return
+        }
+        if (!layout || !layout.tabs || layout.tabs.length === 0)
+            return
+        const nextTabs = []
+        for (let i = 0; i < layout.tabs.length; i += 1) {
+            const tab = root.createTab("")
+            if (tab !== null) {
+                root.restoreTabState(tab, layout.tabs[i])
+                nextTabs.push(tab)
+            }
+        }
+        if (nextTabs.length === 0)
+            return
+        const oldTabs = root.tabs
+        root.tabs = nextTabs
+        root.activeIndex = Math.max(0, Math.min(layout.activeIndex || 0, nextTabs.length - 1))
+        for (let k = 0; k < oldTabs.length; k += 1) {
+            if (oldTabs[k])
+                oldTabs[k].dispose()
+        }
+
+        if (CompareBridge.active)
+            CompareBridge.clear()
+
+        if (layout.splitEnabled && layout.splitTabs && layout.splitTabs.length > 0) {
+            const nextSplit = []
+            for (let s = 0; s < layout.splitTabs.length; s += 1) {
+                const st = root.createTab("")
+                if (st !== null) {
+                    root.restoreTabState(st, layout.splitTabs[s])
+                    nextSplit.push(st)
+                }
+            }
+            const oldSplit = root.splitTabs
+            root.splitLoaded = true
+            root.splitTabs = nextSplit
+            root.splitActiveIndex = Math.max(0, Math.min(layout.splitActiveIndex || 0, nextSplit.length - 1))
+            if (layout.splitRatio !== undefined && layout.splitRatio >= 0.1 && layout.splitRatio <= 0.9)
+                root.splitRatio = layout.splitRatio
+            for (let m = 0; m < oldSplit.length; m += 1) {
+                if (oldSplit[m])
+                    oldSplit[m].dispose()
+            }
+            ExplorerPrefs.setBool("splitEnabled", true)
+        } else {
+            ExplorerPrefs.setBool("splitEnabled", false)
+        }
+
+        root.applyRemotePolicy()
+        root.syncFavorite()
+        root.syncLayoutForActiveTab()
+        toast.show(qsTr("已切换到工作区“%1”").arg(name), false)
+    }
+
     function openGenerateChecksums(paths, directory) {
         const list = paths !== undefined ? paths : root.shortcutSelection()
         if (list.length === 0) {
@@ -3923,19 +4221,24 @@ Window {
         root.contextList = paneList
         root.contextPath = ""
         root.contextIsDir = true
+        const panePath = paneTab !== null ? paneTab.listing.path : root.activePath
         const remote = paneTab !== null
-            ? (paneTab.listing.remote || root.isRemotePath(paneTab.listing.path))
+            ? (paneTab.listing.remote || root.isRemotePath(panePath))
             : root.remoteLocation
+        const isArchive = /^archive:/i.test(panePath)
+        const writableArchive = isArchive && Workspace.isWritableArchive(panePath)
+        const readOnlyPane = (remote && !isArchive) || (isArchive && !writableArchive)
         menu.openAt(x, y, root.compactMenuItems([
             { id: "newFolder", glyph: "folder", label: qsTr("新建文件夹"),
-              shortcut: root.chord("Mod+Shift+N") },
-            { id: "newFile", glyph: "file", label: qsTr("新建文件") },
+              enabled: !readOnlyPane, shortcut: root.chord("Mod+Shift+N") },
+            { id: "newFile", glyph: "file", label: qsTr("新建文件"),
+              enabled: !readOnlyPane },
             { id: "newFromTemplate", glyph: "file", label: qsTr("从模板新建"),
               enabled: !remote, submenu: root.templateSubmenu() },
             { separator: true },
             { id: "paste", glyph: "paste", label: qsTr("粘贴"),
               shortcut: root.shortcutDisplay("explorer.paste"),
-              enabled: Workspace.clipboardMode !== ""
+              enabled: (!readOnlyPane && Workspace.clipboardMode !== "")
                   || (!remote && Workspace.clipboardPastable) },
             { id: "pasteShortcut", glyph: "link", label: qsTr("粘贴快捷方式"),
               enabled: Workspace.clipboardMode !== "" && !remote },
@@ -3950,6 +4253,9 @@ Window {
             { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
               enabled: !remote,
               shortcut: root.shortcutDisplay("explorer.findDuplicates") },
+            { id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…"),
+              enabled: !remote,
+              shortcut: root.shortcutDisplay("explorer.analyzeSpace") },
             { separator: true },
             { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
               enabled: !remote }
@@ -3997,6 +4303,8 @@ Window {
             if (mounted && caps.previousVersions)
                 items.push({ id: "previousVersionsDrive", glyph: "clock",
                              label: qsTr("以前的版本…") })
+            if (mounted && path !== "" && !root.isRemotePath(path))
+                items.push({ id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…") })
             if (path !== "") {
                 items.push({ separator: true })
                 items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
@@ -4046,6 +4354,8 @@ Window {
         items.push({ id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") })
         if (rowKind !== "favorite")
             items.push({ id: "favorite", glyph: "star", label: qsTr("固定到侧边栏") })
+        if (!root.isRemotePath(path))
+            items.push({ id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…") })
         items.push({ separator: true })
         items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
         if (placeKind !== "") {
@@ -4444,6 +4754,9 @@ Window {
         case "findDuplicates":
             root.openFindDuplicates(root.contextDirectory())
             break
+        case "analyzeSpace":
+            root.openSpaceAnalyzer(root.contextIsDir && path !== "" ? path : root.contextDirectory())
+            break
         case "generateChecksums":
             root.openGenerateChecksums(root.currentSelection(), root.contextDirectory())
             break
@@ -4455,6 +4768,14 @@ Window {
             break
         case "tabPin":
             root.toggleTabPin(root.tabMenuIndex)
+            break
+        case "tabLockRoot":
+            root.toggleTabLock(root.tabMenuIndex)
+            break
+        case "tabGoLockedRoot":
+            if (root.tabMenuIndex >= 0 && root.tabMenuIndex < root.tabs.length
+                    && root.tabs[root.tabMenuIndex] !== null)
+                root.tabs[root.tabMenuIndex].goLockedRoot()
             break
         case "tabClose":
             root.closeTab(root.tabMenuIndex)
@@ -4678,6 +4999,10 @@ Window {
                 return
             }
             root.reloadAfterOperation(kind, focus)
+            if (CompareBridge.active
+                    && (kind === "copy" || kind === "move" || kind === "trash"
+                        || kind === "delete" || kind === "rename" || kind === "create"))
+                Qt.callLater(function () { root.refreshCompareIfActive(true) })
             // The completion message replaces whatever the action announced
             // optimistically, so it has to carry the undo offer too —
             // otherwise the verb appears and then vanishes half a second
@@ -4898,6 +5223,12 @@ Window {
                 onNewTabRequested: root.addTabHere()
                 onTabContextRequested: function (index, x, y) {
                     root.showTabMenu(index, x, y)
+                }
+                onTabLockRootClicked: function (index) {
+                    if (index >= 0 && index < root.tabs.length && root.tabs[index] !== null) {
+                        root.activeIndex = index
+                        root.tabs[index].goLockedRoot()
+                    }
                 }
                 onTabSearchRequested: function (x, y) {
                     root.showTabSwitcherMenu(x, y)
@@ -5897,10 +6228,266 @@ Window {
                     width: parent.width
                     height: parent.height - terminalLoader.height
 
+                    Rectangle {
+                        id: compareBanner
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: visible ? 38 : 0
+                        visible: root.splitActive && CompareBridge.active
+                        color: Theme.surface
+                        z: 22
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                        }
+
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            anchors.right: compareControls.left
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: parent.height
+                            spacing: 8
+                            Accessible.ignored: true
+
+                            Rectangle {
+                                width: 7
+                                height: 7
+                                radius: 3.5
+                                y: Math.round((parent.height - height) / 2)
+                                color: CompareBridge.busy ? Theme.accent
+                                    : (CompareBridge.error !== "" ? Theme.danger
+                                        : (CompareBridge.totalDiffs > 0 ? Theme.warning : Theme.success))
+                            }
+
+                            Text {
+                                width: Math.max(0, parent.width - 15)
+                                y: Math.round((parent.height - height) / 2)
+                                text: CompareBridge.error !== ""
+                                    ? CompareBridge.error
+                                    : (CompareBridge.busy
+                                        ? qsTr("正在对比目录…")
+                                        : (CompareBridge.totalDiffs === 0
+                                            ? qsTr("两栏目录完全一致")
+                                            : CompareBridge.summaryText))
+                                color: CompareBridge.error !== "" ? Theme.danger : Theme.ink
+                                font.family: Theme.sans
+                                font.pixelSize: Theme.typeCaption
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Row {
+                            id: compareControls
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 26
+                            spacing: 6
+                            Accessible.ignored: true
+
+                            Rectangle {
+                                width: diffOnlyLabel.implicitWidth + 18
+                                height: 26
+                                radius: Theme.radiusPill
+                                color: CompareBridge.diffOnly
+                                    ? Theme.accentSoftStrong
+                                    : (diffOnlyMouse.containsMouse ? Theme.hover : Theme.field)
+                                border.width: 1
+                                border.color: CompareBridge.diffOnly ? Theme.accent : root.hairline
+                                Accessible.ignored: true
+
+                                Text {
+                                    id: diffOnlyLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("只看差异")
+                                    font.family: Theme.sans
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: CompareBridge.diffOnly ? Font.DemiBold : Font.Normal
+                                    color: CompareBridge.diffOnly ? Theme.accent : Theme.inkSecondary
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    id: diffOnlyMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("只看差异")
+                                    onClicked: CompareBridge.setDiffOnly(!CompareBridge.diffOnly)
+                                }
+                            }
+
+                            Rectangle {
+                                width: hashCheckLabel.implicitWidth + 18
+                                height: 26
+                                radius: Theme.radiusPill
+                                color: CompareBridge.checkHashes
+                                    ? Theme.accentSoft
+                                    : (hashCheckMouse.containsMouse ? Theme.hover : Theme.field)
+                                border.width: 1
+                                border.color: CompareBridge.checkHashes ? Theme.accent : root.hairline
+                                Accessible.ignored: true
+
+                                Text {
+                                    id: hashCheckLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("SHA-256 校验")
+                                    font.family: Theme.sans
+                                    font.pixelSize: Theme.typeMicro
+                                    color: CompareBridge.checkHashes ? Theme.accent : Theme.inkSecondary
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    id: hashCheckMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("切换 SHA-256 内容哈希校验")
+                                    onClicked: {
+                                        CompareBridge.setCheckHashes(!CompareBridge.checkHashes)
+                                        root.refreshCompareIfActive(true)
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: syncLRLabel.implicitWidth + 18
+                                height: 26
+                                radius: Theme.radiusPill
+                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
+                                opacity: enabled ? 1 : 0.45
+                                color: syncLRMouse.containsMouse ? Theme.hover : Theme.field
+                                border.width: 1
+                                border.color: root.hairline
+                                Accessible.ignored: true
+
+                                Text {
+                                    id: syncLRLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("左 → 右")
+                                    font.family: Theme.sans
+                                    font.pixelSize: Theme.typeMicro
+                                    color: Theme.ink
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    id: syncLRMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("同步左栏差异到右栏")
+                                    onClicked: CompareBridge.requestSyncPlan("leftToRight")
+                                }
+                            }
+
+                            Rectangle {
+                                width: syncRLLabel.implicitWidth + 18
+                                height: 26
+                                radius: Theme.radiusPill
+                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
+                                opacity: enabled ? 1 : 0.45
+                                color: syncRLMouse.containsMouse ? Theme.hover : Theme.field
+                                border.width: 1
+                                border.color: root.hairline
+                                Accessible.ignored: true
+
+                                Text {
+                                    id: syncRLLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("右 → 左")
+                                    font.family: Theme.sans
+                                    font.pixelSize: Theme.typeMicro
+                                    color: Theme.ink
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    id: syncRLMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("同步右栏差异到左栏")
+                                    onClicked: CompareBridge.requestSyncPlan("rightToLeft")
+                                }
+                            }
+
+                            Rectangle {
+                                width: syncBiLabel.implicitWidth + 18
+                                height: 26
+                                radius: Theme.radiusPill
+                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
+                                opacity: enabled ? 1 : 0.45
+                                color: syncBiMouse.containsMouse ? Theme.hover : Theme.accentSoft
+                                border.width: 1
+                                border.color: Theme.accent
+                                Accessible.ignored: true
+
+                                Text {
+                                    id: syncBiLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("双向同步")
+                                    font.family: Theme.sans
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.DemiBold
+                                    color: Theme.accent
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    id: syncBiMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("双向同步较新与缺失文件")
+                                    onClicked: CompareBridge.requestSyncPlan("bidirectional")
+                                }
+                            }
+
+                            Rectangle {
+                                width: 26
+                                height: 26
+                                radius: Theme.radiusPill
+                                color: closeCompareMouse.containsMouse ? Theme.hover : "transparent"
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: "close"
+                                    size: 12
+                                    tone: Theme.inkSecondary
+                                }
+
+                                MouseArea {
+                                    id: closeCompareMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("关闭目录对比")
+                                    onClicked: CompareBridge.clear()
+                                }
+                            }
+                        }
+                    }
+
                     FileList {
                         id: fileList
                         anchors.left: parent.left
-                        anchors.top: parent.top
+                        anchors.top: compareBanner.visible ? compareBanner.bottom : parent.top
                         anchors.bottom: parent.bottom
                         anchors.right: root.splitActive ? splitDivider.left : parent.right
                         visible: root.folderActive && !root.contentSearchActive
@@ -5994,7 +6581,7 @@ Window {
                         id: splitPaneLoader
                         anchors.left: splitDivider.right
                         anchors.right: parent.right
-                        anchors.top: parent.top
+                        anchors.top: compareBanner.visible ? compareBanner.bottom : parent.top
                         anchors.bottom: parent.bottom
                         visible: root.splitActive
                         active: root.splitLoaded
@@ -6422,7 +7009,7 @@ Window {
                         id: splitDivider
                         visible: root.splitActive
                         width: 6
-                        anchors.top: parent.top
+                        anchors.top: compareBanner.visible ? compareBanner.bottom : parent.top
                         anchors.bottom: parent.bottom
                         x: Math.round((parent.width - width) * root.splitRatio)
 
@@ -6460,6 +7047,182 @@ Window {
                                     startRatio + (now - startPointerX) / space))
                             }
                             onDoubleClicked: root.splitRatio = 0.5
+                        }
+                    }
+
+                    Rectangle {
+                        id: splitQuickBar
+                        visible: root.splitActive && splitDivider.height >= 260
+                        z: 25
+                        width: 30
+                        height: splitQuickCol.implicitHeight + 10
+                        x: Math.round(splitDivider.x + (splitDivider.width - width) / 2)
+                        y: Math.round(splitDivider.y + (splitDivider.height - height) / 2)
+                        radius: Theme.radiusMd
+                        color: Theme.field
+                        border.width: 1
+                        border.color: root.hairline
+                        Accessible.ignored: true
+
+                        Column {
+                            id: splitQuickCol
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Rectangle {
+                                width: 24
+                                height: 24
+                                radius: Theme.radiusSm
+                                color: quickCopyMouse.containsMouse ? Theme.hover : "transparent"
+                                opacity: root.splitTransferActive ? 1 : 0.45
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: root.splitFocused ? "arrowLeft" : "arrowRight"
+                                    size: 13
+                                    tone: Theme.ink
+                                }
+
+                                MouseArea {
+                                    id: quickCopyMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: root.splitTransferActive
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("复制到对侧窗格 (F5)")
+                                    onClicked: root.transferToOtherPane("copy")
+                                }
+
+                                ToolTip { text: qsTr("复制到对侧窗格 (F5)") }
+                            }
+
+                            Rectangle {
+                                width: 24
+                                height: 24
+                                radius: Theme.radiusSm
+                                color: quickMoveMouse.containsMouse ? Theme.hover : "transparent"
+                                opacity: root.splitTransferActive ? 1 : 0.45
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: "cut"
+                                    size: 13
+                                    tone: Theme.ink
+                                }
+
+                                MouseArea {
+                                    id: quickMoveMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: root.splitTransferActive
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("移动到对侧窗格 (Ctrl+F5)")
+                                    onClicked: root.transferToOtherPane("cut")
+                                }
+
+                                ToolTip { text: qsTr("移动到对侧窗格 (Ctrl+F5)") }
+                            }
+
+                            Rectangle {
+                                width: 24
+                                height: 24
+                                radius: Theme.radiusSm
+                                color: quickSwapMouse.containsMouse ? Theme.hover : "transparent"
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: "refresh"
+                                    size: 13
+                                    tone: Theme.ink
+                                }
+
+                                MouseArea {
+                                    id: quickSwapMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("交换左右窗格目录")
+                                    onClicked: root.swapSplitPanes()
+                                }
+
+                                ToolTip { text: qsTr("交换左右窗格目录") }
+                            }
+
+                            Rectangle {
+                                width: 24
+                                height: 24
+                                radius: Theme.radiusSm
+                                color: ExplorerPrefs.syncBrowsing
+                                    ? Theme.accentSoftStrong
+                                    : (quickSyncMouse.containsMouse ? Theme.hover : "transparent")
+                                border.width: ExplorerPrefs.syncBrowsing ? 1 : 0
+                                border.color: Theme.accent
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: "link"
+                                    size: 13
+                                    tone: ExplorerPrefs.syncBrowsing ? Theme.accent : Theme.ink
+                                }
+
+                                MouseArea {
+                                    id: quickSyncMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: ExplorerPrefs.syncBrowsing
+                                        ? qsTr("关闭同步浏览") : qsTr("开启同步浏览")
+                                    onClicked: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+                                }
+
+                                ToolTip {
+                                    text: ExplorerPrefs.syncBrowsing
+                                        ? qsTr("同步浏览：已开启") : qsTr("同步浏览：已关闭")
+                                }
+                            }
+
+                            Rectangle {
+                                width: 24
+                                height: 24
+                                radius: Theme.radiusSm
+                                color: CompareBridge.active
+                                    ? Theme.accentSoftStrong
+                                    : (quickCompareMouse.containsMouse ? Theme.hover : "transparent")
+                                border.width: CompareBridge.active ? 1 : 0
+                                border.color: Theme.accent
+                                Accessible.ignored: true
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    kind: "check"
+                                    size: 13
+                                    tone: CompareBridge.active ? Theme.accent : Theme.ink
+                                }
+
+                                MouseArea {
+                                    id: quickCompareMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: CompareBridge.active
+                                        ? qsTr("关闭目录对比") : qsTr("对比左右目录")
+                                    onClicked: root.toggleCompareDirectories()
+                                }
+
+                                ToolTip {
+                                    text: CompareBridge.active
+                                        ? qsTr("关闭目录对比") : qsTr("对比左右目录")
+                                }
+                            }
                         }
                     }
 
@@ -7841,6 +8604,105 @@ Window {
     }
 
     LazySurface {
+        id: spaceAnalyzerDialog
+        anchors.fill: parent
+        z: 1011
+        surface: Component {
+            SpaceAnalyzerDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+
+                onNavigateExplorerRequested: function (path, isDir) {
+                    if (isDir) {
+                        root.navigate(path)
+                    } else {
+                        const parent = root.parentOf(path)
+                        if (parent !== "")
+                            root.navigate(parent)
+                        root.revealSelection(path)
+                    }
+                    spaceAnalyzerDialog.close()
+                }
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(path: string): void {
+            instantiate().open(path);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: workspaceManagerDialog
+        anchors.fill: parent
+        z: 1012
+        surface: Component {
+            WorkspaceManagerDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                captureSnapshot: root.captureWorkspaceSnapshotJson
+
+                onApplyLayoutRequested: function (id, name, layoutJson) {
+                    root.applyWorkspaceLayout(id, name, layoutJson)
+                }
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(): void {
+            instantiate().open();
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    Connections {
+        target: CompareBridge
+
+        function onActiveChanged() {
+            root.syncCompareToModels()
+        }
+
+        function onDiffOnlyChanged() {
+            root.syncCompareToModels()
+        }
+
+        function onStatusesChanged() {
+            root.syncCompareToModels()
+        }
+
+        function onSyncPlanReady(direction, copyToRight, copyToLeft) {
+            if (copyToRight.length === 0 && copyToLeft.length === 0) {
+                toast.show(qsTr("当前目录在此同步方向上没有需要复制的差异"), false)
+                return
+            }
+            if (copyToRight.length > 0 && CompareBridge.rightRoot !== "")
+                Workspace.transferEntries(copyToRight, CompareBridge.rightRoot, false)
+            if (copyToLeft.length > 0 && CompareBridge.leftRoot !== "")
+                Workspace.transferEntries(copyToLeft, CompareBridge.leftRoot, false)
+            toast.show(qsTr("已提交 %1 个同步复制任务").arg(copyToRight.length + copyToLeft.length), false)
+        }
+    }
+
+    Connections {
+        target: SpaceAnalyzerBridge
+
+        function onEntryRemoved(path) {
+            if (root.activeTab !== null && root.activeTab.listing !== null && root.folderActive)
+                root.activeTab.listing.reload()
+            if (root.splitTab !== null && root.splitTab.listing !== null && root.splitActive)
+                root.splitTab.listing.reload()
+            trashModel.refresh()
+        }
+    }
+
+    LazySurface {
         id: namePrompt
         anchors.fill: parent
         z: 1001
@@ -8505,6 +9367,43 @@ Window {
         onActivated: root.openFindDuplicates("")
     }
 
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.analyzeSpace")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
+        onActivated: root.openSpaceAnalyzer("")
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.compareDirectories")
+        enabled: !root.modalOpen && sequence !== "" && root.splitActive
+        onActivated: root.toggleCompareDirectories()
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.toggleSyncBrowsing")
+        enabled: !root.modalOpen && sequence !== ""
+        onActivated: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.toggleTreeInList")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive
+            && ExplorerPrefs.viewMode === "list" && !root.searchActive
+        onActivated: ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.toggleTabLock")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive
+        onActivated: root.toggleTabLock(root.activeIndex)
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.manageWorkspaces")
+        enabled: !root.modalOpen && sequence !== ""
+        onActivated: root.openWorkspaceManager()
+    }
+
     /// One Escape handler for whichever overlay is on top. Per-overlay
     /// shortcuts would race each other when two are visible.
     Shortcut {
@@ -8532,6 +9431,10 @@ Window {
                 duplicateFinderDialog.close()
             else if (checksumDialog.shown)
                 checksumDialog.close()
+            else if (spaceAnalyzerDialog.shown)
+                spaceAnalyzerDialog.close()
+            else if (workspaceManagerDialog.shown)
+                workspaceManagerDialog.close()
             else if (openWithDialog.shown)
                 openWithDialog.dismiss()
             else if (namePrompt.shown)
@@ -8711,11 +9614,23 @@ Window {
 
         function onSplitActiveIndexChanged() {
             root.splitPathEditing = false
+            root.syncCompareToModels()
+            Qt.callLater(function () { root.refreshCompareIfActive(false) })
+        }
+
+        function onActiveTabChanged() {
+            root.syncCompareToModels()
+            Qt.callLater(function () { root.refreshCompareIfActive(false) })
         }
 
         function onSplitActiveChanged() {
-            if (!root.splitActive)
+            if (!root.splitActive) {
                 root.splitPathEditing = false
+                if (CompareBridge.active)
+                    CompareBridge.clear()
+            } else {
+                Qt.callLater(function () { root.refreshCompareIfActive(false) })
+            }
         }
 
         function onTrashActiveChanged() {

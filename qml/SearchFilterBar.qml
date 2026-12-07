@@ -401,6 +401,18 @@ Item {
         spacing: 12
 
         Text {
+            id: syntaxHint
+
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !root.contentMode && !root.slowScope && root.width >= 760
+            text: qsTr("语法：*.rs · ext:pdf;docx · size:>50mb · dm:7d · -排除 · a|b")
+            color: Theme.inkTertiary
+            font.pixelSize: Theme.typeMicro
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+
+        Text {
             id: slowHint
 
             anchors.verticalCenter: parent.verticalCenter

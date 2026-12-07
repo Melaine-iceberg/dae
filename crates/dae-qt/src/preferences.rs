@@ -105,6 +105,8 @@ struct StoredPrefs {
     hidden_home_sections: String,
     folded_sidebar_sections: String,
     split_enabled: bool,
+    tree_in_list: bool,
+    sync_browsing: bool,
     reduce_motion: bool,
     motion_scheme: String,
     sync_layout: bool,
@@ -162,6 +164,8 @@ impl Default for StoredPrefs {
             hidden_home_sections: String::new(),
             folded_sidebar_sections: String::new(),
             split_enabled: false,
+            tree_in_list: false,
+            sync_browsing: false,
             reduce_motion: false,
             motion_scheme: "expressive".to_owned(),
             sync_layout: true,
@@ -277,6 +281,8 @@ impl StoredPrefs {
             self.folded_sidebar_sections = (*value).to_owned();
         }
         boolean("splitEnabled", &mut self.split_enabled);
+        boolean("treeInList", &mut self.tree_in_list);
+        boolean("syncBrowsing", &mut self.sync_browsing);
         boolean("reduceMotion", &mut self.reduce_motion);
         string("motionScheme", MOTION_SCHEMES, &mut self.motion_scheme);
         boolean("syncLayout", &mut self.sync_layout);
@@ -371,6 +377,8 @@ impl StoredPrefs {
             &self.folded_sidebar_sections,
         );
         write(&mut out, "splitEnabled", bool_text(self.split_enabled));
+        write(&mut out, "treeInList", bool_text(self.tree_in_list));
+        write(&mut out, "syncBrowsing", bool_text(self.sync_browsing));
         write(&mut out, "reduceMotion", bool_text(self.reduce_motion));
         write(&mut out, "motionScheme", &self.motion_scheme);
         write(&mut out, "syncLayout", bool_text(self.sync_layout));
@@ -658,6 +666,8 @@ pub struct ExplorerPrefs {
     hidden_home_sections: String,
     folded_sidebar_sections: String,
     split_enabled: bool,
+    tree_in_list: bool,
+    sync_browsing: bool,
     reduce_motion: bool,
     motion_scheme: String,
     sync_layout: bool,
@@ -721,6 +731,8 @@ impl ExplorerPrefs {
                 prefs.folded_sidebar_sections.as_str(),
             ),
             split_enabled: prefs.split_enabled,
+            tree_in_list: prefs.tree_in_list,
+            sync_browsing: prefs.sync_browsing,
             reduce_motion: prefs.reduce_motion,
             motion_scheme: String::from(prefs.motion_scheme.as_str()),
             sync_layout: prefs.sync_layout,
@@ -781,6 +793,8 @@ impl ExplorerPrefs {
             hidden_home_sections: self.hidden_home_sections.clone(),
             folded_sidebar_sections: self.folded_sidebar_sections.clone(),
             split_enabled: self.split_enabled,
+            tree_in_list: self.tree_in_list,
+            sync_browsing: self.sync_browsing,
             reduce_motion: self.reduce_motion,
             motion_scheme: self.motion_scheme.clone(),
             sync_layout: self.sync_layout,
@@ -946,6 +960,8 @@ impl ExplorerPrefs {
         set_hidden_home_sections(String) => hidden_home_sections, hidden_home_sections_changed;
         set_folded_sidebar_sections(String) => folded_sidebar_sections, folded_sidebar_sections_changed;
         set_split_enabled(bool) => split_enabled, split_enabled_changed;
+        set_tree_in_list(bool) => tree_in_list, tree_in_list_changed;
+        set_sync_browsing(bool) => sync_browsing, sync_browsing_changed;
         set_reduce_motion(bool) => reduce_motion, reduce_motion_changed;
         set_motion_scheme(String) => motion_scheme, motion_scheme_changed;
         set_preview_width(i32) => preview_width, preview_width_changed;
@@ -1065,6 +1081,16 @@ impl ExplorerPrefs {
         "splitEnabled",
         Member = split_enabled,
         Notify = split_enabled_changed
+    );
+    qproperty!(
+        "treeInList",
+        Member = tree_in_list,
+        Notify = tree_in_list_changed
+    );
+    qproperty!(
+        "syncBrowsing",
+        Member = sync_browsing,
+        Notify = sync_browsing_changed
     );
     qproperty!(
         "reduceMotion",
@@ -1215,6 +1241,10 @@ impl ExplorerPrefs {
     fn folded_sidebar_sections_changed(&mut self);
     #[qsignal]
     fn split_enabled_changed(&mut self);
+    #[qsignal]
+    fn tree_in_list_changed(&mut self);
+    #[qsignal]
+    fn sync_browsing_changed(&mut self);
     #[qsignal]
     fn reduce_motion_changed(&mut self);
     #[qsignal]
@@ -1690,6 +1720,20 @@ impl ExplorerPrefs {
                     return;
                 }
                 self.set_split_enabled(value);
+                true
+            }
+            "treeInList" => {
+                if self.tree_in_list == value {
+                    return;
+                }
+                self.set_tree_in_list(value);
+                true
+            }
+            "syncBrowsing" => {
+                if self.sync_browsing == value {
+                    return;
+                }
+                self.set_sync_browsing(value);
                 true
             }
             "syncLayout" => {

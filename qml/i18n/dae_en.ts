@@ -142,6 +142,21 @@
         <source>解压</source>
         <translation>Extract</translation>
     </message>
+    <message>
+        <location filename="../ArchivePasswordDialog.qml"/>
+        <source>打开加密压缩包</source>
+        <translation>Open encrypted archive</translation>
+    </message>
+    <message>
+        <location filename="../ArchivePasswordDialog.qml"/>
+        <source>”已加密，请输入密码后浏览。</source>
+        <translation>” is encrypted. Enter its password to browse.</translation>
+    </message>
+    <message>
+        <location filename="../ArchivePasswordDialog.qml"/>
+        <source>打开</source>
+        <translation>Open</translation>
+    </message>
 </context>
 <context>
     <name>BulkRenameDialog</name>
@@ -1174,6 +1189,41 @@
         <source>常去</source>
         <translation>Frequent</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>命名工作区…</source>
+        <translation>Named workspaces…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>标签页</source>
+        <translation>Tabs</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>锁定/解锁标签页根目录</source>
+        <translation>Lock / unlock tab root folder</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>空间占用分析…</source>
+        <translation>Disk space analyzer…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>列表树形折叠展开</source>
+        <translation>Tree-in-list (expandable folders)</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>双栏同步浏览</source>
+        <translation>Synchronized dual-pane browsing</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>对比左右目录差异</source>
+        <translation>Compare left and right directories</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1551,6 +1601,11 @@
         <location filename="../DisplayMenu.qml"/>
         <source>压平视图（展开子目录）</source>
         <translation>Flatten View (Expand Subdirectories)</translation>
+    </message>
+    <message>
+        <location filename="../DisplayMenu.qml"/>
+        <source>树形展开列表（折叠三角）</source>
+        <translation>Tree-in-list (expandable folders)</translation>
     </message>
 </context>
 <context>
@@ -2086,6 +2141,41 @@
         <location filename="../FileList.qml"/>
         <source>关闭即时过滤</source>
         <translation>Close instant filter</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>仅左侧</source>
+        <translation>Left only</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>仅右侧</source>
+        <translation>Right only</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>较新</source>
+        <translation>Newer</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>较旧</source>
+        <translation>Older</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>内容不同</source>
+        <translation>Different</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>折叠文件夹 %1</source>
+        <translation>Collapse folder %1</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>展开文件夹 %1</source>
+        <translation>Expand folder %1</translation>
     </message>
 </context>
 <context>
@@ -5234,6 +5324,11 @@
         <source>索引不可用 · 逐个遍历，可能较慢</source>
         <translation>Index unavailable · Walking folders (may be slow)</translation>
     </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>语法：*.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -排除 · a|b</source>
+        <translation>Syntax: *.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -exclude · a|b</translation>
+    </message>
 </context>
 <context>
     <name>SettingsPanel</name>
@@ -7166,6 +7261,66 @@
         <source>扫描当前目录中的重复文件</source>
         <translation>Scan the current directory for duplicate files</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>列表树形展开</source>
+        <translation>Tree-in-list</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>在列表视图内用折叠三角就地展开子目录</source>
+        <translation>Expand subfolders inline in the list view</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>双栏同步浏览</source>
+        <translation>Synchronized browsing</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>分屏时在一侧进入或返回子目录同步联动对侧</source>
+        <translation>Mirror child and parent folder navigation across split panes</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>对比左右目录</source>
+        <translation>Compare directories</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>在分屏下高亮仅左侧、仅右侧、较新与不同哈希文件</source>
+        <translation>Highlight only-left, only-right, newer, and differing hash entries in split view</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>锁定标签页根目录</source>
+        <translation>Lock tab root folder</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>允许浏览子目录并可随时点击锁徽章回到锁定根</source>
+        <translation>Browse subfolders freely while clicking the lock badge jumps back to the root</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>命名工作区</source>
+        <translation>Named workspaces</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>打开工作区管理器保存或切换整套标签与分屏布局</source>
+        <translation>Open the workspace manager to save or switch tab and split layouts</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>空间占用分析</source>
+        <translation>Disk space analyzer</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>打开矩形树图与空间清理榜单统计磁盘占用</source>
+        <translation>Open the interactive treemap and top cleanup lists to inspect disk usage</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -8795,6 +8950,181 @@
         <source>请选择一个本地 .sha256 / .md5 / .sha1 清单文件</source>
         <translation>Select a local .sha256 / .md5 / .sha1 manifest file</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已锁定标签页根目录：%1</source>
+        <translation>Locked tab root: %1</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已解除标签页根目录锁定</source>
+        <translation>Unlocked tab root</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>解除根目录锁定</source>
+        <translation>Unlock root folder</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>锁定根目录</source>
+        <translation>Lock root folder</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>回到锁定根目录</source>
+        <translation>Return to locked root</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>请先开启分屏以对比左右目录</source>
+        <translation>Enable split view first to compare directories</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>空间占用分析…</source>
+        <translation>Disk space analyzer…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>列表树形折叠展开</source>
+        <translation>Tree-in-list (expandable folders)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双栏同步浏览</source>
+        <translation>Synchronized dual-pane browsing</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>对比左右目录</source>
+        <translation>Compare directories</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>命名工作区…</source>
+        <translation>Named workspaces…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>空间占用分析仅支持本地磁盘或文件夹</source>
+        <translation>Disk space analysis is only available for local drives or folders</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>工作区配置解析失败</source>
+        <translation>Failed to parse workspace layout</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已切换到工作区“%1”</source>
+        <translation>Switched to workspace “%1”</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>正在对比目录…</source>
+        <translation>Comparing directories…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>两栏目录完全一致</source>
+        <translation>Both directories are identical</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>只看差异</source>
+        <translation>Diff only</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>SHA-256 校验</source>
+        <translation>SHA-256 check</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>切换 SHA-256 内容哈希校验</source>
+        <translation>Toggle SHA-256 content hash comparison</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>左 → 右</source>
+        <translation>Left → Right</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步左栏差异到右栏</source>
+        <translation>Sync left differences to right pane</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>右 → 左</source>
+        <translation>Right → Left</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步右栏差异到左栏</source>
+        <translation>Sync right differences to left pane</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步</source>
+        <translation>Bidirectional sync</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步较新与缺失文件</source>
+        <translation>Bidirectionally sync newer and missing entries</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭目录对比</source>
+        <translation>Close directory compare</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制到对侧窗格 (F5)</source>
+        <translation>Copy to opposite pane (F5)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>移动到对侧窗格 (Ctrl+F5)</source>
+        <translation>Move to opposite pane (Ctrl+F5)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>交换左右窗格目录</source>
+        <translation>Swap left and right pane directories</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭同步浏览</source>
+        <translation>Disable synchronized browsing</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>开启同步浏览</source>
+        <translation>Enable synchronized browsing</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已开启</source>
+        <translation>Synchronized browsing: On</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已关闭</source>
+        <translation>Synchronized browsing: Off</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>当前目录在此同步方向上没有需要复制的差异</source>
+        <translation>No differing entries need copying for this sync direction</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已提交 %1 个同步复制任务</source>
+        <translation>Queued %1 sync copy task(s)</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9296,6 +9626,16 @@
         <location filename="../TopBar.qml"/>
         <source>搜索与切换标签页</source>
         <translation>Search and switch tabs</translation>
+    </message>
+    <message>
+        <location filename="../TopBar.qml"/>
+        <source>回到锁定根目录</source>
+        <translation>Return to locked root</translation>
+    </message>
+    <message>
+        <location filename="../TopBar.qml"/>
+        <source>已锁定：%1（点击回到根目录）</source>
+        <translation>Locked: %1 (click to return to root)</translation>
     </message>
 </context>
 <context>
@@ -9947,6 +10287,262 @@
         <location filename="../M3Switch.qml"/>
         <source>开关</source>
         <translation>Switch</translation>
+    </message>
+</context>
+<context>
+    <name>SpaceAnalyzerDialog</name>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>空间占用分析</source>
+        <translation>Disk space analyzer</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>已清理：%1</source>
+        <translation>Cleaned: %1</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>磁盘空间占用分析</source>
+        <translation>Disk Space Analyzer</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>上级</source>
+        <translation>Up</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>返回上一级目录</source>
+        <translation>Return to parent folder</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>树状图 + 排行</source>
+        <translation>Treemap &amp; Top Items</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>文件夹大户</source>
+        <translation>Heavy Folders</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>大文件排行</source>
+        <translation>Largest Files</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>停止</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>重扫</source>
+        <translation>Rescan</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>停止扫描</source>
+        <translation>Stop scanning</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>重新扫描</source>
+        <translation>Rescan directory</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>正在扫描… %1 个文件 · %2 个文件夹 · %3</source>
+        <translation>Scanning… %1 files · %2 folders · %3</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>当前目录共 %1（%2 个文件，%3 个子目录）</source>
+        <translation>Total %1 (%2 files, %3 subfolders)</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>正在统计目录树容量并计算树状图…</source>
+        <translation>Scanning directory tree sizes and building treemap…</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>其他 %1 项</source>
+        <translation>%1 other items</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>其他较小项目</source>
+        <translation>Other smaller items</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>打开</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>打开 %1</source>
+        <translation>Open %1</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>回收站</source>
+        <translation>Trash</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>移至回收站 %1</source>
+        <translation>Move %1 to Trash</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>确认删除</source>
+        <translation>Confirm</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>删除</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>确认彻底删除 %1</source>
+        <translation>Confirm permanent delete %1</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>彻底删除 %1</source>
+        <translation>Permanently delete %1</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>提示：双击树状图或列表中的文件夹可下钻查看；删除操作直接更新空间视图</source>
+        <translation>Tip: double-click folders in the treemap or list to drill down; deletions update the view live</translation>
+    </message>
+    <message>
+        <location filename="../SpaceAnalyzerDialog.qml"/>
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+</context>
+<context>
+    <name>WorkspaceManagerDialog</name>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>命名工作区</source>
+        <translation>Named Workspaces</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>已保存工作区“%1”</source>
+        <translation>Saved workspace “%1”</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>请输入工作区名称</source>
+        <translation>Enter a workspace name</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>当前激活：%1</source>
+        <translation>Active: %1</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>保存多标签、双栏分屏与锁定根目录组合</source>
+        <translation>Save combinations of tabs, split panes, and locked root folders</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>新工作区名称</source>
+        <translation>New workspace name</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>输入名称以保存当前标签页与双栏布局…</source>
+        <translation>Enter a name to snapshot current tabs and split layout…</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>保存当前</source>
+        <translation>Save Current</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>保存为命名工作区</source>
+        <translation>Save as named workspace</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>暂无已保存的工作区。保存当前标签与分屏配置即可一键切换。</source>
+        <translation>No saved workspaces yet. Save your current tabs and split layout for quick switching.</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>重命名工作区</source>
+        <translation>Rename workspace</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>%1 个标签页</source>
+        <translation>%1 tabs</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source> · 双栏</source>
+        <translation> · Split</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source> · %1 个锁定根</source>
+        <translation> · %1 locked</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>切换</source>
+        <translation>Switch</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>切换到工作区 %1</source>
+        <translation>Switch to workspace %1</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>更新</source>
+        <translation>Update</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>用当前布局更新 %1</source>
+        <translation>Update %1 with current layout</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>改名</source>
+        <translation>Rename</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>重命名工作区 %1</source>
+        <translation>Rename workspace %1</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>删除</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>删除工作区 %1</source>
+        <translation>Delete workspace %1</translation>
+    </message>
+    <message>
+        <location filename="../WorkspaceManagerDialog.qml"/>
+        <source>关闭</source>
+        <translation>Close</translation>
     </message>
 </context>
 </TS>

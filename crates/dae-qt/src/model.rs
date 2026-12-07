@@ -105,6 +105,10 @@ const ROLE_CREATED_AT: i32 = 0x0118;
 /// `danger` and the row carries a warning suffix; the backend decided it once
 /// while building the row rather than in the delegate.
 const ROLE_BROKEN_LINK: i32 = 0x0119;
+const ROLE_TREE_DEPTH: i32 = 0x011A;
+const ROLE_TREE_EXPANDED: i32 = 0x011B;
+const ROLE_TREE_LOADING: i32 = 0x011C;
+const ROLE_COMPARE_STATUS: i32 = 0x011D;
 
 /// `PartialEq` is what lets a refresh keep the rows it already has: the diff
 /// compares old and new entries field by field, so an unchanged row costs no
@@ -142,6 +146,12 @@ struct StoredRow {
     tag_ids: Vec<String>,
     /// Tag names joined in definition order, kept for the tag sort.
     tag_sort: String,
+    /// Nesting level in Tree-in-List mode (`0` for root children).
+    tree_depth: i32,
+    /// Parent directory path for nested Tree-in-List rows (`""` when `tree_depth == 0`).
+    tree_parent_path: String,
+    tree_expanded: bool,
+    tree_loading: bool,
 }
 
 /// What one pass over a finished listing yields: how many of each kind, and how
@@ -238,6 +248,8 @@ impl PartialEq for StoredRow {
             && self.read_only == other.read_only
             && self.executable == other.executable
             && self.broken_link == other.broken_link
+            && self.tree_depth == other.tree_depth
+            && self.tree_parent_path == other.tree_parent_path
     }
 }
 
@@ -286,6 +298,10 @@ impl StoredRow {
             group_rank: 0,
             tag_ids: Vec::new(),
             tag_sort: String::new(),
+            tree_depth: 0,
+            tree_parent_path: String::new(),
+            tree_expanded: false,
+            tree_loading: false,
         }
     }
 
@@ -319,6 +335,10 @@ impl StoredRow {
             group_rank: 0,
             tag_ids: Vec::new(),
             tag_sort: String::new(),
+            tree_depth: 0,
+            tree_parent_path: String::new(),
+            tree_expanded: false,
+            tree_loading: false,
         }
     }
 
@@ -851,6 +871,56 @@ fn compare_rows<T: SortFields>(left: &T, right: &T, order: &ViewOrder) -> Orderi
 
 fn sort_rows(rows: &mut [StoredRow], order: &ViewOrder) {
     rows.sort_by(|left, right| compare_rows(left, right, order));
+}
+
+fn tree_norm_key(path: &str) -> String {
+    dae_core::fs::compare::normalize_status_key(path)
+}
+
+fn sort_tree_preserving_hierarchy(
+    rows: Vec<StoredRow>,
+    order: &ViewOrder,
+    base: &str,
+) -> Vec<StoredRow> {
+    let mut top = Vec::new();
+    let mut children_map: HashMap<String, Vec<StoredRow>> = HashMap::new();
+    for row in rows {
+        if row.tree_depth <= 0 || row.tree_parent_path.is_empty() {
+            top.push(row);
+        } else {
+            children_map
+                .entry(tree_norm_key(&row.tree_parent_path))
+                .or_default()
+                .push(row);
+        }
+    }
+    sort_rows(&mut top, order);
+
+    fn emit_subtree(
+        row: StoredRow,
+        order: &ViewOrder,
+        base: &str,
+        map: &mut HashMap<String, Vec<StoredRow>>,
+        out: &mut Vec<StoredRow>,
+    ) {
+        let key = tree_norm_key(&row.full_path(base));
+        let expanded = row.tree_expanded;
+        out.push(row);
+        if expanded {
+            if let Some(mut children) = map.remove(&key) {
+                sort_rows(&mut children, order);
+                for child in children {
+                    emit_subtree(child, order, base, map, out);
+                }
+            }
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(top.len() + children_map.values().map(|v| v.len()).sum::<usize>());
+    for root in top {
+        emit_subtree(root, order, base, &mut children_map, &mut ordered);
+    }
+    ordered
 }
 
 /// One row reduced to the fields the comparator reads. The completion sort
@@ -1597,6 +1667,21 @@ mod rows {
         instant_unfiltered: Option<Vec<StoredRow>>,
         /// When true, recursively flat-lists nested files from subdirectories.
         flattened: bool,
+        /// When true, list view rows show expand/collapse disclosure triangles.
+        tree_mode: bool,
+        /// True when the active path resides inside a writable `.zip` archive.
+        writable_archive: bool,
+        /// True when dual-pane comparison badges are displayed on this model.
+        compare_active: bool,
+        /// True when only non-identical comparison rows should be displayed.
+        compare_diff_only: bool,
+        /// Normalized directory paths currently expanded in Tree-in-List mode.
+        expanded_tree_dirs: HashSet<String>,
+        tree_load_seq: u64,
+        /// Normalized path key -> comparison status (`onlyLeft`, `onlyRight`, `newer`, `older`, `diffHash`, `same`).
+        compare_statuses: HashMap<String, String>,
+        /// Unfiltered row snapshot retained while `compare_diff_only` hides `same` rows.
+        compare_unfiltered: Option<Vec<StoredRow>>,
         /// The name/kind/date/size chips can hide rows. The hidden-file switch
         /// is excluded: hiding dotfiles is the default, not a narrow filter.
         /// Empty states read this to say "no matches" instead of "the folder
@@ -1690,6 +1775,14 @@ mod rows {
                 instant_filter: String::new(),
                 instant_unfiltered: None,
                 flattened: false,
+                tree_mode: false,
+                writable_archive: false,
+                compare_active: false,
+                compare_diff_only: false,
+                expanded_tree_dirs: HashSet::new(),
+                tree_load_seq: 0,
+                compare_statuses: HashMap::new(),
+                compare_unfiltered: None,
                 entry_filters_active: false,
                 selection: Selection::default(),
                 git_root: String::new(),
@@ -1876,6 +1969,22 @@ mod rows {
                 ROLE_MODIFIED_AT => QVariant::from(&(row.modified_at.unwrap_or(0) as f64)),
                 ROLE_CREATED_AT => QVariant::from(&(row.created_at.unwrap_or(0) as f64)),
                 ROLE_BROKEN_LINK => QVariant::from(&row.broken_link),
+                ROLE_TREE_DEPTH => QVariant::from(&row.tree_depth),
+                ROLE_TREE_EXPANDED => QVariant::from(&row.tree_expanded),
+                ROLE_TREE_LOADING => QVariant::from(&row.tree_loading),
+                ROLE_COMPARE_STATUS => {
+                    if !self.compare_active || self.compare_statuses.is_empty() {
+                        QVariant::from(&QString::default())
+                    } else {
+                        let key = tree_norm_key(&row.full_path(&self.base));
+                        let status = self
+                            .compare_statuses
+                            .get(&key)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        QVariant::from(&QString::from(status))
+                    }
+                }
                 ROLE_SELECTED_PREV => {
                     let previous = index.row() > 0
                         && self
@@ -1923,6 +2032,10 @@ mod rows {
             roles.insert(ROLE_SELECTED_NEXT, QByteArray::from("nextSelected"));
             roles.insert(ROLE_CREATED_AT, QByteArray::from("createdAt"));
             roles.insert(ROLE_BROKEN_LINK, QByteArray::from("brokenLink"));
+            roles.insert(ROLE_TREE_DEPTH, QByteArray::from("treeDepth"));
+            roles.insert(ROLE_TREE_EXPANDED, QByteArray::from("treeExpanded"));
+            roles.insert(ROLE_TREE_LOADING, QByteArray::from("treeLoading"));
+            roles.insert(ROLE_COMPARE_STATUS, QByteArray::from("compareStatus"));
             roles
         }
 
@@ -1941,6 +2054,10 @@ mod rows {
         qproperty!("finished", Member = finished, Notify = finished_changed);
         qproperty!("instantFilter", Member = instant_filter, Notify = instant_filter_changed);
         qproperty!("flattened", Member = flattened, Notify = flattened_changed);
+        qproperty!("treeMode", Member = tree_mode, Notify = tree_mode_changed);
+        qproperty!("writableArchive", Member = writable_archive, Notify = writable_archive_changed);
+        qproperty!("compareActive", Member = compare_active, Notify = compare_active_changed);
+        qproperty!("compareDiffOnly", Member = compare_diff_only, Notify = compare_diff_only_changed);
         qproperty!("entryFiltersActive", Member = entry_filters_active, Notify = entry_filters_active_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("path", Member = path, Notify = path_changed);
@@ -1983,6 +2100,16 @@ mod rows {
         fn instant_filter_changed(&mut self);
         #[qsignal]
         fn flattened_changed(&mut self);
+        #[qsignal]
+        fn tree_mode_changed(&mut self);
+        #[qsignal]
+        fn writable_archive_changed(&mut self);
+        #[qsignal]
+        fn compare_active_changed(&mut self);
+        #[qsignal]
+        fn compare_diff_only_changed(&mut self);
+        #[qsignal]
+        fn archive_password_required(&mut self, archive_target: String, message: String);
         #[qsignal]
         fn entry_filters_active_changed(&mut self);
         #[qsignal]
@@ -2040,6 +2167,10 @@ mod rows {
             set_finished(bool) => finished, finished_changed;
             set_instant_filter_prop(String) => instant_filter, instant_filter_changed;
             set_flattened_prop(bool) => flattened, flattened_changed;
+            set_tree_mode_prop(bool) => tree_mode, tree_mode_changed;
+            set_writable_archive(bool) => writable_archive, writable_archive_changed;
+            set_compare_active_prop(bool) => compare_active, compare_active_changed;
+            set_compare_diff_only_prop(bool) => compare_diff_only, compare_diff_only_changed;
             set_entry_filters_active(bool) => entry_filters_active, entry_filters_active_changed;
             set_status(String) => status, status_changed;
             set_path(String) => path, path_changed;
@@ -2110,6 +2241,9 @@ mod rows {
                 rust.refresh = Some(RefreshStage::default());
                 rust.reload_pending = false;
                 rust.closed = false;
+                rust.expanded_tree_dirs.clear();
+                rust.compare_unfiltered = None;
+                rust.tree_load_seq = rust.tree_load_seq.wrapping_add(1);
             } else {
                 self.begin_reset_model();
                 {
@@ -2117,6 +2251,9 @@ mod rows {
                     rust.generation = generation;
                     rust.rows.clear();
                     rust.instant_unfiltered = None;
+                    rust.compare_unfiltered = None;
+                    rust.expanded_tree_dirs.clear();
+                    rust.tree_load_seq = rust.tree_load_seq.wrapping_add(1);
                     rust.base.clear();
                     rust.folder_sizes.clear();
                     // A selection belongs to the rows it was made on. Staying
@@ -2140,6 +2277,9 @@ mod rows {
                 self.set_flattened_prop(false);
             }
             self.set_remote(remote);
+            self.set_writable_archive(dae_core::fs::archive_view::is_writable_archive_path(
+                &requested,
+            ));
             self.load_failed = false;
 
             self.set_finished(false);
@@ -2214,7 +2354,13 @@ mod rows {
                                     worker.deliver_head(base, view.path, view.breadcrumbs, rows, true);
                                 }
                                 Err(error) => {
-                                    worker.fail(crate::errors::friendly_error(&error.to_string()))
+                                    let text = error.to_string();
+                                    if text.contains("fs.archive_encrypted") {
+                                        let wrong = text.contains("fs.archive_wrong_password");
+                                        worker.need_archive_password(requested_path.clone(), wrong);
+                                    } else {
+                                        worker.fail(crate::errors::friendly_error(&text));
+                                    }
                                 }
                             }
                         }
@@ -2880,6 +3026,10 @@ mod rows {
         }
 
         fn resort_if_needed(&mut self) {
+            if self.rows.iter().any(|r| r.tree_depth > 0) {
+                self.resort_rows();
+                return;
+            }
             if self.rows.len() < 2 || rows_are_sorted(&self.rows, &self.order) {
                 return;
             }
@@ -2948,6 +3098,10 @@ mod rows {
             if self.flattened == value {
                 return;
             }
+            if value && self.tree_mode {
+                self.set_tree_mode_prop(false);
+                self.expanded_tree_dirs.clear();
+            }
             self.set_flattened_prop(value);
             self.instant_unfiltered = None;
             if !self.instant_filter.is_empty() {
@@ -2962,6 +3116,298 @@ mod rows {
         fn toggle_flattened(&mut self) {
             let next = !self.flattened;
             self.set_flattened(next);
+        }
+
+        #[qslot]
+        fn set_tree_mode(&mut self, value: bool) {
+            if self.tree_mode == value {
+                return;
+            }
+            self.set_tree_mode_prop(value);
+            if value {
+                if self.flattened {
+                    self.set_flattened_prop(false);
+                    self.instant_unfiltered = None;
+                    if !self.path.is_empty() {
+                        self.reload();
+                    }
+                }
+                return;
+            }
+            self.expanded_tree_dirs.clear();
+            self.tree_load_seq = self.tree_load_seq.wrapping_add(1);
+            if !self.rows.iter().any(|r| r.tree_depth > 0 || r.tree_expanded) {
+                return;
+            }
+            self.begin_reset_model();
+            {
+                let Self {
+                    rows: stored,
+                    selection,
+                    ..
+                } = self;
+                stored.retain(|r| r.tree_depth == 0);
+                for row in stored.iter_mut() {
+                    row.tree_expanded = false;
+                    row.tree_loading = false;
+                }
+                selection.invalidate();
+            }
+            self.end_reset_model();
+            self.publish_counts();
+            self.publish_selection_count();
+            let total = self.rows.len() as i32;
+            self.set_loaded(total);
+        }
+
+        #[qslot]
+        fn toggle_tree_expand(&mut self, row_index: i32) {
+            if !self.tree_mode {
+                return;
+            }
+            let Ok(idx) = usize::try_from(row_index) else {
+                return;
+            };
+            let Some(row) = self.rows.get(idx) else {
+                return;
+            };
+            if row.kind != EntryKind::Directory {
+                return;
+            }
+            let target_path = row.full_path(&self.base);
+            let target_key = tree_norm_key(&target_path);
+            let depth = row.tree_depth;
+
+            if row.tree_expanded {
+                let mut end = idx + 1;
+                while end < self.rows.len() && self.rows[end].tree_depth > depth {
+                    end += 1;
+                }
+                self.rows[idx].tree_expanded = false;
+                self.rows[idx].tree_loading = false;
+                self.expanded_tree_dirs.remove(&target_key);
+                let prefix = format!("{target_key}/");
+                self.expanded_tree_dirs.retain(|k| !k.starts_with(&prefix));
+                let parent_idx = QModelIndex::default();
+                let cell = self.index(idx as i32, 0, &parent_idx);
+                self.data_changed(&cell, &cell);
+
+                if end > idx + 1 {
+                    self.begin_remove_rows(&parent_idx, (idx + 1) as i32, (end - 1) as i32);
+                    let removed: Vec<StoredRow> = self.rows.drain((idx + 1)..end).collect();
+                    self.selection.rows_removed(&removed);
+                    self.end_remove_rows();
+                    self.publish_counts();
+                    self.publish_selection_count();
+                    let total = self.rows.len() as i32;
+                    self.set_loaded(total);
+                }
+                return;
+            }
+
+            if self.rows[idx].tree_loading {
+                return;
+            }
+            self.rows[idx].tree_expanded = true;
+            self.rows[idx].tree_loading = true;
+            self.expanded_tree_dirs.insert(target_key);
+            let parent_idx = QModelIndex::default();
+            let cell = self.index(idx as i32, 0, &parent_idx);
+            self.data_changed(&cell, &cell);
+
+            let seq = self.tree_load_seq.wrapping_add(1);
+            self.tree_load_seq = seq;
+            let generation = self.generation;
+            let base = self.base.clone();
+            let thread = self.get_thread_handle();
+
+            std::thread::spawn(move || {
+                let result: Result<Vec<StoredRow>, String> = vfs::resolve(&target_path)
+                    .and_then(|backend| backend.read_dir(&target_path))
+                    .map(|view| {
+                        view.entries
+                            .iter()
+                            .map(|entry| {
+                                let mut r = StoredRow::from_entry(entry, &base);
+                                r.path = Some(entry.path.clone());
+                                r.tree_depth = depth + 1;
+                                r.tree_parent_path = target_path.clone();
+                                r
+                            })
+                            .collect()
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = thread.invoke_mut(move |model| {
+                    model.finish_expand_tree_dir(generation, target_path, depth, result);
+                });
+            });
+        }
+
+        fn finish_expand_tree_dir(
+            &mut self,
+            generation: u64,
+            parent_path: String,
+            depth: i32,
+            result: Result<Vec<StoredRow>, String>,
+        ) {
+            if self.closed || self.generation != generation || !self.tree_mode {
+                return;
+            }
+            let parent_key = tree_norm_key(&parent_path);
+            let Some(parent_idx) = self.rows.iter().position(|r| {
+                r.tree_depth == depth && tree_norm_key(&r.full_path(&self.base)) == parent_key
+            }) else {
+                return;
+            };
+            self.rows[parent_idx].tree_loading = false;
+            if !self.rows[parent_idx].tree_expanded {
+                let root = QModelIndex::default();
+                let cell = self.index(parent_idx as i32, 0, &root);
+                self.data_changed(&cell, &cell);
+                return;
+            }
+
+            let Ok(raw_children) = result else {
+                self.rows[parent_idx].tree_expanded = false;
+                self.expanded_tree_dirs.remove(&parent_key);
+                let root = QModelIndex::default();
+                let cell = self.index(parent_idx as i32, 0, &root);
+                self.data_changed(&cell, &cell);
+                return;
+            };
+
+            let mut children = self.keep_visible(raw_children);
+            self.decorate_rows(&mut children);
+            if !self.instant_filter.is_empty() {
+                let q = self.instant_filter.clone();
+                children.retain(|r| row_matches_instant(r, &q));
+            }
+            sort_rows(&mut children, &self.order);
+
+            let root = QModelIndex::default();
+            let cell = self.index(parent_idx as i32, 0, &root);
+            self.data_changed(&cell, &cell);
+
+            if children.is_empty() {
+                return;
+            }
+            let tag_paths: Vec<String> = children.iter().map(|r| r.full_path(&self.base)).collect();
+            let insert_at = parent_idx + 1;
+            let last = insert_at + children.len() - 1;
+            self.begin_insert_rows(&root, insert_at as i32, last as i32);
+            self.rows.splice(insert_at..insert_at, children);
+            self.selection.invalidate();
+            self.end_insert_rows();
+
+            self.publish_counts();
+            self.publish_selection_count();
+            let total = self.rows.len() as i32;
+            self.set_loaded(total);
+            if !tag_paths.is_empty() {
+                self.start_tag_load(tag_paths, false);
+            }
+        }
+
+        #[qslot]
+        fn set_compare_state(&mut self, active: bool, diff_only: bool, statuses_json: String) {
+            let map: HashMap<String, String> = if active && !statuses_json.trim().is_empty() {
+                serde_json::from_str(&statuses_json).unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
+            self.compare_statuses = map;
+            if self.compare_active != active {
+                self.set_compare_active_prop(active);
+            }
+            let effective_diff = active && diff_only;
+            if self.compare_diff_only != effective_diff {
+                self.set_compare_diff_only_prop(effective_diff);
+            }
+            self.rebuild_compare_diff_filter();
+            let count = self.rows.len();
+            if count > 0 {
+                let root = QModelIndex::default();
+                let top = self.index(0, 0, &root);
+                let bottom = self.index(count as i32 - 1, 0, &root);
+                self.data_changed(&top, &bottom);
+            }
+        }
+
+        fn rebuild_compare_diff_filter(&mut self) {
+            let is_diff = |status: &str| {
+                matches!(
+                    status,
+                    "onlyLeft" | "onlyRight" | "newer" | "older" | "diffHash"
+                )
+            };
+            if self.compare_active && self.compare_diff_only {
+                let mut source = if let Some(all) = self.compare_unfiltered.clone() {
+                    all
+                } else {
+                    let cur = self.rows.clone();
+                    self.compare_unfiltered = Some(cur.clone());
+                    cur
+                };
+                let base = self.base.clone();
+                source.retain(|r| {
+                    let key = tree_norm_key(&r.full_path(&base));
+                    let st = self
+                        .compare_statuses
+                        .get(&key)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    is_diff(st)
+                });
+                self.begin_reset_model();
+                self.rows = source;
+                self.selection.invalidate();
+                self.end_reset_model();
+                self.publish_counts();
+                self.publish_selection_count();
+                let total = self.rows.len() as i32;
+                self.set_loaded(total);
+            } else if let Some(mut restored) = self.compare_unfiltered.take() {
+                let order = self.order;
+                let base = self.base.clone();
+                if restored.iter().any(|r| r.tree_depth > 0) {
+                    restored = sort_tree_preserving_hierarchy(restored, &order, &base);
+                } else {
+                    sort_rows(&mut restored, &order);
+                }
+                self.begin_reset_model();
+                self.rows = restored;
+                self.selection.invalidate();
+                self.end_reset_model();
+                self.publish_counts();
+                self.publish_selection_count();
+                let total = self.rows.len() as i32;
+                self.set_loaded(total);
+            }
+        }
+
+        pub(super) fn handle_archive_password_required(
+            &mut self,
+            generation: u64,
+            requested_path: String,
+            wrong_password: bool,
+        ) {
+            if self.generation != generation {
+                return;
+            }
+            self.stream_id = None;
+            self.reload_pending = false;
+            self.load_failed = true;
+            self.refresh = None;
+            let archive_target = dae_core::fs::archive_view::archive_target_from_url(&requested_path)
+                .unwrap_or(requested_path);
+            let message = if wrong_password {
+                "密码不正确，请重新输入。".to_owned()
+            } else {
+                "此压缩包已加密，请输入密码以浏览内容。".to_owned()
+            };
+            self.set_status(message.clone());
+            self.set_finished(true);
+            self.archive_password_required(archive_target, message);
         }
 
         /// Filters already-loaded rows in memory (supporting literal substrings
@@ -3079,7 +3525,11 @@ mod rows {
             // saves the scroll position). `DAE_LOG=debug` prints it next to the
             // watcher lines.
             let sort_started = std::time::Instant::now();
-            sort_rows(&mut rows, &order);
+            if rows.iter().any(|r| r.tree_depth > 0) {
+                rows = sort_tree_preserving_hierarchy(rows, &order, &self.base);
+            } else {
+                sort_rows(&mut rows, &order);
+            }
             let sort_ms = sort_started.elapsed().as_secs_f64() * 1e3;
             let total = rows.len() as i32;
             let reset_started = std::time::Instant::now();
@@ -3161,6 +3611,14 @@ mod rows {
                 .get(row as usize)
                 .map(|entry| entry.full_path(&self.base))
                 .unwrap_or_default()
+        }
+
+        #[qslot]
+        fn tree_expanded_at(&self, row: i32) -> bool {
+            usize::try_from(row)
+                .ok()
+                .and_then(|idx| self.rows.get(idx))
+                .is_some_and(|r| r.tree_expanded)
         }
 
         #[qslot]
@@ -3660,6 +4118,10 @@ mod rows {
         }
 
         fn sort_at_completion(&mut self) {
+            if self.rows.iter().any(|r| r.tree_depth > 0) {
+                self.resort_rows();
+                return;
+            }
             if self.rows.len() < 2 || rows_are_sorted(&self.rows, &self.order) {
                 return;
             }
@@ -4460,6 +4922,13 @@ impl QtBatchTarget {
         self.thread
             .invoke_mut(move |model| model.mark_failed(generation, message));
     }
+
+    fn need_archive_password(&self, requested_path: String, wrong_password: bool) {
+        let generation = self.generation;
+        self.thread.invoke_mut(move |model| {
+            model.handle_archive_password_required(generation, requested_path, wrong_password)
+        });
+    }
 }
 
 impl BatchTarget for QtBatchTarget {
@@ -4928,11 +5397,38 @@ mod tests {
             group_rank: 0,
             tag_ids: Vec::new(),
             tag_sort: String::new(),
+            tree_depth: 0,
+            tree_parent_path: String::new(),
+            tree_expanded: false,
+            tree_loading: false,
         }
     }
 
     fn names(rows: &[StoredRow]) -> Vec<&str> {
         rows.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    #[test]
+    fn sort_tree_keeps_expanded_children_under_their_parent() {
+        let mut parent_a = stored("alpha", EntryKind::Directory, 0, 10, false);
+        parent_a.tree_expanded = true;
+        let mut child_b = stored("b.txt", EntryKind::File, 200, 10, false);
+        child_b.tree_depth = 1;
+        child_b.tree_parent_path = "K:/root/alpha".to_owned();
+        child_b.path = Some("K:/root/alpha/b.txt".to_owned());
+        let mut child_a = stored("a.txt", EntryKind::File, 50, 10, false);
+        child_a.tree_depth = 1;
+        child_a.tree_parent_path = "K:/root/alpha".to_owned();
+        child_a.path = Some("K:/root/alpha/a.txt".to_owned());
+        let root_z = stored("zeta.txt", EntryKind::File, 500, 10, false);
+
+        let order = ViewOrder::default();
+        let sorted = sort_tree_preserving_hierarchy(
+            vec![root_z, child_b, parent_a, child_a],
+            &order,
+            "K:/root/",
+        );
+        assert_eq!(names(&sorted), vec!["alpha", "a.txt", "b.txt", "zeta.txt"]);
     }
 
     #[test]

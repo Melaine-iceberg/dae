@@ -123,6 +123,19 @@ pub fn query(root: &str, text: &str, limit: usize) -> Vec<String> {
     store.query(text, &[root.to_owned()], limit)
 }
 
+/// Streams indexed paths under `root` matching the coarse SQLite filter plan
+/// extracted from `parsed` until `accept` returns [`std::ops::ControlFlow::Break(())`].
+pub fn query_advanced(
+    root: &str,
+    parsed: &crate::fs::search_query::SearchQuery,
+    accept: impl FnMut(&str) -> std::ops::ControlFlow<()>,
+) {
+    let Some(store) = store() else {
+        return;
+    };
+    store.query_advanced(parsed, &[root.to_owned()], accept);
+}
+
 /// Starts (once) the workers that turn `root`'s subtree into index rows.
 ///
 /// Never blocking, never failing: the call site is the search the user is

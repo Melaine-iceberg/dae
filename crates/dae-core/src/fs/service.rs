@@ -497,7 +497,28 @@ pub async fn delete_entries(
             control,
         );
 
-        let result = if targets
+        let single_writable_zip = targets.first().and_then(|first| {
+            if !super::archive_view::is_writable_archive_path(&first.path) {
+                return None;
+            }
+            let target_zip = super::archive_view::archive_target_from_url(&first.path)?;
+            let all_same = targets.iter().all(|item| {
+                super::archive_view::archive_target_from_url(&item.path).as_deref()
+                    == Some(target_zip.as_str())
+            });
+            all_same.then_some(target_zip)
+        });
+
+        let result = if let Some(zip_path) = single_writable_zip {
+            let res = super::archive_view::zip_remove_entries(Path::new(&zip_path), &probe);
+            if res.is_ok() {
+                for p in &probe {
+                    progress.advance(Path::new(p));
+                }
+                progress.finish();
+            }
+            res
+        } else if targets
             .iter()
             .all(|target| vfs::is_local_path(&target.path))
         {

@@ -2,7 +2,8 @@
 use super::directory::{entry_kind, entry_state_flags, modified_at_millis};
 use super::ignores;
 use crate::fs::error::FileSystemError;
-use crate::fs::search::SearchFilters;
+use crate::fs::search::{SearchFilters, build_tag_eval_context};
+use crate::fs::search_query::{QueryEvalContext, SearchCandidate, SearchQuery};
 use crate::fs::types::{
     EntryKind, SearchEntry, SearchResponse, canonical_path, entry_kind_rank, path_to_string,
 };
@@ -53,6 +54,19 @@ pub fn search_directory_sync(
         return Err(FileSystemError::NotDirectory(path_to_string(&path)));
     }
 
+    let parsed = SearchQuery::parse(query);
+    if parsed.has_syntax && parsed.is_empty() {
+        return Ok(SearchResponse {
+            entries: Vec::new(),
+            truncated: false,
+        });
+    }
+    let tag_ctx = if parsed.referenced_tags.is_empty() {
+        None
+    } else {
+        Some(Arc::new(build_tag_eval_context(&parsed.referenced_tags)))
+    };
+
     let folded_query = query.to_lowercase();
     let shared = Arc::new(SearchShared {
         entries: Mutex::new(Vec::new()),
@@ -61,30 +75,37 @@ pub fn search_directory_sync(
     });
     let filters = filters.clone();
     let root = Arc::new(path);
+    let ranking_needles = parsed.ranking_needles();
 
     #[cfg(windows)]
-    search_walk_windows(root.as_path(), &folded_query, &filters, &shared)?;
+    search_walk_windows(
+        root.as_path(),
+        &folded_query,
+        &parsed,
+        tag_ctx.as_deref(),
+        &filters,
+        &shared,
+    )?;
 
     #[cfg(not(windows))]
     {
         let mut builder = WalkBuilder::new(root.as_path());
         builder.standard_filters(false).follow_links(false);
-        // The three search scopes are one walk with a bound: "this folder" is a
-        // depth of one, "subfolders" and "all locations" are unbounded. A depth
-        // cap is cheaper than walking a volume and dropping the deep rows after.
         builder.max_depth(filters.max_depth);
-        // VCS and dependency directories are not what a name search is looking for;
-        // see [`ignores`] for the list and why it is a descendant rule.
         builder.overrides(ignores::default_overrides(root.as_path())?);
 
         let run_shared = Arc::clone(&shared);
         let run_root = Arc::clone(&root);
         let run_query: Arc<str> = Arc::from(folded_query.as_str());
+        let run_parsed = Arc::new(parsed.clone());
+        let run_tag_ctx = tag_ctx.clone();
 
         builder.build_parallel().run(move || {
             let shared = Arc::clone(&run_shared);
             let root = Arc::clone(&run_root);
             let folded_query = Arc::clone(&run_query);
+            let parsed = Arc::clone(&run_parsed);
+            let tag_ctx = run_tag_ctx.clone();
             let filters = filters.clone();
 
             Box::new(move |result| {
@@ -103,7 +124,30 @@ pub fn search_directory_sync(
                 }
 
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.to_lowercase().contains(&*folded_query) {
+                let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+                let rel_path = path_to_string(entry.path().strip_prefix(root.as_ref()).unwrap_or(entry.path()));
+                if is_dir && parsed.should_prune_dir(&name, &rel_path) {
+                    return WalkState::Skip;
+                }
+                if !parsed.has_syntax && !name.to_lowercase().contains(&*folded_query) {
+                    return WalkState::Continue;
+                }
+
+                let candidate = build_search_entry(&entry, &name, &root);
+                if parsed.has_syntax {
+                    let cand_ref = SearchCandidate {
+                        name: &candidate.name,
+                        path: &candidate.path,
+                        relative_path: &candidate.relative_path,
+                        is_dir: candidate.kind == EntryKind::Directory,
+                        size: candidate.size,
+                        modified_at: candidate.modified_at,
+                    };
+                    if !parsed.matches(&cand_ref, tag_ctx.as_deref()) {
+                        return WalkState::Continue;
+                    }
+                }
+                if !filters.keeps(&candidate) {
                     return WalkState::Continue;
                 }
 
@@ -113,13 +157,8 @@ pub fn search_directory_sync(
                     if entries.len() >= MAX_SEARCH_CANDIDATES {
                         true
                     } else {
-                        let candidate = build_search_entry(&entry, &name, &root);
-                        if filters.keeps(&candidate) {
-                            entries.push(candidate);
-                            false
-                        } else {
-                            false
-                        }
+                        entries.push(candidate);
+                        false
                     }
                 };
 
@@ -146,8 +185,13 @@ pub fn search_directory_sync(
     // matches than the list carries.
     let truncated = capped || candidates.len() > MAX_SEARCH_RESULTS;
 
+    let ranked = if parsed.has_syntax {
+        rank_and_truncate_needles(candidates, &ranking_needles)
+    } else {
+        rank_and_truncate(candidates, &folded_query)
+    };
     Ok(SearchResponse {
-        entries: rank_and_truncate(candidates, &folded_query),
+        entries: ranked,
         truncated,
     })
 }
@@ -162,6 +206,8 @@ pub fn search_directory_sync(
 fn search_walk_windows(
     root: &std::path::Path,
     folded_query: &str,
+    parsed: &SearchQuery,
+    tag_ctx: Option<&QueryEvalContext>,
     filters: &SearchFilters,
     shared: &SearchShared<'_>,
 ) -> Result<(), FileSystemError> {
@@ -202,25 +248,53 @@ fn search_walk_windows(
                             continue;
                         }
 
-                        let name = entry.name();
-                        let name = name.to_string_lossy();
-                        if name.to_lowercase().contains(&folded_query) {
-                            let kind = if entry.is_symlink() {
-                                EntryKind::Symlink
-                            } else if entry.is_directory() {
-                                EntryKind::Directory
-                            } else {
-                                EntryKind::File
+                        let name_os = entry.name();
+                        let name = name_os.to_string_lossy();
+                        let rel_path_buf = path.strip_prefix(root).unwrap_or(&path);
+                        let rel_string = if parsed.has_syntax {
+                            Some(path_to_string(rel_path_buf))
+                        } else {
+                            None
+                        };
+
+                        let kind = if entry.is_symlink() {
+                            EntryKind::Symlink
+                        } else if entry.is_directory() {
+                            EntryKind::Directory
+                        } else {
+                            EntryKind::File
+                        };
+                        let modified_at = entry.modified_millis();
+                        let size = (kind == EntryKind::File).then(|| entry.size());
+                        let path_str = path_to_string(&path);
+                        let rel_str = rel_string.unwrap_or_else(|| path_to_string(rel_path_buf));
+
+                        if parsed.has_syntax && is_dir && parsed.should_prune_dir(&name, &rel_str) {
+                            continue;
+                        }
+
+                        let matched = if parsed.has_syntax {
+                            let cand = SearchCandidate {
+                                name: &name,
+                                path: &path_str,
+                                relative_path: &rel_str,
+                                is_dir: kind == EntryKind::Directory,
+                                size,
+                                modified_at,
                             };
+                            parsed.matches(&cand, tag_ctx)
+                        } else {
+                            name.to_lowercase().contains(&folded_query)
+                        };
+
+                        if matched {
                             let candidate = SearchEntry {
                                 name: name.into_owned(),
-                                path: path_to_string(&path),
-                                relative_path: path_to_string(
-                                    path.strip_prefix(root).unwrap_or(&path),
-                                ),
+                                path: path_str,
+                                relative_path: rel_str,
                                 kind,
-                                modified_at: entry.modified_millis(),
-                                size: (kind == EntryKind::File).then(|| entry.size()),
+                                modified_at,
+                                size,
                                 hidden: entry.attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0,
                                 read_only: entry.attributes() & FILE_ATTRIBUTE_READONLY.0 != 0,
                             };
@@ -377,14 +451,24 @@ fn build_search_entry(entry: &ignore::DirEntry, name: &str, root: &PathBuf) -> S
 /// per comparison before — several thousand `to_lowercase` allocations to order
 /// a few hundred rows.
 pub(crate) fn rank_and_truncate(candidates: Vec<SearchEntry>, query: &str) -> Vec<SearchEntry> {
+    if query.is_empty() {
+        return rank_and_truncate_needles(candidates, &[]);
+    }
+    rank_and_truncate_needles(candidates, &[query.to_string()])
+}
+
+pub(crate) fn rank_and_truncate_needles(
+    candidates: Vec<SearchEntry>,
+    needles: &[String],
+) -> Vec<SearchEntry> {
     let mut ranked: Vec<(String, SearchEntry)> = candidates
         .into_iter()
         .map(|entry| (entry.name.to_lowercase(), entry))
         .collect();
 
     ranked.sort_by(|(left_name, left), (right_name, right)| {
-        match_rank(left_name, query)
-            .cmp(&match_rank(right_name, query))
+        best_needle_rank(left_name, needles)
+            .cmp(&best_needle_rank(right_name, needles))
             .then_with(|| entry_kind_rank(&left.kind).cmp(&entry_kind_rank(&right.kind)))
             .then_with(|| left_name.cmp(right_name))
             .then_with(|| left.relative_path.cmp(&right.relative_path))
@@ -395,6 +479,20 @@ pub(crate) fn rank_and_truncate(candidates: Vec<SearchEntry>, query: &str) -> Ve
         .take(MAX_SEARCH_RESULTS)
         .map(|(_, entry)| entry)
         .collect()
+}
+
+fn best_needle_rank(name: &str, needles: &[String]) -> u8 {
+    if needles.is_empty() {
+        return 2;
+    }
+    let mut best = 2u8;
+    for q in needles {
+        best = best.min(match_rank(name, q));
+        if best == 0 {
+            break;
+        }
+    }
+    best
 }
 
 fn match_rank(name: &str, query: &str) -> u8 {

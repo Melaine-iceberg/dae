@@ -33,6 +33,10 @@ Item {
         : (tab !== null ? tab.listing : null)
     /// The tab is browsing a network backend, so local-only actions (OS open,
     /// recycle bin, thumbnail extraction) are routed through the window.
+    readonly property bool writableArchive: tab !== null && tab.listing !== null
+        && tab.listing.writableArchive
+    readonly property bool treeActive: ExplorerPrefs.treeInList
+        && viewMode === "list" && searchModel === null
     readonly property bool remote: tab !== null
         && (tab.listing.remote
             || /^(smb|sftp|ftp|webdav|webdavs|cloud):\/\//i.test(tab.listing.path))
@@ -226,8 +230,18 @@ Item {
     readonly property string highlightNeedle: {
         if (root.searchModel === null)
             return ""
-        // `tag:` tokens narrow the search without appearing in file names.
-        return root.searchQuery.trim().replace(/tag:[^\s]+/g, "").trim()
+        const tokens = root.searchQuery.trim().split(/[\s|()]+/)
+        for (let i = 0; i < tokens.length; i += 1) {
+            const tok = tokens[i]
+            if (!tok || tok === "OR" || tok.startsWith("-"))
+                continue
+            if (/^(ext|size|dm|modified|tag)[：:]/i.test(tok))
+                continue
+            const stripped = tok.replace(/^["']|["']$/g, "").replace(/[*?]/g, "")
+            if (stripped !== "")
+                return stripped
+        }
+        return ""
     }
 
     property real dpr: Screen.devicePixelRatio
@@ -747,6 +761,7 @@ Item {
     /// user presses Enter. The commit itself belongs to the shell, because
     /// the undo record and the listing reload do.
     property string renamePath: ""
+    property real activeRenameIndent: 0
     property string renameDraft: ""
     property string renameError: ""
     property string renameOriginalName: ""
@@ -1712,7 +1727,7 @@ Item {
     /// the caller falls back to the modal prompt.
     function beginRename(path: string): bool {
         if (path === "" || root.model === null || root.searchModel !== null
-                || root.viewMode !== "list" || root.remote)
+                || root.viewMode !== "list" || (root.remote && !root.writableArchive))
             return false
         const index = root.model.indexOfPath(path)
         if (index < 0)
@@ -1859,19 +1874,29 @@ Item {
                 root.handleActivate(index)
             return true
         }
-        // Yazi-style directory and archive traversal in list view: Right enters
-        // folders or browsable archives, Left climbs to the parent folder.
+        // Tree-in-List Left/Right expands or collapses inline before falling
+        // back to traversing directories/archives.
         if (root.viewMode === "list"
                 && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier
                                        | Qt.MetaModifier | Qt.ShiftModifier)) === 0) {
             if (event.key === Qt.Key_Right && index >= 0 && root.model !== null) {
                 const path = root.pathAtIndex(index)
                 const isDir = root.model.isDirectoryAt(index)
+                if (root.treeActive && isDir && root.tab !== null && root.tab.listing !== null
+                        && !root.tab.listing.treeExpandedAt(index)) {
+                    root.tab.listing.toggleTreeExpand(index)
+                    return true
+                }
                 if (path !== "" && (isDir || (!root.remote && Workspace.isBrowsableArchive(path)))) {
                     root.activatePath(path, isDir)
                     return true
                 }
             } else if (event.key === Qt.Key_Left) {
+                if (root.treeActive && index >= 0 && root.tab !== null && root.tab.listing !== null
+                        && root.tab.listing.treeExpandedAt(index)) {
+                    root.tab.listing.toggleTreeExpand(index)
+                    return true
+                }
                 root.upRequested()
                 return true
             }
@@ -2320,6 +2345,34 @@ Item {
                 /// A symlink whose target no longer resolves. The listing
                 /// pipeline decided this once while it had the path in hand.
                 required property bool brokenLink
+                required property int treeDepth
+                required property bool treeExpanded
+                required property bool treeLoading
+                required property string compareStatus
+
+                readonly property real treeIndent: root.treeActive
+                    ? (16 + row.treeDepth * 16) : 0
+                readonly property string compareLabel: row.compareStatus === "onlyLeft"
+                    ? qsTr("仅左侧")
+                    : (row.compareStatus === "onlyRight" ? qsTr("仅右侧")
+                        : (row.compareStatus === "newer" ? qsTr("较新")
+                            : (row.compareStatus === "older" ? qsTr("较旧")
+                                : (row.compareStatus === "diffHash" ? qsTr("内容不同") : ""))))
+                readonly property color compareBadgeColor: row.compareStatus === "newer"
+                    ? Theme.success
+                    : (row.compareStatus === "older" ? Theme.warning
+                        : (row.compareStatus === "diffHash" ? Theme.danger : Theme.accent))
+                readonly property color compareWash: row.compareStatus === "newer"
+                    ? Theme.mix(Theme.success, Theme.surface, Theme.dark ? 0.85 : 0.92)
+                    : (row.compareStatus === "older"
+                        ? Theme.mix(Theme.warning, Theme.surface, Theme.dark ? 0.86 : 0.92)
+                        : (row.compareStatus === "diffHash"
+                            ? Theme.mix(Theme.danger, Theme.surface, Theme.dark ? 0.85 : 0.92)
+                            : ((row.compareStatus === "onlyLeft" || row.compareStatus === "onlyRight")
+                                ? Theme.mix(Theme.accent, Theme.surface, Theme.dark ? 0.85 : 0.92)
+                                : "transparent")))
+
+                onEditingChanged: if (row.editing) root.activeRenameIndent = row.treeIndent
 
                 /// The row stops at the column track's cap; ListView leaves the
                 /// rest of the viewport as background, exactly like the
@@ -2481,7 +2534,8 @@ Item {
                             : Theme.accentSoftStrong)
                         : (row.selected ? Theme.selection
                             : row.dropTarget ? Theme.accentSoft
-                            : (rowHover.containsMouse ? Theme.hover : "transparent"))
+                            : (rowHover.containsMouse ? Theme.hover
+                                : (row.compareLabel !== "" ? row.compareWash : "transparent")))
                     border.width: (row.dropTarget || row.focusedCursor) ? 2 : 0
                     border.color: Theme.accent
                     Accessible.ignored: true
@@ -2496,9 +2550,56 @@ Item {
                 /// Built-in cached `fileglyph://` stays a direct Image (no extra
                 /// `FileIcon` wrapper or unused `knownFolder` Loader at 18 dp);
                 /// thumbnails and system icons load on demand in `externalIconLoader`.
+                Item {
+                    id: treeDisclosure
+                    x: 8 + row.treeDepth * 16
+                    width: 20
+                    height: parent.height
+                    visible: root.treeActive && row.isDir
+                    z: 5
+                    Accessible.ignored: true
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        kind: row.treeLoading ? "refresh" : "chevronRight"
+                        size: 11
+                        tone: row.treeLoading
+                            ? Theme.accent
+                            : (treeDisclosureArea.containsMouse ? Theme.ink : Theme.inkTertiary)
+                        rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
+
+                        Behavior on rotation {
+                            NumberAnimation { duration: Motion.snap; easing.type: Easing.OutCubic }
+                        }
+                    }
+
+                    MouseArea {
+                        id: treeDisclosureArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        preventStealing: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: row.treeExpanded
+                            ? qsTr("折叠文件夹 %1").arg(row.name)
+                            : qsTr("展开文件夹 %1").arg(row.name)
+                        onPressed: function (mouse) {
+                            mouse.accepted = true
+                        }
+                        onClicked: function (mouse) {
+                            mouse.accepted = true
+                            if (root.tab !== null && root.tab.listing !== null)
+                                root.tab.listing.toggleTreeExpand(row.index)
+                        }
+                        onDoubleClicked: function (mouse) {
+                            mouse.accepted = true
+                        }
+                    }
+                }
+
                 Image {
                     id: glyphIcon
-                    x: 16
+                    x: 16 + row.treeIndent
                     width: 18
                     height: 18
                     anchors.verticalCenter: parent.verticalCenter
@@ -2521,7 +2622,7 @@ Item {
 
                 Loader {
                     id: externalIconLoader
-                    x: 16
+                    x: 16 + row.treeIndent
                     width: 18
                     height: 18
                     anchors.verticalCenter: parent.verticalCenter
@@ -2545,7 +2646,7 @@ Item {
                 /// §6.3.2's status mark: loaded only on rows that actually have a
                 /// broken-link, lock, cloud or transfer status (~99% stay unloaded).
                 Loader {
-                    x: 16 + 18 - 8
+                    x: 16 + row.treeIndent + 18 - 8
                     y: glyphIcon.y + glyphIcon.height - 9
                     width: 9
                     height: 9
@@ -2639,7 +2740,7 @@ Item {
                 /// three tag dots and — in a search — the relative path.
                 Row {
                     id: nameCell
-                    x: 42
+                    x: 42 + row.treeIndent
                     width: Math.max(0, detailsRow.x - 8 - x
                         - (rowTrailing.visible ? rowTrailing.width + 6 : 0))
                     height: parent.height
@@ -2745,19 +2846,44 @@ Item {
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 6
-                    visible: row.warningText !== "" && !row.editing
+                    visible: (row.compareLabel !== "" || row.warningText !== "") && !row.editing
                     Accessible.ignored: true
 
                     Rectangle {
+                        id: rowCompareBadge
+                        visible: row.compareLabel !== ""
+                        height: 18
+                        implicitWidth: compareBadgeLabel.implicitWidth + 10
+                        radius: height / 2
+                        y: Math.round((parent.height - height) / 2)
+                        color: Theme.mix(row.compareBadgeColor, Theme.surface, Theme.dark ? 0.78 : 0.88)
+                        border.width: 1
+                        border.color: Theme.mix(row.compareBadgeColor, Theme.hairline, Theme.dark ? 0.55 : 0.65)
+                        Accessible.ignored: true
+
+                        Text {
+                            id: compareBadgeLabel
+                            anchors.centerIn: parent
+                            text: row.compareLabel
+                            font.family: Theme.sans
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: row.compareBadgeColor
+                        }
+                    }
+
+                    Rectangle {
+                        visible: row.warningText !== ""
                         width: 6
                         height: 6
                         radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
+                        y: Math.round((parent.height - height) / 2)
                         color: row.brokenLink ? Theme.danger : Theme.warning
                     }
 
                     Text {
-                        anchors.verticalCenter: parent.verticalCenter
+                        visible: row.warningText !== ""
+                        y: Math.round((parent.height - height) / 2)
                         text: row.warningText
                         color: row.brokenLink ? Theme.danger : Theme.warning
                         font.pixelSize: Theme.typeMicro
@@ -3085,7 +3211,7 @@ Item {
             /// keeps 0 rename items inside the ~165 recycled row delegates.
             Loader {
                 id: renameOverlay
-                x: 42
+                x: 42 + (root.treeActive ? root.activeRenameIndent : 0)
                 y: list.currentItem !== null ? list.currentItem.y - list.contentY : 0
                 width: Math.max(0, root.detailsLeft - 8 - x)
                 height: root.rowHeight

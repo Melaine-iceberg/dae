@@ -106,6 +106,8 @@ const QML_FILES: &[(&str, &str)] = &[
         "qml/ArchivePasswordDialog.qml",
     ),
     ("../../qml/TearOffWindow.qml", "qml/TearOffWindow.qml"),
+    ("../../qml/SpaceAnalyzerDialog.qml", "qml/SpaceAnalyzerDialog.qml"),
+    ("../../qml/WorkspaceManagerDialog.qml", "qml/WorkspaceManagerDialog.qml"),
     ("../../qml/DialogFocus.js", "qml/DialogFocus.js"),
     ("../../qml/Localize.js", "qml/Localize.js"),
     ("../../qml/Shell.js", "qml/Shell.js"),

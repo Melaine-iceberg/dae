@@ -65,6 +65,7 @@ Item {
     signal tabSearchRequested(real x, real y)
     /// Files dropped on a chip: the shell moves them into that tab's folder.
     signal filesDropped(int index, var paths)
+    signal tabLockRootClicked(int index)
 
     implicitHeight: Theme.shellTitle
     height: Theme.shellTitle
@@ -890,14 +891,90 @@ Item {
                             radius: 2.5
                             color: Theme.tertiary
                         }
+                        // Small lock badge on locked-root pinned tabs.
+                        Item {
+                            visible: tabItem.pinned && tabItem.modelData && tabItem.modelData.locked
+                            anchors.left: parent.left
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: -3
+                            anchors.bottomMargin: -2
+                            width: 8
+                            height: 9
+                            Rectangle {
+                                x: 1.5; y: 0; width: 5; height: 4; radius: 2
+                                color: "transparent"; border.width: 1.2; border.color: Theme.accent
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom; width: 8; height: 6; radius: 1.5
+                                color: Theme.accent
+                            }
+                        }
+                    }
+
+                    // Clickable locked-root badge on unpinned locked tabs.
+                    Item {
+                        id: lockBadge
+                        visible: !tabItem.pinned && tabItem.modelData && tabItem.modelData.locked
+                        anchors.right: tabItem.closeLaidOut ? closeButton.left : parent.right
+                        anchors.rightMargin: tabItem.closeLaidOut ? 4 : 8
+                        y: Math.round((parent.height - height) / 2)
+                        width: 16
+                        height: 16
+                        z: 2
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: lockBadgeMouse.containsMouse ? Theme.accentSoft : "transparent"
+                        }
+
+                        Item {
+                            anchors.centerIn: parent
+                            width: 9
+                            height: 11
+
+                            Rectangle {
+                                x: 2; y: 0; width: 5; height: 5; radius: 2.5
+                                color: "transparent"
+                                border.width: 1.3
+                                border.color: Theme.accent
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                width: 9
+                                height: 7
+                                radius: 1.5
+                                color: Theme.accent
+                            }
+                        }
+
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("回到锁定根目录")
+                        Accessible.onPressAction: root.tabLockRootClicked(tabItem.index)
+
+                        MouseArea {
+                            id: lockBadgeMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.ignored: true
+                            onClicked: root.tabLockRootClicked(tabItem.index)
+                        }
+
+                        ToolTip {
+                            text: tabItem.modelData && tabItem.modelData.locked
+                                ? qsTr("已锁定：%1（点击回到根目录）").arg(tabItem.modelData.lockedRoot)
+                                : ""
+                        }
                     }
 
                     Text {
                         visible: !tabItem.pinned && width >= 96
                         anchors.left: tabFavicon.right
                         anchors.leftMargin: 8
-                        anchors.right: tabItem.closeLaidOut ? closeButton.left : parent.right
-                        anchors.rightMargin: tabItem.closeLaidOut ? 4 : 12
+                        anchors.right: lockBadge.visible ? lockBadge.left
+                            : (tabItem.closeLaidOut ? closeButton.left : parent.right)
+                        anchors.rightMargin: (lockBadge.visible || tabItem.closeLaidOut) ? 4 : 12
                         y: 0
                         height: parent.height
                         verticalAlignment: Text.AlignVCenter

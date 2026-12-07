@@ -4059,6 +4059,77 @@ mod workspace_impl {
                 }
             }
         }
+
+        #[qslot]
+        fn set_archive_browse_password(&mut self, archive_path: String, password: String) {
+            if archive_path.trim().is_empty() {
+                return;
+            }
+            dae_core::fs::archive_view::set_archive_password(
+                Path::new(archive_path.trim()),
+                &password,
+            );
+        }
+
+        #[qslot]
+        fn clear_archive_browse_password(&mut self, archive_path: String) {
+            if archive_path.trim().is_empty() {
+                return;
+            }
+            dae_core::fs::archive_view::clear_archive_password(Path::new(archive_path.trim()));
+        }
+
+        #[qslot]
+        fn is_writable_archive(&self, path: String) -> bool {
+            dae_core::fs::archive_view::is_writable_archive_path(&path)
+        }
+
+        #[qslot]
+        fn archive_target_path(&self, path: String) -> String {
+            dae_core::fs::archive_view::archive_target_from_url(&path).unwrap_or_default()
+        }
+
+        #[qslot]
+        fn resolve_sync_path(&self, base_path: String, step_name: String, go_up: bool) -> String {
+            let trimmed = base_path.trim();
+            if trimmed.is_empty() {
+                return String::new();
+            }
+            if go_up {
+                if let Ok(url) = dae_core::fs::url::EntryUrl::parse(trimmed) {
+                    if let Some((parent, _)) = url.pop() {
+                        return parent.to_string();
+                    }
+                    return String::new();
+                }
+                let p = Path::new(trimmed);
+                return p
+                    .parent()
+                    .map(|pp| pp.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+            }
+            let name = step_name.trim();
+            if name.is_empty() {
+                return String::new();
+            }
+            if let Ok(url) = dae_core::fs::url::EntryUrl::parse(trimmed) {
+                if !matches!(url.location(), dae_core::fs::url::Location::Local { .. }) {
+                    let joined = url.join(name).to_string();
+                    if let Ok(backend) = vfs::resolve(&joined) {
+                        if backend.stat(&joined).is_ok_and(|s| s.kind == EntryKind::Directory) {
+                            return joined;
+                        }
+                    }
+                    return String::new();
+                }
+            }
+            let joined = Path::new(trimmed).join(name);
+            if joined.is_dir() {
+                dae_core::fs::types::normalize_path_for_display(&joined.to_string_lossy())
+            } else {
+                String::new()
+            }
+        }
     }
 }
 

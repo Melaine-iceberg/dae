@@ -13,7 +13,7 @@
 use super::actions::command_available;
 use super::archive::zip_error;
 use super::error::FileSystemError;
-use super::local::build_breadcrumbs;
+use super::local::{build_breadcrumbs, validate_entry_name};
 use super::search::SearchFilters;
 use super::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, FileProperties, NewEntryKind,
@@ -23,12 +23,15 @@ use super::url::{EntryUrl, Location};
 use super::vfs::{FileSystemBackend, SharedBackend};
 use flate2::read::GzDecoder;
 use sevenz_rust2::{Archive as SevenZipArchive, BlockDecoder, EncoderMethod, Password};
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child as ProcessChild, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::SystemTime;
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 /// The archive formats this backend can browse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +113,70 @@ pub fn is_browsable_archive_path(path: &str) -> bool {
     super::vfs::is_local_path(path) && BrowsedFormat::of_path(Path::new(path)).is_ok()
 }
 
+/// Returns the local archive file path when `path` is an `archive:` URL.
+pub fn archive_target_from_url(path: &str) -> Option<String> {
+    let url = EntryUrl::parse(path).ok()?;
+    let Location::Archive { target, .. } = url.location() else {
+        return None;
+    };
+    target.local_path().map(str::to_owned)
+}
+
+/// True when `path` points inside a local `.zip` archive supporting incremental write-back.
+pub fn is_writable_archive_path(path: &str) -> bool {
+    let Some(target) = archive_target_from_url(path) else {
+        return false;
+    };
+    BrowsedFormat::detect(Path::new(&target)) == Some(BrowsedFormat::Zip)
+}
+
+fn password_key(target: &Path) -> PathBuf {
+    let canon = super::types::canonical_path(target).unwrap_or_else(|_| target.to_path_buf());
+    #[cfg(windows)]
+    {
+        PathBuf::from(canon.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        canon
+    }
+}
+
+fn archive_passwords() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static PASSWORDS: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &PASSWORDS
+}
+
+fn cached_password(target: &Path) -> Option<String> {
+    archive_passwords()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&password_key(target)).cloned())
+}
+
+/// Stores an in-memory password for browsing/opening encrypted entries of `target`
+/// and invalidates any cached member index for `target`.
+pub fn set_archive_password(target: &Path, password: &str) {
+    if let Ok(mut map) = archive_passwords().lock() {
+        map.insert(password_key(target), password.to_owned());
+    }
+    invalidate_cache(target);
+}
+
+/// Clears any cached browse password for `target` and drops its cached index.
+pub fn clear_archive_password(target: &Path) {
+    if let Ok(mut map) = archive_passwords().lock() {
+        map.remove(&password_key(target));
+    }
+    invalidate_cache(target);
+}
+
+/// True when a browse password has been supplied for `target` in this session.
+pub fn has_archive_password(target: &Path) -> bool {
+    cached_password(target).is_some()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExternalTool {
     SevenZip(&'static str),
@@ -138,11 +205,13 @@ fn external_tool_for(format: BrowsedFormat) -> Option<ExternalTool> {
 
 #[derive(Debug, Clone)]
 enum MemberData {
-    /// The byte range after the local header, plus how it was compressed.
+    /// The byte range after the local header, index, encryption state, plus compression method.
     Zip {
+        index: usize,
         start: u64,
         compressed: u64,
         method: zip::CompressionMethod,
+        encrypted: bool,
     },
     /// The byte offset of the member's data inside the uncompressed TAR file.
     Tar { data_start: u64 },
@@ -173,6 +242,9 @@ pub struct ArchiveBackend {
     /// way the shell typed the archive.
     target_text: String,
     format: BrowsedFormat,
+    /// Tracks implied parent directories seen during listing/stat so a recursive
+    /// directory delete inside a ZIP does not fail on the parent after its last child vanishes.
+    implied_dirs: Mutex<HashSet<Vec<String>>>,
 }
 
 /// Opens the backend for one `archive:` URL. Only a local target can browse:
@@ -194,6 +266,7 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
         target: PathBuf::from(target_text),
         target_text: target_text.to_owned(),
         format,
+        implied_dirs: Mutex::new(HashSet::new()),
     }))
 }
 
@@ -307,16 +380,38 @@ fn directory_entry(
     })
 }
 
+fn map_zip_password_error(error: zip::result::ZipError, had_password: bool) -> FileSystemError {
+    let msg = error.to_string().to_ascii_lowercase();
+    if matches!(error, zip::result::ZipError::InvalidPassword)
+        || msg.contains("password")
+        || msg.contains("encrypted")
+    {
+        if had_password {
+            FileSystemError::WrongPassword("fs.archive_encrypted fs.archive_wrong_password".into())
+        } else {
+            FileSystemError::WrongPassword("fs.archive_encrypted".into())
+        }
+    } else {
+        zip_error(error)
+    }
+}
+
 fn zip_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
     let file = std::fs::File::open(target)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
+    let password = cached_password(target);
     let mut members = Vec::with_capacity(archive.len());
+    let mut verify_index: Option<usize> = None;
+
     for index in 0..archive.len() {
-        // Raw: the index reads metadata only, and by_index would insist on
-        // a password for AES members before `encrypted()` could be seen.
+        // Raw reads metadata without decrypting every file upfront.
         let entry = archive.by_index_raw(index).map_err(zip_error)?;
-        if entry.encrypted() {
-            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+        let encrypted = entry.encrypted();
+        if encrypted && password.is_none() {
+            return Err(FileSystemError::WrongPassword("fs.archive_encrypted".into()));
+        }
+        if encrypted && !entry.is_dir() && verify_index.is_none() {
+            verify_index = Some(index);
         }
         let raw_name = entry.name().map_err(zip_error)?;
         let segments = super::url::normalize_segments(&raw_name);
@@ -328,15 +423,39 @@ fn zip_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
             size: entry.size(),
             modified_ms: entry.last_modified().and_then(zip_modified_ms),
             data: MemberData::Zip {
+                index,
                 start: entry.data_start().ok_or_else(|| {
                     FileSystemError::Io(format!("zip data start unavailable: {raw_name}"))
                 })?,
                 compressed: entry.compressed_size(),
                 method: entry.compression(),
+                encrypted,
             },
             segments,
         });
     }
+
+    if let (Some(pw), Some(idx)) = (password.as_deref(), verify_index) {
+        let mut decrypted = archive
+            .by_index_decrypt(idx, pw.as_bytes())
+            .map_err(|err| map_zip_password_error(err, true))?;
+        let mut sink = std::io::sink();
+        if let Err(err) = std::io::copy(&mut decrypted.by_ref().take(128 * 1024), &mut sink) {
+            let lower = err.to_string().to_ascii_lowercase();
+            if err.kind() == std::io::ErrorKind::InvalidData
+                || lower.contains("password")
+                || lower.contains("decrypt")
+                || lower.contains("hmac")
+                || lower.contains("crc")
+            {
+                return Err(FileSystemError::WrongPassword(
+                    "fs.archive_encrypted fs.archive_wrong_password".into(),
+                ));
+            }
+            return Err(FileSystemError::from(err));
+        }
+    }
+
     Ok(members)
 }
 
@@ -435,25 +554,65 @@ fn tar_gz_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
     Ok(members)
 }
 
-fn sevenz_browse_error(error: sevenz_rust2::Error) -> FileSystemError {
+fn sevenz_browse_error(error: sevenz_rust2::Error, had_password: bool) -> FileSystemError {
     match error {
         sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => {
-            FileSystemError::InvalidInput("fs.archive_encrypted".into())
+            if had_password {
+                FileSystemError::WrongPassword(
+                    "fs.archive_encrypted fs.archive_wrong_password".into(),
+                )
+            } else {
+                FileSystemError::WrongPassword("fs.archive_encrypted".into())
+            }
         }
         other => FileSystemError::Io(other.to_string()),
     }
 }
 
 fn sevenzip_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
-    let archive = SevenZipArchive::open_with_password(target, &Password::empty())
-        .map_err(sevenz_browse_error)?;
-    if archive.blocks.iter().any(|block| {
+    let password = cached_password(target);
+    let had_password = password.is_some();
+    let sevenz_pw = password
+        .as_deref()
+        .map(Password::new)
+        .unwrap_or_else(Password::empty);
+    let archive = SevenZipArchive::open_with_password(target, &sevenz_pw)
+        .map_err(|e| sevenz_browse_error(e, had_password))?;
+    let has_aes = archive.blocks.iter().any(|block| {
         block
             .coders
             .iter()
             .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
-    }) {
-        return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+    });
+    if has_aes && !had_password {
+        return Err(FileSystemError::WrongPassword("fs.archive_encrypted".into()));
+    }
+    if has_aes {
+        // Verify password against the first non-empty file block so a bad password is caught immediately.
+        if let Some((idx, entry)) = archive
+            .files
+            .iter()
+            .enumerate()
+            .find(|(_, f)| !f.is_directory && f.size > 0 && !f.is_anti_item)
+        {
+            if let Some(Some(block_idx)) = archive.stream_map.file_block_index.get(idx).copied() {
+                let mut file = std::fs::File::open(target)?;
+                let decoder = BlockDecoder::new(1, block_idx, &archive, &sevenz_pw, &mut file);
+                let target_name = entry.name.clone();
+                if let Err(err) = decoder.for_each_entries(&mut |e, data| {
+                    if e.name == target_name {
+                        let mut buf = [0u8; 4096];
+                        let _ = data.read(&mut buf)?;
+                        Ok(false)
+                    } else {
+                        std::io::copy(data, &mut std::io::sink())?;
+                        Ok(true)
+                    }
+                }) {
+                    return Err(sevenz_browse_error(err, true));
+                }
+            }
+        }
     }
     let mut members = Vec::with_capacity(archive.files.len());
     for (file_index, entry) in archive.files.iter().enumerate() {
@@ -504,15 +663,21 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
             target.display()
         ))
     })?;
+    let password = cached_password(target);
+    let had_password = password.is_some();
     match tool {
         ExternalTool::SevenZip(program) => {
             let mut command = Command::new(program);
+            let pw_arg = match password.as_deref() {
+                Some(pw) => format!("-p{pw}"),
+                None => "-p".to_owned(),
+            };
             command
                 .arg("l")
                 .arg("-slt")
                 .arg("-ba")
                 .arg("-sccUTF-8")
-                .arg("-p")
+                .arg(pw_arg)
                 .arg(target);
             configure_background_command(&mut command);
             let output = command
@@ -523,7 +688,11 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
                 if stderr.to_ascii_lowercase().contains("wrong password")
                     || stderr.to_ascii_lowercase().contains("encrypted")
                 {
-                    return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+                    return Err(FileSystemError::WrongPassword(if had_password {
+                        "fs.archive_encrypted fs.archive_wrong_password".into()
+                    } else {
+                        "fs.archive_encrypted".into()
+                    }));
                 }
                 return Err(FileSystemError::Io(if stderr.trim().is_empty() {
                     format!("{program} exited with {}", output.status)
@@ -531,11 +700,15 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
                     stderr.trim().to_owned()
                 }));
             }
-            parse_7z_slt(&String::from_utf8_lossy(&output.stdout))
+            parse_7z_slt(&String::from_utf8_lossy(&output.stdout), had_password)
         }
         ExternalTool::Unrar => {
             let mut command = Command::new("unrar");
-            command.arg("lt").arg("-p-").arg(target);
+            let pw_arg = match password.as_deref() {
+                Some(pw) => format!("-p{pw}"),
+                None => "-p-".to_owned(),
+            };
+            command.arg("lt").arg(pw_arg).arg(target);
             configure_background_command(&mut command);
             let output = command
                 .output()
@@ -545,7 +718,11 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
                 if stderr.to_ascii_lowercase().contains("password")
                     || stderr.to_ascii_lowercase().contains("encrypted")
                 {
-                    return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+                    return Err(FileSystemError::WrongPassword(if had_password {
+                        "fs.archive_encrypted fs.archive_wrong_password".into()
+                    } else {
+                        "fs.archive_encrypted".into()
+                    }));
                 }
                 return Err(FileSystemError::Io(if stderr.trim().is_empty() {
                     format!("unrar exited with {}", output.status)
@@ -553,7 +730,7 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
                     stderr.trim().to_owned()
                 }));
             }
-            parse_unrar_lt(&String::from_utf8_lossy(&output.stdout))
+            parse_unrar_lt(&String::from_utf8_lossy(&output.stdout), had_password)
         }
         ExternalTool::Bsdtar => {
             let mut command = Command::new("bsdtar");
@@ -596,7 +773,7 @@ fn external_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>,
     }
 }
 
-fn parse_7z_slt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
+fn parse_7z_slt(stdout: &str, allow_encrypted: bool) -> Result<Vec<Member>, FileSystemError> {
     let mut members = Vec::new();
     let mut path: Option<String> = None;
     let mut size: u64 = 0;
@@ -609,8 +786,8 @@ fn parse_7z_slt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
                  is_dir: &mut bool,
                  encrypted: &mut bool|
      -> Result<(), FileSystemError> {
-        if *encrypted {
-            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+        if *encrypted && !allow_encrypted {
+            return Err(FileSystemError::WrongPassword("fs.archive_encrypted".into()));
         }
         if let Some(raw_name) = path.take() {
             let segments = super::url::normalize_segments(&raw_name);
@@ -663,7 +840,7 @@ fn parse_7z_slt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
     Ok(members)
 }
 
-fn parse_unrar_lt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
+fn parse_unrar_lt(stdout: &str, allow_encrypted: bool) -> Result<Vec<Member>, FileSystemError> {
     let mut members = Vec::new();
     let mut name: Option<String> = None;
     let mut size: u64 = 0;
@@ -676,8 +853,8 @@ fn parse_unrar_lt(stdout: &str) -> Result<Vec<Member>, FileSystemError> {
                  is_dir: &mut bool,
                  encrypted: &mut bool|
      -> Result<(), FileSystemError> {
-        if *encrypted {
-            return Err(FileSystemError::InvalidInput("fs.archive_encrypted".into()));
+        if *encrypted && !allow_encrypted {
+            return Err(FileSystemError::WrongPassword("fs.archive_encrypted".into()));
         }
         if let Some(raw_name) = name.take() {
             let segments = super::url::normalize_segments(&raw_name);
@@ -804,25 +981,34 @@ fn open_external_entry(
             target.display()
         ))
     })?;
+    let password = cached_password(target);
     let mut command = match tool {
         ExternalTool::SevenZip(program) => {
             let mut command = Command::new(program);
+            let pw_arg = match password.as_deref() {
+                Some(pw) => format!("-p{pw}"),
+                None => "-p".to_owned(),
+            };
             command
                 .arg("x")
                 .arg("-so")
                 .arg("-y")
                 .arg("-bd")
-                .arg("-p")
+                .arg(pw_arg)
                 .arg(target)
                 .arg(raw_name);
             command
         }
         ExternalTool::Unrar => {
             let mut command = Command::new("unrar");
+            let pw_arg = match password.as_deref() {
+                Some(pw) => format!("-p{pw}"),
+                None => "-p-".to_owned(),
+            };
             command
                 .arg("p")
                 .arg("-inul")
-                .arg("-p-")
+                .arg(pw_arg)
                 .arg(target)
                 .arg(raw_name);
             command
@@ -858,6 +1044,21 @@ struct IndexCache {
 
 const INDEX_CACHE_CAP: usize = 32;
 
+fn index_cache() -> &'static Mutex<IndexCache> {
+    static CACHE: LazyLock<Mutex<IndexCache>> = LazyLock::new(|| Mutex::new(IndexCache::default()));
+    &CACHE
+}
+
+/// Drops any cached archive index entry matching `target` (called after password change or ZIP mutation).
+pub fn invalidate_cache(target: &Path) {
+    let target_key = password_key(target);
+    if let Ok(mut guard) = index_cache().lock() {
+        guard
+            .entries
+            .retain(|k, _| k != target && password_key(k) != target_key);
+    }
+}
+
 /// The archive index cache: one parse per `(path, format, mtime, size)`,
 /// process-wide with LRU eviction at [`INDEX_CACHE_CAP`].
 fn cached_members(
@@ -873,8 +1074,7 @@ fn cached_members(
         .unwrap_or(0);
     let size = metadata.len();
 
-    static CACHE: LazyLock<Mutex<IndexCache>> = LazyLock::new(|| Mutex::new(IndexCache::default()));
-    let mut guard = CACHE.lock().expect("archive index cache poisoned");
+    let mut guard = index_cache().lock().expect("archive index cache poisoned");
     if let Some(entry) = guard.entries.get(target)
         && entry.format == format
         && entry.mtime_ms == mtime_ms
@@ -899,7 +1099,7 @@ fn cached_members(
         BrowsedFormat::Rar | BrowsedFormat::Iso => external_members(target, format)?,
     });
 
-    let mut guard = CACHE.lock().expect("archive index cache poisoned");
+    let mut guard = index_cache().lock().expect("archive index cache poisoned");
     if guard.entries.len() >= INDEX_CACHE_CAP
         && !guard.entries.contains_key(target)
         && let Some(oldest_key) = guard
@@ -1152,6 +1352,211 @@ fn read_only(path: &str) -> FileSystemError {
     FileSystemError::Unsupported(format!("fs.archive_read_only: {path}"))
 }
 
+fn zip_write_lock(target: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = password_key(target);
+    let mut guard = LOCKS.lock().expect("zip write lock table poisoned");
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+struct TempFileGuard(Option<PathBuf>);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn next_temp_path(target: &Path, tag: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let id = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    let base = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive.zip");
+    let pid = std::process::id();
+    target.with_file_name(format!(".{base}.dae-{tag}-{pid}-{id}.tmp"))
+}
+
+fn start_zip_file(
+    writer: &mut ZipWriter<std::fs::File>,
+    name: &str,
+    password: Option<&str>,
+) -> Result<(), FileSystemError> {
+    let base = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    match password {
+        Some(pw) if !pw.is_empty() => writer
+            .start_file(name, base.with_aes_encryption(AesMode::Aes256, pw))
+            .map_err(zip_error),
+        _ => writer.start_file(name, base).map_err(zip_error),
+    }
+}
+
+fn add_zip_dir(
+    writer: &mut ZipWriter<std::fs::File>,
+    name: &str,
+    password: Option<&str>,
+) -> Result<(), FileSystemError> {
+    let base = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    match password {
+        Some(pw) if !pw.is_empty() => writer
+            .add_directory(name, base.with_aes_encryption(AesMode::Aes256, pw))
+            .map_err(zip_error),
+        _ => writer.add_directory(name, base).map_err(zip_error),
+    }
+}
+
+fn rewrite_zip_atomic<F>(target: &Path, mut mutate: F) -> Result<(), FileSystemError>
+where
+    F: FnMut(
+        &mut ZipArchive<std::fs::File>,
+        &mut ZipWriter<std::fs::File>,
+    ) -> Result<(), FileSystemError>,
+{
+    let lock = zip_write_lock(target);
+    let _write_guard = lock
+        .lock()
+        .map_err(|_| FileSystemError::Internal("fs.zip_write_lock_poisoned".into()))?;
+
+    let tmp_path = next_temp_path(target, "rw");
+    let mut cleanup = TempFileGuard(Some(tmp_path.clone()));
+
+    {
+        let src_file = std::fs::File::open(target)?;
+        let mut archive = ZipArchive::new(src_file).map_err(zip_error)?;
+        let dst_file = std::fs::File::create(&tmp_path)?;
+        let mut writer = ZipWriter::new(dst_file);
+
+        mutate(&mut archive, &mut writer)?;
+        let out_file = writer.finish().map_err(zip_error)?;
+        drop(out_file);
+        drop(archive);
+    }
+
+    std::fs::rename(&tmp_path, target)?;
+    cleanup.0 = None;
+    invalidate_cache(target);
+    Ok(())
+}
+
+fn copy_existing_zip_filtering<P>(
+    archive: &mut ZipArchive<std::fs::File>,
+    writer: &mut ZipWriter<std::fs::File>,
+    mut keep: P,
+) -> Result<(), FileSystemError>
+where
+    P: FnMut(&[String]) -> bool,
+{
+    for index in 0..archive.len() {
+        let raw_entry = archive.by_index_raw(index).map_err(zip_error)?;
+        let raw_name = raw_entry.name().map_err(zip_error)?;
+        let segments = super::url::normalize_segments(&raw_name);
+        if segments.is_empty() || !keep(&segments) {
+            continue;
+        }
+        writer.raw_copy_file(raw_entry).map_err(zip_error)?;
+    }
+    Ok(())
+}
+
+fn has_exact_or_implied_entry(members: &[Member], target_segments: &[String]) -> bool {
+    members.iter().any(|m| {
+        m.segments == target_segments
+            || (m.segments.len() > target_segments.len()
+                && m.segments.starts_with(target_segments))
+    })
+}
+
+/// Removes multiple `archive:` URL entries pointing into `target` in one atomic ZIP rewrite.
+pub fn zip_remove_entries(target: &Path, paths: &[String]) -> Result<(), FileSystemError> {
+    if BrowsedFormat::detect(target) != Some(BrowsedFormat::Zip) {
+        return Err(read_only(&target.to_string_lossy()));
+    }
+    let mut prefixes: Vec<Vec<String>> = Vec::with_capacity(paths.len());
+    for p in paths {
+        let url = EntryUrl::parse(p)?;
+        if let Location::Archive { segments, .. } = url.location() {
+            if !segments.is_empty() {
+                prefixes.push(segments.clone());
+            }
+        }
+    }
+    if prefixes.is_empty() {
+        return Ok(());
+    }
+    rewrite_zip_atomic(target, |archive, writer| {
+        copy_existing_zip_filtering(archive, writer, |segs| {
+            !prefixes.iter().any(|pref| segs.starts_with(pref))
+        })
+    })
+}
+
+struct ZipSpoolWriter {
+    target: PathBuf,
+    inner_name: String,
+    inner_segments: Vec<String>,
+    spool_path: PathBuf,
+    spool_file: Option<std::fs::File>,
+    committed: bool,
+}
+
+impl Write for ZipSpoolWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(f) = self.spool_file.as_mut() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "zip spool already closed",
+            ));
+        };
+        f.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.committed {
+            return Ok(());
+        }
+        let Some(mut f) = self.spool_file.take() else {
+            return Ok(());
+        };
+        f.flush()?;
+        f.seek(SeekFrom::Start(0))?;
+
+        let cached_pw = cached_password(&self.target);
+        let inner_name = self.inner_name.clone();
+        let inner_segments = self.inner_segments.clone();
+        let src = std::cell::RefCell::new(Some(f));
+
+        let res = rewrite_zip_atomic(&self.target, |archive, writer| {
+            copy_existing_zip_filtering(archive, writer, |segs| segs != inner_segments.as_slice())?;
+            start_zip_file(writer, &inner_name, cached_pw.as_deref())?;
+            let mut reader = src
+                .borrow_mut()
+                .take()
+                .ok_or_else(|| FileSystemError::Internal("missing zip spool handle".into()))?;
+            std::io::copy(&mut reader, writer)?;
+            Ok(())
+        });
+
+        let _ = std::fs::remove_file(&self.spool_path);
+        match res {
+            Ok(()) => {
+                self.committed = true;
+                Ok(())
+            }
+            Err(err) => Err(std::io::Error::other(err.to_string())),
+        }
+    }
+}
+
+impl Drop for ZipSpoolWriter {
+    fn drop(&mut self) {
+        self.spool_file.take();
+        let _ = std::fs::remove_file(&self.spool_path);
+    }
+}
+
 impl FileSystemBackend for ArchiveBackend {
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let url = EntryUrl::parse(path)?;
@@ -1179,6 +1584,17 @@ impl FileSystemBackend for ArchiveBackend {
         {
             return Err(FileSystemError::NotFound(path.to_owned()));
         }
+        if self.format == BrowsedFormat::Zip {
+            if let Ok(mut implied) = self.implied_dirs.lock() {
+                for child in &children {
+                    if child.directory && child.member.is_none_or(|m| m.segments != [inner.as_slice(), &[child.name.clone()]].concat()) {
+                        let mut seg = inner.clone();
+                        seg.push(child.name.clone());
+                        implied.insert(seg);
+                    }
+                }
+            }
+        }
         let entries = children
             .iter()
             .map(|child| directory_entry(&url, &child.name, child))
@@ -1193,15 +1609,52 @@ impl FileSystemBackend for ArchiveBackend {
 
     fn create_entry(
         &self,
-        _directory: &str,
-        _name: &str,
-        _kind: NewEntryKind,
+        directory: &str,
+        name: &str,
+        kind: NewEntryKind,
     ) -> Result<String, FileSystemError> {
-        Err(read_only(_directory))
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(directory));
+        }
+        validate_entry_name(name)?;
+        let url = EntryUrl::parse(directory)?;
+        let mut target_segments = self.split(directory)?;
+        target_segments.push(name.to_owned());
+
+        let members = self.members()?;
+        if has_exact_or_implied_entry(&members, &target_segments) {
+            return Err(FileSystemError::AlreadyExists(url.join(name).to_string()));
+        }
+
+        let inner_key = target_segments.join("/");
+        let cached_pw = cached_password(&self.target);
+        rewrite_zip_atomic(&self.target, |archive, writer| {
+            copy_existing_zip_filtering(archive, writer, |_| true)?;
+            match kind {
+                NewEntryKind::Directory => {
+                    add_zip_dir(writer, &format!("{inner_key}/"), cached_pw.as_deref())
+                }
+                NewEntryKind::File => start_zip_file(writer, &inner_key, cached_pw.as_deref()),
+            }
+        })?;
+        Ok(url.join(name).to_string())
     }
 
-    fn rename_entry(&self, path: &str, _new_name: &str) -> Result<(), FileSystemError> {
-        Err(read_only(path))
+    fn rename_entry(&self, path: &str, new_name: &str) -> Result<(), FileSystemError> {
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(path));
+        }
+        validate_entry_name(new_name)?;
+        let old_url = EntryUrl::parse(path)?;
+        let old_segments = self.split(path)?;
+        if old_segments.is_empty() {
+            return Err(FileSystemError::InvalidInput("fs.cannot_rename_archive_root".into()));
+        }
+        let (parent_url, _) = old_url
+            .pop()
+            .ok_or_else(|| FileSystemError::InvalidInput(path.to_owned()))?;
+        let new_url = parent_url.join(new_name);
+        self.rename_to(path, &new_url.to_string())
     }
 
     fn stat(&self, path: &str) -> Result<EntryStat, FileSystemError> {
@@ -1225,11 +1678,14 @@ impl FileSystemBackend for ArchiveBackend {
                 modified_at: member.modified_ms,
             });
         }
-        // No member owns the path, but members live under it: the index
-        // implies the directory the archive never wrote down.
         if members.iter().any(|member| {
             member.segments.len() > inner.len() && member.segments.starts_with(&inner)
         }) {
+            if self.format == BrowsedFormat::Zip {
+                if let Ok(mut implied) = self.implied_dirs.lock() {
+                    implied.insert(inner);
+                }
+            }
             return Ok(EntryStat {
                 kind: EntryKind::Directory,
                 size: 0,
@@ -1240,7 +1696,23 @@ impl FileSystemBackend for ArchiveBackend {
     }
 
     fn mkdir(&self, path: &str) -> Result<(), FileSystemError> {
-        Err(read_only(path))
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(path));
+        }
+        let inner = self.split(path)?;
+        if inner.is_empty() {
+            return Err(FileSystemError::AlreadyExists(path.to_owned()));
+        }
+        let members = self.members()?;
+        if has_exact_or_implied_entry(&members, &inner) {
+            return Err(FileSystemError::AlreadyExists(path.to_owned()));
+        }
+        let dir_key = format!("{}/", inner.join("/"));
+        let cached_pw = cached_password(&self.target);
+        rewrite_zip_atomic(&self.target, |archive, writer| {
+            copy_existing_zip_filtering(archive, writer, |_| true)?;
+            add_zip_dir(writer, &dir_key, cached_pw.as_deref())
+        })
     }
 
     fn open_read(&self, path: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
@@ -1256,22 +1728,74 @@ impl FileSystemBackend for ArchiveBackend {
         }
         match &member.data {
             MemberData::Zip {
+                index,
                 start,
                 compressed,
                 method,
+                encrypted,
             } => {
-                let mut file = std::fs::File::open(&self.target)?;
-                file.seek(SeekFrom::Start(*start))?;
-                let range = file.take(*compressed);
-                match method {
-                    zip::CompressionMethod::Stored => Ok(Box::new(range)),
-                    zip::CompressionMethod::Deflated => {
-                        Ok(Box::new(flate2::read::DeflateDecoder::new(range)))
-                    }
-                    other => Err(FileSystemError::Unsupported(format!(
-                        "fs.archive_method_unsupported: {other:?}"
-                    ))),
+                if !*encrypted {
+                    let mut file = std::fs::File::open(&self.target)?;
+                    file.seek(SeekFrom::Start(*start))?;
+                    let range = file.take(*compressed);
+                    return match method {
+                        zip::CompressionMethod::Stored => Ok(Box::new(range)),
+                        zip::CompressionMethod::Deflated => {
+                            Ok(Box::new(flate2::read::DeflateDecoder::new(range)))
+                        }
+                        other => Err(FileSystemError::Unsupported(format!(
+                            "fs.archive_method_unsupported: {other:?}"
+                        ))),
+                    };
                 }
+
+                let Some(password) = cached_password(&self.target) else {
+                    return Err(FileSystemError::WrongPassword("fs.archive_encrypted".into()));
+                };
+                let target = self.target.clone();
+                let entry_index = *index;
+                let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, std::io::Error>>(4);
+                std::thread::spawn(move || {
+                    let Ok(file) = std::fs::File::open(&target) else {
+                        let _ = tx.send(Err(std::io::Error::other("failed to open zip")));
+                        return;
+                    };
+                    let mut archive = match ZipArchive::new(file) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            let _ = tx.send(Err(std::io::Error::other(e.to_string())));
+                            return;
+                        }
+                    };
+                    let mut entry = match archive.by_index_decrypt(entry_index, password.as_bytes())
+                    {
+                        Ok(e) => e,
+                        Err(e) => {
+                            let _ = tx.send(Err(std::io::Error::other(e.to_string())));
+                            return;
+                        }
+                    };
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        match entry.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Err(e));
+                                break;
+                            }
+                        }
+                    }
+                });
+                Ok(Box::new(ChannelReader {
+                    rx,
+                    current: Vec::new(),
+                    pos: 0,
+                }))
             }
             // `data_start` was recorded at scan time; the iterator had
             // already consumed the header and any long-name extension.
@@ -1303,9 +1827,14 @@ impl FileSystemBackend for ArchiveBackend {
                 if member.size == 0 {
                     return Ok(Box::new(std::io::empty()));
                 }
-                let archive =
-                    SevenZipArchive::open_with_password(&self.target, &Password::empty())
-                        .map_err(sevenz_browse_error)?;
+                let cached_pw = cached_password(&self.target);
+                let had_password = cached_pw.is_some();
+                let sevenz_pw = cached_pw
+                    .as_deref()
+                    .map(Password::new)
+                    .unwrap_or_else(Password::empty);
+                let archive = SevenZipArchive::open_with_password(&self.target, &sevenz_pw)
+                    .map_err(|e| sevenz_browse_error(e, had_password))?;
                 let Some(block_index) = archive
                     .stream_map
                     .file_block_index
@@ -1319,12 +1848,11 @@ impl FileSystemBackend for ArchiveBackend {
                 let target_name = entry_name.clone();
                 let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, std::io::Error>>(4);
                 std::thread::spawn(move || {
-                    let empty_password = Password::empty();
                     let decoder = BlockDecoder::new(
                         1,
                         block_index,
                         &archive,
-                        &empty_password,
+                        &sevenz_pw,
                         &mut file,
                     );
                     let mut found = false;
@@ -1369,15 +1897,105 @@ impl FileSystemBackend for ArchiveBackend {
     }
 
     fn open_write(&self, path: &str) -> Result<Box<dyn std::io::Write + Send>, FileSystemError> {
-        Err(read_only(path))
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(path));
+        }
+        let inner = self.split(path)?;
+        if inner.is_empty() {
+            return Err(FileSystemError::InvalidInput("fs.cannot_write_archive_root".into()));
+        }
+        let spool_path = next_temp_path(&self.target, "entry");
+        let spool_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&spool_path)?;
+        Ok(Box::new(ZipSpoolWriter {
+            target: self.target.clone(),
+            inner_name: inner.join("/"),
+            inner_segments: inner,
+            spool_path,
+            spool_file: Some(spool_file),
+            committed: false,
+        }))
     }
 
     fn remove(&self, path: &str) -> Result<(), FileSystemError> {
-        Err(read_only(path))
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(path));
+        }
+        let inner = self.split(path)?;
+        if inner.is_empty() {
+            return Err(FileSystemError::InvalidInput("fs.cannot_delete_archive_root".into()));
+        }
+        let members = self.members()?;
+        let exists = has_exact_or_implied_entry(&members, &inner);
+        if !exists {
+            let was_implied = self
+                .implied_dirs
+                .lock()
+                .ok()
+                .is_some_and(|mut set| set.remove(&inner));
+            if was_implied {
+                return Ok(());
+            }
+            return Err(FileSystemError::NotFound(path.to_owned()));
+        }
+        rewrite_zip_atomic(&self.target, |archive, writer| {
+            copy_existing_zip_filtering(archive, writer, |segs| !segs.starts_with(&inner))
+        })
     }
 
-    fn rename_to(&self, source: &str, _destination: &str) -> Result<(), FileSystemError> {
-        Err(read_only(source))
+    fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
+        if self.format != BrowsedFormat::Zip {
+            return Err(read_only(source));
+        }
+        let old_segments = self.split(source)?;
+        let dst_target = archive_target_from_url(destination)
+            .ok_or_else(|| FileSystemError::InvalidInput(destination.to_owned()))?;
+        if password_key(Path::new(&dst_target)) != password_key(&self.target) {
+            return Err(FileSystemError::Unsupported("fs.cross_archive_rename_unsupported".into()));
+        }
+        let new_segments = self.split(destination)?;
+        if old_segments.is_empty() || new_segments.is_empty() {
+            return Err(FileSystemError::InvalidInput("fs.cannot_rename_archive_root".into()));
+        }
+        if old_segments == new_segments {
+            return Ok(());
+        }
+        let members = self.members()?;
+        if !has_exact_or_implied_entry(&members, &old_segments) {
+            return Err(FileSystemError::NotFound(source.to_owned()));
+        }
+        if has_exact_or_implied_entry(&members, &new_segments) {
+            return Err(FileSystemError::AlreadyExists(destination.to_owned()));
+        }
+
+        rewrite_zip_atomic(&self.target, |archive, writer| {
+            for index in 0..archive.len() {
+                let raw_entry = archive.by_index_raw(index).map_err(zip_error)?;
+                let raw_name = raw_entry.name().map_err(zip_error)?;
+                let segs = super::url::normalize_segments(&raw_name);
+                if segs.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = segs.strip_prefix(old_segments.as_slice()) {
+                    let mut target_segs = new_segments.clone();
+                    target_segs.extend(rest.iter().cloned());
+                    let mut renamed = target_segs.join("/");
+                    if raw_entry.is_dir() && !renamed.ends_with('/') {
+                        renamed.push('/');
+                    }
+                    writer
+                        .raw_copy_file_rename(raw_entry, renamed)
+                        .map_err(zip_error)?;
+                } else {
+                    writer.raw_copy_file(raw_entry).map_err(zip_error)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn properties(&self, path: &str) -> Result<FileProperties, FileSystemError> {
@@ -1401,7 +2019,6 @@ impl FileSystemBackend for ArchiveBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -1586,20 +2203,21 @@ mod tests {
             .expect("cab is not browsable in-process");
         assert!(error.to_string().contains("fs.archive_format_unsupported"));
 
-        let zip_path = dir.join("open.zip");
-        build_zip(&zip_path);
-        let backend = resolve(&format!("archive:{}!", zip_path.to_string_lossy()));
-        let root = format!("archive:{}!", zip_path.to_string_lossy());
+        // Non-ZIP archive containers stay read-only even though ZIP supports write-back.
+        let tar_path = dir.join("readonly.tar");
+        build_tar(&tar_path);
+        let tar_root = format!("archive:{}!", tar_path.to_string_lossy());
+        let tar_backend = resolve(&tar_root);
         assert!(matches!(
-            backend.create_entry(&root, "x", NewEntryKind::File),
+            tar_backend.create_entry(&tar_root, "x", NewEntryKind::File),
             Err(FileSystemError::Unsupported(_))
         ));
         assert!(matches!(
-            backend.remove(&format!("{root}/top.txt")),
+            tar_backend.remove(&format!("{tar_root}/top.txt")),
             Err(FileSystemError::Unsupported(_))
         ));
 
-        // An encrypted member refuses the whole tree.
+        // An encrypted member refuses the whole tree until a valid password is provided.
         let secret = dir.join("secret.zip");
         let file = std::fs::File::create(&secret).unwrap();
         let mut zip = zip::ZipWriter::new(file);
@@ -1609,10 +2227,72 @@ mod tests {
         zip.start_file("hidden.txt", options).unwrap();
         zip.write_all(b"classified").unwrap();
         zip.finish().unwrap();
-        let error = resolve(&format!("archive:{}!", secret.to_string_lossy()))
-            .read_dir(&format!("archive:{}!", secret.to_string_lossy()))
-            .unwrap_err();
+        let secret_root = format!("archive:{}!", secret.to_string_lossy());
+        let error = resolve(&secret_root).read_dir(&secret_root).unwrap_err();
         assert!(error.to_string().contains("fs.archive_encrypted"));
+
+        set_archive_password(&secret, "wrong");
+        let wrong_err = resolve(&secret_root).read_dir(&secret_root).unwrap_err();
+        assert!(wrong_err.to_string().contains("fs.archive_wrong_password"));
+
+        set_archive_password(&secret, "swordfish");
+        let unlocked = resolve(&secret_root).read_dir(&secret_root).unwrap();
+        assert_eq!(names(&unlocked), ["hidden.txt"]);
+        let mut decrypted = String::new();
+        resolve(&secret_root)
+            .open_read(&format!("{secret_root}/hidden.txt"))
+            .unwrap()
+            .read_to_string(&mut decrypted)
+            .unwrap();
+        assert_eq!(decrypted, "classified");
+        clear_archive_password(&secret);
+    }
+
+    #[test]
+    fn supports_zip_incremental_write_mkdir_rename_and_remove() {
+        let dir = scratch("zip-write");
+        let zip_path = dir.join("writable.zip");
+        build_zip(&zip_path);
+        let root = format!("archive:{}!", zip_path.to_string_lossy());
+        let backend = resolve(&root);
+        assert!(is_writable_archive_path(&root));
+
+        let created_dir = backend
+            .create_entry(&root, "assets", NewEntryKind::Directory)
+            .unwrap();
+        assert!(created_dir.ends_with("/assets"));
+
+        let file_url = backend
+            .create_entry(&created_dir, "hello.txt", NewEntryKind::File)
+            .unwrap();
+        let mut writer = backend.open_write(&file_url).unwrap();
+        writer.write_all(b"updated zip content").unwrap();
+        writer.flush().unwrap();
+
+        let mut read_back = String::new();
+        backend
+            .open_read(&file_url)
+            .unwrap()
+            .read_to_string(&mut read_back)
+            .unwrap();
+        assert_eq!(read_back, "updated zip content");
+
+        backend.rename_entry(&created_dir, "media").unwrap();
+        let moved_view = backend.read_dir(&format!("{root}/media")).unwrap();
+        assert_eq!(names(&moved_view), ["hello.txt"]);
+
+        backend.remove(&format!("{root}/media")).unwrap();
+        let root_view = backend.read_dir(&root).unwrap();
+        assert!(!names(&root_view).iter().any(|n| n == "media"));
+
+        // Existing untouched entries survive intact.
+        let mut readme = String::new();
+        backend
+            .open_read(&format!("{root}/docs/readme.txt"))
+            .unwrap()
+            .read_to_string(&mut readme)
+            .unwrap();
+        assert_eq!(readme, "the quick brown fox");
     }
 
     #[test]
@@ -1787,14 +2467,25 @@ mod tests {
 
         let secret = dir.join("secret.7z");
         build_7z(&secret, Some("hunter2"));
-        let err = resolve(&format!("archive:{}!", secret.to_string_lossy()))
-            .read_dir(&format!("archive:{}!", secret.to_string_lossy()))
-            .unwrap_err();
+        let secret_root = format!("archive:{}!", secret.to_string_lossy());
+        let err = resolve(&secret_root).read_dir(&secret_root).unwrap_err();
         assert!(err.to_string().contains("fs.archive_encrypted"));
 
         let preview = inspect_archive(&secret, 50).unwrap();
         assert!(preview.encrypted);
         assert!(!preview.browsable);
+
+        set_archive_password(&secret, "hunter2");
+        let unlocked = resolve(&secret_root).read_dir(&secret_root).unwrap();
+        assert_eq!(names(&unlocked), ["docs", "top.txt"]);
+        let mut unlocked_text = String::new();
+        resolve(&secret_root)
+            .open_read(&format!("{secret_root}/docs/readme.txt"))
+            .unwrap()
+            .read_to_string(&mut unlocked_text)
+            .unwrap();
+        assert_eq!(unlocked_text, "7z readme");
+        clear_archive_password(&secret);
     }
 
     #[test]

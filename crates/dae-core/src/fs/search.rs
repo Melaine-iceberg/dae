@@ -5,12 +5,14 @@
 
 use super::error::FileSystemError;
 use super::local;
-use super::local::search::rank_and_truncate;
+use super::local::search::{rank_and_truncate, rank_and_truncate_needles};
+use super::search_query::{QueryEvalContext, SearchCandidate, SearchQuery, normalized_path_key};
 use super::tags;
 use super::types::{ContentSearchResponse, EntryKind, SearchEntry, SearchResponse};
 use super::vfs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -129,6 +131,30 @@ pub async fn search(request: SearchRequest) -> Result<SearchResponse, FileSystem
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+pub(crate) fn build_tag_eval_context(tag_names: &[String]) -> QueryEvalContext {
+    let definitions = tags::definitions();
+    let mut ctx = QueryEvalContext::default();
+    for raw_name in tag_names {
+        let lower = raw_name.to_lowercase();
+        if let Some(def) = definitions
+            .iter()
+            .find(|d| d.id == *raw_name || d.name.eq_ignore_ascii_case(raw_name))
+        {
+            let set: HashSet<String> = tags::paths_with_tags(std::slice::from_ref(&def.id))
+                .into_iter()
+                .map(|p| normalized_path_key(&p))
+                .collect();
+            for p in &set {
+                ctx.tagged_paths.insert(p.clone());
+            }
+            ctx.per_tag_paths.push((lower, set));
+        } else {
+            ctx.per_tag_paths.push((lower, HashSet::new()));
+        }
+    }
+    ctx
+}
+
 fn search_local(
     request: SearchRequest,
     is_current: &(dyn Fn() -> bool + Send + Sync),
@@ -139,64 +165,185 @@ fn search_local(
         }
     }
 
-    let (text, typed_tags) = split_tag_tokens(&request.text);
-    let Some(tag_ids) = merge_tag_ids(&request.tags, &typed_tags, &tags::definitions()) else {
-        // A tag nobody defined matches nothing; that is an answer, not an
-        // error the user has to dismiss.
+    let (plain_text, typed_tags) = split_tag_tokens(&request.text);
+    let parsed = SearchQuery::parse(&request.text);
+
+    // Pure `tag:...` + optional clicked sidebar tag without other advanced operators:
+    // keep the fast index-backed tag path.
+    if plain_text.is_empty() && (!typed_tags.is_empty() || !request.tags.is_empty()) {
+        let Some(tag_ids) = merge_tag_ids(&request.tags, &typed_tags, &tags::definitions()) else {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        };
+        return tagged_search(&tag_ids, &request);
+    }
+
+    if !parsed.has_syntax {
+        let Some(tag_ids) = merge_tag_ids(&request.tags, &typed_tags, &tags::definitions()) else {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        };
+        let text = plain_text;
+        if text.is_empty() && tag_ids.is_empty() {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+
+        const INDEX_QUERY_LIMIT: usize = 5 * MAX_RESULTS;
+
+        let mut candidates: Vec<SearchEntry> = Vec::new();
+        let mut truncated = false;
+        let mut all_roots_covered = true;
+        for root in &request.roots {
+            let covered = super::file_index::covered(root);
+            all_roots_covered &= covered;
+            if covered {
+                let paths = super::file_index::query(root, &text, INDEX_QUERY_LIMIT);
+                truncated |= paths.len() >= INDEX_QUERY_LIMIT;
+                for path in paths {
+                    if !is_current() {
+                        return Ok(SearchResponse {
+                            entries: Vec::new(),
+                            truncated: false,
+                        });
+                    }
+                    if let Some(entry) = index_entry(&path, root, &text, &request.filters) {
+                        candidates.push(entry);
+                    }
+                }
+                continue;
+            }
+
+            super::file_index::ensure(root);
+            let backend = vfs::resolve(root)?;
+            let response = backend.search(root, &text, &request.filters, is_current)?;
+            truncated |= response.truncated;
+            candidates.extend(response.entries);
+            if !is_current() {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            }
+        }
+        let platform_index_wanted = text.chars().count() >= 2;
+        if all_roots_covered && !request.roots.is_empty() && platform_index_wanted {
+            log::debug!(
+                target: "dae::search",
+                "platform index skipped: dae's index covers every root"
+            );
+        }
+        if !all_roots_covered && platform_index_wanted {
+            let mut seen: HashSet<String> = candidates
+                .iter()
+                .map(|entry| path_key(&entry.path))
+                .collect();
+            let mut added = 0usize;
+            for path in super::search_index::query(&text, MAX_RESULTS) {
+                if added >= MAX_RESULTS {
+                    break;
+                }
+                if !seen.insert(path_key(&path)) {
+                    continue;
+                }
+                let Some(root) = request.roots.iter().find(|root| path_is_under(&path, root)) else {
+                    continue;
+                };
+                let Some(entry) = index_entry(&path, root, &text, &request.filters) else {
+                    continue;
+                };
+                candidates.push(entry);
+                added += 1;
+            }
+            if added > 0 {
+                log::debug!(target: "dae::search", "index added {added} result(s)");
+            }
+        }
+
+        if !tag_ids.is_empty() {
+            let paths: Vec<String> = candidates.iter().map(|entry| entry.path.clone()).collect();
+            let tagged: Vec<Vec<String>> = tags::tags_for(&paths)
+                .into_iter()
+                .map(|entry| entry.tag_ids)
+                .collect();
+            let mut tagged = tagged.into_iter();
+            candidates.retain(|_| {
+                tagged
+                    .next()
+                    .is_some_and(|ids| tag_ids.iter().all(|id| ids.contains(id)))
+            });
+        }
+
+        truncated |= candidates.len() > MAX_RESULTS;
+        return Ok(SearchResponse {
+            entries: rank_and_truncate(candidates, &text.to_lowercase()),
+            truncated,
+        });
+    }
+
+    if parsed.is_empty() {
+        return Ok(SearchResponse {
+            entries: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    let Some(clicked_tag_ids) = merge_tag_ids(&request.tags, &[], &tags::definitions()) else {
         return Ok(SearchResponse {
             entries: Vec::new(),
             truncated: false,
         });
     };
+    let tag_ctx = if parsed.referenced_tags.is_empty() {
+        None
+    } else {
+        Some(build_tag_eval_context(&parsed.referenced_tags))
+    };
 
-    if text.is_empty() && tag_ids.is_empty() {
-        return Ok(SearchResponse {
-            entries: Vec::new(),
-            truncated: false,
-        });
-    }
-
-    if text.is_empty() {
-        return tagged_search(&tag_ids, &request);
-    }
-
-    /// How many paths an index-covered root contributes before the store's scan
-    /// stops. The same multiple the walk collects pre-ranking: the shown set is
-    /// cut from a ranked pool, not from whichever matches the table listed first.
     const INDEX_QUERY_LIMIT: usize = 5 * MAX_RESULTS;
-
     let mut candidates: Vec<SearchEntry> = Vec::new();
     let mut truncated = false;
     let mut all_roots_covered = true;
+
     for root in &request.roots {
-        // A root the file index covers answers from the table instead of the
-        // walk: instant on a disk that would take the walk minutes. The rows
-        // are held to exactly the walk's meaning — `index_entry` stats each
-        // one and applies the filters, the name test and the depth bound.
         let covered = super::file_index::covered(root);
         all_roots_covered &= covered;
         if covered {
-            let paths = super::file_index::query(root, &text, INDEX_QUERY_LIMIT);
-            truncated |= paths.len() >= INDEX_QUERY_LIMIT;
-            for path in paths {
+            let mut cancelled = false;
+            super::file_index::query_advanced(root, &parsed, |path| {
                 if !is_current() {
-                    return Ok(SearchResponse {
-                        entries: Vec::new(),
-                        truncated: false,
-                    });
+                    cancelled = true;
+                    return ControlFlow::Break(());
                 }
-                if let Some(entry) = index_entry(&path, root, &text, &request.filters) {
+                if let Some(entry) =
+                    index_entry_parsed(path, root, &parsed, tag_ctx.as_ref(), &request.filters)
+                {
                     candidates.push(entry);
+                    if candidates.len() >= INDEX_QUERY_LIMIT {
+                        truncated = true;
+                        return ControlFlow::Break(());
+                    }
                 }
+                ControlFlow::Continue(())
+            });
+            if cancelled {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
             }
             continue;
         }
 
-        // Not covered yet: walk it today and warm the index for tomorrow's
-        // search. The walk stays the answer until the workers have finished.
         super::file_index::ensure(root);
         let backend = vfs::resolve(root)?;
-        let response = backend.search(root, &text, &request.filters, is_current)?;
+        let response = backend.search(root, &request.text, &request.filters, is_current)?;
         truncated |= response.truncated;
         candidates.extend(response.entries);
         if !is_current() {
@@ -206,51 +353,38 @@ fn search_local(
             });
         }
     }
-    // The platform index contributes paths the walk may not have reached (a
-    // scope of several volumes), and it answers even while the walk is still
-    // running. Its hits are held to the same meaning as the walk's: the file
-    // name must contain the query, and the entry has to survive the filters.
-    //
-    // It is also the only part of the search that starts a desktop helper
-    // process. Once dae's own index covers every requested root it holds the
-    // same name universe the walk searches (both apply `ALWAYS_IGNORED`), so
-    // spawning tracker/baloo (or entering Windows Search) can add nothing but
-    // latency.
-    let platform_index_wanted = text.chars().count() >= 2;
-    if all_roots_covered && !request.roots.is_empty() && platform_index_wanted {
-        log::debug!(
-            target: "dae::search",
-            "platform index skipped: dae's index covers every root"
-        );
-    }
-    if !all_roots_covered && platform_index_wanted {
-        let mut seen: HashSet<String> = candidates
-            .iter()
-            .map(|entry| path_key(&entry.path))
-            .collect();
-        let mut added = 0usize;
-        for path in super::search_index::query(&text, MAX_RESULTS) {
-            if added >= MAX_RESULTS {
-                break;
+
+    let hints = parsed.os_index_hints();
+    let platform_hint = hints.iter().find(|h| h.chars().count() >= 2);
+    if !all_roots_covered {
+        if let Some(hint) = platform_hint {
+            let mut seen: HashSet<String> = candidates
+                .iter()
+                .map(|entry| path_key(&entry.path))
+                .collect();
+            let mut added = 0usize;
+            for path in super::search_index::query(hint, MAX_RESULTS) {
+                if added >= MAX_RESULTS {
+                    break;
+                }
+                if !seen.insert(path_key(&path)) {
+                    continue;
+                }
+                let Some(root) = request.roots.iter().find(|root| path_is_under(&path, root)) else {
+                    continue;
+                };
+                let Some(entry) =
+                    index_entry_parsed(&path, root, &parsed, tag_ctx.as_ref(), &request.filters)
+                else {
+                    continue;
+                };
+                candidates.push(entry);
+                added += 1;
             }
-            if !seen.insert(path_key(&path)) {
-                continue;
-            }
-            let Some(root) = request.roots.iter().find(|root| path_is_under(&path, root)) else {
-                continue;
-            };
-            let Some(entry) = index_entry(&path, root, &text, &request.filters) else {
-                continue;
-            };
-            candidates.push(entry);
-            added += 1;
-        }
-        if added > 0 {
-            log::debug!(target: "dae::search", "index added {added} result(s)");
         }
     }
 
-    if !tag_ids.is_empty() {
+    if !clicked_tag_ids.is_empty() {
         let paths: Vec<String> = candidates.iter().map(|entry| entry.path.clone()).collect();
         let tagged: Vec<Vec<String>> = tags::tags_for(&paths)
             .into_iter()
@@ -260,13 +394,13 @@ fn search_local(
         candidates.retain(|_| {
             tagged
                 .next()
-                .is_some_and(|ids| tag_ids.iter().all(|id| ids.contains(id)))
+                .is_some_and(|ids| clicked_tag_ids.iter().all(|id| ids.contains(id)))
         });
     }
 
     truncated |= candidates.len() > MAX_RESULTS;
     Ok(SearchResponse {
-        entries: rank_and_truncate(candidates, &text.to_lowercase()),
+        entries: rank_and_truncate_needles(candidates, &parsed.ranking_needles()),
         truncated,
     })
 }
@@ -339,6 +473,43 @@ fn index_entry(path: &str, root: &str, text: &str, filters: &SearchFilters) -> O
         .max_depth
         .is_none_or(|depth| depth_within(&entry.relative_path, depth));
     (in_scope && filters.keeps(&entry)).then_some(entry)
+}
+
+fn index_entry_parsed(
+    path: &str,
+    root: &str,
+    parsed: &SearchQuery,
+    tag_ctx: Option<&QueryEvalContext>,
+    filters: &SearchFilters,
+) -> Option<SearchEntry> {
+    let name = super::types::display_name_from_path(path);
+    let relative = relative_to(path, root);
+    if let Some(depth) = filters.max_depth {
+        if !depth_within(&relative, depth) {
+            return None;
+        }
+    }
+    let backend = vfs::resolve(path).ok()?;
+    let stat = backend.stat(path).ok()?;
+    let entry = SearchEntry {
+        name,
+        path: path.to_owned(),
+        relative_path: relative,
+        kind: stat.kind,
+        modified_at: stat.modified_at,
+        size: (stat.kind == EntryKind::File).then_some(stat.size),
+        hidden: false,
+        read_only: false,
+    };
+    let cand = SearchCandidate {
+        name: &entry.name,
+        path: &entry.path,
+        relative_path: &entry.relative_path,
+        is_dir: entry.kind == EntryKind::Directory,
+        size: entry.size,
+        modified_at: entry.modified_at,
+    };
+    (parsed.matches(&cand, tag_ctx) && filters.keeps(&entry)).then_some(entry)
 }
 
 fn path_is_under(path: &str, root: &str) -> bool {
@@ -664,5 +835,80 @@ mod tests {
             platform_queries,
             "a covered root must not spawn the platform index"
         );
+    }
+
+    #[test]
+    fn supports_advanced_syntax_across_walk_and_sqlite_store() {
+        use super::super::file_index::store::{Entry as IndexEntry, Store};
+        use crate::types::path_to_string;
+
+        let tree = tempfile::tempdir().expect("create test tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize root");
+        let root = path_to_string(&root_path);
+
+        let src_dir = root_path.join("src");
+        let docs_dir = root_path.join("docs");
+        let trash_dir = root_path.join("scratch");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::create_dir_all(&trash_dir).unwrap();
+
+        let main_rs = src_dir.join("main.rs");
+        let big_pdf = docs_dir.join("spec.pdf");
+        let small_docx = docs_dir.join("notes.docx");
+        let ignored_rs = trash_dir.join("ignored.rs");
+
+        std::fs::write(&main_rs, b"fn main() {}").unwrap();
+        std::fs::write(&big_pdf, vec![b'x'; 2048]).unwrap();
+        std::fs::write(&small_docx, b"tiny").unwrap();
+        std::fs::write(&ignored_rs, b"fn tmp() {}").unwrap();
+
+        // Direct walk: wildcards + exclusion (does not race with global search generation or index DB).
+        let r1 = local::search::search_directory_sync(
+            root_path.clone(),
+            "*.rs -scratch",
+            &SearchFilters::default(),
+            &|| true,
+        )
+        .expect("wildcard walk search");
+        let names1: Vec<&str> = r1.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names1, vec!["main.rs"]);
+
+        // SQLite index store `query_advanced` + metadata post-filtering for `ext:`, `size:`, `|`.
+        let db = tempfile::tempdir().expect("create index db");
+        let store = Store::open(db.path()).expect("open index store");
+        store
+            .upsert(&[
+                IndexEntry {
+                    path: path_to_string(&main_rs),
+                    name: "main.rs".into(),
+                    parent: path_to_string(&src_dir),
+                    is_dir: false,
+                },
+                IndexEntry {
+                    path: path_to_string(&big_pdf),
+                    name: "spec.pdf".into(),
+                    parent: path_to_string(&docs_dir),
+                    is_dir: false,
+                },
+                IndexEntry {
+                    path: path_to_string(&small_docx),
+                    name: "notes.docx".into(),
+                    parent: path_to_string(&docs_dir),
+                    is_dir: false,
+                },
+            ])
+            .unwrap();
+
+        let parsed = SearchQuery::parse("ext:pdf;docx size:>1kb | *.rs");
+        let mut hits = Vec::new();
+        store.query_advanced(&parsed, std::slice::from_ref(&root), |path| {
+            if let Some(entry) = index_entry_parsed(path, &root, &parsed, None, &SearchFilters::default()) {
+                hits.push(entry.name);
+            }
+            ControlFlow::Continue(())
+        });
+        hits.sort();
+        assert_eq!(hits, vec!["main.rs", "spec.pdf"]);
     }
 }

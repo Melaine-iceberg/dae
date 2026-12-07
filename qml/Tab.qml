@@ -16,6 +16,8 @@ QtObject {
     /// Pinned tabs survive "close others" and "close left/right", and the strip
     /// marks them with a signal dot. The flag is part of the session record.
     property bool pinned: false
+    property string lockedRoot: ""
+    readonly property bool locked: lockedRoot !== ""
     readonly property bool folder: surface === "folder"
     readonly property bool trash: surface === "trash"
     readonly property bool overview: surface === "overview"
@@ -75,6 +77,18 @@ QtObject {
     /// The one place that puts a folder on screen. `keepSelection` is how a
     /// history move restores what was selected there rather than arriving with
     /// an empty selection the way a fresh navigation does.
+    function goLockedRoot() {
+        if (lockedRoot !== "")
+            loadFolder(lockedRoot, false)
+    }
+
+    function toggleLock() {
+        if (locked)
+            lockedRoot = ""
+        else if (folder && listing.path !== "")
+            lockedRoot = listing.path
+    }
+
     function loadFolder(path, keepSelection) {
         surface = "folder"
         cancelSearch()
