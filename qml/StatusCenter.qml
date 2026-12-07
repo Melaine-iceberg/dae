@@ -10,9 +10,9 @@ import dae 1.0
 // in-memory operation ring (persisting 50 across launches); the panel itself
 // keeps no state, so reopening it always shows the same list.
 //
-// Retry is offered only for the kinds that can mean the same thing twice: a
-// copy, a move and an extraction. A delete that removed a file has nothing to
-// retry against, and the Rust side leaves its retry payload empty.
+// Retry is offered for failed operations that can mean the same thing again:
+// copies, moves, archive creation/extraction, renames, duplicates, deletes, and
+// moves to trash (retrying only what remains).
 Item {
     id: root
 
@@ -356,7 +356,9 @@ Item {
                             : (recordRow.status === "cancelled"
                                 ? root.mutedColor : root.faintColor)
                         font.pixelSize: Theme.typeMicro
-                        elide: Text.ElideRight
+                        wrapMode: recordRow.status === "failed" ? Text.Wrap : Text.NoWrap
+                        elide: recordRow.status === "failed" ? Text.ElideNone : Text.ElideRight
+                        maximumLineCount: recordRow.status === "failed" ? 3 : 1
                         textFormat: Text.PlainText
                     }
                 }

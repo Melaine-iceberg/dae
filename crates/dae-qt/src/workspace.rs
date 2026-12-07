@@ -523,6 +523,17 @@ mod workspace_impl {
         #[qsignal]
         fn operation_failed(&mut self, kind: String, message: String);
         #[qsignal]
+        fn operation_in_use(
+            &mut self,
+            record_id: String,
+            kind: String,
+            target_name: String,
+            paths: Vec<String>,
+            detail: String,
+            holders_json: String,
+            retryable: bool,
+        );
+        #[qsignal]
         fn compare_finished(&mut self, equal: bool);
         #[qsignal]
         fn folder_sizes_measured(&mut self, sizes: String);
@@ -584,13 +595,24 @@ mod workspace_impl {
         }
 
         pub(super) fn finish_operation(&mut self, kind: &str, focus: &str, error: Option<String>) {
-            self.finish_operation_state(kind, focus, None, error, false);
+            self.finish_operation_state(kind, focus, None, error, false, None, &[]);
+        }
+
+        pub(super) fn finish_operation_with_context(
+            &mut self,
+            kind: &str,
+            focus: &str,
+            error: Option<String>,
+            retry: Option<String>,
+            target_paths: &[String],
+        ) {
+            self.finish_operation_state(kind, focus, None, error, false, retry, target_paths);
         }
 
         /// A transfer the user stopped: no error toast, no failure badge, and a
         /// status-center row whose action is "continue" rather than "retry".
         pub(super) fn finish_cancelled_operation(&mut self, kind: &str) {
-            self.finish_operation_state(kind, "", None, None, true);
+            self.finish_operation_state(kind, "", None, None, true, None, &[]);
         }
 
         fn finish_operation_with_status(
@@ -600,7 +622,7 @@ mod workspace_impl {
             custom_status: Option<&'static str>,
             error: Option<String>,
         ) {
-            self.finish_operation_state(kind, focus, custom_status, error, false);
+            self.finish_operation_state(kind, focus, custom_status, error, false, None, &[]);
         }
 
         fn finish_operation_state(
@@ -610,9 +632,12 @@ mod workspace_impl {
             custom_status: Option<&'static str>,
             error: Option<String>,
             cancelled: bool,
+            retry: Option<String>,
+            target_paths: &[String],
         ) {
             self.settle_operation();
-            self.record_operation_state(kind, error.as_deref(), cancelled);
+            let (record_id, retryable) =
+                self.record_operation_state(kind, error.as_deref(), cancelled, retry);
 
             let kind_value = kind.to_owned();
             let focus_value = focus.to_owned();
@@ -629,8 +654,15 @@ mod workspace_impl {
             match error {
                 Some(message) => {
                     self.set_last_error(message.to_owned());
-                    let message_value = message.to_owned();
-                    self.operation_failed(kind_value, message_value);
+                    if !self.emit_in_use_if_locked(
+                        record_id,
+                        kind,
+                        target_paths,
+                        &message,
+                        retryable,
+                    ) {
+                        self.operation_failed(kind_value, message);
+                    }
                 }
                 None => {
                     let status = custom_status.unwrap_or_else(|| success_message(kind));
@@ -638,6 +670,30 @@ mod workspace_impl {
                     self.operation_finished(kind_value, focus_value);
                 }
             }
+        }
+
+        fn emit_in_use_if_locked(
+            &mut self,
+            record_id: String,
+            kind: &str,
+            paths: &[String],
+            message: &str,
+            retryable: bool,
+        ) -> bool {
+            let Some((detail, holders_json)) = in_use_payload(message) else {
+                return false;
+            };
+            let target_name = in_use_target_summary(paths);
+            self.operation_in_use(
+                record_id,
+                kind.to_owned(),
+                target_name,
+                paths.to_vec(),
+                detail,
+                holders_json,
+                retryable,
+            );
+            true
         }
 
         /// Runs a drive tool off the Qt thread and feeds its outcome into the
@@ -660,7 +716,7 @@ mod workspace_impl {
         /// One line for the status center. Runs before the toast, so a failed
         /// operation is already in the history when its message appears.
         fn record_operation(&mut self, kind: &str, error: Option<&str>) {
-            self.record_operation_state(kind, error, false);
+            let _ = self.record_operation_state(kind, error, false, None);
         }
 
         fn record_operation_state(
@@ -668,14 +724,14 @@ mod workspace_impl {
             kind: &str,
             error: Option<&str>,
             cancelled: bool,
-        ) {
+            explicit_retry: Option<String>,
+        ) -> (String, bool) {
             let (started, label) = self.operation_starts
                 .pop()
                 .unwrap_or_else(|| (now_millis(), String::new()));
-            let retry = self.retry_hint
-                .take()
-                .unwrap_or_default();
-            self.record_operation_row(kind, error, cancelled, started, label, retry);
+            let hint = self.retry_hint.take();
+            let retry = explicit_retry.or(hint).unwrap_or_default();
+            self.record_operation_row(kind, error, cancelled, started, label, retry)
         }
 
         /// Writes one status-center row from explicit provenance. Transfers call
@@ -690,8 +746,8 @@ mod workspace_impl {
             started: u64,
             label: String,
             retry: String,
-        ) {
-            let retryable = !retry.is_empty() && matches!(kind, "copy" | "move" | "extract");
+        ) -> (String, bool) {
+            let retryable = operation_retryable(kind, &retry);
 
             // A cancelled *copy* is continued, not repeated: the retry payload
             // gains `resume`, which makes the job scheduler skip the conflict
@@ -747,6 +803,7 @@ mod workspace_impl {
                     && cfg!(any(windows, target_os = "linux", target_os = "macos")),
             };
 
+            let record_id = record.id.clone();
             let failed = record.status == "failed";
             {
                 let rust = &mut *self;
@@ -769,6 +826,7 @@ mod workspace_impl {
                 let count = self.failure_count + 1;
                 self.set_failure_count(count);
             }
+            (record_id, retryable)
         }
 
         #[qslot]
@@ -1119,26 +1177,70 @@ mod workspace_impl {
                     );
                 }
                 Some("transfer") => {
-                    let mut paths = Vec::new();
-                    if let Some(items) = payload["paths"].as_array() {
-                        for item in items {
-                            if let Some(path) = item.as_str() {
-                                paths.push(path.to_owned());
-                            }
-                        }
-                    }
+                    let paths = json_string_array(&payload["paths"]);
                     let destination = payload["destination"].as_str().unwrap_or_default();
                     let cut = payload["cut"].as_bool().unwrap_or(false);
                     let resume = payload["resume"].as_bool().unwrap_or(false);
+                    let active = if cut { existing_retry_paths(&paths) } else { paths };
 
-                    if paths.len() > 0 && resume {
-                        self.enqueue_resumed_transfer(
-                            paths,
-                            destination.to_owned(),
-                            cut,
-                        );
-                    } else if paths.len() > 0 {
-                        self.transfer_entries(paths, String::from(destination), cut);
+                    if !active.is_empty() && resume {
+                        self.enqueue_resumed_transfer(active, destination.to_owned(), cut);
+                    } else if !active.is_empty() {
+                        self.transfer_entries(active, String::from(destination), cut);
+                    }
+                }
+                Some("trash") => {
+                    let paths = existing_retry_paths(&json_string_array(&payload["paths"]));
+                    if paths.is_empty() {
+                        self.set_status(success_message("trash").to_owned());
+                        self.operation_finished("trash".to_owned(), String::new());
+                    } else {
+                        self.trash_entries(paths);
+                    }
+                }
+                Some("delete") => {
+                    let paths = existing_retry_paths(&json_string_array(&payload["paths"]));
+                    if paths.is_empty() {
+                        self.set_status(success_message("delete").to_owned());
+                        self.operation_finished("delete".to_owned(), String::new());
+                    } else {
+                        self.delete_entries(paths);
+                    }
+                }
+                Some("rename") => {
+                    let path = payload["path"].as_str().unwrap_or_default().to_owned();
+                    let new_name = payload["newName"].as_str().unwrap_or_default().to_owned();
+                    if !path.is_empty() && !new_name.is_empty() {
+                        self.rename_entry(path, new_name);
+                    }
+                }
+                Some("rename_batch") => {
+                    let paths = json_string_array(&payload["paths"]);
+                    let names = json_string_array(&payload["names"]);
+                    let (paths, names): (Vec<String>, Vec<String>) = paths
+                        .into_iter()
+                        .zip(names)
+                        .filter(|(path, _)| retry_path_exists(path))
+                        .unzip();
+                    if !paths.is_empty() {
+                        self.rename_entries_batch(paths, names);
+                    }
+                }
+                Some("duplicate") => {
+                    let paths = existing_retry_paths(&json_string_array(&payload["paths"]));
+                    if !paths.is_empty() {
+                        self.duplicate_entries(paths);
+                    }
+                }
+                Some("compress") => {
+                    let sources = existing_retry_paths(&json_string_array(&payload["sources"]));
+                    let destination_dir = payload["destinationDir"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let format = payload["format"].as_str().unwrap_or_default().to_owned();
+                    if !sources.is_empty() && !destination_dir.is_empty() && !format.is_empty() {
+                        self.compress_entries(sources, destination_dir, format, String::new());
                     }
                 }
                 _ => {}
@@ -1468,6 +1570,13 @@ mod workspace_impl {
 
             self.begin_operation("Renaming…");
             let focus = dae_core::fs::undo::renamed_path(&path, &new_name).unwrap_or_default();
+            let retry = serde_json::json!({
+                "kind": "rename",
+                "path": &path,
+                "newName": &new_name,
+            })
+            .to_string();
+            let target_paths = vec![path.clone()];
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
             dispatch(thread, "rename", async move {
@@ -1475,6 +1584,7 @@ mod workspace_impl {
                     Ok(()) => Outcome::ok(focus),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(Some(retry), target_paths)
             });
         }
 
@@ -1600,6 +1710,12 @@ mod workspace_impl {
                 return;
             }
             self.begin_operation("Moving to Trash…");
+            let retry = serde_json::json!({
+                "kind": "trash",
+                "paths": &paths,
+            })
+            .to_string();
+            let target_paths = paths.clone();
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
             dispatch(thread, "trash", async move {
@@ -1607,6 +1723,7 @@ mod workspace_impl {
                     Ok(()) => Outcome::empty(),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(Some(retry), target_paths)
             });
         }
 
@@ -1618,6 +1735,12 @@ mod workspace_impl {
                 return;
             }
             self.begin_operation("Deleting…");
+            let retry = serde_json::json!({
+                "kind": "delete",
+                "paths": &paths,
+            })
+            .to_string();
+            let target_paths = paths.clone();
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
             dispatch(thread, "delete", async move {
@@ -1625,6 +1748,7 @@ mod workspace_impl {
                     Ok(()) => Outcome::empty(),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(Some(retry), target_paths)
             });
         }
 
@@ -1636,6 +1760,12 @@ mod workspace_impl {
                 return;
             }
             self.begin_operation("Duplicating…");
+            let retry = serde_json::json!({
+                "kind": "duplicate",
+                "paths": &paths,
+            })
+            .to_string();
+            let target_paths = paths.clone();
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
             dispatch(thread, "duplicate", async move {
@@ -1643,6 +1773,7 @@ mod workspace_impl {
                     Ok(created) => Outcome::ok(created.into_iter().next().unwrap_or_default()),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(Some(retry), target_paths)
             });
         }
 
@@ -1675,7 +1806,8 @@ mod workspace_impl {
                 return;
             }
 
-            let Some(format) = archive_format(&format.to_string()) else {
+            let format_id = format.to_string();
+            let Some(format) = archive_format(&format_id) else {
                 self.finish_operation(
                     "compress",
                     "",
@@ -1685,6 +1817,18 @@ mod workspace_impl {
             };
 
             let password = optional_string(&password);
+            // Omit retry persistence for password-protected archives so no
+            // secret is ever written to operations history.
+            let retry = password.is_none().then(|| {
+                serde_json::json!({
+                    "kind": "compress",
+                    "sources": &sources,
+                    "destinationDir": &destination_dir,
+                    "format": format_id,
+                })
+                .to_string()
+            });
+            let target_paths = sources.clone();
             self.begin_operation("Compressing…");
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
@@ -1702,6 +1846,7 @@ mod workspace_impl {
                     Ok(archive_path) => Outcome::ok(archive_path),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(retry, target_paths)
             });
         }
 
@@ -1722,12 +1867,12 @@ mod workspace_impl {
             let password = optional_string(&password);
             let password_supplied = password.is_some();
             self.begin_operation("Extracting…");
-            let retry = serde_json::json!({
+            let retry_json = serde_json::json!({
                 "kind": "extract",
-                "archive": archive_path,
+                "archive": &archive_path,
                 "destination": destination_dir.clone().unwrap_or_default(),
-            });
-            self.retry_hint = Some(retry.to_string());
+            })
+            .to_string();
             let host = host_for(self.get_thread_handle());
             let thread = self.get_thread_handle();
             let signal_target = archive_path.clone();
@@ -1743,8 +1888,13 @@ mod workspace_impl {
 
                 thread.invoke_mut(move |workspace| match result {
                     Ok(destination) => {
-                        workspace
-                            .finish_operation("extract", &destination, None)
+                        workspace.finish_operation_with_context(
+                            "extract",
+                            &destination,
+                            None,
+                            Some(retry_json),
+                            &[signal_target],
+                        );
                     }
                     Err(FileSystemError::WrongPassword(_)) => {
                         let message = if password_supplied {
@@ -1756,10 +1906,12 @@ mod workspace_impl {
                         workspace
                             .request_archive_password(&signal_target, message);
                     }
-                    Err(error) => workspace.finish_operation(
+                    Err(error) => workspace.finish_operation_with_context(
                         "extract",
                         "",
                         Some(friendly_error(&error.to_string())),
+                        Some(retry_json),
+                        &[signal_target],
                     ),
                 });
             });
@@ -1959,7 +2111,7 @@ mod workspace_impl {
             self.active_operations = active;
             self.set_busy(active > 0);
 
-            self.record_operation_row(
+            let (record_id, retryable) = self.record_operation_row(
                 kind,
                 error.as_deref(),
                 cancelled,
@@ -1973,9 +2125,18 @@ mod workspace_impl {
                 self.set_status("Transfer cancelled".to_owned());
                 self.operation_finished(kind_value, String::default());
             } else if let Some(message) = error {
+                let target_paths =
+                    transfer_target_paths(&row.request.sources, &row.request.destination);
                 self.set_last_error(message.to_owned());
-                let message_value = message.to_owned();
-                self.operation_failed(kind_value, message_value);
+                if !self.emit_in_use_if_locked(
+                    record_id,
+                    kind,
+                    &target_paths,
+                    &message,
+                    retryable,
+                ) {
+                    self.operation_failed(kind_value, message);
+                }
             } else {
                 self.set_status(success_message(kind).to_owned());
                 self.operation_finished(kind_value, String::default());
@@ -2258,14 +2419,7 @@ mod workspace_impl {
                     if request.spends_clipboard {
                         self.clear_clipboard();
                     }
-                    let retry = serde_json::json!({
-                        "kind": "transfer",
-                        "paths": &request.sources,
-                        "destination": &request.destination,
-                        "cut": request.cut,
-                        "resume": request.resume,
-                    })
-                    .to_string();
+                    let retry = transfer_retry_json(&request);
                     {
                         let rust = &mut *self;
                         if !rust.transfer_rows.iter().any(|row| row.job_id == job_id) {
@@ -2309,22 +2463,54 @@ mod workspace_impl {
                     // row and report the failure the way a copy would have, but
                     // without `settle_operation` — decrementing there would clear
                     // the progress row of whatever else is running.
-                    {
+                    let removed = {
                         let rust = &mut *self;
-                        if let Some(position) = rust
-                            .transfer_rows
+                        rust.transfer_rows
                             .iter()
                             .position(|row| row.job_id == job_id)
-                        {
-                            rust.transfer_rows.remove(position);
-                        }
-                    }
+                            .map(|position| rust.transfer_rows.remove(position))
+                    };
                     let message = friendly_error(&error);
                     self.forget_pending_conflict(job_id);
                     self.set_last_error(message.to_owned());
-                    let kind_value = if cut { "move" } else { "copy" }.to_owned();
-                    let message_value = message.to_owned();
-                    self.operation_failed(kind_value, message_value);
+                    let kind = if cut { "move" } else { "copy" };
+                    let target_paths = removed
+                        .as_ref()
+                        .map(|row| {
+                            transfer_target_paths(&row.request.sources, &row.request.destination)
+                        })
+                        .unwrap_or_default();
+                    let retry = removed
+                        .as_ref()
+                        .map(|row| transfer_retry_json(&row.request))
+                        .unwrap_or_default();
+                    let (record_id, retryable) = if !retry.is_empty() {
+                        self.record_operation_row(
+                            kind,
+                            Some(&message),
+                            false,
+                            now_millis(),
+                            removed
+                                .as_ref()
+                                .map(|row| row.label.clone())
+                                .filter(|label| !label.is_empty())
+                                .unwrap_or_else(|| {
+                                    if cut { "Moving…" } else { "Copying…" }.to_owned()
+                                }),
+                            retry,
+                        )
+                    } else {
+                        (String::new(), false)
+                    };
+                    if !self.emit_in_use_if_locked(
+                        record_id,
+                        kind,
+                        &target_paths,
+                        &message,
+                        retryable,
+                    ) {
+                        self.operation_failed(kind.to_owned(), message);
+                    }
                     self.publish_transfers();
                     self.publish_queue();
                 }
@@ -2523,6 +2709,13 @@ mod workspace_impl {
             if paths.is_empty() || paths.len() != names.len() {
                 return;
             }
+            let retry = serde_json::json!({
+                "kind": "rename_batch",
+                "paths": &paths,
+                "names": &names,
+            })
+            .to_string();
+            let target_paths = paths.clone();
             let requests = paths
                 .into_iter()
                 .zip(names)
@@ -2537,6 +2730,7 @@ mod workspace_impl {
                     Ok(renamed) => Outcome::ok(renamed.into_iter().next().unwrap_or_default()),
                     Err(error) => Outcome::failed(error),
                 }
+                .with_context(Some(retry), target_paths)
             });
         }
 
@@ -3978,6 +4172,8 @@ struct Outcome {
     /// True when the user stopped it. A cancellation is not a failure: it gets
     /// a neutral status-center row and a "continue" action, not a diagnosis.
     cancelled: bool,
+    retry: Option<String>,
+    target_paths: Vec<String>,
 }
 
 impl Outcome {
@@ -3986,6 +4182,8 @@ impl Outcome {
             focus: focus.into(),
             error: None,
             cancelled: false,
+            retry: None,
+            target_paths: Vec::new(),
         }
     }
 
@@ -3998,8 +4196,91 @@ impl Outcome {
             focus: String::new(),
             error: Some(friendly_error(&error.to_string())),
             cancelled: matches!(error, FileSystemError::Cancelled(_)),
+            retry: None,
+            target_paths: Vec::new(),
         }
     }
+
+    fn with_context(mut self, retry: Option<String>, target_paths: Vec<String>) -> Self {
+        self.retry = retry;
+        self.target_paths = target_paths;
+        self
+    }
+}
+
+fn operation_retryable(kind: &str, retry: &str) -> bool {
+    !retry.is_empty()
+        && matches!(
+            kind,
+            "copy" | "move" | "extract" | "trash" | "delete" | "rename" | "duplicate" | "compress"
+        )
+}
+
+fn json_string_array(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn retry_path_exists(path: &str) -> bool {
+    !path.is_empty()
+        && (!vfs::is_local_path(path) || Path::new(path).symlink_metadata().is_ok())
+}
+
+fn existing_retry_paths(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| retry_path_exists(path))
+        .cloned()
+        .collect()
+}
+
+fn transfer_retry_json(request: &TransferRequest) -> String {
+    serde_json::json!({
+        "kind": "transfer",
+        "paths": &request.sources,
+        "destination": &request.destination,
+        "cut": request.cut,
+        "resume": request.resume,
+    })
+    .to_string()
+}
+
+fn transfer_target_paths(sources: &[String], destination: &str) -> Vec<String> {
+    let mut paths = sources.to_vec();
+    if !destination.is_empty() && vfs::is_local_path(destination) {
+        let dest_dir = Path::new(destination);
+        for source in sources {
+            let name = display_name_from_path(source);
+            if !name.is_empty() {
+                let candidate = dest_dir.join(name);
+                if candidate.symlink_metadata().is_ok() {
+                    paths.push(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn in_use_target_summary(paths: &[String]) -> String {
+    match paths.len() {
+        0 => String::new(),
+        1 => display_name_from_path(&paths[0]),
+        count => format!("{} (+{})", display_name_from_path(&paths[0]), count - 1),
+    }
+}
+
+fn in_use_payload(message: &str) -> Option<(String, String)> {
+    let (detail, holders) = occupancy::parse_held_by(message)?;
+    let holders_json = serde_json::to_string(&holders).unwrap_or_else(|_| "[]".to_owned());
+    Some((detail.to_owned(), holders_json))
 }
 
 /// Runs one core future and reports on the Qt thread.
@@ -4013,10 +4294,12 @@ where
             if outcome.cancelled {
                 workspace.finish_cancelled_operation(kind);
             } else {
-                workspace.finish_operation(
+                workspace.finish_operation_with_context(
                     kind,
                     outcome.focus.as_str(),
                     outcome.error,
+                    outcome.retry,
+                    &outcome.target_paths,
                 );
             }
         });
@@ -4881,5 +5164,56 @@ mod tests {
         assert_eq!(summary.done_bytes, 350.0);
         assert_eq!(summary.total_bytes, 1500.0);
         assert_eq!(summary.combined_bps, 500.0);
+    }
+
+    #[test]
+    fn in_use_payload_extracts_clean_detail_and_holders_json() {
+        let msg = "Permission denied: Access is denied (os error 32) (held by: PowerShell (8812), Visual Studio Code (1024))";
+        let (detail, json) = in_use_payload(msg).expect("should detect held-by annotation");
+        assert_eq!(detail, "Permission denied: Access is denied (os error 32)");
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&json).expect("valid holders json");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["pid"], 8812);
+        assert_eq!(parsed[0]["name"], "PowerShell");
+        assert_eq!(parsed[1]["pid"], 1024);
+        assert_eq!(parsed[1]["name"], "Visual Studio Code");
+
+        assert!(in_use_payload("Permission denied: Access is denied").is_none());
+    }
+
+    #[test]
+    fn retry_support_covers_all_folder_operations_and_skips_gone_entries() {
+        for kind in [
+            "copy",
+            "move",
+            "extract",
+            "trash",
+            "delete",
+            "rename",
+            "duplicate",
+            "compress",
+        ] {
+            assert!(operation_retryable(kind, "{}"), "{kind} should be retryable");
+            assert!(!operation_retryable(kind, ""), "{kind} without payload must not retry");
+        }
+        assert!(!operation_retryable("undo", "{}"));
+
+        let root = std::env::temp_dir().join(format!("dae-qt-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test temp dir");
+        let existing = root.join("still-here.txt");
+        let gone = root.join("already-deleted.txt");
+        std::fs::write(&existing, b"x").expect("write existing file");
+
+        let filtered = existing_retry_paths(&[
+            existing.to_string_lossy().into_owned(),
+            gone.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(filtered, vec![existing.to_string_lossy().into_owned()]);
+        assert_eq!(in_use_target_summary(&[existing.to_string_lossy().into_owned()]), "still-here.txt");
+        assert_eq!(in_use_target_summary(&["C:\\Work".to_owned(), "C:\\Docs".to_owned()]), "Work (+1)");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

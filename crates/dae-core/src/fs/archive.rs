@@ -207,12 +207,15 @@ pub(super) fn compress_sync(
     };
 
     let archive_path = unique_archive_path(destination_dir, &archive_stem, format.extension())?;
-    let mut sink = ArchiveSink::create(format, &archive_path, password)?;
+    let archive_probe = [path_to_string(&archive_path)];
+    let mut sink = ArchiveSink::create(format, &archive_path, password)
+        .map_err(|error| super::occupancy::annotate_lock_error(&archive_probe, error))?;
 
     // Sizing pass so the progress bar knows the uncompressed byte total.
     let mut total = 0_u64;
     for (path, backend) in &resolved {
-        total += entry_tree_size(backend.as_ref(), path)?;
+        total += entry_tree_size(backend.as_ref(), path)
+            .map_err(|error| super::occupancy::annotate_lock_error(std::slice::from_ref(path), error))?;
     }
     progress.start(total);
 
@@ -221,7 +224,8 @@ pub(super) fn compress_sync(
         add_tree_to_archive(backend.as_ref(), &path, &root_name, &mut sink, progress)?;
     }
 
-    sink.finish()?;
+    sink.finish()
+        .map_err(|error| super::occupancy::annotate_lock_error(&archive_probe, error))?;
     progress.finish();
 
     Ok(path_to_string(&archive_path))
@@ -274,7 +278,9 @@ pub(super) fn extract_sync(
             None => unique_destination_dir(&archive, &extraction_stem_of(&archive))?,
         };
         progress.start(0);
-        extract_external(&archive, format, &destination_root, password)?;
+        let probe = [path_to_string(&destination_root), archive_path.to_owned()];
+        extract_external(&archive, format, &destination_root, password)
+            .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
         progress.finish();
         return Ok(path_to_string(&destination_root));
     }
@@ -324,21 +330,23 @@ pub(super) fn extract_sync(
         },
     };
 
-    match format {
-        ArchiveFormat::Zip => extract_zip(&archive, &destination_root, password, progress)?,
+    let probe = [path_to_string(&destination_root), archive_path.to_owned()];
+    let extracted = match format {
+        ArchiveFormat::Zip => extract_zip(&archive, &destination_root, password, progress),
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            extract_tar(&archive, &destination_root, format, progress)?
+            extract_tar(&archive, &destination_root, format, progress)
         }
         ArchiveFormat::SevenZip => {
             let sevenz_password = password.map(Password::new).unwrap_or_else(Password::empty);
-            extract_sevenzip(&archive, &destination_root, &sevenz_password, progress)?
+            extract_sevenzip(&archive, &destination_root, &sevenz_password, progress)
         }
         ArchiveFormat::Rar | ArchiveFormat::Iso => {
             return Err(FileSystemError::Unsupported(
                 "fs.archive_needs_external_tool".into(),
             ));
         }
-    }
+    };
+    extracted.map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
 
     progress.finish();
 
@@ -714,13 +722,15 @@ fn add_tree_to_archive(
     sink: &mut ArchiveSink,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
-    let stat = backend.stat(path)?;
+    let annotate = |error| super::occupancy::annotate_lock_error(&[path.to_owned()], error);
+    let stat = backend.stat(path).map_err(annotate)?;
 
     match stat.kind {
         EntryKind::Directory => {
             sink.add_directory(arc_name)?;
 
-            for entry in backend.read_dir(path)?.entries {
+            let entries = backend.read_dir(path).map_err(annotate)?.entries;
+            for entry in entries {
                 let child_arc = format!("{arc_name}/{}", entry.name);
                 add_tree_to_archive(backend, &entry.path, &child_arc, sink, progress)?;
             }
@@ -728,9 +738,10 @@ fn add_tree_to_archive(
             Ok(())
         }
         EntryKind::File => {
-            let reader = backend.open_read(path)?;
+            let reader = backend.open_read(path).map_err(annotate)?;
             let mut counting = CountingReader::new(reader, progress, path);
             sink.add_file(arc_name, stat.size, &mut counting)
+                .map_err(annotate)
         }
         // Symlinks and special nodes are skipped; archives stay portable.
         _ => Ok(()),

@@ -520,7 +520,9 @@ fn undo_rename(from: &str, to: &str) -> Result<(), FileSystemError> {
     }
 
     let name = last_segment_of(from)?;
-    vfs::resolve(to)?.rename_entry(to, &name)?;
+    vfs::resolve(to)?
+        .rename_entry(to, &name)
+        .map_err(|error| super::occupancy::annotate_lock_error(&[to.to_owned()], error))?;
     tags::note_rename(to, from);
     Ok(())
 }
@@ -534,7 +536,9 @@ fn redo_rename(from: &str, to: &str) -> Result<(), FileSystemError> {
     }
 
     let name = last_segment_of(to)?;
-    vfs::resolve(from)?.rename_entry(from, &name)?;
+    vfs::resolve(from)?
+        .rename_entry(from, &name)
+        .map_err(|error| super::occupancy::annotate_lock_error(&[from.to_owned()], error))?;
     tags::note_rename(from, to);
     Ok(())
 }
@@ -613,7 +617,14 @@ pub fn apply_rename_pairs(
                 continue;
             }
             let source = current[index].clone();
-            vfs::resolve(&source)?.rename_entry(&source, &last_segment_of(destination)?)?;
+            vfs::resolve(&source)?
+                .rename_entry(&source, &last_segment_of(destination)?)
+                .map_err(|error| {
+                    super::occupancy::annotate_lock_error(
+                        &[source.clone(), destination.clone()],
+                        error,
+                    )
+                })?;
             tags::note_rename(&source, destination);
             current[index] = destination.clone();
             done[index] = true;
@@ -667,7 +678,9 @@ fn stage_sibling(path: &str, counter: &mut usize) -> Result<String, FileSystemEr
         if entry_exists(&staged)? {
             continue;
         }
-        backend.rename_entry(path, &candidate)?;
+        backend.rename_entry(path, &candidate).map_err(|error| {
+            super::occupancy::annotate_lock_error(std::slice::from_ref(&path.to_owned()), error)
+        })?;
         tags::note_rename(path, &staged);
         return Ok(staged);
     }
@@ -695,14 +708,20 @@ fn trash_or_delete(
     if existing.iter().all(|path| vfs::is_local_path(path)) {
         progress.start(existing.len() as u64);
         for path in &existing {
-            trash::delete(path).map_err(trash_error)?;
+            trash::delete(path).map_err(|error| {
+                super::occupancy::annotate_lock_error(
+                    std::slice::from_ref(path),
+                    trash_error(error),
+                )
+            })?;
             progress.advance(Path::new(path));
         }
         return Ok(existing);
     }
 
     let targets = resolve_sources(&existing, ConflictAction::Fail)?;
-    transfer::delete_entries(targets, progress)?;
+    transfer::delete_entries(targets, progress)
+        .map_err(|error| super::occupancy::annotate_lock_error(&existing, error))?;
     Ok(existing)
 }
 
@@ -883,7 +902,9 @@ fn redo_trash(
     progress.start(to_trash.len() as u64);
     for record in &to_trash {
         let path = restore_path(record);
-        trash::delete(&path).map_err(trash_error)?;
+        let probe = [path_to_string(&path)];
+        trash::delete(&path)
+            .map_err(|error| super::occupancy::annotate_lock_error(&probe, trash_error(error)))?;
         progress.advance(&path);
     }
 

@@ -51,13 +51,34 @@ pub fn holders_of(paths: &[String]) -> Vec<Holder> {
     platform::holders(&paths)
 }
 
-/// `Code.exe (4120)、explorer.exe (908)` — the clause a failure message can
-/// quote, or `None` when nothing holds the paths.
+/// Maximum subdirectories probed directly via `NtQueryInformationFile` per
+/// breadth-first scan so huge folder trees stay responsive.
+#[cfg(windows)]
+const DIR_PROBE_LIMIT: usize = 512;
+/// Small-folder threshold for fallback `NtQueryInformationFile` file probes when
+/// Restart Manager reports no holders.
+#[cfg(windows)]
+const NT_FILE_PROBE_LIMIT: usize = 256;
+
+/// `Code.exe (4120), explorer.exe (908)` — the clause a failure message can
+/// quote, or `None` when nothing holds the paths (including subdirectories or
+/// files inside a directory target).
 ///
 /// At most three names: a message that lists eight processes is a message
 /// nobody reads, and the pattern is always the same editor or the same shell.
 pub fn holders_sentence(paths: &[String]) -> Option<String> {
-    let holders = holders_of(paths);
+    let mut holders = holders_of(paths);
+    let has_dir = paths
+        .iter()
+        .any(|path| std::fs::symlink_metadata(path.trim()).is_ok_and(|meta| meta.is_dir()));
+    if holders.len() < 3 && has_dir {
+        for holder in holders_deep(paths).holders {
+            if !holders.iter().any(|existing| existing.pid == holder.pid) {
+                holders.push(holder);
+            }
+        }
+    }
+
     if holders.is_empty() {
         return None;
     }
@@ -66,13 +87,60 @@ pub fn holders_sentence(paths: &[String]) -> Option<String> {
     Some(names.join(", "))
 }
 
+/// Parses a trailing ` (held by: ...)` annotation produced by
+/// [`annotate_lock_error`], returning `(base_message, holders)`.
+///
+/// Handles app names containing parentheses (such as `App (64-bit) (4120)`) or
+/// commas by matching each entry from its trailing `(pid)`.
+pub fn parse_held_by(message: &str) -> Option<(&str, Vec<Holder>)> {
+    const MARKER: &str = " (held by: ";
+    let (base, tail) = message.rsplit_once(MARKER)?;
+    let list = tail.strip_suffix(')')?;
+    if list.trim().is_empty() {
+        return None;
+    }
+
+    let mut holders = Vec::new();
+    let mut pending = String::new();
+    for segment in list.split(", ") {
+        if pending.is_empty() {
+            pending.push_str(segment);
+        } else {
+            pending.push_str(", ");
+            pending.push_str(segment);
+        }
+
+        if let Some((name, pid_part)) = pending.rsplit_once(" (")
+            && let Some(digits) = pid_part.strip_suffix(')')
+            && !digits.is_empty()
+            && let Ok(pid) = digits.parse::<u32>()
+        {
+            let clean_name = name.trim();
+            if !clean_name.is_empty() {
+                holders.push(Holder {
+                    pid,
+                    name: clean_name.to_owned(),
+                });
+                pending.clear();
+            }
+        }
+    }
+
+    if !pending.is_empty() || holders.is_empty() {
+        return None;
+    }
+
+    Some((base, holders))
+}
+
 /// What "查看占用进程" asks: every file the selection names, plus the files
-/// under any selected directory.
+/// and subdirectories under any selected directory (walked breadth-first).
 ///
 /// A folder has no byte stream for Restart Manager or `lsof` to report, and a
-/// process editing a file inside it is exactly what a user means by "this
-/// folder is in use". The walk is bounded so a right-click on a huge tree
-/// answers instead of hammering the disk; `truncated` is the honest footnote.
+/// process editing a file or holding a working directory inside it is exactly
+/// what a user means by "this folder is in use". The walk is bounded so a
+/// right-click on a huge tree answers instead of hammering the disk;
+/// `truncated` is the honest footnote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HolderReport {
@@ -88,10 +156,27 @@ pub struct HolderReport {
 /// scan.
 pub const DEEP_SCAN_LIMIT: usize = 4096;
 
+#[derive(Default)]
+struct CollectedTargets {
+    files: Vec<String>,
+    directories: Vec<String>,
+    truncated: bool,
+}
+
 pub fn holders_deep(paths: &[String]) -> HolderReport {
-    let mut files: Vec<String> = Vec::new();
-    let mut scanned = 0_usize;
-    let mut truncated = false;
+    let collected = collect_targets(paths);
+    let holders = probe_targets(&collected.files, &collected.directories, true);
+
+    HolderReport {
+        holders,
+        scanned: collected.files.len(),
+        truncated: collected.truncated,
+    }
+}
+
+fn collect_targets(paths: &[String]) -> CollectedTargets {
+    let mut collected = CollectedTargets::default();
+    let mut queue = std::collections::VecDeque::new();
 
     for path in paths {
         let trimmed = path.trim();
@@ -102,85 +187,111 @@ pub fn holders_deep(paths: &[String]) -> HolderReport {
         let as_path = std::path::Path::new(trimmed);
         match std::fs::symlink_metadata(as_path) {
             Ok(metadata) if metadata.is_dir() => {
-                collect_files(as_path, &mut files, &mut scanned, &mut truncated);
+                if collected.directories.len() < DEEP_SCAN_LIMIT {
+                    collected.directories.push(trimmed.to_owned());
+                } else {
+                    collected.truncated = true;
+                }
+                queue.push_back(as_path.to_path_buf());
             }
             _ => {
-                if scanned >= DEEP_SCAN_LIMIT {
-                    truncated = true;
+                if collected.files.len() >= DEEP_SCAN_LIMIT {
+                    collected.truncated = true;
                     break;
                 }
-                files.push(trimmed.to_owned());
-                scanned += 1;
+                collected.files.push(trimmed.to_owned());
             }
         }
     }
 
-    HolderReport {
-        holders: platform::holders(&files),
-        scanned,
-        truncated,
+    while let Some(directory) = queue.pop_front() {
+        if collected.files.len() >= DEEP_SCAN_LIMIT {
+            collected.truncated = true;
+            break;
+        }
+
+        for_each_child_entry(&directory, |path, is_real_dir| {
+            if is_real_dir {
+                if collected.directories.len() < DEEP_SCAN_LIMIT {
+                    collected.directories.push(path.to_string_lossy().into_owned());
+                    queue.push_back(path);
+                } else {
+                    collected.truncated = true;
+                }
+                true
+            } else if collected.files.len() >= DEEP_SCAN_LIMIT {
+                collected.truncated = true;
+                false
+            } else {
+                collected.files.push(path.to_string_lossy().into_owned());
+                true
+            }
+        });
+
+        if collected.truncated {
+            break;
+        }
     }
+
+    collected
 }
 
 #[cfg(windows)]
-fn collect_files(
+fn for_each_child_entry(
     directory: &std::path::Path,
-    files: &mut Vec<String>,
-    scanned: &mut usize,
-    truncated: &mut bool,
+    mut visit: impl FnMut(std::path::PathBuf, bool) -> bool,
 ) {
     let Ok(mut entries) = crate::fs::local::windows_find::FindEntries::open(directory) else {
         return;
     };
 
     while let Some(entry) = entries.next_entry() {
-        if *scanned >= DEEP_SCAN_LIMIT {
-            *truncated = true;
-            return;
-        }
-
         let path = directory.join(entry.name());
-        if entry.is_directory() && !entry.is_symlink() {
-            collect_files(&path, files, scanned, truncated);
-            if *truncated {
-                return;
-            }
-        } else {
-            files.push(path.to_string_lossy().into_owned());
-            *scanned += 1;
+        let is_real_dir = entry.is_directory() && !entry.is_symlink();
+        if !visit(path, is_real_dir) {
+            return;
         }
     }
 }
 
 #[cfg(not(windows))]
-fn collect_files(
+fn for_each_child_entry(
     directory: &std::path::Path,
-    files: &mut Vec<String>,
-    scanned: &mut usize,
-    truncated: &mut bool,
+    mut visit: impl FnMut(std::path::PathBuf, bool) -> bool,
 ) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
 
     for entry in entries.flatten() {
-        if *scanned >= DEEP_SCAN_LIMIT {
-            *truncated = true;
-            return;
-        }
-
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         let path = entry.path();
-        if file_type.is_dir() {
-            collect_files(&path, files, scanned, truncated);
-            if *truncated {
-                return;
-            }
+        let is_real_dir = file_type.is_dir() && !file_type.is_symlink();
+        if !visit(path, is_real_dir) {
+            return;
+        }
+    }
+}
+
+fn probe_targets(files: &[String], directories: &[String], deep: bool) -> Vec<Holder> {
+    #[cfg(windows)]
+    {
+        platform::holders_split(files, directories, deep)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deep;
+        let combined: Vec<String> = files
+            .iter()
+            .chain(directories.iter())
+            .cloned()
+            .collect();
+        if combined.is_empty() {
+            Vec::new()
         } else {
-            files.push(path.to_string_lossy().into_owned());
-            *scanned += 1;
+            platform::holders(&combined)
         }
     }
 }
@@ -203,17 +314,18 @@ pub fn end_process(pid: u32) -> Result<(), FileSystemError> {
 
 /// Fails with `path` and, when something holds it, says what.
 ///
-/// This is the one place the probe is wired into a user-visible outcome: a
-/// delete that could not proceed because a program has the file open. The
-/// original error is kept — the caller still gets `PermissionDenied` — but the
-/// message now names the process.
+/// This is the one place the probe is wired into a user-visible outcome: an
+/// operation on a file or folder that could not proceed because a program has
+/// it open (or holds its working directory). The original error variant is kept,
+/// while the message names the holding app(s) idempotently.
 pub fn annotate_lock_error(paths: &[String], error: FileSystemError) -> FileSystemError {
-    if !matches!(
-        error,
-        FileSystemError::PermissionDenied(_)
-            | FileSystemError::Io(_)
-            | FileSystemError::Internal(_)
-    ) {
+    let existing = match &error {
+        FileSystemError::PermissionDenied(message)
+        | FileSystemError::Io(message)
+        | FileSystemError::Internal(message) => message.as_str(),
+        _ => return error,
+    };
+    if parse_held_by(existing).is_some() {
         return error;
     }
 
@@ -237,15 +349,39 @@ pub fn annotate_lock_error(paths: &[String], error: FileSystemError) -> FileSyst
 
 #[cfg(windows)]
 mod platform {
-    use super::Holder;
+    use super::{DIR_PROBE_LIMIT, Holder, NT_FILE_PROBE_LIMIT};
     use crate::error::FileSystemError;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS};
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::c_void;
+    use std::path::Path;
+    use windows::Wdk::Storage::FileSystem::{
+        FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+    };
+    use windows::Wdk::System::SystemServices::FILE_PROCESS_IDS_USING_FILE_INFORMATION;
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, STATUS_INFO_LENGTH_MISMATCH,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileVersionInfoSizeW, GetFileVersionInfoW,
+        OPEN_EXISTING, VerQueryValueW,
+    };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::IO::IO_STATUS_BLOCK;
     use windows::Win32::System::RestartManager::{
         CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
         RmStartSession,
     };
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        QueryFullProcessImageNameW, TerminateProcess,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    const STATUS_BUFFER_OVERFLOW_RAW: i32 = 0x8000_0005_u32 as i32;
 
     /// Ends the Restart Manager session even when a probe bails out early.
     struct Session(u32);
@@ -259,7 +395,87 @@ mod platform {
         }
     }
 
+    /// Closes a Win32 handle on drop.
+    struct OwnedHandle(HANDLE);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was returned valid from `CreateFileW`,
+            // `OpenProcess`, or `CreateToolhelp32Snapshot` and closed once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
     pub(super) fn holders(paths: &[String]) -> Vec<Holder> {
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for path in paths {
+            if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+                dirs.push(path.clone());
+            } else {
+                files.push(path.clone());
+            }
+        }
+        holders_split(&files, &dirs, false)
+    }
+
+    pub(super) fn holders_split(files: &[String], dirs: &[String], deep: bool) -> Vec<Holder> {
+        let mut result = if files.is_empty() {
+            Vec::new()
+        } else {
+            restart_manager_holders(files)
+        };
+
+        let mut seen_pids: HashSet<u32> = result.iter().map(|holder| holder.pid).collect();
+        let rm_names: HashMap<u32, String> = result
+            .iter()
+            .filter(|holder| holder.name != "unknown")
+            .map(|holder| (holder.pid, holder.name.clone()))
+            .collect();
+
+        // Restart Manager only inspects file handles registered explicitly.
+        // Directories (and CWD locks inside them) require
+        // `NtQueryInformationFile(..., FileProcessIdsUsingFileInformation)`.
+        let mut nt_pids: Vec<u32> = Vec::new();
+        let mut seen_nt: HashSet<u32> = HashSet::new();
+
+        for dir in dirs.iter().take(DIR_PROBE_LIMIT) {
+            for pid in query_path_process_ids(dir) {
+                if !seen_pids.contains(&pid) && seen_nt.insert(pid) {
+                    nt_pids.push(pid);
+                }
+            }
+        }
+
+        // For direct queries (or small folders when RM saw nothing), also check
+        // files with `NtQueryInformationFile` in case a non-RM handle holds it.
+        if !deep || (result.is_empty() && files.len() <= NT_FILE_PROBE_LIMIT) {
+            for file in files.iter().take(NT_FILE_PROBE_LIMIT) {
+                for pid in query_path_process_ids(file) {
+                    if !seen_pids.contains(&pid) && seen_nt.insert(pid) {
+                        nt_pids.push(pid);
+                    }
+                }
+            }
+        }
+
+        if !nt_pids.is_empty() {
+            let mut snapshot: Option<HashMap<u32, String>> = None;
+            for pid in nt_pids {
+                if !seen_pids.insert(pid) {
+                    continue;
+                }
+                let name = resolve_process_name(pid, &rm_names, &mut snapshot);
+                result.push(Holder { pid, name });
+            }
+        }
+
+        result
+    }
+
+    fn restart_manager_holders(paths: &[String]) -> Vec<Holder> {
         let mut handle = 0_u32;
         let mut key = [0_u16; CCH_RM_SESSION_KEY as usize + 1];
 
@@ -271,11 +487,11 @@ mod platform {
         }
         let session = Session(handle);
 
-        let wide: Vec<Vec<u16>> = paths.iter().map(|path| to_wide(path)).collect();
-        let files: Vec<windows::core::PCWSTR> = wide
+        let wide: Vec<Vec<u16>> = paths
             .iter()
-            .map(|path| windows::core::PCWSTR(path.as_ptr()))
+            .map(|path| to_wide(normalize_rm_path(path).as_ref()))
             .collect();
+        let files: Vec<PCWSTR> = wide.iter().map(|path| PCWSTR(path.as_ptr())).collect();
 
         // SAFETY: every pointer outlives the call, and the file list is a
         // `[PCWSTR]` the binding expects.
@@ -312,31 +528,309 @@ mod platform {
             return Vec::new();
         }
 
+        let own_pid = std::process::id();
         let mut holders: Vec<Holder> = Vec::new();
+        let mut snapshot: Option<HashMap<u32, String>> = None;
         for info in infos.iter().take(count as usize) {
-            let name = wide_to_string(&info.strAppName);
-            let service = wide_to_string(&info.strServiceShortName);
-            let name = if name.is_empty() { service } else { name };
             let pid = info.Process.dwProcessId;
-
-            if holders
-                .iter()
-                .any(|existing| existing.pid == pid && existing.name == name)
-            {
+            if pid == 0 || pid == own_pid {
+                continue;
+            }
+            if holders.iter().any(|existing| existing.pid == pid) {
                 continue;
             }
 
-            holders.push(Holder {
-                pid,
-                name: if name.is_empty() {
-                    "unknown".to_owned()
-                } else {
-                    name
-                },
-            });
+            let app = wide_to_string(&info.strAppName);
+            let service = wide_to_string(&info.strServiceShortName);
+            let name = if !app.trim().is_empty() {
+                app.trim().to_owned()
+            } else if !service.trim().is_empty() {
+                service.trim().to_owned()
+            } else {
+                resolve_process_name(pid, &HashMap::new(), &mut snapshot)
+            };
+
+            holders.push(Holder { pid, name });
         }
 
         holders
+    }
+
+    fn query_path_process_ids(path: &str) -> Vec<u32> {
+        let wide = to_wide(&path.replace('/', "\\"));
+        // SAFETY: `wide` is NUL-terminated UTF-16; requesting only
+        // `FILE_READ_ATTRIBUTES` with full sharing opens files and directories
+        // even when another process holds a non-delete directory handle or
+        // exclusive byte-range/share lock.
+        let Ok(handle) = (unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        }) else {
+            return Vec::new();
+        };
+        let handle = OwnedHandle(handle);
+
+        let list_offset = std::mem::offset_of!(FILE_PROCESS_IDS_USING_FILE_INFORMATION, ProcessIdList);
+        let mut words = 512_usize;
+        let max_words = 16_384_usize;
+
+        loop {
+            let mut buffer = vec![0_usize; words];
+            let byte_len = buffer.len() * std::mem::size_of::<usize>();
+            let mut iosb = IO_STATUS_BLOCK::default();
+
+            // SAFETY: `buffer` is `usize`-aligned and `byte_len` bytes long,
+            // matching `FILE_PROCESS_IDS_USING_FILE_INFORMATION` layout.
+            let status = unsafe {
+                NtQueryInformationFile(
+                    handle.0,
+                    &mut iosb,
+                    buffer.as_mut_ptr().cast::<c_void>(),
+                    byte_len as u32,
+                    FileProcessIdsUsingFileInformation,
+                )
+            };
+
+            if status == STATUS_INFO_LENGTH_MISMATCH || status.0 == STATUS_BUFFER_OVERFLOW_RAW {
+                if words >= max_words {
+                    return Vec::new();
+                }
+                words *= 2;
+                continue;
+            }
+
+            if status.0 < 0 {
+                return Vec::new();
+            }
+
+            // SAFETY: `status >= 0` guarantees the kernel initialized the header
+            // (`NumberOfProcessIdsInList`) and filled at most `capacity` entries.
+            let info = unsafe { &*buffer.as_ptr().cast::<FILE_PROCESS_IDS_USING_FILE_INFORMATION>() };
+            let capacity = (byte_len - list_offset) / std::mem::size_of::<usize>();
+            let count = (info.NumberOfProcessIdsInList as usize).min(capacity);
+            let list_ptr = unsafe {
+                buffer
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(list_offset)
+                    .cast::<usize>()
+            };
+
+            let own_pid = std::process::id();
+            let mut pids = Vec::with_capacity(count);
+            for index in 0..count {
+                // SAFETY: `index < count <= capacity`, within `buffer`.
+                let raw_pid = unsafe { *list_ptr.add(index) };
+                if let Ok(pid) = u32::try_from(raw_pid)
+                    && pid != 0
+                    && pid != own_pid
+                {
+                    pids.push(pid);
+                }
+            }
+            return pids;
+        }
+    }
+
+    fn resolve_process_name(
+        pid: u32,
+        rm_names: &HashMap<u32, String>,
+        snapshot: &mut Option<HashMap<u32, String>>,
+    ) -> String {
+        if let Some(name) = rm_names.get(&pid)
+            && !name.trim().is_empty()
+            && name != "unknown"
+        {
+            return name.clone();
+        }
+        if pid == 4 {
+            return "System".to_owned();
+        }
+
+        if let Some(exe_path) = query_process_image_path(pid) {
+            if let Some(description) = file_description(&exe_path) {
+                return description;
+            }
+            if let Some(file_name) = Path::new(&exe_path).file_name().and_then(|s| s.to_str())
+                && !file_name.trim().is_empty()
+            {
+                return file_name.to_owned();
+            }
+        }
+
+        let map = snapshot.get_or_insert_with(toolhelp_process_names);
+        if let Some(exe_name) = map.get(&pid)
+            && !exe_name.trim().is_empty()
+        {
+            return exe_name.clone();
+        }
+
+        "unknown".to_owned()
+    }
+
+    fn query_process_image_path(pid: u32) -> Option<String> {
+        // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION`
+        // validates `pid` and returns an owned handle closed on drop.
+        let handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let handle = OwnedHandle(handle);
+
+        let mut buffer = vec![0_u16; 1024];
+        let mut size = buffer.len() as u32;
+        // SAFETY: `buffer` holds `size` UTF-16 code units; on success `size`
+        // holds the written character count excluding NUL.
+        unsafe {
+            QueryFullProcessImageNameW(
+                handle.0,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            )
+            .ok()?;
+        }
+        let path = String::from_utf16_lossy(&buffer[..size as usize]);
+        (!path.trim().is_empty()).then_some(path)
+    }
+
+    fn file_description(exe_path: &str) -> Option<String> {
+        let wide = to_wide(exe_path);
+        let mut handle = 0_u32;
+        // SAFETY: `wide` is NUL-terminated UTF-16.
+        let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(wide.as_ptr()), Some(&mut handle)) };
+        if size == 0 {
+            return None;
+        }
+
+        let mut data = vec![0_u8; size as usize];
+        // SAFETY: `data` has at least `size` bytes returned above.
+        unsafe {
+            GetFileVersionInfoW(
+                PCWSTR(wide.as_ptr()),
+                None,
+                size,
+                data.as_mut_ptr().cast::<c_void>(),
+            )
+            .ok()?;
+        }
+
+        #[repr(C)]
+        struct LangCodePage {
+            language: u16,
+            code_page: u16,
+        }
+
+        let mut translations: Vec<(u16, u16)> = Vec::new();
+        let trans_query = to_wide(r"\VarFileInfo\Translation");
+        let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+        let mut trans_len = 0_u32;
+        // SAFETY: `data` is valid version resource block populated above.
+        if unsafe {
+            VerQueryValueW(
+                data.as_ptr().cast::<c_void>(),
+                PCWSTR(trans_query.as_ptr()),
+                &mut trans_ptr,
+                &mut trans_len,
+            )
+            .as_bool()
+        } && !trans_ptr.is_null()
+            && (trans_len as usize) >= std::mem::size_of::<LangCodePage>()
+        {
+            let count = (trans_len as usize) / std::mem::size_of::<LangCodePage>();
+            let slice =
+                unsafe { std::slice::from_raw_parts(trans_ptr.cast::<LangCodePage>(), count) };
+            for pair in slice {
+                translations.push((pair.language, pair.code_page));
+            }
+        }
+
+        // Common fallback translations when `\VarFileInfo\Translation` is absent.
+        for fallback in [(0x0409, 0x04B0), (0x0409, 0x04E4), (0x0804, 0x04B0)] {
+            if !translations.contains(&fallback) {
+                translations.push(fallback);
+            }
+        }
+
+        for (lang, cp) in translations {
+            let sub = to_wide(&format!(
+                "\\StringFileInfo\\{lang:04X}{cp:04X}\\FileDescription"
+            ));
+            let mut val_ptr: *mut c_void = std::ptr::null_mut();
+            let mut val_len = 0_u32;
+            // SAFETY: `val_ptr` points inside `data` as UTF-16 of `val_len` units.
+            if unsafe {
+                VerQueryValueW(
+                    data.as_ptr().cast::<c_void>(),
+                    PCWSTR(sub.as_ptr()),
+                    &mut val_ptr,
+                    &mut val_len,
+                )
+                .as_bool()
+            } && !val_ptr.is_null()
+                && val_len > 0
+            {
+                let units =
+                    unsafe { std::slice::from_raw_parts(val_ptr.cast::<u16>(), val_len as usize) };
+                let text = wide_to_string(units);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+
+        None
+    }
+
+    fn toolhelp_process_names() -> HashMap<u32, String> {
+        let mut names = HashMap::new();
+        // SAFETY: `TH32CS_SNAPPROCESS` enumerates process descriptors once;
+        // `snapshot` handle is closed on drop.
+        let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return names;
+        };
+        let snapshot = OwnedHandle(snapshot);
+
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+
+        // SAFETY: `entry.dwSize` equals `size_of::<PROCESSENTRY32W>()`.
+        if unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_err() {
+            return names;
+        }
+        loop {
+            let exe = wide_to_string(&entry.szExeFile);
+            if !exe.trim().is_empty() {
+                names.insert(entry.th32ProcessID, exe);
+            }
+            if unsafe { Process32NextW(snapshot.0, &mut entry) }.is_err() {
+                break;
+            }
+        }
+        names
+    }
+
+    fn normalize_rm_path(path: &str) -> std::borrow::Cow<'_, str> {
+        let replaced = if path.contains('/') {
+            std::borrow::Cow::Owned(path.replace('/', "\\"))
+        } else {
+            std::borrow::Cow::Borrowed(path)
+        };
+        if let Some(stripped) = replaced.strip_prefix(r"\\?\")
+            && stripped.len() < 260
+            && stripped.as_bytes().get(1) == Some(&b':')
+        {
+            return std::borrow::Cow::Owned(stripped.to_owned());
+        }
+        replaced
     }
 
     pub(super) fn end_process(pid: u32) -> Result<(), FileSystemError> {
@@ -789,6 +1283,130 @@ mod tests {
             FileSystemError::NotFound("gone".to_owned()),
         );
         assert!(matches!(error, FileSystemError::NotFound(_)));
+    }
+
+    #[test]
+    fn parses_held_by_clause_including_parentheses_and_commas() {
+        let msg = "Failed to remove folder (os error 32) (held by: Windows Command Processor (4120), App (64-bit) (908), Acme, Inc. (12))";
+        let (base, parsed) = parse_held_by(msg).expect("should parse holders");
+        assert_eq!(base, "Failed to remove folder (os error 32)");
+        assert_eq!(
+            parsed,
+            vec![
+                Holder {
+                    pid: 4120,
+                    name: "Windows Command Processor".to_owned()
+                },
+                Holder {
+                    pid: 908,
+                    name: "App (64-bit)".to_owned()
+                },
+                Holder {
+                    pid: 12,
+                    name: "Acme, Inc.".to_owned()
+                },
+            ]
+        );
+        assert!(parse_held_by("Access is denied").is_none());
+        assert!(parse_held_by("Folder (held by: nope)").is_none());
+    }
+
+    #[test]
+    fn annotate_lock_error_is_idempotent() {
+        let original = FileSystemError::PermissionDenied(
+            "Cannot rename (held by: Code.exe (4120))".to_owned(),
+        );
+        let annotated = annotate_lock_error(&[], original.clone());
+        assert_eq!(annotated.to_string(), original.to_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_process_holding_folder_cwd_and_nested_file_on_windows() {
+        use std::process::{Command, Stdio};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "dae-occupancy-folder-{}-{}",
+            std::process::id(),
+            stamp
+        ));
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("create test folder tree");
+        let file_path = nested.join("locked.txt");
+        std::fs::write(&file_path, b"locked").expect("write nested file");
+
+        // 1. Spawn a single-process child whose working directory is `root`
+        //    (locking the folder itself without opening any child file).
+        let mut cwd_child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child holding folder CWD");
+        let cwd_pid = cwd_child.id();
+
+        let root_str = root.to_string_lossy().into_owned();
+        let mut cwd_holder = None;
+        for _ in 0..100 {
+            if let Some(holder) = holders_of(std::slice::from_ref(&root_str))
+                .into_iter()
+                .find(|h| h.pid == cwd_pid)
+            {
+                cwd_holder = Some(holder);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = cwd_child.kill();
+        let _ = cwd_child.wait();
+        let cwd_holder = cwd_holder.expect("child holding folder CWD must be detected");
+        assert!(!cwd_holder.name.is_empty());
+        assert_ne!(cwd_holder.name, "unknown");
+
+        // 2. Now hold a nested file open in another process and verify folder
+        //    lock annotation finds that child process too.
+        let mut file_child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$f = [System.IO.File]::Open($env:DAE_LOCK_TARGET, 'Open', 'ReadWrite', 'None'); Start-Sleep -Seconds 30",
+            ])
+            .env("DAE_LOCK_TARGET", &file_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child holding nested file");
+        let file_pid = file_child.id();
+
+        let mut annotated = None;
+        for _ in 0..100 {
+            let err = annotate_lock_error(
+                std::slice::from_ref(&root_str),
+                FileSystemError::PermissionDenied("The process cannot access the file".to_owned()),
+            );
+            let msg = err.to_string();
+            if let Some((_, holders)) = parse_held_by(&msg)
+                && holders.iter().any(|h| h.pid == file_pid)
+            {
+                annotated = Some(holders);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        let _ = file_child.kill();
+        let _ = file_child.wait();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let holders = annotated.expect("nested file lock must annotate folder error");
+        assert!(holders.iter().any(|h| h.pid == file_pid && h.name != "unknown"));
     }
 
     /// The old serial walk, kept only as the measurement baseline: `read_dir`

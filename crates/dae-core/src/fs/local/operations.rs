@@ -774,6 +774,15 @@ fn transfer_pool() -> &'static ThreadPool {
     })
 }
 
+fn annotate_path_lock(path: &Path, error: FileSystemError) -> FileSystemError {
+    crate::fs::occupancy::annotate_lock_error(&[path_to_string(path)], error)
+}
+
+fn annotate_paths_lock(paths: &[&Path], error: FileSystemError) -> FileSystemError {
+    let strings: Vec<String> = paths.iter().map(|path| path_to_string(path)).collect();
+    crate::fs::occupancy::annotate_lock_error(&strings, error)
+}
+
 pub fn rename_entry_sync(path: PathBuf, new_name: String) -> Result<(), FileSystemError> {
     validate_entry_name(&new_name)?;
     fs::symlink_metadata(&path)?;
@@ -788,7 +797,7 @@ pub fn rename_entry_sync(path: PathBuf, new_name: String) -> Result<(), FileSyst
     }
 
     ensure_path_is_available(&destination)?;
-    fs::rename(path, destination)?;
+    fs::rename(&path, &destination).map_err(|error| annotate_path_lock(&path, error.into()))?;
     Ok(())
 }
 
@@ -889,7 +898,12 @@ pub fn move_entries_with_progress(
                     copy_entry(&entry.source, &entry.destination, progress, entry.merge)?;
                     remove_entry(&entry.source)?;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    return Err(annotate_paths_lock(
+                        &[&entry.source, &entry.destination],
+                        error.into(),
+                    ));
+                }
             }
 
             journal.push(TransferPair {
@@ -1315,9 +1329,10 @@ fn copy_entry(
         // watched large file. A rate limit is the one case that needs every
         // byte to pass through this process, so only that takes the chunked
         // loop.
-        match progress.control() {
+        let copied: Result<(), FileSystemError> = (|| match progress.control() {
             Some(control) if control.rate_limit().is_some() => {
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
+                Ok(())
             }
             _ => {
                 #[cfg(target_os = "linux")]
@@ -1351,8 +1366,10 @@ fn copy_entry(
                         progress.advance_by(metadata.len().max(1), source);
                     }
                 }
+                Ok(())
             }
-        }
+        })();
+        copied.map_err(|error| annotate_paths_lock(&[source, destination], error))?;
         return Ok(());
     }
 
@@ -1361,7 +1378,8 @@ fn copy_entry(
     }
 
     if metadata.file_type().is_symlink() {
-        copy_symlink(source, destination)?;
+        copy_symlink(source, destination)
+            .map_err(|error| annotate_paths_lock(&[source, destination], error))?;
         progress.advance(source);
         return Ok(());
     }
@@ -1653,11 +1671,11 @@ fn copy_directory(
         Ok(()) => {}
         // A merge descends into the directory the interrupted run created.
         Err(error) if merge && error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(annotate_path_lock(destination, error.into())),
     }
     progress.advance(source);
 
-    let children = read_child_paths(source)?;
+    let children = read_child_paths(source).map_err(|error| annotate_path_lock(source, error))?;
     children
         .par_iter()
         .map(|(child, name)| copy_entry(child, &destination.join(name), progress, merge))
@@ -1742,17 +1760,17 @@ fn remove_entry(path: &Path) -> Result<(), FileSystemError> {
     let metadata = fs::symlink_metadata(path)?;
 
     if metadata.is_dir() {
-        fs::remove_dir_all(path)?;
+        fs::remove_dir_all(path).map_err(|error| annotate_path_lock(path, error.into()))?;
         return Ok(());
     }
 
     if metadata.file_type().is_symlink() {
         return fs::remove_file(path)
             .or_else(|_| fs::remove_dir(path))
-            .map_err(FileSystemError::from);
+            .map_err(|error| annotate_path_lock(path, error.into()));
     }
 
-    fs::remove_file(path)?;
+    fs::remove_file(path).map_err(|error| annotate_path_lock(path, error.into()))?;
     Ok(())
 }
 
@@ -1804,7 +1822,8 @@ fn delete_entry_of(
 
     match kind {
         DeleteKind::Directory => {
-            let mut entries = super::windows_find::FindEntries::open(path)?;
+            let mut entries = super::windows_find::FindEntries::open(path)
+                .map_err(|error| annotate_path_lock(path, error.into()))?;
             let mut children = Vec::new();
             while let Some(entry) = entries.next_entry() {
                 let kind = if entry.is_symlink() {
@@ -1824,12 +1843,16 @@ fn delete_entry_of(
                 .par_iter()
                 .map(|(child, kind)| delete_entry_of(child, *kind, progress))
                 .collect::<Result<(), _>>()?;
-            fs::remove_dir(path)?;
+            fs::remove_dir(path).map_err(|error| annotate_path_lock(path, error.into()))?;
         }
         DeleteKind::Link => {
-            fs::remove_file(path).or_else(|_| fs::remove_dir(path))?;
+            fs::remove_file(path)
+                .or_else(|_| fs::remove_dir(path))
+                .map_err(|error| annotate_path_lock(path, error.into()))?;
         }
-        DeleteKind::File => remove_file_win32(path)?,
+        DeleteKind::File => {
+            remove_file_win32(path).map_err(|error| annotate_path_lock(path, error.into()))?;
+        }
     }
 
     progress.advance(path);
@@ -1905,12 +1928,14 @@ fn delete_entry(
         .ok_or_else(|| FileSystemError::InvalidInput("The path has no file name".into()))?;
     let name = CString::new(name.as_bytes())
         .map_err(|_| FileSystemError::InvalidInput("The path contains a NUL byte".into()))?;
-    let directory = super::linux_dir::Dir::open(parent)?;
+    let directory = super::linux_dir::Dir::open(parent)
+        .map_err(|error| annotate_path_lock(path, error.into()))?;
 
     if metadata.is_dir() {
         delete_directory_at(directory.fd(), &name, path, progress)?;
     } else {
-        super::linux_dir::unlink_at(directory.fd(), &name, false)?;
+        super::linux_dir::unlink_at(directory.fd(), &name, false)
+            .map_err(|error| annotate_path_lock(path, error.into()))?;
     }
 
     progress.advance(path);
@@ -1924,8 +1949,10 @@ fn delete_directory_at(
     display: &Path,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
-    let directory = super::linux_dir::open_dir_at(parent, name)?;
-    let entries = super::linux_dir::entries(directory.fd())?;
+    let directory = super::linux_dir::open_dir_at(parent, name)
+        .map_err(|error| annotate_path_lock(display, error.into()))?;
+    let entries = super::linux_dir::entries(directory.fd())
+        .map_err(|error| annotate_path_lock(display, error.into()))?;
 
     entries.par_iter().try_for_each(|entry| {
         let child = super::linux_dir::child_path(display, entry.name());
@@ -1936,7 +1963,8 @@ fn delete_directory_at(
                 delete_directory_at(directory.fd(), entry.name(), &child, progress)?;
             }
             _ => {
-                super::linux_dir::unlink_at(directory.fd(), entry.name(), false)?;
+                super::linux_dir::unlink_at(directory.fd(), entry.name(), false)
+                    .map_err(|error| annotate_path_lock(&child, error.into()))?;
             }
         }
 
@@ -1944,7 +1972,8 @@ fn delete_directory_at(
         Ok::<(), FileSystemError>(())
     })?;
 
-    super::linux_dir::unlink_at(parent, name, true)?;
+    super::linux_dir::unlink_at(parent, name, true)
+        .map_err(|error| annotate_path_lock(display, error.into()))?;
     Ok(())
 }
 
@@ -3128,5 +3157,72 @@ mod tests {
             "delete 128 dirs / 1024 files: dae {:?}, remove_dir_all {:?}",
             dae_time, std_time
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_folder_rename_and_delete_identify_the_holding_app() {
+        use std::process::{Command, Stdio};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "dae-op-lock-test-{}-{}",
+            std::process::id(),
+            stamp
+        ));
+        let folder = root.join("locked-folder");
+        fs::create_dir_all(&folder).expect("create locked folder");
+
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .current_dir(&folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn process holding folder CWD");
+        let pid = child.id();
+
+        let folder_str = path_to_string(&folder);
+        let mut attached = false;
+        for _ in 0..100 {
+            if crate::fs::occupancy::holders_of(std::slice::from_ref(&folder_str))
+                .iter()
+                .any(|h| h.pid == pid)
+            {
+                attached = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(attached, "child process {pid} must attach CWD to {folder_str}");
+
+        let rename_err = rename_entry_sync(folder.clone(), "renamed-folder".to_owned())
+            .expect_err("renaming a folder held by another process CWD must fail");
+        let rename_msg = rename_err.to_string();
+        let rename_parsed = crate::fs::occupancy::parse_held_by(&rename_msg)
+            .expect("rename failure should carry held-by app info");
+        assert!(
+            rename_parsed.1.iter().any(|h| h.pid == pid && !h.name.is_empty()),
+            "expected holding pid {pid}, got {rename_parsed:?}"
+        );
+
+        let progress = TestProgress::new();
+        let delete_err = delete_entries_with_progress(vec![folder.clone()], &progress)
+            .expect_err("deleting a folder held by another process CWD must fail");
+        let delete_msg = delete_err.to_string();
+        let delete_parsed = crate::fs::occupancy::parse_held_by(&delete_msg)
+            .expect("delete failure should carry held-by app info");
+        assert!(
+            delete_parsed.1.iter().any(|h| h.pid == pid && !h.name.is_empty()),
+            "expected holding pid {pid}, got {delete_parsed:?}"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&root);
     }
 }

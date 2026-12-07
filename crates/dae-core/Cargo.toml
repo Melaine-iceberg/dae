@@ -135,8 +135,12 @@ windows = { version = "0.62.2", features = [
   # `HKEY_LOCAL_MACHINE` (`Win32_System_Registry`) and pumps the STA message
   # queue while it waits on a provider (`Win32_System_Threading`).
   "Win32_System_Registry",
-  # `fs::occupancy` asks the Restart Manager which processes hold a file, the
-  # same list the "file is in use" dialog shows.
+  # `fs::occupancy` asks the Restart Manager and `NtQueryInformationFile`
+  # which processes hold a file or folder (including CWD / directory handles),
+  # plus ToolHelp snapshots when `OpenProcess` is denied.
+  "Wdk_Storage_FileSystem",
+  "Wdk_System_SystemServices",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_RestartManager",
   # `fs::local::operations` reads `FILE_SUPPORTS_BLOCK_REFCOUNTING` from a
   # volume so same-volume ReFS copies can take the block-clone path.

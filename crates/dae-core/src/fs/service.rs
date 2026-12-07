@@ -144,7 +144,11 @@ pub async fn rename_entry(
     host: Arc<dyn Host>,
 ) -> Result<(), FileSystemError> {
     tokio::task::spawn_blocking(move || {
-        vfs::resolve(&path)?.rename_entry(&path, &new_name)?;
+        vfs::resolve(&path)?
+            .rename_entry(&path, &new_name)
+            .map_err(|error| {
+                super::occupancy::annotate_lock_error(std::slice::from_ref(&path), error)
+            })?;
         if let Some(to) = undo::renamed_path(&path, &new_name)
             && to != path
         {
@@ -219,7 +223,9 @@ pub async fn rename_entries_batch(
             operation_id,
             FileOperationKind::Move,
         );
-        let applied = undo::apply_rename_pairs(&pairs, &progress)?;
+        let probe: Vec<String> = pairs.iter().map(|(source, _)| source.clone()).collect();
+        let applied = undo::apply_rename_pairs(&pairs, &progress)
+            .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
 
         // Report destinations in request order so the UI can reselect them;
         // entries that failed before applying keep their old selection.
@@ -318,6 +324,11 @@ pub async fn copy_entries(
             control,
         );
 
+        let probe: Vec<String> = items
+            .iter()
+            .map(|item| item.path.clone())
+            .chain(std::iter::once(destination.clone()))
+            .collect();
         let (result, journal) = execute_copy(items, &destination, &progress);
 
         // The journal records every entry that actually landed on disk, so a
@@ -335,7 +346,7 @@ pub async fn copy_entries(
             },
         );
 
-        result
+        result.map_err(|error| super::occupancy::annotate_lock_error(&probe, error))
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -398,13 +409,18 @@ pub async fn move_entries(
             control,
         );
 
+        let probe: Vec<String> = items
+            .iter()
+            .map(|item| item.path.clone())
+            .chain(std::iter::once(destination.clone()))
+            .collect();
         let (result, journal) = execute_move(items, &destination, &progress);
 
         // The journal records every entry that actually moved, so a partially
         // failed move still gets an undo record for its successes.
         undo::state().record(host.as_ref(), Operation::Move { transfers: journal });
 
-        result
+        result.map_err(|error| super::occupancy::annotate_lock_error(&probe, error))
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -567,6 +583,12 @@ pub async fn run_elevated(
 ) -> Result<(), FileSystemError> {
     let kind = job.kind.clone();
     let destination = job.destination.clone();
+    let probe: Vec<String> = job
+        .sources
+        .iter()
+        .map(|item| item.path.clone())
+        .chain(destination.clone())
+        .collect();
     tokio::task::spawn_blocking(move || {
         let report = super::elevated::run(job, host.as_ref(), &operation_id)?;
 
@@ -590,11 +612,17 @@ pub async fn run_elevated(
                     created,
                 }
             }
-            _ => return report.outcome,
+            _ => {
+                return report
+                    .outcome
+                    .map_err(|error| super::occupancy::annotate_lock_error(&probe, error));
+            }
         };
         undo::state().record(host.as_ref(), operation);
 
-        report.outcome
+        report
+            .outcome
+            .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -671,10 +699,10 @@ pub async fn trash_entries(
                 }
                 Err(error) => {
                     // The usual reason a move to the trash fails is a program
-                    // holding the file; naming it turns "Access is denied" into
-                    // something the user can act on.
+                    // holding the file or folder; inspect only the failing entry
+                    // so unrelated items in a batch aren't blamed.
                     first_error = Some(super::occupancy::annotate_lock_error(
-                        &paths,
+                        std::slice::from_ref(path),
                         FileSystemError::Internal(error.to_string()),
                     ));
                     break;
@@ -800,13 +828,15 @@ pub async fn duplicate_entries(
     emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Copy);
 
     tokio::task::spawn_blocking(move || {
+        let probe = paths.clone();
         let sources = resolve_sources(paths.clone())?;
         let progress = FileOperationProgressReporter::new(
             Arc::clone(&host),
             operation_id,
             FileOperationKind::Copy,
         );
-        let created = transfer::duplicate_sources(sources, &progress)?;
+        let created = transfer::duplicate_sources(sources, &progress)
+            .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
 
         undo::state().record(
             host.as_ref(),

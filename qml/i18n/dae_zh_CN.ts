@@ -8593,6 +8593,114 @@
     </message>
 </context>
 <context>
+    <name>InUseDialog</name>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>删除</source>
+        <translation>删除</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>移到回收站</source>
+        <translation>移到回收站</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>移动</source>
+        <translation>移动</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>复制</source>
+        <translation>复制</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>重命名</source>
+        <translation>重命名</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>压缩</source>
+        <translation>压缩</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>解压缩</source>
+        <translation>解压缩</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>创建副本</source>
+        <translation>创建副本</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>撤销</source>
+        <translation>撤销</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>重做</source>
+        <translation>重做</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>操作无法完成，因为“%1”正在使用此文件或文件夹。请关闭该应用后重试。</source>
+        <translation>操作无法完成，因为“%1”正在使用此文件或文件夹。请关闭该应用后重试。</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>操作无法完成，因为以下应用正在使用此文件或文件夹。请关闭这些应用后重试。</source>
+        <translation>操作无法完成，因为以下应用正在使用此文件或文件夹。请关闭这些应用后重试。</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>操作无法完成，因为另一个应用正在使用此文件或文件夹。请关闭该应用后重试。</source>
+        <translation>操作无法完成，因为另一个应用正在使用此文件或文件夹。请关闭该应用后重试。</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>无法对“%1”完成操作</source>
+        <translation>无法对“%1”完成操作</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>无法完成操作</source>
+        <translation>无法完成操作</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>无法%1“%2”</source>
+        <translation>无法%1“%2”</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>无法%1</source>
+        <translation>无法%1</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>查看占用进程</source>
+        <translation>查看占用进程</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>重试</source>
+        <translation>重试</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>取消</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../InUseDialog.qml"/>
+        <source>关闭</source>
+        <translation>关闭</translation>
+    </message>
+</context>
+<context>
     <name>ButtonGroup</name>
     <message>
         <location filename="../ButtonGroup.qml"/>

@@ -561,6 +561,7 @@ Window {
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
+        || inUseDialog.shown || locksmithDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown
@@ -4548,6 +4549,18 @@ Window {
             toast.show(root.localizeBackend(message), true)
         }
 
+        function onOperationInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable) {
+            if (kind === "compress" || kind === "extract")
+                root.resetArchiveState()
+            if (passwordDialog.shown && kind === root.archiveMode) {
+                passwordDialog.close()
+                root.modalClosed()
+            }
+            // Clear any optimistic trash banner before presenting the blocking lock.
+            toast.dismissAll()
+            inUseDialog.open(recordId, kind, targetName, paths, detail, holdersJson, retryable)
+        }
+
         function onArchivePasswordRequired(target, message) {
             root.requestArchivePassword(target, message)
         }
@@ -4604,6 +4617,18 @@ Window {
             if (operation === "create" && gitPanel.shown && gitPanel.creating)
                 return
             toast.show(root.localizeBackend(message), true)
+        }
+
+        function onOperationInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable) {
+            if (kind === "compress" || kind === "extract")
+                root.resetArchiveState()
+            if (passwordDialog.shown && kind === root.archiveMode) {
+                passwordDialog.close()
+                root.modalClosed()
+            }
+            // Clear any optimistic trash banner before presenting the blocking lock.
+            toast.dismissAll()
+            inUseDialog.open(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
     }
 
@@ -7398,6 +7423,43 @@ Window {
     }
 
     LazySurface {
+        id: inUseDialog
+        anchors.fill: parent
+        z: 1006
+        surface: Component {
+            InUseDialog {
+                anchors.fill: parent
+                dark: root.dark
+
+                onRetried: function (recordId) {
+                    Workspace.retryOperation(recordId)
+                    root.modalClosed()
+                }
+                onInspectRequested: function (paths) {
+                    root.modalClosed()
+                    locksmithDialog.open(paths)
+                }
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(
+            recordId: string,
+            kind: string,
+            targetName: string,
+            paths: list<string>,
+            detail: string,
+            holdersJson: string,
+            retryable: bool
+        ): void {
+            instantiate().open(recordId, kind, targetName, paths, detail, holdersJson, retryable);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
         id: locksmithDialog
         anchors.fill: parent
         z: 1008
@@ -7411,6 +7473,10 @@ Window {
         }
         function open(paths: list<string>): void {
             instantiate().open(paths);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
         }
     }
 
@@ -8082,6 +8148,10 @@ Window {
                 bulkRenameDialog.close()
             else if (moveToDialog.shown)
                 moveToDialog.close()
+            else if (inUseDialog.shown)
+                inUseDialog.close()
+            else if (locksmithDialog.shown)
+                locksmithDialog.close()
             else if (openWithDialog.shown)
                 openWithDialog.dismiss()
             else if (namePrompt.shown)

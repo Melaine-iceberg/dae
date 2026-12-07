@@ -518,7 +518,14 @@ fn execute(job: &ElevatedJob, job_path: &Path) -> (Result<(), FileSystemError>, 
             Vec::new(),
         ),
     };
+    let probe: Vec<String> = job
+        .sources
+        .iter()
+        .map(|item| item.path.clone())
+        .chain(job.destination.clone())
+        .collect();
     let (result, journal) = run();
+    let result = result.map_err(|error| super::occupancy::annotate_lock_error(&probe, error));
 
     done.store(true, Ordering::Relaxed);
     let _ = watcher.join();
