@@ -630,7 +630,8 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: Qt.ArrowCursor
+                cursorShape: ExplorerPrefs.singleClickOpen
+                    ? Qt.PointingHandCursor : Qt.ArrowCursor
 
                 onEntered: {
                     tileToolTip.scheduleFor(cell, cell.fileName + (cell.isDir || cell.sizeText === ""
@@ -660,12 +661,14 @@ Item {
                         root.contextRequested(cell.filePath, cell.isDir, point.x, point.y)
                         return
                     }
-                    root.handleClick(cell.index,
-                                     (mouse.modifiers & Qt.ControlModifier) !== 0,
-                                     (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                    const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                    const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    root.handleClick(cell.index, ctrl, shift)
+                    if (ExplorerPrefs.singleClickOpen && !ctrl && !shift)
+                        root.activate(cell.index)
                 }
                 onDoubleClicked: function (mouse) {
-                    if (mouse.button === Qt.LeftButton)
+                    if (mouse.button === Qt.LeftButton && !ExplorerPrefs.singleClickOpen)
                         root.activate(cell.index)
                 }
             }

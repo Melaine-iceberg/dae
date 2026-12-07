@@ -44,7 +44,7 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("设置")
 
-    property string page: "appearance"
+    property string page: "general"
     property string captureId: ""
     property string captureLabel: ""
     property string shortcutError: ""
@@ -368,7 +368,7 @@ FocusScope {
 
     function open(): void {
         root.visible = true
-        root.page = "appearance"
+        root.page = "general"
         root.captureId = ""
         root.shortcutError = ""
         root.terminalError = ""
@@ -435,6 +435,33 @@ FocusScope {
     property string newActionCategories: ""
     property string newActionPlacement: "submenu"
     property bool newActionTerminal: false
+
+    function hasToolbarExtra(id: string): bool {
+        return String(ExplorerPrefs.toolbarExtras || "")
+            .split(",")
+            .map(function (part) { return part.trim() })
+            .indexOf(id) >= 0
+    }
+
+    function toggleToolbarExtra(id: string): void {
+        const current = String(ExplorerPrefs.toolbarExtras || "")
+            .split(",")
+            .map(function (part) { return part.trim() })
+            .filter(function (part) { return part !== "" })
+        const next = []
+        let removed = false
+        for (let index = 0; index < current.length; index += 1) {
+            if (current[index] === id) {
+                removed = true
+                continue
+            }
+            if (next.indexOf(current[index]) < 0)
+                next.push(current[index])
+        }
+        if (!removed)
+            next.push(id)
+        ExplorerPrefs.setString("toolbarExtras", next.join(","))
+    }
 
     /// True when the landing page hides `section`. The stored value is a
     /// comma-separated list of hidden names, so an empty string means all four
@@ -790,13 +817,12 @@ FocusScope {
                 width: parent.width - 16
                 spacing: 4
 
-                NavItem { label: qsTr("外观与语言"); value: "appearance" }
-                NavItem { label: qsTr("字体设置"); value: "fonts" }
-                NavItem { label: qsTr("快捷键"); value: "shortcuts" }
-                NavItem { label: qsTr("动作"); value: "actions" }
+                NavItem { label: qsTr("常规与工具栏"); value: "general" }
+                NavItem { label: qsTr("外观与字体"); value: "appearance" }
                 NavItem { label: qsTr("终端"); value: "terminal" }
+                NavItem { label: qsTr("快捷键"); value: "shortcuts" }
+                NavItem { label: qsTr("外部动作"); value: "actions" }
                 NavItem { label: qsTr("标签"); value: "tags" }
-                NavItem { label: qsTr("默认文件管理器"); value: "defaultManager" }
                 NavItem { label: qsTr("日志"); value: "logs" }
             }
         }
@@ -807,6 +833,403 @@ FocusScope {
             x: sidebar.width + 1
             width: parent.width - sidebar.width - 1
             height: parent.height - footer.height
+
+            // --------------------------------------------------------- general
+            Flickable {
+                id: generalPage
+
+                anchors.fill: parent
+                visible: root.page === "general"
+                contentWidth: width
+                contentHeight: generalColumn.implicitHeight + 48
+                clip: true
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: generalColumn
+
+                    x: 24
+                    y: 20
+                    width: Math.min(760, Math.max(320, content.width - 48))
+                    spacing: 0
+
+                    Text {
+                        text: qsTr("常规与工具栏")
+                        color: root.textColor
+                        font.pixelSize: Theme.typeHeading
+                        font.weight: Font.Medium
+                    }
+
+                    Text {
+                        y: 6
+                        width: Math.min(parent.width, 620)
+                        text: qsTr("日常交互方式、安全确认、自定义工具栏按钮与默认应用关联。")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 18 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("浏览与交互")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                    }
+
+                    SettingsRow {
+                        label: qsTr("项目打开方式")
+                        description: qsTr("控制单击文件或文件夹时的默认动作（按 Ctrl / Shift 仍可多选）。")
+                        onReset: ExplorerPrefs.setBool("singleClickOpen", false)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("双击打开")
+                                selected: !ExplorerPrefs.singleClickOpen
+                                onClicked: ExplorerPrefs.setBool("singleClickOpen", false)
+                            }
+                            ChoiceChip {
+                                label: qsTr("单击打开")
+                                selected: ExplorerPrefs.singleClickOpen
+                                onClicked: ExplorerPrefs.setBool("singleClickOpen", true)
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("时间显示")
+                        description: qsTr("列表中“修改时间”与“创建时间”的呈现方式。")
+                        onReset: ExplorerPrefs.setString("timestampFormat", "relative")
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("相对时间")
+                                selected: ExplorerPrefs.timestampFormat !== "absolute"
+                                onClicked: ExplorerPrefs.setString("timestampFormat", "relative")
+                            }
+                            ChoiceChip {
+                                label: qsTr("完整时间")
+                                selected: ExplorerPrefs.timestampFormat === "absolute"
+                                onClicked: ExplorerPrefs.setString("timestampFormat", "absolute")
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("大小单位")
+                        description: qsTr("选择 1024 进制 (KiB/MiB) 或 1000 进制 (KB/MB)。")
+                        onReset: ExplorerPrefs.setString("sizeUnits", "binary")
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("二进制 (KiB)")
+                                selected: ExplorerPrefs.sizeUnits !== "decimal"
+                                onClicked: ExplorerPrefs.setString("sizeUnits", "binary")
+                            }
+                            ChoiceChip {
+                                label: qsTr("十进制 (KB)")
+                                selected: ExplorerPrefs.sizeUnits === "decimal"
+                                onClicked: ExplorerPrefs.setString("sizeUnits", "decimal")
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("新建标签页")
+                        description: qsTr("点击 + 或按 Ctrl+T 时打开的初始位置。")
+                        onReset: ExplorerPrefs.setString("newTabTarget", "current")
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("当前目录")
+                                selected: ExplorerPrefs.newTabTarget === "current"
+                                onClicked: ExplorerPrefs.setString("newTabTarget", "current")
+                            }
+                            ChoiceChip {
+                                label: qsTr("主目录")
+                                selected: ExplorerPrefs.newTabTarget === "home"
+                                onClicked: ExplorerPrefs.setString("newTabTarget", "home")
+                            }
+                            ChoiceChip {
+                                label: qsTr("概览页")
+                                selected: ExplorerPrefs.newTabTarget === "overview"
+                                onClicked: ExplorerPrefs.setString("newTabTarget", "overview")
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("启动时恢复标签页")
+                        description: qsTr("下次打开应用时恢复上次退出前打开的文件夹标签。")
+                        onReset: ExplorerPrefs.setBool("restoreSession", true)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("关闭")
+                                selected: !ExplorerPrefs.restoreSession
+                                onClicked: ExplorerPrefs.setBool("restoreSession", false)
+                            }
+                            ChoiceChip {
+                                label: qsTr("开启")
+                                selected: ExplorerPrefs.restoreSession
+                                onClicked: ExplorerPrefs.setBool("restoreSession", true)
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 14 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("删除与安全确认")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                    }
+
+                    SettingsRow {
+                        label: qsTr("移到回收站前确认")
+                        description: qsTr("按 Delete 或从菜单删除本地文件时是否弹出确认窗口。")
+                        onReset: ExplorerPrefs.setBool("confirmTrash", false)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("直接移入")
+                                selected: !ExplorerPrefs.confirmTrash
+                                onClicked: ExplorerPrefs.setBool("confirmTrash", false)
+                            }
+                            ChoiceChip {
+                                label: qsTr("弹窗确认")
+                                selected: ExplorerPrefs.confirmTrash
+                                onClicked: ExplorerPrefs.setBool("confirmTrash", true)
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("永久删除前确认")
+                        description: qsTr("使用 Shift+Delete 永久删除（无法撤回）时弹出确认窗口。")
+                        onReset: ExplorerPrefs.setBool("confirmDelete", true)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("直接删除")
+                                selected: !ExplorerPrefs.confirmDelete
+                                onClicked: ExplorerPrefs.setBool("confirmDelete", false)
+                            }
+                            ChoiceChip {
+                                label: qsTr("弹窗确认")
+                                selected: ExplorerPrefs.confirmDelete
+                                onClicked: ExplorerPrefs.setBool("confirmDelete", true)
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 14 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("工具栏按钮")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        text: qsTr("启用常用快捷按钮显示在地址栏右侧；也可以直接拖动工具栏图标调整排序。")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 8 }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 8
+
+                        Repeater {
+                            model: [
+                                { id: "newFolder", label: qsTr("新建文件夹") },
+                                { id: "split", label: qsTr("分栏开关") },
+                                { id: "terminal", label: qsTr("终端开关") },
+                                { id: "copyPath", label: qsTr("复制当前路径") },
+                                { id: "hidden", label: qsTr("隐藏文件开关") }
+                            ]
+
+                            delegate: ChoiceChip {
+                                required property var modelData
+                                Accessible.role: Accessible.CheckBox
+                                label: modelData.label
+                                selected: root.hasToolbarExtra(modelData.id)
+                                onClicked: root.toggleToolbarExtra(modelData.id)
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 6 }
+
+                    SettingsRow {
+                        label: qsTr("工具栏默认布局")
+                        description: qsTr("恢复默认图标顺序并清空附加快捷按钮。")
+                        showReset: false
+
+                        Rectangle {
+                            width: 96
+                            height: Theme.controlMd
+                            radius: Theme.radiusSm
+                            color: toolbarResetMouse.containsMouse
+                                ? root.hoverFill : "transparent"
+                            border.width: 1
+                            border.color: Theme.outlineVariant
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("恢复默认")
+                                color: root.accent
+                                font.pixelSize: Theme.typeCaption
+                                font.weight: Theme.weightStrong
+                            }
+
+                            MouseArea {
+                                id: toolbarResetMouse
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("恢复默认工具栏")
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: {
+                                    ExplorerPrefs.setString("toolbarLeading",
+                                                            "back,forward,up,refresh")
+                                    ExplorerPrefs.setString("toolbarTrailing",
+                                                            "search,trash,view,more")
+                                    ExplorerPrefs.setString("toolbarExtras", "")
+                                }
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 14 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("默认文件管理器")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        text: qsTr("把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 10 }
+
+                    Row {
+                        height: Theme.controlXs
+                        spacing: 7
+
+                        Glyph {
+                            visible: Workspace.defaultManagerBusy
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 12
+                            height: 12
+                            kind: "refresh"
+                            tint: root.faintColor
+
+                            RotationAnimator on rotation {
+                                running: Workspace.defaultManagerBusy
+                                loops: Animation.Infinite
+                                from: 0
+                                to: 360
+                                duration: 900
+                            }
+                        }
+
+                        Glyph {
+                            visible: !Workspace.defaultManagerBusy && Workspace.defaultManagerIsDefault
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 12
+                            height: 12
+                            kind: "check"
+                            tint: Theme.success
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.defaultManagerState
+                            color: root.defaultManagerStateColor
+                            font.pixelSize: Theme.typeCaption
+                        }
+                    }
+
+                    Item {
+                        width: 1
+                        height: Workspace.defaultManagerDetail !== "" ? 6 : 0
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        visible: text !== ""
+                        text: root.localizeDetail(Workspace.defaultManagerDetail)
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 10 }
+
+                    Row {
+                        spacing: 8
+
+                        PrimaryButton {
+                            label: qsTr("设为默认")
+                            enabled: root.defaultManagerCanSet
+                            onClicked: Workspace.setDefaultFileManager()
+                        }
+                        SecondaryButton {
+                            label: qsTr("取消默认")
+                            enabled: root.defaultManagerCanUnset
+                            onClicked: Workspace.unsetDefaultFileManager()
+                        }
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        visible: text !== ""
+                        text: root.backendError(Workspace.defaultManagerError)
+                        color: Theme.danger
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            ScrollBar {
+                target: root.page === "general" ? generalPage : null
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+            }
 
             // Each page positions its own content from the top, so pages with
             // different heights share one frame without a layout dependency.
@@ -835,7 +1258,7 @@ FocusScope {
                     spacing: 0
 
                     Text {
-                        text: qsTr("外观与语言")
+                        text: qsTr("外观与字体")
                         color: root.textColor
                         font.pixelSize: Theme.typeHeading
                         font.weight: Font.Medium
@@ -844,7 +1267,7 @@ FocusScope {
                     Text {
                         y: 6
                         width: Math.min(parent.width, 620)
-                        text: qsTr("颜色、密度、材质与背景都在这里；改动立即生效。")
+                        text: qsTr("颜色、密度、材质、背景与字体都在这里；外观与等宽字体立即生效。")
                         color: root.mutedColor
                         font.pixelSize: Theme.typeCaption
                         wrapMode: Text.WordWrap
@@ -1234,11 +1657,11 @@ FocusScope {
 
                     Item { width: 1; height: 14 }
 
-                    // ── 背景与工具栏 ────────────────────────────────────────
+                    // ── 背景 ───────────────────────────────────────────────
                     Text {
                         height: 34
                         verticalAlignment: Text.AlignBottom
-                        text: qsTr("背景与工具栏")
+                        text: qsTr("背景")
                         color: Theme.inkSecondary
                         font.pixelSize: Theme.typeCaption
                         font.weight: Font.DemiBold
@@ -1364,41 +1787,157 @@ FocusScope {
                         }
                     }
 
-                    SettingsRow {
-                        label: qsTr("工具栏")
-                        description: qsTr("拖动地址栏两侧的按钮调整顺序，重启后保留。")
-                        showReset: false
+                    Item { width: 1; height: 14 }
 
-                        Rectangle {
+                    // ── 字体 ───────────────────────────────────────────────
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("字体")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        text: qsTr("输入系统已安装的字体族名；留空使用内置字体。界面字体在重启后生效，等宽字体立即生效。")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 10 }
+
+                    Row {
+                        width: parent.width
+                        spacing: 12
+
+                        Text {
                             width: 96
-                            height: Theme.controlMd
-                            radius: Theme.radiusSm
-                            color: toolbarResetMouse.containsMouse
-                                ? root.hoverFill : "transparent"
-                            border.width: 1
-                            border.color: Theme.outlineVariant
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("界面字体")
+                            color: root.textColor
+                            font.pixelSize: Theme.typeRow
+                        }
 
-                            Text {
-                                anchors.centerIn: parent
-                                text: qsTr("恢复默认")
-                                color: root.accent
-                                font.pixelSize: Theme.typeCaption
-                                font.weight: Theme.weightStrong
-                            }
+                        Item {
+                            width: Math.min(420, parent.width - 108)
+                            height: Theme.controlLg
 
-                            MouseArea {
-                                id: toolbarResetMouse
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("恢复默认工具栏")
+                            FieldFrame {
+                                id: uiFontFrame
                                 anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: {
-                                    ExplorerPrefs.setString("toolbarLeading",
-                                                            "back,forward,up")
-                                    ExplorerPrefs.setString("toolbarTrailing",
-                                                            "search,trash,view,more")
-                                }
                             }
+
+                            TextInput {
+                                id: uiFontInput
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("界面字体")
+                                anchors.fill: uiFontFrame
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: root.textColor
+                                selectionColor: root.accent
+                                selectedTextColor: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeRow
+                                selectByMouse: true
+                                clip: true
+                                onAccepted: root.saveFonts()
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 4 }
+
+                    Text {
+                        leftPadding: 108
+                        width: Math.min(parent.width, 528)
+                        text: qsTr("留空使用内置 Google Sans Flex；中文回退到系统字体。")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 12 }
+
+                    Row {
+                        width: parent.width
+                        spacing: 12
+
+                        Text {
+                            width: 96
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("等宽字体")
+                            color: root.textColor
+                            font.pixelSize: Theme.typeRow
+                        }
+
+                        Item {
+                            width: Math.min(420, parent.width - 108)
+                            height: Theme.controlLg
+
+                            FieldFrame {
+                                id: monoFontFrame
+                                anchors.fill: parent
+                            }
+
+                            TextInput {
+                                id: monoFontInput
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("等宽字体")
+                                anchors.fill: monoFontFrame
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: root.textColor
+                                selectionColor: root.accent
+                                selectedTextColor: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeRow
+                                selectByMouse: true
+                                clip: true
+                                onAccepted: root.saveFonts()
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 4 }
+
+                    Text {
+                        leftPadding: 108
+                        width: Math.min(parent.width, 528)
+                        text: qsTr("留空使用内置 Google Sans Code；终端、大小、速率与代码预览共用。")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: Math.min(parent.width, 620)
+                        visible: text !== ""
+                        topPadding: 8
+                        text: root.fontError
+                        color: Theme.danger
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Item { width: 1; height: 10 }
+
+                    Row {
+                        spacing: 12
+
+                        PrimaryButton {
+                            label: qsTr("保存字体")
+                            onClicked: root.saveFonts()
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.fontStatus
+                            color: Theme.success
+                            font.pixelSize: Theme.typeCaption
                         }
                     }
 
@@ -1413,7 +1952,7 @@ FocusScope {
                     Text {
                         y: 12
                         width: parent.width
-                        text: qsTr("外观、语言、背景效果、启动方式与终端排版保存在 settings.toml；大小单位与视图偏好保存在 explorer-qt.ini。")
+                        text: qsTr("外观、语言、背景效果、启动方式与终端排版保存在 settings.toml；视图与交互偏好保存在 explorer-qt.ini。")
                         color: root.faintColor
                         font.pixelSize: Theme.typeCaption
                         wrapMode: Text.WordWrap
@@ -1427,136 +1966,6 @@ FocusScope {
                 anchors.rightMargin: 18
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-            }
-
-            // ----------------------------------------------------------- fonts
-            Item {
-                anchors.fill: parent
-                visible: root.page === "fonts"
-
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("字体设置")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
-                Text {
-                    x: 24; y: 52
-                    width: Math.min(content.width - 48, 620)
-                    text: qsTr("输入系统已安装的字体族名；留空使用内置字体。界面字体在重新启动后生效，等宽字体立即生效。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                    lineHeight: Theme.leadingBody
-                }
-
-                Text {
-                    x: 24; y: 93
-                    text: qsTr("界面字体")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                FieldFrame {
-                    id: uiFontFrame
-                    x: 130; y: 84
-                    width: Math.min(420, content.width - 178)
-                    height: Theme.controlLg
-                }
-                TextInput {
-                    id: uiFontInput
-                    anchors.fill: uiFontFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
-                    onAccepted: root.saveFonts()
-                }
-                Text {
-                    x: 130; y: 120
-                    width: Math.min(420, content.width - 178)
-                    text: qsTr("留空使用内置 Google Sans Flex；中文回退到系统字体。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    x: 24; y: 159
-                    text: qsTr("等宽字体")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                FieldFrame {
-                    id: monoFontFrame
-                    x: 130; y: 150
-                    width: Math.min(420, content.width - 178)
-                    height: Theme.controlLg
-                }
-                TextInput {
-                    id: monoFontInput
-                    anchors.fill: monoFontFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
-                    onAccepted: root.saveFonts()
-                }
-                Text {
-                    x: 130; y: 186
-                    width: Math.min(420, content.width - 178)
-                    text: qsTr("留空使用内置 Google Sans Code；终端、大小、速率与代码预览共用。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    x: 24; y: 236
-                    width: Math.min(content.width - 48, 620)
-                    text: qsTr("已安装的字体族可在此输入；切换界面字体不会改变等宽区域。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    x: 24; y: 268
-                    width: Math.min(content.width - 48, 620)
-                    visible: text !== ""
-                    text: root.fontError
-                    color: Theme.danger
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Row {
-                    x: 24
-                    y: 300
-                    spacing: 12
-
-                    PrimaryButton {
-                        label: qsTr("保存字体")
-                        onClicked: root.saveFonts()
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.fontStatus
-                        color: Theme.success
-                        font.pixelSize: Theme.typeCaption
-                    }
-                }
             }
 
             // ------------------------------------------------------- shortcuts
@@ -2110,6 +2519,56 @@ FocusScope {
                         font.weight: Font.Medium
                     }
 
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                {
+                                    label: qsTr("预设：VS Code 打开目录"),
+                                    name: "VS Code 打开",
+                                    command: "code",
+                                    args: "%d",
+                                    selection: "directory",
+                                    placement: "top",
+                                    terminal: false
+                                },
+                                {
+                                    label: qsTr("预设：用文本编辑器打开文件"),
+                                    name: "用 Code 编辑",
+                                    command: "code",
+                                    args: "%f",
+                                    selection: "file",
+                                    placement: "submenu",
+                                    terminal: false
+                                },
+                                {
+                                    label: qsTr("预设：Git 状态检查"),
+                                    name: "查看 Git 状态",
+                                    command: "git",
+                                    args: "-C\n%d\nstatus",
+                                    selection: "any",
+                                    placement: "submenu",
+                                    terminal: true
+                                }
+                            ]
+
+                            delegate: SecondaryButton {
+                                required property var modelData
+                                label: modelData.label
+                                onClicked: {
+                                    root.newActionName = modelData.name
+                                    root.newActionCommand = modelData.command
+                                    root.newActionArgs = modelData.args
+                                    root.newActionSelection = modelData.selection
+                                    root.newActionPlacement = modelData.placement
+                                    root.newActionTerminal = modelData.terminal
+                                }
+                            }
+                        }
+                    }
+
                     Text {
                         text: qsTr("名称 · 程序 · 参数（每行一个）")
                         color: root.faintColor
@@ -2399,7 +2858,7 @@ FocusScope {
                 Text {
                     x: 24; y: 52
                     width: Math.min(content.width - 48, 620)
-                    text: qsTr("外观写入 settings.toml，两个桌面壳共用同一组值。")
+                    text: qsTr("终端配置保存在 settings.toml 中，修改字号、行高与选中即复制会立即生效。")
                     color: root.mutedColor
                     font.pixelSize: Theme.typeCaption
                     wrapMode: Text.WordWrap
@@ -2501,7 +2960,7 @@ FocusScope {
                 Text {
                     x: 130; y: 216
                     width: Math.min(420, content.width - 178)
-                    text: qsTr("终端字体覆盖；留空使用「字体设置」页的全局等宽字体")
+                    text: qsTr("终端字体覆盖；留空使用「外观与字体」页的全局等宽字体")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
                     elide: Text.ElideRight
@@ -2864,103 +3323,6 @@ FocusScope {
                 }
             }
 
-            // ------------------------------------------------ default manager
-            Item {
-                anchors.fill: parent
-                visible: root.page === "defaultManager"
-
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("默认文件管理器")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
-                Text {
-                    x: 24; y: 50
-                    width: content.width - 48
-                    text: qsTr("把 dae 注册为系统打开文件夹的应用。这个设置修改操作系统关联，不写入 settings.toml。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Row {
-                    x: 24; y: 100
-                    height: Theme.controlXs
-                    spacing: 7
-
-                    Glyph {
-                        visible: Workspace.defaultManagerBusy
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 12
-                        height: 12
-                        kind: "refresh"
-                        tint: root.faintColor
-
-                        RotationAnimator on rotation {
-                            running: Workspace.defaultManagerBusy
-                            loops: Animation.Infinite
-                            from: 0
-                            to: 360
-                            duration: 900
-                        }
-                    }
-
-                    Glyph {
-                        visible: !Workspace.defaultManagerBusy && Workspace.defaultManagerIsDefault
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 12
-                        height: 12
-                        kind: "check"
-                        tint: Theme.success
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.defaultManagerState
-                        color: root.defaultManagerStateColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-                }
-
-                Text {
-                    x: 24; y: 126
-                    width: content.width - 48
-                    visible: text !== ""
-                    text: root.localizeDetail(Workspace.defaultManagerDetail)
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Row {
-                    x: 24; y: 160
-                    spacing: 8
-
-                    PrimaryButton {
-                        label: qsTr("设为默认")
-                        enabled: root.defaultManagerCanSet
-                        onClicked: Workspace.setDefaultFileManager()
-                    }
-                    SecondaryButton {
-                        label: qsTr("取消默认")
-                        enabled: root.defaultManagerCanUnset
-                        onClicked: Workspace.unsetDefaultFileManager()
-                    }
-                }
-
-                Text {
-                    x: 24; y: 204
-                    width: content.width - 48
-                    visible: text !== ""
-                    text: root.backendError(Workspace.defaultManagerError)
-                    color: Theme.danger
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-            }
-
             // ------------------------------------------------------------ logs
             Item {
                 anchors.fill: parent
@@ -2976,7 +3338,7 @@ FocusScope {
                 Text {
                     x: 24; y: 52
                     width: Math.min(content.width - 48, 620)
-                    text: qsTr("两个桌面壳把运行日志写入同一个目录，方便一起排查。日志可能包含文件路径，分享前请先检查内容。")
+                    text: qsTr("运行日志保存在以下本地目录，便于排查启动或操作异常。日志可能包含文件路径，分享前请先检查内容。")
                     color: root.mutedColor
                     font.pixelSize: Theme.typeCaption
                     wrapMode: Text.WordWrap
@@ -3054,8 +3416,8 @@ FocusScope {
             Text {
                 x: 24
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.page === "fonts"
-                    ? qsTr("等宽字体立即生效，界面字体下次启动生效")
+                text: root.page === "appearance"
+                    ? qsTr("外观与等宽字体立即生效，界面字体修改后需重启生效")
                     : qsTr("更改会立即生效")
                 color: root.faintColor
                 font.pixelSize: Theme.typeCaption
@@ -3172,7 +3534,7 @@ FocusScope {
             root.shortcutError = ""
             if (nav.value === "terminal")
                 root.syncTerminalFields()
-            else if (nav.value === "defaultManager")
+            else if (nav.value === "general")
                 Workspace.refreshDefaultManager()
             else if (nav.value === "actions")
                 root.refreshActions()

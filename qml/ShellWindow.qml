@@ -71,6 +71,7 @@ Window {
     /// declared in the path bar; `syncToolbarOrder` reconciles a stored value.
     property list<string> toolbarLeadingItems: ["back", "forward", "up", "refresh"]
     property list<string> toolbarTrailingItems: ["search", "trash", "view", "more"]
+    property list<string> toolbarExtraItems: []
     /// The tab the open tab menu belongs to.
     property int tabMenuIndex: -1
     property int activeIndex: 0
@@ -561,7 +562,7 @@ Window {
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
-        || inUseDialog.shown || locksmithDialog.shown
+        || locksmithDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown
@@ -767,6 +768,9 @@ Window {
         function onToolbarTrailingChanged() {
             root.syncToolbarOrder()
         }
+        function onToolbarExtrasChanged() {
+            root.syncToolbarOrder()
+        }
     }
 
     Component {
@@ -827,6 +831,21 @@ Window {
     /// directory, so the new tab is a folder tab there too; only a window that
     /// has never shown a folder falls back to the home directory.
     function addTabHere() {
+        const target = ExplorerPrefs.newTabTarget
+        if (target === "overview") {
+            const tab = createTab("")
+            if (tab !== null) {
+                tab.openOverview()
+                overviewModelInstance.refresh()
+                root.insertTab(tab)
+                Qt.callLater(overviewView.takeFocus)
+            }
+            return
+        }
+        if (target === "home") {
+            root.addTab(Workspace.homeDirectory)
+            return
+        }
         let path = root.activeTab !== null ? root.activeTab.listing.path : ""
         if (path === "")
             path = Workspace.homeDirectory
@@ -1685,6 +1704,41 @@ Window {
                            qsTr("永久删除"), true)
     }
 
+    function requestTrash(paths: list<string>): void {
+        if (paths.length === 0 || Workspace.busy)
+            return
+        if (root.remoteLocation) {
+            root.requestRemoteDelete(paths)
+            return
+        }
+        if (ExplorerPrefs.confirmTrash) {
+            root.confirmMode = "trash"
+            root.confirmTrashIds = paths
+            confirmDialog.open(qsTr("移到回收站？"),
+                               qsTr("确定要将选中的 %1 个项目移到回收站吗？").arg(paths.length),
+                               qsTr("移到回收站"), false)
+            return
+        }
+        Workspace.trashEntries(paths)
+        root.announceUndoable(paths.length > 1
+            ? qsTr("已将 %1 项移到回收站").arg(paths.length)
+            : qsTr("已移到回收站"))
+    }
+
+    function requestPermanentDelete(paths: list<string>): void {
+        if (paths.length === 0 || Workspace.busy)
+            return
+        if (ExplorerPrefs.confirmDelete) {
+            root.confirmMode = "permanentDelete"
+            root.confirmTrashIds = paths
+            confirmDialog.open(qsTr("永久删除这些项目？"),
+                               paths.length + qsTr(" 个项目将被永久删除，无法恢复。"),
+                               qsTr("永久删除"), true)
+            return
+        }
+        Workspace.deleteEntries(paths)
+    }
+
     function requestEmptyTrash(): void {
         if (Workspace.busy)
             return
@@ -1706,8 +1760,13 @@ Window {
         } else if (mode === "empty") {
             trashView.clearSelection()
             Workspace.emptyTrash()
-        } else if (mode === "remoteDelete") {
+        } else if (mode === "remoteDelete" || mode === "permanentDelete") {
             Workspace.deleteEntries(ids)
+        } else if (mode === "trash") {
+            Workspace.trashEntries(ids)
+            root.announceUndoable(ids.length > 1
+                ? qsTr("已将 %1 项移到回收站").arg(ids.length)
+                : qsTr("已移到回收站"))
         }
         root.modalClosed()
     }
@@ -1776,10 +1835,20 @@ Window {
                                         ["back", "forward", "up", "refresh"])
         const trailing = root.toolbarIds(ExplorerPrefs.toolbarTrailing,
                                          ["search", "trash", "view", "more"])
+        const knownExtras = ["newFolder", "split", "terminal", "copyPath", "hidden"]
+        const extras = []
+        const rawExtras = String(ExplorerPrefs.toolbarExtras || "").split(",")
+        for (let index = 0; index < rawExtras.length; index += 1) {
+            const id = rawExtras[index].trim()
+            if (id !== "" && knownExtras.indexOf(id) >= 0 && extras.indexOf(id) < 0)
+                extras.push(id)
+        }
         if (leading.join(",") !== root.toolbarLeadingItems.join(","))
             root.toolbarLeadingItems = leading
         if (trailing.join(",") !== root.toolbarTrailingItems.join(","))
             root.toolbarTrailingItems = trailing
+        if (extras.join(",") !== root.toolbarExtraItems.join(","))
+            root.toolbarExtraItems = extras
     }
 
     /// The loaded delegate for `id`, or null when the action is not on the
@@ -2728,13 +2797,7 @@ Window {
         } else if (id === "select-by-type") {
             root.openSelectFamilyMenu()
         } else if (id === "trash-selection") {
-            if (!root.remoteLocation) {
-                const selection = root.currentSelection()
-                Workspace.trashEntries(selection)
-                root.announceUndoable(selection.length > 1
-                    ? qsTr("已将 %1 项移到回收站").arg(selection.length)
-                    : qsTr("已移到回收站"))
-            }
+            root.requestTrash(root.currentSelection())
         } else if (id === "copy") {
             Workspace.setClipboard("copy", root.currentSelection())
         } else if (id === "cut") {
@@ -2822,24 +2885,11 @@ Window {
     /// the sort keys that kept the view menu too tall.
     function moreMenuItems() {
         const items = [
-            { id: "refresh", glyph: "refresh", label: qsTr("刷新"),
-              shortcut: root.shortcutDisplay("explorer.refresh") },
             { id: "toggleHidden",
               glyph: "eye",
               label: qsTr("显示隐藏文件"),
               checked: ExplorerPrefs.showHiddenFiles,
               shortcut: root.shortcutDisplay("explorer.toggleHidden") },
-            { id: "toggleSidebar",
-              glyph: "panel",
-              label: qsTr("侧栏"),
-              checked: root.sidebarVisible },
-            { id: "toggleSplit",
-              glyph: "split",
-              label: qsTr("分屏"),
-              checked: ExplorerPrefs.splitEnabled },
-            { id: "sort", glyph: "sort", label: qsTr("排序"), submenu: root.sortMenuItems() },
-            { id: "group", glyph: "filter", label: qsTr("分组"), submenu: root.groupMenuItems() },
-            { separator: true },
             { id: "filters", glyph: "filter", label: qsTr("筛选…") },
             { separator: true },
             { id: "settings", glyph: "gear", label: qsTr("设置"),
@@ -3140,8 +3190,9 @@ Window {
             return []
         const isDir = root.contextIsDir
         const many = root.manySelection()
-        const hasClipboard = Workspace.clipboardMode !== ""
         const remote = root.rowMenuRemote()
+        const hasClipboard = Workspace.clipboardMode !== ""
+            || (!remote && Workspace.clipboardPastable)
         const canShare = !isDir && !remote && Workspace.shareSupported
             && !root.selectionHasDirectory()
         const items = [
@@ -3371,8 +3422,9 @@ Window {
         const path = root.contextPath
         const isDir = root.contextIsDir
         const hasPath = path !== ""
-        const hasClipboard = Workspace.clipboardMode !== ""
         const remote = root.rowMenuRemote()
+        const hasClipboard = Workspace.clipboardMode !== ""
+            || (!remote && Workspace.clipboardPastable)
         // Archiving streams remote sources into a local container, so the
         // sources may be remote but the destination (here) may not.
         const canExtract = hasPath && !isDir && !remote && !manySelection() && root.isArchivePath(path)
@@ -3799,7 +3851,8 @@ Window {
             { separator: true },
             { id: "paste", glyph: "paste", label: qsTr("粘贴"),
               shortcut: root.shortcutDisplay("explorer.paste"),
-              enabled: Workspace.clipboardMode !== "" },
+              enabled: Workspace.clipboardMode !== ""
+                  || (!remote && Workspace.clipboardPastable) },
             { id: "pasteShortcut", glyph: "link", label: qsTr("粘贴快捷方式"),
               enabled: Workspace.clipboardMode !== "" && !remote },
             { id: "selectAll", glyph: "check", label: qsTr("全选"),
@@ -3976,14 +4029,7 @@ Window {
                 root.renameInList(list, first)
             break
         case "trash":
-            if (list.remote) {
-                root.requestRemoteDelete(paths)
-                break
-            }
-            Workspace.trashEntries(paths)
-            root.announceUndoable(many
-                ? qsTr("已将 %1 项移到回收站").arg(paths.length)
-                : qsTr("已移到回收站"))
+            root.requestTrash(paths)
             break
         case "moveTo":
             moveToDialog.open(!many && firstIsDir ? first : directory, paths)
@@ -3992,6 +4038,10 @@ Window {
             // The format picker lives in the menu; the bar's one verb is the
             // default archive, which is what most compressions are.
             Workspace.compressEntries(paths, directory, "zip", "")
+            break
+        case "compareHashes":
+            if (paths.length === 2 && !list.remote)
+                Workspace.compareHashes(paths)
             break
         }
     }
@@ -4312,19 +4362,13 @@ Window {
             Workspace.deleteCloudAccount(path)
             break
         case "trash":
-            {
-                const selection = root.currentSelection()
-                Workspace.trashEntries(selection)
-                root.announceUndoable(selection.length > 1
-                    ? qsTr("已将 %1 项移到回收站").arg(selection.length)
-                    : qsTr("已移到回收站"))
-            }
+            root.requestTrash(root.currentSelection())
             break
         case "remoteDelete":
             root.requestRemoteDelete(root.currentSelection())
             break
         case "delete":
-            Workspace.deleteEntries(root.currentSelection())
+            root.requestPermanentDelete(root.currentSelection())
             break
         case "newFolder":
             root.promptCreate(true)
@@ -4558,7 +4602,7 @@ Window {
             }
             // Clear any optimistic trash banner before presenting the blocking lock.
             toast.dismissAll()
-            inUseDialog.open(recordId, kind, targetName, paths, detail, holdersJson, retryable)
+            locksmithDialog.openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
 
         function onArchivePasswordRequired(target, message) {
@@ -4628,7 +4672,7 @@ Window {
             }
             // Clear any optimistic trash banner before presenting the blocking lock.
             toast.dismissAll()
-            inUseDialog.open(recordId, kind, targetName, paths, detail, holdersJson, retryable)
+            locksmithDialog.openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
     }
 
@@ -4780,6 +4824,11 @@ Window {
                 case "trash": return trashToolbarComponent
                 case "view": return viewToolbarComponent
                 case "more": return moreToolbarComponent
+                case "newFolder": return newFolderToolbarComponent
+                case "split": return splitToolbarComponent
+                case "terminal": return terminalToolbarComponent
+                case "copyPath": return copyPathToolbarComponent
+                case "hidden": return hiddenToolbarComponent
                 }
                 return null
             }
@@ -5303,6 +5352,120 @@ Window {
                 }
             }
 
+            component ToolbarExtraButton: Item {
+                id: extraBtn
+                property string glyph: "folder"
+                property string tip: ""
+                property bool active: false
+                property bool available: true
+                signal triggered()
+
+                width: visible ? Theme.toolbarButton : 0
+                height: Theme.toolbarButton
+                implicitWidth: width
+                implicitHeight: height
+                opacity: available ? 1 : 0.42
+                activeFocusOnTab: visible && available
+                Keys.onReturnPressed: if (available) { extraRipple.pulse(); triggered() }
+                Keys.onSpacePressed: if (available) { extraRipple.pulse(); triggered() }
+
+                Accessible.role: Accessible.Button
+                Accessible.name: extraBtn.tip
+                Accessible.checkable: true
+                Accessible.checked: extraBtn.active
+                Accessible.onPressAction: if (extraBtn.available) extraBtn.triggered()
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: extraBtn.active
+                        ? Theme.accentSoft
+                        : (extraMouse.containsMouse && extraBtn.available ? Theme.hover : "transparent")
+                    border.width: extraBtn.activeFocus ? 2 : 0
+                    border.color: Theme.accent
+
+                    InkRipple { id: extraRipple; radius: Theme.toolbarButton / 2 }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        width: Theme.toolbarIcon
+                        height: Theme.toolbarIcon
+                        kind: extraBtn.glyph
+                        tint: extraBtn.active ? Theme.accent : root.mutedColor
+                    }
+                }
+
+                MouseArea {
+                    id: extraMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: extraBtn.available
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onPressed: function (mouse) { extraRipple.burst(mouse.x, mouse.y) }
+                    onReleased: extraRipple.release()
+                    onCanceled: extraRipple.release()
+                    onClicked: extraBtn.triggered()
+                }
+
+                ToolTip { text: extraBtn.tip }
+            }
+
+            Component {
+                id: newFolderToolbarComponent
+                ToolbarExtraButton {
+                    visible: root.folderActive && !root.remoteLocation
+                    glyph: "plus"
+                    tip: qsTr("新建文件夹")
+                    onTriggered: root.promptCreateIn(root.activePath, true)
+                }
+            }
+
+            Component {
+                id: splitToolbarComponent
+                ToolbarExtraButton {
+                    visible: root.folderActive
+                    glyph: "split"
+                    tip: qsTr("分栏")
+                    active: ExplorerPrefs.splitEnabled
+                    onTriggered: ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
+                }
+            }
+
+            Component {
+                id: terminalToolbarComponent
+                ToolbarExtraButton {
+                    visible: root.folderActive && !root.remoteLocation
+                    glyph: "terminal"
+                    tip: qsTr("终端")
+                    active: root.terminalActive
+                    onTriggered: root.toggleTerminal()
+                }
+            }
+
+            Component {
+                id: copyPathToolbarComponent
+                ToolbarExtraButton {
+                    visible: root.folderActive && root.activePath !== ""
+                    glyph: "copy"
+                    tip: qsTr("复制当前路径")
+                    onTriggered: {
+                        if (Workspace.copyText(root.activePath))
+                            toast.show(qsTr("已复制路径"), false)
+                    }
+                }
+            }
+
+            Component {
+                id: hiddenToolbarComponent
+                ToolbarExtraButton {
+                    visible: root.folderActive
+                    glyph: "eye"
+                    tip: qsTr("显示隐藏文件")
+                    active: ExplorerPrefs.showHiddenFiles
+                    onTriggered: ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
+                }
+            }
+
             Row {
                 id: leadingToolbar
                 anchors.left: parent.left
@@ -5434,6 +5597,15 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 width: implicitWidth
                 spacing: 2
+
+                Repeater {
+                    id: extraToolbarRepeater
+                    model: root.toolbarExtraItems
+                    delegate: Loader {
+                        required property string modelData
+                        sourceComponent: pathBar.toolbarComponent(modelData)
+                    }
+                }
 
                 Repeater {
                     id: trailingToolbarRepeater
@@ -5634,6 +5806,12 @@ Window {
                         }
                         onRemoteDeleteRequested: function (paths) {
                             root.requestRemoteDelete(paths)
+                        }
+                        onTrashRequested: function (paths) {
+                            root.requestTrash(paths)
+                        }
+                        onPermanentDeleteRequested: function (paths) {
+                            root.requestPermanentDelete(paths)
                         }
                         onTrashed: function (count) {
                             root.announceUndoable(count > 1
@@ -6065,6 +6243,12 @@ Window {
                             }
                             onRemoteDeleteRequested: function (paths) {
                                 root.requestRemoteDelete(paths)
+                            }
+                            onTrashRequested: function (paths) {
+                                root.requestTrash(paths)
+                            }
+                            onPermanentDeleteRequested: function (paths) {
+                                root.requestPermanentDelete(paths)
                             }
                             onRemoteOpenRequested: function (path) {
                                 root.acceptRemotePreview(path)
@@ -6854,33 +7038,15 @@ Window {
                 // real listing, so the overview, a space and the bin keep
                 // their own footers.
                 StatusChip {
-                    id: tagsStatus
-                    label: qsTr("标签")
-                    glyph: "star"
-                    visible: root.folderActive && !root.remoteLocation
-                        && root.width >= 1040
-                    onActivated: root.openTagsMenu(tagsStatus)
-                }
-
-                StatusChip {
                     id: filtersStatus
-                    label: qsTr("筛选")
+                    label: qsTr("已筛选")
                     glyph: "filter"
-                    checked: filterMenu.active
-                    visible: root.folderActive && root.width >= 840
+                    checked: true
+                    visible: root.folderActive && filterMenu.active
                     onActivated: {
                         const point = filtersStatus.mapToItem(null, 0, 0)
                         filterMenu.openAbove(point.x, point.y)
                     }
-                }
-
-                StatusChip {
-                    id: sidebarStatus
-                    label: qsTr("侧栏")
-                    glyph: "panel"
-                    checked: root.sidebarVisible
-                    visible: root.folderActive && root.width >= 760
-                    onActivated: root.sidebarVisible = !root.sidebarVisible
                 }
 
                 Rectangle {
@@ -6888,8 +7054,7 @@ Window {
                     height: 12
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.hairline
-                    visible: tagsStatus.visible || filtersStatus.visible
-                        || sidebarStatus.visible
+                    visible: filtersStatus.visible
                 }
 
                 Item {
@@ -7031,6 +7196,8 @@ Window {
             sizeText: root.actionList !== null ? root.actionList.selectionSizeText : ""
             remote: root.actionList !== null ? root.actionList.remote : false
             clipboardReady: Workspace.clipboardMode !== ""
+                || ((root.actionList === null || !root.actionList.remote)
+                    && Workspace.clipboardPastable)
 
             onActionRequested: function (id) { root.runActionBarAction(id) }
             onMenuRequested: function (kind, x, y) { root.openActionBarMenu(kind, x, y) }
@@ -7423,43 +7590,6 @@ Window {
     }
 
     LazySurface {
-        id: inUseDialog
-        anchors.fill: parent
-        z: 1006
-        surface: Component {
-            InUseDialog {
-                anchors.fill: parent
-                dark: root.dark
-
-                onRetried: function (recordId) {
-                    Workspace.retryOperation(recordId)
-                    root.modalClosed()
-                }
-                onInspectRequested: function (paths) {
-                    root.modalClosed()
-                    locksmithDialog.open(paths)
-                }
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(
-            recordId: string,
-            kind: string,
-            targetName: string,
-            paths: list<string>,
-            detail: string,
-            holdersJson: string,
-            retryable: bool
-        ): void {
-            instantiate().open(recordId, kind, targetName, paths, detail, holdersJson, retryable);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
         id: locksmithDialog
         anchors.fill: parent
         z: 1008
@@ -7468,11 +7598,26 @@ Window {
                 anchors.fill: parent
                 dark: root.dark
 
+                onRetried: function (recordId) {
+                    Workspace.retryOperation(recordId)
+                    root.modalClosed()
+                }
                 onClosed: root.modalClosed()
             }
         }
         function open(paths: list<string>): void {
             instantiate().open(paths);
+        }
+        function openInUse(
+            recordId: string,
+            kind: string,
+            targetName: string,
+            paths: list<string>,
+            detail: string,
+            holdersJson: string,
+            retryable: bool
+        ): void {
+            instantiate().openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable);
         }
         function close(): void {
             if (content !== null)
@@ -8148,8 +8293,6 @@ Window {
                 bulkRenameDialog.close()
             else if (moveToDialog.shown)
                 moveToDialog.close()
-            else if (inUseDialog.shown)
-                inUseDialog.close()
             else if (locksmithDialog.shown)
                 locksmithDialog.close()
             else if (openWithDialog.shown)

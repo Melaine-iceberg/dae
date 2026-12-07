@@ -49,6 +49,9 @@ const SIZE_FILTERS: &[&str] = &["any", "small", "medium", "large"];
 const SIZE_UNITS: &[&str] = &["binary", "decimal"];
 /// Grid thumbnail box: 3:4 portrait (the default) or 1:1.
 const GRID_THUMBS: &[&str] = &["portrait", "square"];
+const TIMESTAMP_FORMATS: &[&str] = &["relative", "absolute"];
+const NEW_TAB_TARGETS: &[&str] = &["current", "home", "overview"];
+const TOOLBAR_EXTRA_IDS: &[&str] = &["newFolder", "split", "terminal", "copyPath", "hidden"];
 
 /// One named search: the query and everything the bar needs to re-run it
 /// exactly as it ran. Every field but `id`, `name` and `query` is optional in
@@ -112,8 +115,14 @@ struct StoredPrefs {
     copy_on_select: bool,
     toolbar_leading: String,
     toolbar_trailing: String,
+    toolbar_extras: String,
     background_image: String,
     background_dim: i32,
+    single_click_open: bool,
+    confirm_trash: bool,
+    confirm_delete: bool,
+    timestamp_format: String,
+    new_tab_target: String,
     search_history: Vec<String>,
     saved_searches: Vec<SavedSearch>,
 }
@@ -162,8 +171,14 @@ impl Default for StoredPrefs {
             copy_on_select: false,
             toolbar_leading: "back,forward,up,refresh".to_owned(),
             toolbar_trailing: "search,trash,view,more".to_owned(),
+            toolbar_extras: String::new(),
             background_image: String::new(),
             background_dim: 70,
+            single_click_open: false,
+            confirm_trash: false,
+            confirm_delete: true,
+            timestamp_format: "relative".to_owned(),
+            new_tab_target: "current".to_owned(),
             search_history: Vec::new(),
             saved_searches: Vec::new(),
         }
@@ -280,6 +295,9 @@ impl StoredPrefs {
         if let Some(value) = fields.get("toolbarTrailing") {
             self.toolbar_trailing = (*value).to_owned();
         }
+        if let Some(value) = fields.get("toolbarExtras") {
+            self.toolbar_extras = sanitize_toolbar_extras(value);
+        }
         if let Some(value) = fields.get("backgroundImage") {
             self.background_image = (*value).to_owned();
         }
@@ -288,6 +306,11 @@ impl StoredPrefs {
         {
             self.background_dim = parsed.clamp(0, 90);
         }
+        boolean("singleClickOpen", &mut self.single_click_open);
+        boolean("confirmTrash", &mut self.confirm_trash);
+        boolean("confirmDelete", &mut self.confirm_delete);
+        string("timestampFormat", TIMESTAMP_FORMATS, &mut self.timestamp_format);
+        string("newTabTarget", NEW_TAB_TARGETS, &mut self.new_tab_target);
         if let Some(value) = fields.get("searchHistory") {
             self.search_history = serde_json::from_str(value).unwrap_or_default();
             self.search_history.truncate(SEARCH_HISTORY_LIMIT);
@@ -355,8 +378,18 @@ impl StoredPrefs {
         write(&mut out, "copyOnSelect", bool_text(self.copy_on_select));
         write(&mut out, "toolbarLeading", &self.toolbar_leading);
         write(&mut out, "toolbarTrailing", &self.toolbar_trailing);
+        write(&mut out, "toolbarExtras", &self.toolbar_extras);
         write(&mut out, "backgroundImage", &self.background_image);
         write(&mut out, "backgroundDim", &self.background_dim.to_string());
+        write(
+            &mut out,
+            "singleClickOpen",
+            bool_text(self.single_click_open),
+        );
+        write(&mut out, "confirmTrash", bool_text(self.confirm_trash));
+        write(&mut out, "confirmDelete", bool_text(self.confirm_delete));
+        write(&mut out, "timestampFormat", &self.timestamp_format);
+        write(&mut out, "newTabTarget", &self.new_tab_target);
         // One line of JSON: the INI reader is line-based, so a newline-
         // separated list would end the value at the first entry.
         if let Ok(encoded) = serde_json::to_string(&self.search_history) {
@@ -524,6 +557,17 @@ fn sanitize_columns(value: &str) -> String {
         .join(",")
 }
 
+/// Keeps only known optional toolbar action ids in requested order, deduplicated.
+fn sanitize_toolbar_extras(value: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for id in value.split(',').map(str::trim) {
+        if TOOLBAR_EXTRA_IDS.contains(&id) && !kept.contains(&id) {
+            kept.push(id);
+        }
+    }
+    kept.join(",")
+}
+
 /// Keeps one clamped width per known column, padding a short list with the
 /// defaults. The list is keyed by [`COLUMN_IDS`] order, not by which columns
 /// are visible, so hiding a column does not shift the widths of the rest.
@@ -620,8 +664,14 @@ pub struct ExplorerPrefs {
     copy_on_select: bool,
     toolbar_leading: String,
     toolbar_trailing: String,
+    toolbar_extras: String,
     background_image: String,
     background_dim: i32,
+    single_click_open: bool,
+    confirm_trash: bool,
+    confirm_delete: bool,
+    timestamp_format: String,
+    new_tab_target: String,
     search_history: String,
     saved_searches: String,
     current_path: String,
@@ -676,8 +726,14 @@ impl ExplorerPrefs {
             copy_on_select: prefs.copy_on_select,
             toolbar_leading: String::from(prefs.toolbar_leading.as_str()),
             toolbar_trailing: String::from(prefs.toolbar_trailing.as_str()),
+            toolbar_extras: String::from(prefs.toolbar_extras.as_str()),
             background_image: String::from(prefs.background_image.as_str()),
             background_dim: prefs.background_dim,
+            single_click_open: prefs.single_click_open,
+            confirm_trash: prefs.confirm_trash,
+            confirm_delete: prefs.confirm_delete,
+            timestamp_format: String::from(prefs.timestamp_format.as_str()),
+            new_tab_target: String::from(prefs.new_tab_target.as_str()),
             search_history: String::from(
                 serde_json::to_string(&prefs.search_history)
                     .unwrap_or_else(|_| "[]".to_owned())
@@ -729,8 +785,14 @@ impl ExplorerPrefs {
             copy_on_select: self.copy_on_select,
             toolbar_leading: self.toolbar_leading.clone(),
             toolbar_trailing: self.toolbar_trailing.clone(),
+            toolbar_extras: self.toolbar_extras.clone(),
             background_image: self.background_image.clone(),
             background_dim: self.background_dim,
+            single_click_open: self.single_click_open,
+            confirm_trash: self.confirm_trash,
+            confirm_delete: self.confirm_delete,
+            timestamp_format: self.timestamp_format.clone(),
+            new_tab_target: self.new_tab_target.clone(),
             search_history: serde_json::from_str(&self.search_history).unwrap_or_default(),
             saved_searches: serde_json::from_str(&self.saved_searches).unwrap_or_default(),
         }
@@ -885,8 +947,14 @@ impl ExplorerPrefs {
         set_copy_on_select(bool) => copy_on_select, copy_on_select_changed;
         set_toolbar_leading(String) => toolbar_leading, toolbar_leading_changed;
         set_toolbar_trailing(String) => toolbar_trailing, toolbar_trailing_changed;
+        set_toolbar_extras(String) => toolbar_extras, toolbar_extras_changed;
         set_background_image(String) => background_image, background_image_changed;
         set_background_dim(i32) => background_dim, background_dim_changed;
+        set_single_click_open(bool) => single_click_open, single_click_open_changed;
+        set_confirm_trash(bool) => confirm_trash, confirm_trash_changed;
+        set_confirm_delete(bool) => confirm_delete, confirm_delete_changed;
+        set_timestamp_format(String) => timestamp_format, timestamp_format_changed;
+        set_new_tab_target(String) => new_tab_target, new_tab_target_changed;
     }
 }
 
@@ -1035,6 +1103,11 @@ impl ExplorerPrefs {
         Notify = toolbar_trailing_changed
     );
     qproperty!(
+        "toolbarExtras",
+        Member = toolbar_extras,
+        Notify = toolbar_extras_changed
+    );
+    qproperty!(
         "backgroundImage",
         Member = background_image,
         Notify = background_image_changed
@@ -1043,6 +1116,31 @@ impl ExplorerPrefs {
         "backgroundDim",
         Member = background_dim,
         Notify = background_dim_changed
+    );
+    qproperty!(
+        "singleClickOpen",
+        Member = single_click_open,
+        Notify = single_click_open_changed
+    );
+    qproperty!(
+        "confirmTrash",
+        Member = confirm_trash,
+        Notify = confirm_trash_changed
+    );
+    qproperty!(
+        "confirmDelete",
+        Member = confirm_delete,
+        Notify = confirm_delete_changed
+    );
+    qproperty!(
+        "timestampFormat",
+        Member = timestamp_format,
+        Notify = timestamp_format_changed
+    );
+    qproperty!(
+        "newTabTarget",
+        Member = new_tab_target,
+        Notify = new_tab_target_changed
     );
 
     #[qsignal]
@@ -1122,9 +1220,21 @@ impl ExplorerPrefs {
     #[qsignal]
     fn toolbar_trailing_changed(&mut self);
     #[qsignal]
+    fn toolbar_extras_changed(&mut self);
+    #[qsignal]
     fn background_image_changed(&mut self);
     #[qsignal]
     fn background_dim_changed(&mut self);
+    #[qsignal]
+    fn single_click_open_changed(&mut self);
+    #[qsignal]
+    fn confirm_trash_changed(&mut self);
+    #[qsignal]
+    fn confirm_delete_changed(&mut self);
+    #[qsignal]
+    fn timestamp_format_changed(&mut self);
+    #[qsignal]
+    fn new_tab_target_changed(&mut self);
 
     /// `grid`, `column` or `list` for a directory with no stored layout,
     /// from its contents.
@@ -1207,6 +1317,15 @@ impl ExplorerPrefs {
             return;
         }
 
+        if key == "toolbarExtras" {
+            let next = String::from(sanitize_toolbar_extras(&value).as_str());
+            if self.toolbar_extras != next {
+                self.set_toolbar_extras(next);
+                save(&self.stored());
+            }
+            return;
+        }
+
         // Free text, like `terminalShell`: QML owns the toolbar id model and
         // the image path comes from a file dialog. An empty image clears it.
         if key == "toolbarLeading" || key == "toolbarTrailing" || key == "backgroundImage" {
@@ -1284,6 +1403,8 @@ impl ExplorerPrefs {
             "modifiedFilter" => MODIFIED_FILTERS,
             "sizeFilter" => SIZE_FILTERS,
             "sizeUnits" => SIZE_UNITS,
+            "timestampFormat" => TIMESTAMP_FORMATS,
+            "newTabTarget" => NEW_TAB_TARGETS,
             _ => return,
         };
         if !allowed.contains(&value.as_str()) {
@@ -1395,6 +1516,22 @@ impl ExplorerPrefs {
                 self.set_size_units(next);
                 // Every subsequent `format::size` call follows the new unit.
                 crate::format::set_size_units(size_units_of(&value));
+                true
+            }
+            "timestampFormat" => {
+                let next = String::from(value.as_str());
+                if self.timestamp_format == next {
+                    return;
+                }
+                self.set_timestamp_format(next);
+                true
+            }
+            "newTabTarget" => {
+                let next = String::from(value.as_str());
+                if self.new_tab_target == next {
+                    return;
+                }
+                self.set_new_tab_target(next);
                 true
             }
             _ => false,
@@ -1560,6 +1697,27 @@ impl ExplorerPrefs {
                     return;
                 }
                 self.set_restore_session(value);
+                true
+            }
+            "singleClickOpen" => {
+                if self.single_click_open == value {
+                    return;
+                }
+                self.set_single_click_open(value);
+                true
+            }
+            "confirmTrash" => {
+                if self.confirm_trash == value {
+                    return;
+                }
+                self.set_confirm_trash(value);
+                true
+            }
+            "confirmDelete" => {
+                if self.confirm_delete == value {
+                    return;
+                }
+                self.set_confirm_delete(value);
                 true
             }
             _ => false,
@@ -1911,5 +2069,46 @@ mod tests {
         assert_eq!(search.type_id, "doc");
         assert!(search.scope.is_empty());
         assert!(!search.regex);
+    }
+
+    #[test]
+    fn sanitize_toolbar_extras_drops_unknown_and_duplicates() {
+        assert_eq!(
+            sanitize_toolbar_extras("terminal,bogus,split,terminal,hidden"),
+            "terminal,split,hidden"
+        );
+        assert_eq!(sanitize_toolbar_extras(" , "), "");
+    }
+
+    #[test]
+    fn behavior_preferences_round_trip_and_validate() {
+        let mut prefs = StoredPrefs::default();
+        assert!(!prefs.single_click_open);
+        assert!(!prefs.confirm_trash);
+        assert!(prefs.confirm_delete);
+        assert_eq!(prefs.timestamp_format, "relative");
+        assert_eq!(prefs.new_tab_target, "current");
+        assert_eq!(prefs.toolbar_extras, "");
+
+        prefs.apply_document(
+            "singleClickOpen=true\nconfirmTrash=true\nconfirmDelete=false\n\
+             timestampFormat=absolute\nnewTabTarget=overview\n\
+             toolbarExtras=split,bogus,terminal\n",
+        );
+        assert!(prefs.single_click_open);
+        assert!(prefs.confirm_trash);
+        assert!(!prefs.confirm_delete);
+        assert_eq!(prefs.timestamp_format, "absolute");
+        assert_eq!(prefs.new_tab_target, "overview");
+        assert_eq!(prefs.toolbar_extras, "split,terminal");
+
+        let mut reparsed = StoredPrefs::default();
+        reparsed.apply_document(&prefs.document());
+        assert_eq!(reparsed, prefs);
+
+        let mut invalid = StoredPrefs::default();
+        invalid.apply_document("timestampFormat=bogus\nnewTabTarget=bogus\n");
+        assert_eq!(invalid.timestamp_format, "relative");
+        assert_eq!(invalid.new_tab_target, "current");
     }
 }

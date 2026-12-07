@@ -1,17 +1,19 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
-// File Locksmith: which processes have the selection open.
+// Unified lock-process inspection and blocked-operation recovery dialog.
 //
-// The probe lives in `dae_core::fs::occupancy` and answers asynchronously, so
-// the dialog opens at once and fills in. `request` is the JSON of the paths it
-// asked about; a result for another dialog (or an older query in this one) is
-// ignored instead of repainting the list under the user.
+// Two entry points, one surface:
+// - `open(paths)`: opened manually from a row's context menu ("查看占用进程").
+// - `openInUse(...)`: opened automatically when delete/move/rename/extract hits
+//   a sharing/lock error, showing any already-identified processes (and running
+//   a deeper scan when none arrived) plus inline "结束并重试" and footer "重试".
 Dialog {
     id: root
 
-    /// The paths the dialog is about, in the order they were selected.
+    /// The paths the dialog inspects, in selection/operation order.
     property list<string> paths: []
     /// JSON spelling of `paths`, echoed by `fileHoldersFound`.
     property string request: ""
@@ -19,46 +21,133 @@ Dialog {
     property int scanned: 0
     property bool truncated: false
     property bool loading: false
-    /// A failed query or end-task, shown above the list.
+    /// Status or error line shown above the process list.
     property string message: ""
-    /// Pid whose "结束进程" click is in flight.
-    property int busyPid: -1
-    /// Pid whose button changed to "确认结束".
-    property int confirmingPid: -1
+    property bool messageIsError: false
 
+    /// Blocked-operation context (populated by `openInUse`).
+    property bool operationMode: false
+    property string recordId: ""
+    property string operationKind: ""
+    property string targetName: ""
+    property string detail: ""
+    property bool retryable: false
+
+    /// Pid whose end-task call is currently in flight.
+    property int busyPid: -1
+    /// Pid currently armed on second-click confirmation.
+    property int confirmingPid: -1
+    /// Whether the armed confirmation will immediately retry the blocked action.
+    property bool confirmRetry: false
+    /// Set while waiting for `onProcessEnded` triggered by "结束并重试".
+    property bool pendingRetryAfterEnd: false
+
+    signal retried(string recordId)
     signal closed()
 
-    heading: qsTr("查看占用进程")
-    panelWidth: 560
-    bodyHeight: 268
+    panelWidth: root.operationMode && root.retryable ? 640 : 560
+    bodyHeight: 280
+    heading: root.operationMode
+        ? (root.actionVerb !== ""
+            ? qsTr("%1无法完成：项目正在被使用").arg(root.actionVerb)
+            : qsTr("操作无法完成：项目正在被使用"))
+        : qsTr("查看占用进程")
+    subtitle: root.operationMode
+        ? (root.targetName !== "" ? root.targetName : root.targetLabel)
+        : root.targetLabel
 
     onCancelRequested: root.close()
 
-    function open(paths: list<string>): void {
-        root.paths = paths
-        root.request = JSON.stringify(root.paths)
-        root.holders = []
+    function resetCommonState(): void {
         root.scanned = 0
         root.truncated = false
         root.message = ""
+        root.messageIsError = false
         root.busyPid = -1
         root.confirmingPid = -1
-        root.loading = true
+        root.confirmRetry = false
+        root.pendingRetryAfterEnd = false
+    }
+
+    function open(paths: list<string>): void {
+        root.operationMode = false
+        root.recordId = ""
+        root.operationKind = ""
+        root.targetName = ""
+        root.detail = ""
+        root.retryable = false
+        root.paths = paths
+        root.request = JSON.stringify(root.paths)
+        root.holders = []
+        root.resetCommonState()
+        root.loading = root.paths.length > 0
         root.show()
-        Workspace.fileHolders(root.paths)
+        if (root.paths.length > 0)
+            Workspace.fileHolders(root.paths)
+    }
+
+    function openInUse(
+        recordId: string,
+        kind: string,
+        targetName: string,
+        paths: list<string>,
+        detail: string,
+        holdersJson: string,
+        retryable: bool
+    ): void {
+        root.operationMode = true
+        root.recordId = recordId
+        root.operationKind = kind
+        root.targetName = targetName
+        root.paths = paths
+        root.request = JSON.stringify(root.paths)
+        root.detail = detail
+        root.retryable = retryable
+        root.holders = []
+        root.resetCommonState()
+
+        if (holdersJson !== "") {
+            try {
+                const parsed = JSON.parse(holdersJson)
+                if (Array.isArray(parsed))
+                    root.holders = parsed
+            } catch (error) {
+                root.holders = []
+            }
+        }
+
+        // If the failing OS error carried no process list, run the deep lock
+        // query right away so the user still gets actionable rows here.
+        root.loading = root.holders.length === 0 && root.paths.length > 0
+        root.show()
+        if (root.loading)
+            Workspace.fileHolders(root.paths)
     }
 
     function close(): void {
-        root.visible = false
+        root.loading = false
+        root.pendingRetryAfterEnd = false
+        root.dismiss()
         root.closed()
     }
 
+    function retryNow(): void {
+        const id = root.recordId
+        root.loading = false
+        root.pendingRetryAfterEnd = false
+        root.dismiss()
+        root.retried(id)
+    }
+
     function reload(): void {
-        if (root.loading)
+        if (root.loading || root.paths.length === 0)
             return
         root.loading = true
         root.message = ""
+        root.messageIsError = false
         root.confirmingPid = -1
+        root.confirmRetry = false
+        root.request = JSON.stringify(root.paths)
         Workspace.fileHolders(root.paths)
     }
 
@@ -69,7 +158,8 @@ Dialog {
         root.busyPid = -1
         if (error !== "") {
             root.holders = []
-            root.message = qsTr("无法检查所选项目：%1").arg(error)
+            root.messageIsError = true
+            root.message = qsTr("无法检查所选项目：%1").arg(Localize.message(error))
             return
         }
         try {
@@ -79,38 +169,52 @@ Dialog {
             root.truncated = parsed.truncated === true
         } catch (parseError) {
             root.holders = []
+            root.messageIsError = true
             root.message = qsTr("无法读取查询结果")
         }
     }
 
-    /// The first click arms, the second ends. Ending a process is destructive
-    /// and unsaved work is the usual casualty; a single mis-aimed click on a
-    /// row's right edge should not do it.
-    function requestEnd(holder) {
+    /// The first click arms confirmation; the second ends the process (and
+    /// optionally retries the blocked file operation once it exits).
+    function requestEnd(holder, retryAfterEnd: bool): void {
         if (root.busyPid >= 0)
             return
-        if (root.confirmingPid !== holder.pid) {
-            root.confirmingPid = holder.pid
+        const pid = Number(holder.pid)
+        if (root.confirmingPid !== pid || root.confirmRetry !== retryAfterEnd) {
+            root.confirmingPid = pid
+            root.confirmRetry = retryAfterEnd
             root.message = ""
+            root.messageIsError = false
             return
         }
+
+        root.busyPid = pid
         root.confirmingPid = -1
-        root.busyPid = holder.pid
-        Workspace.endProcess(holder.pid)
+        root.confirmRetry = false
+        root.pendingRetryAfterEnd = retryAfterEnd && root.operationMode && root.retryable
+        Workspace.endProcess(pid)
     }
 
-    function copyDetails() {
+    function copyDetails(): void {
         const lines = []
+        if (root.targetName !== "" || root.targetLabel !== "")
+            lines.push((root.targetName !== "" ? root.targetName : root.targetLabel))
         for (let index = 0; index < root.holders.length; index += 1) {
             const holder = root.holders[index]
-            lines.push(holder.name + " (" + holder.pid + ")")
+            let line = String(holder.name) + " (PID " + String(holder.pid) + ")"
+            if (holder.executable)
+                line += " - " + String(holder.executable)
+            lines.push(line)
         }
         if (lines.length === 0)
             return
-        if (Workspace.copyText(lines.join("\n")))
+        if (Workspace.copyText(lines.join("\n"))) {
+            root.messageIsError = false
             root.message = qsTr("已复制进程列表")
-        else
+        } else {
+            root.messageIsError = true
             root.message = qsTr("无法写入剪贴板")
+        }
     }
 
     Connections {
@@ -125,12 +229,34 @@ Dialog {
                 return
             root.busyPid = -1
             if (!ok) {
-                root.message = qsTr("无法结束进程：%1").arg(message)
+                root.pendingRetryAfterEnd = false
+                root.messageIsError = true
+                root.message = qsTr("无法结束进程：%1").arg(Localize.message(message))
                 return
             }
-            // Re-ask rather than removing the row locally: another process may
-            // hold the same file, and the list should be the current answer.
+            if (root.pendingRetryAfterEnd && root.operationMode && root.retryable
+                    && root.recordId !== "") {
+                root.retryNow()
+                return
+            }
+            root.pendingRetryAfterEnd = false
             root.reload()
+        }
+    }
+
+    readonly property string actionVerb: {
+        switch (root.operationKind) {
+        case "delete": return qsTr("删除")
+        case "trash": return qsTr("移到回收站")
+        case "move": return qsTr("移动")
+        case "copy": return qsTr("复制")
+        case "rename": return qsTr("重命名")
+        case "compress": return qsTr("压缩")
+        case "extract": return qsTr("解压缩")
+        case "duplicate": return qsTr("创建副本")
+        case "undo": return qsTr("撤销")
+        case "redo": return qsTr("重做")
+        default: return ""
         }
     }
 
@@ -138,23 +264,36 @@ Dialog {
         if (root.paths.length === 0)
             return ""
         const first = String(root.paths[0])
-        const parts = first.split(/[\\/]/).filter(part => part.length > 0)
-        const name = parts.length > 0 ? parts[parts.length - 1] : first
-        return root.paths.length === 1
-            ? name
-            : qsTr("%1 等 %2 个项目").arg(name).arg(root.paths.length)
+        const slash = Math.max(first.lastIndexOf("/"), first.lastIndexOf("\\"))
+        const name = slash >= 0 ? first.slice(slash + 1) : first
+        if (root.paths.length === 1)
+            return name
+        return qsTr("%1 等 %2 项").arg(name).arg(root.paths.length)
     }
+
+    readonly property string localizedDetail: root.detail !== ""
+        ? String(Localize.message(root.detail))
+        : ""
 
     readonly property string statusText: {
         if (root.loading)
-            return qsTr("正在检查…")
-        if (root.holders.length === 0)
-            return qsTr("没有找到占用所选项目的进程。")
-        return qsTr("%1 个占用进程").arg(root.holders.length)
+            return root.operationMode ? qsTr("正在查找占用进程…") : qsTr("正在检查占用进程…")
+        if (root.holders.length === 0) {
+            return root.operationMode
+                ? qsTr("未发现明确占用进程，请关闭相关程序后点击“重试”。")
+                : qsTr("未发现正在占用这些项目的进程。")
+        }
+        if (root.operationMode && root.holders.length === 1) {
+            return qsTr("“%1”正在使用此项目，关闭或结束该进程后即可继续。")
+                .arg(String(root.holders[0].name))
+        }
+        return root.operationMode
+            ? qsTr("以下 %1 个进程正在使用目标项目：").arg(root.holders.length)
+            : qsTr("发现 %1 个正在占用这些项目的进程：").arg(root.holders.length)
     }
 
     readonly property string scanHint: {
-        if (root.loading || root.holders.length === 0)
+        if (root.loading || root.scanned <= 0)
             return ""
         let text = qsTr("已检查 %1 个文件").arg(root.scanned)
         if (root.truncated)
@@ -163,58 +302,63 @@ Dialog {
     }
 
     Column {
-        width: parent.width
-        spacing: 6
-
-        Text {
-            width: parent.width
-            text: root.targetLabel
-            color: Theme.ink
-            font.pixelSize: Theme.typeBody
-            elide: Text.ElideMiddle
-
-            Accessible.role: Accessible.StaticText
-            Accessible.name: root.targetLabel
-        }
+        id: headerInfo
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: 4
 
         Text {
             width: parent.width
             text: root.statusText
-            color: root.holders.length === 0 && !root.loading
-                ? Theme.inkSecondary : Theme.inkTertiary
-            font.pixelSize: Theme.typeCaption
+            color: root.operationMode && root.holders.length > 0
+                ? Theme.ink : Theme.inkSecondary
+            font.pixelSize: Theme.typeBody
             wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+
+        Text {
+            width: parent.width
+            visible: root.localizedDetail !== ""
+            text: root.localizedDetail
+            color: Theme.inkTertiary
+            font.pixelSize: Theme.typeMicro
+            elide: Text.ElideRight
         }
 
         Text {
             width: parent.width
             visible: root.message !== ""
             text: root.message
-            color: Theme.danger
+            color: root.messageIsError ? Theme.danger : Theme.success
             font.pixelSize: Theme.typeMicro
             wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
         }
     }
 
     ListView {
         id: holderList
-
-        anchors.top: parent.top
-        anchors.topMargin: 72
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.top: headerInfo.bottom
+        anchors.topMargin: 10
+        anchors.bottom: scanHintText.visible ? scanHintText.top : parent.bottom
+        anchors.bottomMargin: scanHintText.visible ? 6 : 0
+        model: root.holders
         clip: true
         reuseItems: true
-        cacheBuffer: 320
-        model: root.holders
         boundsBehavior: Flickable.StopAtBounds
-        spacing: 2
-        visible: root.holders.length > 0
 
         delegate: Item {
             id: holderRow
 
+            required property int index
             required property var modelData
 
             width: holderList.width
@@ -222,7 +366,9 @@ Dialog {
 
             property bool reusing: false
             readonly property int pid: Number(modelData.pid)
-            readonly property string processName: String(modelData.name)
+            readonly property string processName: String(modelData.name || "")
+            readonly property string executablePath: modelData.executable
+                ? String(modelData.executable) : ""
 
             ListView.onPooled: holderRow.reusing = true
             ListView.onReused: {
@@ -239,102 +385,153 @@ Dialog {
                 color: rowHover.containsMouse ? Theme.hover : "transparent"
             }
 
-            Text {
-                id: nameText
+            Row {
+                id: rowActions
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
 
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "PID " + holderRow.pid
+                    color: Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.family: Theme.monoFamily
+                }
+
+                DialogButton {
+                    id: endButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    reusing: holderRow.reusing
+                    label: root.confirmingPid === holderRow.pid && !root.confirmRetry
+                        ? qsTr("确认结束") : qsTr("结束进程")
+                    tone: root.confirmingPid === holderRow.pid && !root.confirmRetry
+                        ? "danger" : "quiet"
+                    enabled: root.busyPid < 0 && holderRow.pid > 0
+                    onClicked: root.requestEnd(holderRow.modelData, false)
+                }
+
+                DialogButton {
+                    id: endRetryButton
+                    visible: root.operationMode && root.retryable
+                    anchors.verticalCenter: parent.verticalCenter
+                    reusing: holderRow.reusing
+                    label: root.confirmingPid === holderRow.pid && root.confirmRetry
+                        ? qsTr("确认结束并重试") : qsTr("结束并重试")
+                    tone: root.confirmingPid === holderRow.pid && root.confirmRetry
+                        ? "danger" : "primary"
+                    enabled: root.busyPid < 0 && holderRow.pid > 0
+                    onClicked: root.requestEnd(holderRow.modelData, true)
+                }
+            }
+
+            Column {
                 anchors.left: parent.left
                 anchors.leftMargin: 8
-                anchors.right: pidText.left
+                anchors.right: rowActions.left
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
-                text: holderRow.processName
-                color: Theme.ink
-                font.pixelSize: Theme.typeBody
-                elide: Text.ElideRight
-            }
+                spacing: 1
 
-            Text {
-                id: pidText
+                Text {
+                    width: parent.width
+                    text: holderRow.processName
+                    color: Theme.ink
+                    font.pixelSize: Theme.typeBody
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                }
 
-                anchors.right: endButton.left
-                anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                text: "PID " + holderRow.pid
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-            }
-
-            DialogButton {
-                id: endButton
-
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                reusing: holderRow.reusing
-                label: root.confirmingPid === holderRow.pid
-                    ? qsTr("确认结束") : qsTr("结束进程")
-                tone: root.confirmingPid === holderRow.pid ? "danger" : "quiet"
-                enabled: root.busyPid < 0
-                onClicked: root.requestEnd(holderRow.modelData)
+                Text {
+                    width: parent.width
+                    visible: holderRow.executablePath !== ""
+                    text: holderRow.executablePath
+                    color: Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.family: Theme.monoFamily
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                }
             }
 
             MouseArea {
                 id: rowHover
-
-                anchors.fill: parent
-                anchors.rightMargin: endButton.width + 8
+                Accessible.ignored: true
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: rowActions.left
                 hoverEnabled: true
                 acceptedButtons: Qt.NoButton
             }
         }
     }
 
+    ScrollBar {
+        target: holderList
+        anchors.right: holderList.right
+        anchors.top: holderList.top
+        anchors.bottom: holderList.bottom
+    }
+
     Text {
-        anchors.top: parent.top
-        anchors.topMargin: 72
-        width: parent.width
-        visible: !root.loading && root.holders.length === 0
-        text: qsTr("其他用户运行的进程可能不在列表中。")
+        id: scanHintText
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: root.scanHint !== ""
+        text: root.scanHint
         color: Theme.inkTertiary
         font.pixelSize: Theme.typeMicro
-        wrapMode: Text.Wrap
+        elide: Text.ElideRight
     }
 
     footer: Component {
         Item {
-            implicitHeight: Theme.controlMd
+            implicitHeight: Theme.controlLg
 
-            DialogButton {
-                id: closeButton
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
 
+                DialogButton {
+                    label: qsTr("重新检查")
+                    tone: "quiet"
+                    enabled: !root.loading && root.busyPid < 0 && root.paths.length > 0
+                    onClicked: root.reload()
+                }
+
+                DialogButton {
+                    label: qsTr("复制信息")
+                    tone: "quiet"
+                    enabled: root.holders.length > 0
+                    onClicked: root.copyDetails()
+                }
+            }
+
+            Row {
                 anchors.right: parent.right
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
-                label: qsTr("关闭")
-                tone: "primary"
-                onClicked: root.close()
-            }
+                spacing: 8
 
-            DialogButton {
-                id: copyButton
+                DialogButton {
+                    label: root.operationMode && root.retryable
+                        ? qsTr("取消") : qsTr("关闭")
+                    tone: root.operationMode && root.retryable ? "quiet" : "primary"
+                    onClicked: root.close()
+                }
 
-                anchors.right: closeButton.left
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                label: qsTr("复制信息")
-                tone: "quiet"
-                enabled: root.holders.length > 0
-                onClicked: root.copyDetails()
-            }
-
-            DialogButton {
-                anchors.right: copyButton.left
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                label: qsTr("重新检查")
-                tone: "quiet"
-                enabled: !root.loading
-                onClicked: root.reload()
+                DialogButton {
+                    visible: root.operationMode && root.retryable
+                    label: qsTr("重试")
+                    tone: "primary"
+                    enabled: root.busyPid < 0
+                    onClicked: root.retryNow()
+                }
             }
         }
     }

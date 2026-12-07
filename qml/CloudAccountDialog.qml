@@ -142,7 +142,7 @@ Item {
         dark: root.dark
         accessibleTitle: root.Accessible.name
         panelWidth: Math.min(490, root.width - 48)
-        panelHeight: 470
+        panelHeight: 516
         radius: Theme.radiusXl
 
         onScrimCanceled: root.dismiss()
@@ -393,6 +393,17 @@ Item {
                 hoverEnabled: true
                 onClicked: root.dismiss()
             }
+        }
+
+        Text {
+            x: 20
+            y: 402
+            width: card.width - 40
+            text: qsTr("提示：如需免配置应用凭据挂载私有网盘（如 Nextcloud、Alist、NAS），可在侧栏「连接服务器」中选择 WebDAV。")
+            color: root.mutedColor
+            font.pixelSize: Theme.typeMicro
+            lineHeight: Theme.leadingTight
+            wrapMode: Text.Wrap
         }
         }
     }

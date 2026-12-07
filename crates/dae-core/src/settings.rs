@@ -73,10 +73,6 @@ pub struct AppSettings {
     /// list; an explicit empty list is honoured as "no external actions".
     #[serde(default = "default_actions")]
     pub actions: Vec<CustomAction>,
-    /// Kept for compatibility with the Tauri shell's setting. The Qt shell
-    /// never pre-builds a window (tear-off creates one on demand), so it reads
-    /// this only to keep the document round-tripping unchanged.
-    pub warm_tab_pool: bool,
     /// Present a text-free window while the QML tree is still being built, so
     /// the first pixels do not wait for the one-time font cost
     /// (`docs/qml-aot.md` §16). Qt shell only: the WebView shell has nothing to
@@ -241,7 +237,6 @@ impl Default for AppSettings {
             window_material: "none".to_string(),
             default_file_manager: DefaultFileManagerState::default(),
             actions: default_actions(),
-            warm_tab_pool: true,
             shell_first: true,
             transfer: TransferSettings::default(),
             fonts: FontSettings::default(),
@@ -813,21 +808,21 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// The pool ships on, so a config file written before the setting existed
-    /// has to read as on: an absent value is what every install already has.
-    /// An explicit off is the user's decision and has to survive as one.
+    /// Old configs may still contain removed keys such as `warmTabPool`; loading
+    /// must ignore unknown fields without failing.
     #[test]
-    fn an_absent_pool_setting_reads_as_on() {
+    fn ignores_legacy_warm_tab_pool_key() {
         let _guard = lock();
         let dir = temp_config_dir();
 
-        fs::write(settings_path(&dir), "[terminal]\nfontSize = 12\n").expect("write partial");
+        fs::write(
+            settings_path(&dir),
+            "warmTabPool = false\n[terminal]\nfontSize = 12\n",
+        )
+        .expect("write legacy");
         use_config_dir_for_tests(dir.clone()).expect("init");
-        assert!(load_settings().expect("load").warm_tab_pool);
-
-        fs::write(settings_path(&dir), "warmTabPool = false\n").expect("write off");
-        use_config_dir_for_tests(dir.clone()).expect("init");
-        assert!(!load_settings().expect("load").warm_tab_pool);
+        let loaded = load_settings().expect("load");
+        assert_eq!(loaded.terminal.font_size, 12);
 
         fs::remove_dir_all(&dir).ok();
     }

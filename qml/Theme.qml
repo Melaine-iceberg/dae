@@ -573,8 +573,8 @@ QtObject {
     /// height: max(location bar 34, toolbar button 34) + 2 × 6 interior margin.
     readonly property int shellTitle: 40
     readonly property int shellNav: 46
-    readonly property int shellStatus: 28
-    readonly property int actionBar: 36
+    readonly property int shellStatus: 32
+    readonly property int actionBar: 32
 
     /// Chrome Desktop's toolbar button: 34 dp, fully round, 20 dp icon
     /// (`kToolbarButtonHeight`, `kToolbarButtonIconSize`).

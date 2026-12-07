@@ -77,6 +77,12 @@ pub mod ffi {
         #[namespace = "dae_qt"]
         #[rust_name = "set_clipboard_text"]
         fn dae_qt_set_clipboard_text_rs(text: &str);
+        #[namespace = "dae_qt"]
+        #[rust_name = "clipboard_has_payload"]
+        fn dae_qt_clipboard_has_payload() -> bool;
+        #[namespace = "dae_qt"]
+        #[rust_name = "read_clipboard_payload"]
+        fn dae_qt_read_clipboard_payload_rs(out: &mut Vec<u8>) -> u8;
 
         include!("platform_watch.h");
         #[namespace = "dae_qt"]
@@ -177,6 +183,7 @@ mod workspace_impl {
         retry_hint: Option<String>,
         clipboard_mode: String,
         clipboard_paths: Vec<String>,
+        clipboard_pastable: bool,
         /// The exact paths this shell last put on the system clipboard. A paste
         /// compares against it to tell its own list from files another app copied.
         system_clipboard_paths: Vec<String>,
@@ -269,6 +276,7 @@ mod workspace_impl {
                 retry_hint: None,
                 clipboard_mode: String::new(),
                 clipboard_paths: Vec::new(),
+                clipboard_pastable: false,
                 system_clipboard_paths: Vec::new(),
                 system_clipboard_sequence: 0,
                 clipboard_generation: 0,
@@ -335,6 +343,7 @@ mod workspace_impl {
         qproperty!("transferSpeed", Member = transfer_speed, Notify = transfer_speed_changed);
         qproperty!("clipboardMode", Member = clipboard_mode, Notify = clipboard_mode_changed);
         qproperty!("clipboardPaths", Member = clipboard_paths, Notify = clipboard_paths_changed);
+        qproperty!("clipboardPastable", Member = clipboard_pastable, Notify = clipboard_pastable_changed);
         qproperty!("accent", Member = accent, Notify = accent_changed);
         qproperty!("systemDark", Member = system_dark, Notify = system_dark_changed);
         qproperty!("homeDirectory", Member = home_directory, Notify = home_directory_changed);
@@ -429,6 +438,8 @@ mod workspace_impl {
         #[qsignal]
         fn clipboard_paths_changed(&mut self);
         #[qsignal]
+        fn clipboard_pastable_changed(&mut self);
+        #[qsignal]
         fn accent_changed(&mut self);
         #[qsignal]
         fn system_dark_changed(&mut self);
@@ -500,6 +511,7 @@ mod workspace_impl {
             set_transfer_speed(String) => transfer_speed, transfer_speed_changed;
             set_clipboard_mode(String) => clipboard_mode, clipboard_mode_changed;
             set_clipboard_paths(Vec<String>) => clipboard_paths, clipboard_paths_changed;
+            set_clipboard_pastable(bool) => clipboard_pastable, clipboard_pastable_changed;
             set_accent(String) => accent, accent_changed;
             set_system_dark(bool) => system_dark, system_dark_changed;
             set_home_directory(String) => home_directory, home_directory_changed;
@@ -2691,13 +2703,16 @@ mod workspace_impl {
 
         #[qslot]
 
-        fn copy_text(&self, text: String) -> bool {
+        fn copy_text(&mut self, text: String) -> bool {
             if text.is_empty() {
                 return false;
             }
             // Deliberately quiet: "复制路径" and the checksum rows word their own
             // confirmation, and a toast from here would say the wrong one.
             ffi::set_clipboard_text(&text);
+            self.clear_clipboard();
+            self.system_clipboard_paths.clear();
+            self.set_clipboard_pastable(true);
             true
         }
 
@@ -2848,7 +2863,25 @@ mod workspace_impl {
         fn set_clipboard_state(&mut self, mode: &str, paths: &[String]) {
             self.set_clipboard_mode(mode.to_owned());
             self.set_clipboard_paths(paths.to_vec());
+            self.set_clipboard_pastable(false);
             self.clipboard_generation += 1;
+        }
+
+        fn paste_clipboard_payload(&mut self, destination: String, kind: u8, payload: Vec<u8>) {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            self.begin_operation("Creating…");
+            let thread = self.get_thread_handle();
+            dispatch(thread, "create", async move {
+                let outcome = tokio::task::spawn_blocking(move || {
+                    write_clipboard_payload_file(Path::new(&destination), kind, &stamp, &payload)
+                })
+                .await;
+                match outcome {
+                    Ok(Ok(created)) => Outcome::ok(created),
+                    Ok(Err(error)) => Outcome::failed(error),
+                    Err(error) => Outcome::failed(FileSystemError::Internal(error.to_string())),
+                }
+            });
         }
 
         #[qslot]
@@ -2889,6 +2922,14 @@ mod workspace_impl {
         fn apply_paste(&mut self, contents: ClipboardContents, destination: String) {
             match contents {
                 ClipboardContents::Empty => {
+                    if vfs::is_local_path(&destination) {
+                        let mut payload = Vec::new();
+                        let kind = ffi::read_clipboard_payload(&mut payload);
+                        if (kind == 1 || kind == 2) && !payload.is_empty() {
+                            self.paste_clipboard_payload(destination, kind, payload);
+                            return;
+                        }
+                    }
                     self.finish_operation("copy", "", Some("Clipboard is empty".to_owned()))
                 }
                 ClipboardContents::Files {
@@ -3013,6 +3054,7 @@ mod workspace_impl {
                         self.set_clipboard_state(mode, &files.paths);
                         self.system_clipboard_sequence = sequence;
                     }
+                    self.set_clipboard_pastable(false);
                 }
                 _ => {
                     if !own.is_empty() {
@@ -3022,6 +3064,9 @@ mod workspace_impl {
                         self.system_clipboard_paths.clear();
                         self.system_clipboard_sequence = sequence;
                     }
+                    let has_payload =
+                        self.clipboard_mode.is_empty() && ffi::clipboard_has_payload();
+                    self.set_clipboard_pastable(has_payload);
                 }
             }
         }
@@ -4338,6 +4383,38 @@ enum ClipboardContents {
     },
 }
 
+fn clipboard_paste_filename(kind: u8, stamp: &str, suffix: usize) -> String {
+    let ext = if kind == 1 { "png" } else { "txt" };
+    if suffix == 0 {
+        format!("clipboard-{stamp}.{ext}")
+    } else {
+        format!("clipboard-{stamp}-{suffix}.{ext}")
+    }
+}
+
+fn write_clipboard_payload_file(
+    directory: &Path,
+    kind: u8,
+    stamp: &str,
+    payload: &[u8],
+) -> Result<String, FileSystemError> {
+    if !directory.is_dir() {
+        return Err(FileSystemError::NotDirectory(
+            directory.to_string_lossy().into_owned(),
+        ));
+    }
+    for suffix in 0..10_000 {
+        let candidate = directory.join(clipboard_paste_filename(kind, stamp, suffix));
+        if candidate.symlink_metadata().is_err() {
+            dae_core::fs::atomic::write_atomic(&candidate, payload)?;
+            return Ok(candidate.to_string_lossy().into_owned());
+        }
+    }
+    Err(FileSystemError::AlreadyExists(
+        "clipboard target collision limit exceeded".to_owned(),
+    ))
+}
+
 /// The system clipboard wins when it holds a file list other than the one this
 /// shell placed there and another app has changed it since; otherwise the
 /// in-app mirror keeps remote entries (and failed system writes) alive.
@@ -4952,6 +5029,33 @@ mod tests {
             }
             ClipboardContents::Empty => panic!("expected the internal list"),
         }
+    }
+
+    #[test]
+    fn write_clipboard_payload_writes_image_and_avoids_name_collisions() {
+        let dir = std::env::temp_dir().join(format!(
+            "dae-clipboard-paste-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let first = write_clipboard_payload_file(&dir, 1, "20261207-120000", b"png-1")
+            .expect("write png 1");
+        assert!(first.ends_with("clipboard-20261207-120000.png"));
+        assert_eq!(std::fs::read(&first).expect("read png 1"), b"png-1");
+
+        let second = write_clipboard_payload_file(&dir, 1, "20261207-120000", b"png-2")
+            .expect("write png 2");
+        assert!(second.ends_with("clipboard-20261207-120000-1.png"));
+        assert_eq!(std::fs::read(&second).expect("read png 2"), b"png-2");
+
+        let text = write_clipboard_payload_file(&dir, 2, "20261207-120000", b"hello")
+            .expect("write txt");
+        assert!(text.ends_with("clipboard-20261207-120000.txt"));
+        assert_eq!(std::fs::read(&text).expect("read txt"), b"hello");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

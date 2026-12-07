@@ -187,6 +187,38 @@ Item {
     /// ...but a jump the user *asks* for is theirs: `cd` to the active
     /// tab's folder, sent as keyboard input, quoted the shell in the
     /// session understands. The history entry is the user's own doing.
+    function quoteForShell(path: string): string {
+        const shell = root.shellName.toLowerCase()
+        if (shell.indexOf("powershell") >= 0 || shell === "pwsh") {
+            // PowerShell: escape what a double-quoted string interpolates.
+            return '"' + path.replace(/`/g, '``').replace(/\$/g, '`$') + '"'
+        }
+        if (shell.indexOf("cmd") >= 0)
+            return '"' + path.replace(/"/g, '""') + '"'
+        // POSIX: single quotes are literal; splice in `'\''` for the
+        // one character that can appear in them.
+        return "'" + path.replace(/'/g, "'\\''") + "'"
+    }
+
+    function dropUrls(drag: var): list<string> {
+        const urls = []
+        if (!drag || !drag.urls)
+            return urls
+        for (let index = 0; index < drag.urls.length; index += 1)
+            urls.push(String(drag.urls[index]))
+        return urls
+    }
+
+    function insertDroppedPaths(paths: list<string>): void {
+        if (!root.running || root.session === null || paths.length === 0)
+            return
+        const quoted = []
+        for (let index = 0; index < paths.length; index += 1)
+            quoted.push(root.quoteForShell(paths[index]))
+        root.session.write(quoted.join(" ") + " ")
+        view.focusTerminal()
+    }
+
     function jumpToFolder() {
         if (!root.running || root.session === null || root.tab === null)
             return
@@ -197,19 +229,8 @@ Item {
         if (path === "" || !/^([A-Za-z]:[\\/]|\/)/.test(path))
             return
         const shell = root.shellName.toLowerCase()
-        let command
-        if (shell.indexOf("powershell") >= 0 || shell === "pwsh") {
-            // PowerShell: escape what a double-quoted string interpolates.
-            const quoted = '"' + path.replace(/`/g, '``').replace(/\$/g, '`$') + '"'
-            command = 'cd -- ' + quoted
-        } else if (shell.indexOf("cmd") >= 0) {
-            command = 'cd /d "' + path.replace(/"/g, '""') + '"'
-        } else {
-            // POSIX: single quotes are literal; splice in `'\''` for the
-            // one character that can appear in them.
-            const quoted = "'" + path.replace(/'/g, "'\\''") + "'"
-            command = 'cd -- ' + quoted
-        }
+        const quoted = root.quoteForShell(path)
+        const command = shell.indexOf("cmd") >= 0 ? 'cd /d ' + quoted : 'cd -- ' + quoted
         root.session.write(command + '\n')
         view.focusTerminal()
     }
@@ -842,6 +863,54 @@ Item {
         lineHeight: Workspace.terminalLineHeight
         fontFamily: Workspace.terminalFontFamily !== ""
             ? Workspace.terminalFontFamily : Theme.monoFamily
+    }
+
+    DropArea {
+        id: terminalDrop
+        anchors.fill: view
+        enabled: root.running && root.session !== null
+        property list<string> droppedPaths: []
+
+        onEntered: function (drag) {
+            droppedPaths = Workspace.localDropPaths(root.dropUrls(drag))
+            if (droppedPaths.length === 0) {
+                drag.accepted = false
+                return
+            }
+            drag.accept(Qt.CopyAction)
+        }
+
+        onExited: droppedPaths = []
+
+        onDropped: function (drop) {
+            const paths = droppedPaths.slice()
+            droppedPaths = []
+            if (paths.length === 0) {
+                drop.accepted = false
+                return
+            }
+            drop.accept(Qt.CopyAction)
+            root.insertDroppedPaths(paths)
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            visible: terminalDrop.containsDrag && terminalDrop.droppedPaths.length > 0
+            color: Theme.accentSoft
+            radius: Theme.radiusSm
+            border.width: 2
+            border.color: Theme.accent
+
+            Text {
+                anchors.centerIn: parent
+                text: terminalDrop.droppedPaths.length > 1
+                    ? qsTr("拖放以插入 %1 个路径").arg(terminalDrop.droppedPaths.length)
+                    : qsTr("拖放以插入路径")
+                color: Theme.ink
+                font.pixelSize: Theme.typeBody
+                textFormat: Text.PlainText
+            }
+        }
     }
 
     Connections {

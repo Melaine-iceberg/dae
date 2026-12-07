@@ -869,15 +869,19 @@ Item {
                         pane.contextRequested(row.filePath, row.isDir, point.x, point.y)
                         return
                     }
-                    pane.handleClick(row.index,
-                                     (mouse.modifiers & Qt.ControlModifier) !== 0,
-                                     (mouse.modifiers & Qt.ShiftModifier) !== 0)
-                    if ((row.isDir || row.archiveDrillable)
-                            && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
-                        pane.drillRequested(pane.drillTarget(row.filePath, row.isDir), pane.depth)
+                    const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                    const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    pane.handleClick(row.index, ctrl, shift)
+                    if (!ctrl && !shift) {
+                        if (row.isDir || row.archiveDrillable)
+                            pane.drillRequested(pane.drillTarget(row.filePath, row.isDir), pane.depth)
+                        else if (ExplorerPrefs.singleClickOpen)
+                            pane.activateRequested(row.filePath, row.isDir)
+                    }
                 }
                 onDoubleClicked: function (mouse) {
-                    if (mouse.button === Qt.LeftButton)
+                    if (mouse.button === Qt.LeftButton
+                            && (!ExplorerPrefs.singleClickOpen || row.isDir || row.archiveDrillable))
                         pane.activateRequested(row.filePath, row.isDir)
                 }
                 onActivated: pane.activateRequested(row.filePath, row.isDir)

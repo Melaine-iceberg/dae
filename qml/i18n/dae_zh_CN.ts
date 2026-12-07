@@ -63,6 +63,11 @@
         <source>已选 %1 项</source>
         <translation>已选 %1 项</translation>
     </message>
+    <message>
+        <location filename="../ActionBar.qml"/>
+        <source>比较 SHA-256</source>
+        <translation>比较 SHA-256</translation>
+    </message>
 </context>
 <context>
     <name>ArchivePasswordDialog</name>
@@ -360,6 +365,11 @@
         <location filename="../CloudAccountDialog.qml" line="405"/>
         <source>取消</source>
         <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../CloudAccountDialog.qml"/>
+        <source>提示：如需免配置应用凭据挂载私有网盘（如 Nextcloud、Alist、NAS），可在侧栏「连接服务器」中选择 WebDAV。</source>
+        <translation>提示：如需免配置应用凭据挂载私有网盘（如 Nextcloud、Alist、NAS），可在侧栏「连接服务器」中选择 WebDAV。</translation>
     </message>
 </context>
 <context>
@@ -2151,6 +2161,126 @@
         <location filename="../Inspector.qml"/>
         <source>仅显示前 200 项</source>
         <translation>仅显示前 200 项</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>有效</source>
+        <translation>有效</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>未签名</source>
+        <translation>未签名</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>不受信任</source>
+        <translation>不受信任</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>无效</source>
+        <translation>无效</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>数字签名</source>
+        <translation>数字签名</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>校验和</source>
+        <translation>校验和</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>收起</source>
+        <translation>收起</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>查看</source>
+        <translation>查看</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>计算中…</source>
+        <translation>计算中…</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>计算…</source>
+        <translation>计算…</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>校验值（点击复制）</source>
+        <translation>校验值（点击复制）</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>正在计算校验值…</source>
+        <translation>正在计算校验值…</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>MD5 / SHA-1 / SHA-256</source>
+        <translation>MD5 / SHA-1 / SHA-256</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>取消</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>重算</source>
+        <translation>重算</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>开始</source>
+        <translation>开始</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>已复制</source>
+        <translation>已复制</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>复制</source>
+        <translation>复制</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>复制 %1 校验值</source>
+        <translation>复制 %1 校验值</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>期望的校验值</source>
+        <translation>期望的校验值</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>粘贴期望的 MD5 / SHA-1 / SHA-256 比对</source>
+        <translation>粘贴期望的 MD5 / SHA-1 / SHA-256 比对</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>计算完成后自动比对</source>
+        <translation>计算完成后自动比对</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>与 %1 校验值一致</source>
+        <translation>与 %1 校验值一致</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>与任何校验值都不匹配</source>
+        <translation>与任何校验值都不匹配</translation>
     </message>
 </context>
 <context>
@@ -6215,6 +6345,261 @@
         <source>新动作类别</source>
         <translation>新动作类别</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>常规与工具栏</source>
+        <translation>常规与工具栏</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外观与字体</source>
+        <translation>外观与字体</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外部动作</source>
+        <translation>外部动作</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>日常交互方式、安全确认、自定义工具栏按钮与默认应用关联。</source>
+        <translation>日常交互方式、安全确认、自定义工具栏按钮与默认应用关联。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>浏览与交互</source>
+        <translation>浏览与交互</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>项目打开方式</source>
+        <translation>项目打开方式</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>控制单击文件或文件夹时的默认动作（按 Ctrl / Shift 仍可多选）。</source>
+        <translation>控制单击文件或文件夹时的默认动作（按 Ctrl / Shift 仍可多选）。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>双击打开</source>
+        <translation>双击打开</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>单击打开</source>
+        <translation>单击打开</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>时间显示</source>
+        <translation>时间显示</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>列表中“修改时间”与“创建时间”的呈现方式。</source>
+        <translation>列表中“修改时间”与“创建时间”的呈现方式。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>相对时间</source>
+        <translation>相对时间</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>完整时间</source>
+        <translation>完整时间</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>大小单位</source>
+        <translation>大小单位</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>选择 1024 进制 (KiB/MiB) 或 1000 进制 (KB/MB)。</source>
+        <translation>选择 1024 进制 (KiB/MiB) 或 1000 进制 (KB/MB)。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>二进制 (KiB)</source>
+        <translation>二进制 (KiB)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>十进制 (KB)</source>
+        <translation>十进制 (KB)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>点击 + 或按 Ctrl+T 时打开的初始位置。</source>
+        <translation>点击 + 或按 Ctrl+T 时打开的初始位置。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>当前目录</source>
+        <translation>当前目录</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>主目录</source>
+        <translation>主目录</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>概览页</source>
+        <translation>概览页</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>启动时恢复标签页</source>
+        <translation>启动时恢复标签页</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>下次打开应用时恢复上次退出前打开的文件夹标签。</source>
+        <translation>下次打开应用时恢复上次退出前打开的文件夹标签。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>删除与安全确认</source>
+        <translation>删除与安全确认</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>移到回收站前确认</source>
+        <translation>移到回收站前确认</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>按 Delete 或从菜单删除本地文件时是否弹出确认窗口。</source>
+        <translation>按 Delete 或从菜单删除本地文件时是否弹出确认窗口。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接移入</source>
+        <translation>直接移入</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>弹窗确认</source>
+        <translation>弹窗确认</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>永久删除前确认</source>
+        <translation>永久删除前确认</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>使用 Shift+Delete 永久删除（无法撤回）时弹出确认窗口。</source>
+        <translation>使用 Shift+Delete 永久删除（无法撤回）时弹出确认窗口。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接删除</source>
+        <translation>直接删除</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>工具栏按钮</source>
+        <translation>工具栏按钮</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>启用常用快捷按钮显示在地址栏右侧；也可以直接拖动工具栏图标调整排序。</source>
+        <translation>启用常用快捷按钮显示在地址栏右侧；也可以直接拖动工具栏图标调整排序。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>分栏开关</source>
+        <translation>分栏开关</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端开关</source>
+        <translation>终端开关</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>复制当前路径</source>
+        <translation>复制当前路径</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>隐藏文件开关</source>
+        <translation>隐藏文件开关</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>工具栏默认布局</source>
+        <translation>工具栏默认布局</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>恢复默认图标顺序并清空附加快捷按钮。</source>
+        <translation>恢复默认图标顺序并清空附加快捷按钮。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。</source>
+        <translation>把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>颜色、密度、材质、背景与字体都在这里；外观与等宽字体立即生效。</source>
+        <translation>颜色、密度、材质、背景与字体都在这里；外观与等宽字体立即生效。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>背景</source>
+        <translation>背景</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>输入系统已安装的字体族名；留空使用内置字体。界面字体在重启后生效，等宽字体立即生效。</source>
+        <translation>输入系统已安装的字体族名；留空使用内置字体。界面字体在重启后生效，等宽字体立即生效。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外观、语言、背景效果、启动方式与终端排版保存在 settings.toml；视图与交互偏好保存在 explorer-qt.ini。</source>
+        <translation>外观、语言、背景效果、启动方式与终端排版保存在 settings.toml；视图与交互偏好保存在 explorer-qt.ini。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：VS Code 打开目录</source>
+        <translation>预设：VS Code 打开目录</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：用文本编辑器打开文件</source>
+        <translation>预设：用文本编辑器打开文件</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：Git 状态检查</source>
+        <translation>预设：Git 状态检查</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端配置保存在 settings.toml 中，修改字号、行高与选中即复制会立即生效。</source>
+        <translation>终端配置保存在 settings.toml 中，修改字号、行高与选中即复制会立即生效。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端字体覆盖；留空使用「外观与字体」页的全局等宽字体</source>
+        <translation>终端字体覆盖；留空使用「外观与字体」页的全局等宽字体</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>运行日志保存在以下本地目录，便于排查启动或操作异常。日志可能包含文件路径，分享前请先检查内容。</source>
+        <translation>运行日志保存在以下本地目录，便于排查启动或操作异常。日志可能包含文件路径，分享前请先检查内容。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外观与等宽字体立即生效，界面字体修改后需重启生效</source>
+        <translation>外观与等宽字体立即生效，界面字体修改后需重启生效</translation>
+    </message>
 </context>
 <context>
     <name>ShellWindow</name>
@@ -7621,6 +8006,31 @@
         <source>打开压缩包</source>
         <translation>打开压缩包</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>移到回收站？</source>
+        <translation>移到回收站？</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>确定要将选中的 %1 个项目移到回收站吗？</source>
+        <translation>确定要将选中的 %1 个项目移到回收站吗？</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>分栏</source>
+        <translation>分栏</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制当前路径</source>
+        <translation>复制当前路径</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已筛选</source>
+        <translation>已筛选</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -8006,6 +8416,16 @@
         <location filename="../TerminalPanel.qml"/>
         <source>隐藏终端</source>
         <translation>隐藏终端</translation>
+    </message>
+    <message>
+        <location filename="../TerminalPanel.qml"/>
+        <source>拖放以插入 %1 个路径</source>
+        <translation>拖放以插入 %1 个路径</translation>
+    </message>
+    <message>
+        <location filename="../TerminalPanel.qml"/>
+        <source>拖放以插入路径</source>
+        <translation>拖放以插入路径</translation>
     </message>
 </context>
 <context>
@@ -8591,113 +9011,125 @@
         <source>重新检查</source>
         <translation>重新检查</translation>
     </message>
-</context>
-<context>
-    <name>InUseDialog</name>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>%1无法完成：项目正在被使用</source>
+        <translation>%1无法完成：项目正在被使用</translation>
+    </message>
+    <message>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>操作无法完成：项目正在被使用</source>
+        <translation>操作无法完成：项目正在被使用</translation>
+    </message>
+    <message>
+        <location filename="../LocksmithDialog.qml"/>
         <source>删除</source>
         <translation>删除</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>移到回收站</source>
         <translation>移到回收站</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>移动</source>
         <translation>移动</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>复制</source>
         <translation>复制</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>重命名</source>
         <translation>重命名</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>压缩</source>
         <translation>压缩</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>解压缩</source>
         <translation>解压缩</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>创建副本</source>
         <translation>创建副本</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>撤销</source>
         <translation>撤销</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
         <source>重做</source>
         <translation>重做</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>操作无法完成，因为“%1”正在使用此文件或文件夹。请关闭该应用后重试。</source>
-        <translation>操作无法完成，因为“%1”正在使用此文件或文件夹。请关闭该应用后重试。</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>%1 等 %2 项</source>
+        <translation>%1 等 %2 项</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>操作无法完成，因为以下应用正在使用此文件或文件夹。请关闭这些应用后重试。</source>
-        <translation>操作无法完成，因为以下应用正在使用此文件或文件夹。请关闭这些应用后重试。</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>正在查找占用进程…</source>
+        <translation>正在查找占用进程…</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>操作无法完成，因为另一个应用正在使用此文件或文件夹。请关闭该应用后重试。</source>
-        <translation>操作无法完成，因为另一个应用正在使用此文件或文件夹。请关闭该应用后重试。</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>正在检查占用进程…</source>
+        <translation>正在检查占用进程…</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>无法对“%1”完成操作</source>
-        <translation>无法对“%1”完成操作</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>未发现明确占用进程，请关闭相关程序后点击“重试”。</source>
+        <translation>未发现明确占用进程，请关闭相关程序后点击“重试”。</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>无法完成操作</source>
-        <translation>无法完成操作</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>未发现正在占用这些项目的进程。</source>
+        <translation>未发现正在占用这些项目的进程。</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>无法%1“%2”</source>
-        <translation>无法%1“%2”</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>“%1”正在使用此项目，关闭或结束该进程后即可继续。</source>
+        <translation>“%1”正在使用此项目，关闭或结束该进程后即可继续。</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>无法%1</source>
-        <translation>无法%1</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>以下 %1 个进程正在使用目标项目：</source>
+        <translation>以下 %1 个进程正在使用目标项目：</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>查看占用进程</source>
-        <translation>查看占用进程</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>发现 %1 个正在占用这些项目的进程：</source>
+        <translation>发现 %1 个正在占用这些项目的进程：</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>重试</source>
-        <translation>重试</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>确认结束并重试</source>
+        <translation>确认结束并重试</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>结束并重试</source>
+        <translation>结束并重试</translation>
+    </message>
+    <message>
+        <location filename="../LocksmithDialog.qml"/>
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../InUseDialog.qml"/>
-        <source>关闭</source>
-        <translation>关闭</translation>
+        <location filename="../LocksmithDialog.qml"/>
+        <source>重试</source>
+        <translation>重试</translation>
     </message>
 </context>
 <context>

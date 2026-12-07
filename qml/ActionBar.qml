@@ -53,8 +53,6 @@ Item {
     }
 
     readonly property var items: [
-        { id: "open", label: qsTr("打开"), glyph: "external", tier: 2,
-          enabled: bar.count > 0 },
         { id: "cut", label: qsTr("剪切"), glyph: "cut", tier: 0,
           enabled: bar.count > 0 },
         { id: "copy", label: qsTr("复制"), glyph: "copy", tier: 0,
@@ -62,14 +60,18 @@ Item {
         { id: "paste", label: qsTr("粘贴"), glyph: "paste", tier: 0,
           enabled: bar.clipboardReady && !bar.remote },
         { id: "rename", glyph: "pencil", tier: 1,
-          label: bar.count > 1 ? qsTr("批量重命名…") : qsTr("重命名"),
-          enabled: bar.count > 0 && !bar.remote },
+          label: qsTr("批量重命名…"),
+          visible: bar.count > 1,
+          enabled: bar.count > 1 && !bar.remote },
         { id: "trash", label: qsTr("删除"), glyph: "trash", tier: 0,
-          enabled: bar.count > 0 },
-        { id: "moveTo", label: qsTr("移动到…"), glyph: "folder", tier: 3,
+          enabled: bar.count > 0, danger: true },
+        { id: "moveTo", label: qsTr("移动到…"), glyph: "folder", tier: 2,
           enabled: bar.count > 0 && !bar.remote },
         { id: "compress", label: qsTr("压缩"), glyph: "archive", tier: 3,
           enabled: bar.count > 0 && !bar.remote },
+        { id: "compareHashes", label: qsTr("比较 SHA-256"), glyph: "check", tier: 2,
+          visible: bar.count === 2 && !bar.remote,
+          enabled: bar.count === 2 && !bar.remote },
         { id: "tags", label: qsTr("标签"), glyph: "star", tier: 2,
           enabled: bar.count > 0, menu: true },
         { id: "more", label: qsTr("更多"), glyph: "more", tier: 0,
@@ -80,7 +82,7 @@ Item {
         const visible = []
         for (let index = 0; index < bar.items.length; index += 1) {
             const item = bar.items[index]
-            if (item.tier <= bar.layoutTier)
+            if (item.visible !== false && item.tier <= bar.layoutTier)
                 visible.push(item)
         }
         return visible

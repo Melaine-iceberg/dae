@@ -412,6 +412,8 @@ Item {
     function relativeTime(milliseconds: double): string {
         if (!milliseconds || milliseconds <= 0)
             return "—"
+        if (ExplorerPrefs.timestampFormat === "absolute")
+            return root.fullTimestamp(milliseconds)
         const nowMs = Date.now()
         const memo = root._memo
         if (memo.dayStart === undefined || nowMs - memo.dayStart >= 86400000
@@ -549,7 +551,8 @@ Item {
             return ""
         if (emptyIsError)
             return root.emptyIsMissing ? "" : qsTr("复制错误详情")
-        return !remote && Workspace.clipboardMode !== "" ? qsTr("粘贴") : ""
+        return !remote && (Workspace.clipboardMode !== "" || Workspace.clipboardPastable)
+            ? qsTr("粘贴") : ""
     }
 
     /// A load gets a 2 dp indeterminate line only if it outlives one glance
@@ -746,6 +749,8 @@ Item {
     signal contextRequested(string path, bool isDir, real x, real y)
     signal emptyContextRequested(real x, real y)
     signal selectionChanged()
+    signal trashRequested(var paths)
+    signal permanentDeleteRequested(var paths)
     signal remoteDeleteRequested(var paths)
     /// The Delete key moved rows to the recycle bin. The shell answers with the
     /// undo toast, because the undo stack is the window's, not the view's.
@@ -1195,7 +1200,7 @@ Item {
         // gesture; it has to be read before the click rewrites the selection.
         const hitPath = root.pathAtIndex(index)
         const now = Date.now()
-        const slow = !ctrl && !shift && hitPath !== ""
+        const slow = !ExplorerPrefs.singleClickOpen && !ctrl && !shift && hitPath !== ""
             && hitPath === root.lastClickPath
             && root.model.selectedCount === 1
             && now - root.lastClickTime > 500 && now - root.lastClickTime < 1600
@@ -1616,13 +1621,11 @@ Item {
         if (paths.length === 0)
             return
         if (permanent)
-            Workspace.deleteEntries(paths)
+            root.permanentDeleteRequested(paths)
         else if (root.remote)
             root.remoteDeleteRequested(paths)
-        else {
-            Workspace.trashEntries(paths)
-            root.trashed(paths.length)
-        }
+        else
+            root.trashRequested(paths)
     }
 
     /// `parentPath` with the platform separator kept, so `nameFor` can append a
@@ -2987,6 +2990,8 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: ExplorerPrefs.singleClickOpen
+                        ? Qt.PointingHandCursor : Qt.ArrowCursor
                     /// The field owns the row while it is open: a press inside
                     /// it belongs to the text cursor, not to selection.
                     enabled: !row.editing
@@ -3016,12 +3021,14 @@ Item {
                             root.contextRequested(row.filePath, row.isDir, point.x, point.y)
                             return
                         }
-                        root.handleClick(row.index,
-                                         (mouse.modifiers & Qt.ControlModifier) !== 0,
-                                         (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                        const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                        const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                        root.handleClick(row.index, ctrl, shift)
+                        if (ExplorerPrefs.singleClickOpen && !ctrl && !shift)
+                            root.handleActivate(row.index)
                     }
                     onDoubleClicked: function (mouse) {
-                        if (mouse.button === Qt.LeftButton)
+                        if (mouse.button === Qt.LeftButton && !ExplorerPrefs.singleClickOpen)
                             root.handleActivate(row.index)
                     }
                 }

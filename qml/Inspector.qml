@@ -55,6 +55,27 @@ Item {
     /// Bumped by the tag store so `currentTags`/`allTags` re-read after a
     /// write or a definition change.
     property int tagRevision: 0
+    /// Inline signature/checksum inspection state for single local files.
+    property bool verifyExpanded: false
+    property string expectedHash: ""
+    property string copiedAlgorithm: ""
+    readonly property string expectedMatch: {
+        const known = [
+            detailsController.hashMd5,
+            detailsController.hashSha1,
+            detailsController.hashSha256
+        ]
+        const labels = ["MD5", "SHA-1", "SHA-256"]
+        const expected = root.expectedHash.trim().toLowerCase()
+        if (expected === "" || !detailsController.hashDone)
+            return ""
+        for (let index = 0; index < known.length; index += 1) {
+            if (known[index] !== "" && known[index] === expected)
+                return labels[index]
+        }
+        return ""
+    }
+    readonly property bool expectedMatches: root.expectedMatch !== ""
 
     readonly property color panelColor: root.plate ? "transparent" : Theme.chrome
     /// One tone step away from the column's own `chrome`. The well used the
@@ -220,11 +241,14 @@ Item {
     /// trigger lives here rather than in `showPaths` because the Space
     /// overlay binds `paths` directly instead of calling the function.
     onPathsChanged: {
+        root.expectedHash = ""
+        root.copiedAlgorithm = ""
         if (root.paths.length === 1) {
             detailsController.open(root.paths[0])
             controller.open(root.paths[0])
             controller.preload(root.neighbors)
         } else {
+            detailsController.cancelHashing()
             controller.clear()
         }
     }
@@ -284,6 +308,39 @@ Item {
         if (detailsController.userName === "" && detailsController.groupName === "")
             return ""
         return detailsController.userName + ":" + detailsController.groupName
+    }
+
+    function signatureStatusText(): string {
+        switch (detailsController.signatureStatus) {
+        case "valid": return qsTr("有效")
+        case "unsigned": return qsTr("未签名")
+        case "untrusted": return qsTr("不受信任")
+        case "invalid": return qsTr("无效")
+        }
+        return detailsController.signatureStatus
+    }
+
+    function signatureSummary(): string {
+        if (!detailsController.signatureSupported || controller.isDirectory
+                || controller.remote || detailsController.signatureStatus === "")
+            return ""
+        const status = root.signatureStatusText()
+        if (detailsController.signatureSigner !== "")
+            return status + " · " + detailsController.signatureSigner
+        return status
+    }
+
+    function copyChecksum(algorithm: string, value: string): void {
+        if (value === "")
+            return
+        if (Workspace.copyText(value))
+            root.copiedAlgorithm = algorithm
+    }
+
+    function toggleVerifyPanel(): void {
+        root.verifyExpanded = !root.verifyExpanded
+        if (root.verifyExpanded && !detailsController.hashDone && !detailsController.hashing)
+            detailsController.startHashing()
     }
 
     /// The same ladder `dae-qt::format::size_with()` draws, in the units the
@@ -1843,7 +1900,8 @@ Item {
 
                     Text {
                         width: parent.width
-                        visible: root.showsMedia
+                        visible: (root.showsMedia || root.showsThumbnail)
+                            && controller.mediaText !== ""
                         text: Localize.message(controller.mediaText)
                         color: root.faintColor
                         font.pixelSize: Theme.typeCaption
@@ -1884,7 +1942,8 @@ Item {
                                 [qsTr("修改时间"), detailsController.modifiedText],
                                 [qsTr("创建时间"), detailsController.createdText],
                                 [qsTr("权限"), root.permissionSummary()],
-                                [qsTr("所有者"), root.ownerSummary()]
+                                [qsTr("所有者"), root.ownerSummary()],
+                                [qsTr("数字签名"), root.signatureSummary()]
                             ].filter(function (row) { return row[1] !== "" })
 
                             MetaRow {
@@ -1892,6 +1951,232 @@ Item {
                                 required property var modelData
                                 key: modelData[0]
                                 value: modelData[1]
+                            }
+                        }
+
+                        MetaRow {
+                            width: content.width
+                            visible: !controller.isDirectory && !controller.remote && !root.plate
+                            key: qsTr("校验和")
+                            actionLabel: root.verifyExpanded
+                                ? qsTr("收起")
+                                : (detailsController.hashDone
+                                    ? qsTr("查看")
+                                    : (detailsController.hashing ? qsTr("计算中…") : qsTr("计算…")))
+                            onActionClicked: root.toggleVerifyPanel()
+                        }
+                    }
+
+                    Rectangle {
+                        id: verifyCard
+                        width: parent.width
+                        visible: root.verifyExpanded && controller.error === ""
+                            && controller.path !== "" && !controller.isDirectory
+                            && !controller.remote && !root.plate
+                        height: visible ? verifyColumn.implicitHeight + 20 : 0
+                        radius: Theme.radiusSm
+                        color: root.wellColor
+                        border.width: Theme.ruleWidth(1)
+                        border.color: root.hairline
+
+                        Column {
+                            id: verifyColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 8
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                Text {
+                                    width: Math.max(0, parent.width - hashActionLink.width - 8)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: detailsController.hashDone
+                                        ? qsTr("校验值（点击复制）")
+                                        : (detailsController.hashing
+                                            ? qsTr("正在计算校验值…")
+                                            : qsTr("MD5 / SHA-1 / SHA-256"))
+                                    color: root.mutedColor
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideRight
+                                }
+
+                                TextAction {
+                                    id: hashActionLink
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    label: detailsController.hashing
+                                        ? qsTr("取消")
+                                        : (detailsController.hashDone ? qsTr("重算") : qsTr("开始"))
+                                    accent: !detailsController.hashing
+                                    onClicked: detailsController.hashing
+                                        ? detailsController.cancelHashing()
+                                        : detailsController.startHashing()
+                                }
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: 3
+                                radius: height / 2
+                                visible: detailsController.hashing
+                                color: Theme.hairline
+
+                                Rectangle {
+                                    height: parent.height
+                                    radius: parent.radius
+                                    width: parent.width * detailsController.hashProgress
+                                    color: root.accent
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: detailsController.hashError !== ""
+                                text: Localize.message(detailsController.hashError)
+                                color: Theme.danger
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: [
+                                    { alg: "MD5", val: detailsController.hashMd5 },
+                                    { alg: "SHA-1", val: detailsController.hashSha1 },
+                                    { alg: "SHA-256", val: detailsController.hashSha256 }
+                                ]
+
+                                delegate: Item {
+                                    id: hashLine
+                                    required property var modelData
+                                    width: verifyColumn.width
+                                    height: hashLineCol.implicitHeight + 4
+                                    visible: detailsController.hashDone || modelData.val !== ""
+
+                                    Column {
+                                        id: hashLineCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        spacing: 2
+
+                                        Row {
+                                            width: parent.width
+                                            Text {
+                                                id: algNameText
+                                                text: hashLine.modelData.alg
+                                                color: root.faintColor
+                                                font.pixelSize: Theme.typeMicro
+                                            }
+                                            Item {
+                                                width: Math.max(0, parent.width - algNameText.implicitWidth
+                                                    - algCopyHint.implicitWidth)
+                                                height: 1
+                                            }
+                                            Text {
+                                                id: algCopyHint
+                                                text: root.copiedAlgorithm === hashLine.modelData.alg
+                                                    ? qsTr("已复制")
+                                                    : (hashCopyMouse.containsMouse && hashLine.modelData.val !== ""
+                                                        ? qsTr("复制") : "")
+                                                color: root.copiedAlgorithm === hashLine.modelData.alg
+                                                    ? Theme.success : root.accent
+                                                font.pixelSize: Theme.typeMicro
+                                            }
+                                        }
+
+                                        Text {
+                                            width: parent.width
+                                            text: hashLine.modelData.val !== "" ? hashLine.modelData.val : "—"
+                                            color: root.textColor
+                                            font.family: Theme.monoFamily
+                                            font.pixelSize: Theme.typeMicro
+                                            elide: Text.ElideMiddle
+                                            textFormat: Text.PlainText
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: hashCopyMouse
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("复制 %1 校验值").arg(hashLine.modelData.alg)
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: hashLine.modelData.val !== ""
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: root.copyChecksum(hashLine.modelData.alg,
+                                                                     hashLine.modelData.val)
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: Theme.controlSm
+                                radius: Theme.radiusSm
+                                color: Theme.field
+                                border.width: 1
+                                border.color: expectedHashInput.activeFocus ? root.accent : root.hairline
+
+                                TextInput {
+                                    id: expectedHashInput
+                                    Accessible.role: Accessible.EditableText
+                                    Accessible.name: qsTr("期望的校验值")
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    color: root.textColor
+                                    selectionColor: root.accent
+                                    selectedTextColor: Theme.inkOnAccent
+                                    font.pixelSize: Theme.typeMicro
+                                    font.family: Theme.monoFamily
+                                    selectByMouse: true
+                                    clip: true
+                                    text: root.expectedHash
+                                    onTextEdited: root.expectedHash = text
+                                }
+
+                                Text {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    verticalAlignment: Text.AlignVCenter
+                                    visible: expectedHashInput.text === ""
+                                    text: qsTr("粘贴期望的 MD5 / SHA-1 / SHA-256 比对")
+                                    color: root.faintColor
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: root.expectedHash.trim() !== ""
+                                text: {
+                                    if (root.expectedHash.trim() === "")
+                                        return ""
+                                    if (!detailsController.hashDone)
+                                        return qsTr("计算完成后自动比对")
+                                    if (root.expectedMatches)
+                                        return qsTr("与 %1 校验值一致").arg(root.expectedMatch)
+                                    return qsTr("与任何校验值都不匹配")
+                                }
+                                color: root.expectedMatches ? Theme.success
+                                    : (detailsController.hashDone ? Theme.danger : root.mutedColor)
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: detailsController.signatureDetail !== ""
+                                text: Localize.message(detailsController.signatureDetail)
+                                color: detailsController.signatureStatus === "valid"
+                                    ? Theme.success : root.faintColor
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.Wrap
                             }
                         }
                     }
