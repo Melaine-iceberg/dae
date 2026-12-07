@@ -97,17 +97,6 @@ Menu {
 
     rows: root.everOpened ? root.normalized() : []
 
-    function openAbove(x: real, y: real): void {
-        root.openX = x
-        root.openY = y
-        root.above = true
-        root.show()
-    }
-
-    function close(): void {
-        root.shown = false
-    }
-
     function checked(item: var): bool {
         if (item.kind === "shellToggle")
             return root[item.property] === true

@@ -79,3 +79,58 @@ extern "C" bool dae_qt_macos_apply_blur(void *native_view, bool enabled, bool da
         return true;
     }
 }
+
+extern "C" bool dae_qt_macos_apply_popup_blur(void *native_view, bool enabled, bool dark, double radius)
+{
+    @autoreleasepool {
+        NSView *view = (__bridge NSView *)native_view;
+        if (!view || ![view isKindOfClass:[NSView class]])
+            return false;
+
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            dae_effects = [NSMapTable weakToStrongObjectsMapTable];
+        });
+
+        NSWindow *window = view.window;
+        if (window) {
+            window.opaque = NO;
+            window.backgroundColor = [NSColor clearColor];
+            window.hasShadow = YES;
+        }
+
+        NSVisualEffectView *effect = [dae_effects objectForKey:view];
+        if (!enabled) {
+            if (effect) {
+                [effect removeFromSuperview];
+                [dae_effects removeObjectForKey:view];
+            }
+            return true;
+        }
+
+        NSView *host = view.superview;
+        if (!window || !host)
+            return false;
+
+        if (!effect) {
+            effect = [[NSVisualEffectView alloc] initWithFrame:view.frame];
+            effect.material = NSVisualEffectMaterialMenu;
+            effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+            effect.state = NSVisualEffectStateActive;
+            effect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            effect.wantsLayer = YES;
+            [host addSubview:effect positioned:NSWindowBelow relativeTo:view];
+            [dae_effects setObject:effect forKey:view];
+        }
+
+        effect.appearance = [NSAppearance appearanceNamed:dark
+            ? NSAppearanceNameVibrantDark
+            : NSAppearanceNameVibrantLight];
+        effect.frame = view.frame;
+        if (effect.layer) {
+            effect.layer.cornerRadius = radius;
+            effect.layer.masksToBounds = YES;
+        }
+        return true;
+    }
+}

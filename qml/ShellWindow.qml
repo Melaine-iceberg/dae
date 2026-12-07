@@ -2620,10 +2620,8 @@ Window {
                 shortcut: String(families[index].count)
             })
         }
-        const x = Math.max(8, Math.min(root.width - 200,
-            Shell.cursorLogicalX() - root.x))
-        const y = Math.max(8, Math.min(root.height - 80,
-            Shell.cursorLogicalY() - root.y))
+        const x = Shell.cursorLogicalX() - root.x
+        const y = Shell.cursorLogicalY() - root.y
         menu.openAt(x, y, items)
     }
 
@@ -4673,7 +4671,9 @@ Window {
                 controller: chrome
                 dark: root.dark
                 material: root.material
-                windowActive: root.active
+                windowActive: root.active || menu.shown || displayMenu.shown
+                    || filterMenu.shown || moreMenu.shown || tagsMenu.shown
+                    || searchHistoryMenu.shown || searchTypeMenu.shown
                 title: root.title
                 tabs: root.tabs
                 activeIndex: root.activeIndex

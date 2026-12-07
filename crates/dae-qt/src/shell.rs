@@ -61,6 +61,34 @@ pub mod ffi {
             weight: i32,
             family: &str,
         ) -> f64;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "popup_uses_native_popup"]
+        fn dae_qt_popup_uses_native_popup() -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "attach_popup"]
+        fn dae_qt_attach_popup_rs(token: &str, owner_token: &str) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "apply_popup_backdrop"]
+        fn dae_qt_apply_popup_backdrop_rs(
+            token: &str,
+            blur_requested: bool,
+            dark: bool,
+        ) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "popup_chrome_mode"]
+        fn dae_qt_popup_chrome_mode_rs(token: &str) -> i32;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "popup_anchor_bounds"]
+        fn dae_qt_popup_anchor_bounds_rs(
+            owner_token: &str,
+            local_x: f64,
+            local_y: f64,
+        ) -> String;
     }
 }
 
@@ -104,6 +132,36 @@ mod shell_impl {
 
         fn focus_window(&self, token: String) -> bool {
             ffi::focus_window(&token)
+        }
+
+        #[qslot]
+        fn popup_uses_native_popup(&self) -> bool {
+            ffi::popup_uses_native_popup()
+        }
+
+        #[qslot]
+        fn attach_popup(&self, token: String, owner_token: String) -> bool {
+            ffi::attach_popup(&token, &owner_token)
+        }
+
+        #[qslot]
+        fn apply_popup_backdrop(&self, token: String, blur: bool, dark: bool) -> bool {
+            ffi::apply_popup_backdrop(&token, blur, dark)
+        }
+
+        #[qslot]
+        fn popup_chrome_mode(&self, token: String) -> i32 {
+            ffi::popup_chrome_mode(&token)
+        }
+
+        #[qslot]
+        fn popup_anchor_bounds(
+            &self,
+            owner_token: String,
+            local_x: f64,
+            local_y: f64,
+        ) -> String {
+            ffi::popup_anchor_bounds(&owner_token, local_x, local_y)
         }
 
         #[qslot]

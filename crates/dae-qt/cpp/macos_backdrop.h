@@ -18,6 +18,11 @@ extern "C" {
 /// (not attached yet).
 bool dae_qt_macos_apply_blur(void *ns_view, bool enabled, bool dark);
 
+/// Behind-window popup blur using menu vibrancy (`NSVisualEffectMaterialMenu`)
+/// clipped to `radius` points so transparent popup windows get rounded OS blur
+/// and native AppKit drop shadows even while parent/child popups change focus.
+bool dae_qt_macos_apply_popup_blur(void *ns_view, bool enabled, bool dark, double radius);
+
 /// Brings the application forward when a second launch or an OS open event
 /// wants the existing window on screen. `raise()` alone does not activate a
 /// background app on macOS.

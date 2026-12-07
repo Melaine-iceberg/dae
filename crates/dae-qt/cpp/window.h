@@ -53,29 +53,36 @@
 #include <QTimer>
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <vector>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QHash>
 #include <QIcon>
 #include <QLocale>
+#include <QMouseEvent>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPalette>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QStyleHints>
 #include <QThread>
+#include <QVariant>
 #include <QWindow>
 
 #include <cstdio>
@@ -299,6 +306,7 @@ inline void dae_qt_load_after_shell(std::size_t enginePtr, const QString& url)
 // that uses them and matches the Tauri module's `windows` crate.
 constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmwaWindowCornerPreference = 33;
+constexpr DWORD kDwmwaBorderColor = 34;
 constexpr DWORD kDwmwaSystemBackdropType = 38;
 constexpr DWORD kDwmwaMicaEffect = 1029; // undocumented, builds 22000-22522
 constexpr int kDwmsbtNone = 1;
@@ -306,6 +314,25 @@ constexpr int kDwmsbtMainWindow = 2; // Mica
 constexpr int kDwmsbtTransientWindow = 3; // Acrylic
 constexpr int kDwmsbtTabbedWindow = 4; // Mica Alt, builds 22621+
 constexpr int kDwmcprRound = 2;
+
+struct AccentPolicy
+{
+    int accent_state;
+    int accent_flags;
+    DWORD gradient_color;
+    int animation_id;
+};
+
+struct WindowCompositionAttrData
+{
+    int attrib;
+    void* pv_data;
+    ULONG cb_data;
+};
+
+constexpr int kWcaAccentPolicy = 19;
+constexpr int kAccentDisabled = 0;
+constexpr int kAccentEnableAcrylicBlurBehind = 4;
 /// `DWMWA_TRANSITIONS_FORCEDISABLED`: TRUE stops DWM from fading this window in
 /// and out. The shell paints its own chrome, so a reveal fade has no opaque
 /// frame to land on — the QML content arrives washed out over whatever was
@@ -912,6 +939,145 @@ inline bool dae_qt_apply_backdrop(const QString& token, int material, bool dark)
     return apply_backdrop_to(hwnd, material, dark);
 }
 
+inline QHash<quintptr, bool>& popup_native_chrome()
+{
+    static QHash<quintptr, bool> map;
+    return map;
+}
+
+inline bool windows_transparency_enabled()
+{
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    const LSTATUS status = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"EnableTransparency",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &value,
+        &size);
+    if (status == ERROR_SUCCESS)
+        return value != 0;
+    return true;
+}
+
+inline bool set_window_acrylic_composition(HWND hwnd, bool enabled, DWORD gradient_color)
+{
+    using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttrData*);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32)
+        return false;
+    auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
+        GetProcAddress(user32, "SetWindowCompositionAttribute"));
+    if (!set_wca)
+        return false;
+
+    AccentPolicy accent{};
+    accent.accent_state = enabled ? kAccentEnableAcrylicBlurBehind : kAccentDisabled;
+    accent.accent_flags = enabled ? 2 : 0;
+    accent.gradient_color = enabled ? gradient_color : 0;
+    accent.animation_id = 0;
+
+    WindowCompositionAttrData data{};
+    data.attrib = kWcaAccentPolicy;
+    data.pv_data = &accent;
+    data.cb_data = sizeof(accent);
+    return set_wca(hwnd, &data) != FALSE;
+}
+
+/// Registers an independent popup `Window` (`Qt.Tool` on Windows), binds it
+/// to its owner HWND so it floats above `owner` without appearing in Alt+Tab,
+/// disables conflicting DWM reveal transitions, and enables Windows 11 rounded
+/// corners and native drop shadow.
+inline bool dae_qt_attach_popup(const QString& token, const QString& owner_token)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd)
+        return false;
+
+    if (!owner_token.isEmpty()) {
+        if (QQuickWindow* owner = find_window_by_token(owner_token)) {
+            if (const HWND owner_hwnd = reinterpret_cast<HWND>(owner->winId())) {
+                SetWindowLongPtrW(
+                    hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner_hwnd));
+            }
+        }
+    }
+
+    int corner = kDwmcprRound;
+    const HRESULT corner_hr = DwmSetWindowAttribute(
+        hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
+    const bool native_chrome = SUCCEEDED(corner_hr) != FALSE;
+
+    const quintptr key = window_key(hwnd);
+    if (!popup_native_chrome().contains(key)) {
+        QObject::connect(window, &QObject::destroyed, qApp, [key](QObject*) {
+            popup_native_chrome().remove(key);
+        });
+    }
+    popup_native_chrome().insert(key, native_chrome);
+
+    set_transitions(hwnd, TRUE);
+    disable_blur_behind(hwnd);
+    return true;
+}
+
+/// Applies native Acrylic behind-window blur to a popup `HWND` via
+/// `WCA_ACCENT_POLICY`, keeping DWM rounded corners, shadow, and 1px border
+/// aligned with the active light/dark theme even when focus moves between parent
+/// and submenu windows. Returns `true` only when native behind-window blur is
+/// actively composited; `false` directs QML to paint a solid `Theme.raised` surface.
+inline bool dae_qt_apply_popup_backdrop(
+    const QString& token, bool blur_requested, bool dark)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd)
+        return false;
+
+    const BOOL immersive_dark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(
+        hwnd, kDwmwaUseImmersiveDarkMode, &immersive_dark, sizeof(immersive_dark));
+
+    int corner = kDwmcprRound;
+    DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
+
+    // COLORREF is 0x00BBGGRR. Match subtle 1px Windows 11 flyout border.
+    const DWORD border = dark ? 0x00454545u : 0x00D8D8D8u;
+    DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border, sizeof(border));
+
+    const bool want_blur = blur_requested && windows_transparency_enabled();
+    // Accent gradient is 0xAABBGGRR.
+    const DWORD tint = dark ? 0xC42B2B2Bu : 0xD6F6F6F6u;
+    const bool active_blur = want_blur && set_window_acrylic_composition(hwnd, true, tint);
+    if (!active_blur)
+        set_window_acrylic_composition(hwnd, false, 0);
+
+    window->update();
+    return active_blur;
+}
+
+/// Returns how popup window corners/chrome are composited:
+/// `0` = opaque fallback surface, `1` = QML rounded transparent plate,
+/// `2` = native Windows 11 DWM rounded corners + 1px border + drop shadow.
+inline int dae_qt_popup_chrome_mode(const QString& token)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return 0;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (hwnd && popup_native_chrome().value(window_key(hwnd), false))
+        return 2;
+    return window->format().alphaBufferSize() > 0 ? 1 : 0;
+}
+
 /// Records which horizontal slices of the 38 dp bar must hit-test as client,
 /// in dp from the client's left edge: first the tab chips, then the pinned `+`.
 /// Called by the top bar whenever the number or the width of the tabs changes.
@@ -1273,6 +1439,54 @@ inline bool dae_qt_apply_backdrop(const QString& token, int material, bool dark)
         return true;
     }
     return false;
+}
+
+inline bool dae_qt_attach_popup(const QString& token, const QString& owner_token)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+    if (!owner_token.isEmpty()) {
+        if (QQuickWindow* owner = find_window_by_token(owner_token)) {
+            if (window->transientParent() != owner)
+                window->setTransientParent(owner);
+        }
+    }
+    window->winId();
+    if (window->icon().isNull() && !QGuiApplication::windowIcon().isNull())
+        window->setIcon(QGuiApplication::windowIcon());
+    return true;
+}
+
+inline bool dae_qt_apply_popup_backdrop(
+    const QString& token, bool blur_requested, bool dark)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
+    if (!blur_requested) {
+        set_wayland_blur(window, false);
+        return false;
+    }
+    return set_wayland_blur(window, true);
+#elif defined(Q_OS_MACOS)
+    const bool applied = ::dae_qt_macos_apply_popup_blur(
+        reinterpret_cast<void*>(window->winId()), blur_requested, dark, 12.0);
+    return blur_requested && applied;
+#else
+    Q_UNUSED(blur_requested)
+    Q_UNUSED(dark)
+    return false;
+#endif
+}
+
+inline int dae_qt_popup_chrome_mode(const QString& token)
+{
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return 0;
+    return window->format().alphaBufferSize() > 0 ? 1 : 0;
 }
 
 /// The caption band is a Windows hit-test input. QML's drag and resize
@@ -1777,6 +1991,168 @@ inline double dae_qt_measure_advance_rs(
         pixel_size,
         weight,
         QString::fromUtf8(family.data(), static_cast<qsizetype>(family.size())));
+}
+
+inline bool dae_qt_popup_uses_native_popup()
+{
+    return QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+}
+
+inline QSet<const QQuickWindow*>& registered_popup_windows()
+{
+    static QSet<const QQuickWindow*> set;
+    return set;
+}
+
+inline QHash<QQuickWindow*, std::vector<QPointer<QQuickWindow>>>& popup_host_map()
+{
+    static QHash<QQuickWindow*, std::vector<QPointer<QQuickWindow>>> map;
+    return map;
+}
+
+class PopupHostDismissFilter final : public QObject
+{
+public:
+    explicit PopupHostDismissFilter(QObject* parent = nullptr) : QObject(parent) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::NonClientAreaMouseButtonPress:
+        case QEvent::Wheel: {
+            if (dae_qt_popup_uses_native_popup())
+                break;
+            auto* host = qobject_cast<QQuickWindow*>(watched);
+            if (!host)
+                break;
+            int button = 0;
+            if (event->type() == QEvent::MouseButtonPress
+                || event->type() == QEvent::NonClientAreaMouseButtonPress) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                button = static_cast<int>(me->button());
+            }
+            const auto list = popup_host_map().value(host);
+            for (const QPointer<QQuickWindow>& popup : list) {
+                if (popup && popup->isVisible()) {
+                    popup->setProperty("outsideDismissButton", button);
+                    popup->close();
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return false;
+    }
+};
+
+inline void register_popup_dismiss_filter(const QString& token, const QString& owner_token)
+{
+    QQuickWindow* popup = find_window_by_token(token);
+    if (!popup)
+        return;
+
+    auto& popups = registered_popup_windows();
+    if (!popups.contains(popup)) {
+        popups.insert(popup);
+        const QQuickWindow* raw_popup = popup;
+        QObject::connect(popup, &QObject::destroyed, qApp, [raw_popup](QObject*) {
+            registered_popup_windows().remove(raw_popup);
+        });
+    }
+
+    if (owner_token.isEmpty())
+        return;
+    QQuickWindow* owner = find_window_by_token(owner_token);
+    if (!owner || popups.contains(owner))
+        return;
+
+    auto& map = popup_host_map();
+    auto& entries = map[owner];
+    entries.erase(
+        std::remove_if(entries.begin(), entries.end(),
+                       [](const QPointer<QQuickWindow>& item) { return item.isNull(); }),
+        entries.end());
+    bool already_listed = false;
+    for (const QPointer<QQuickWindow>& item : entries) {
+        if (item.data() == popup) {
+            already_listed = true;
+            break;
+        }
+    }
+    if (!already_listed)
+        entries.emplace_back(popup);
+
+    if (!owner->property("_daePopupDismissFilter").toBool()) {
+        owner->setProperty("_daePopupDismissFilter", true);
+        owner->installEventFilter(new PopupHostDismissFilter(owner));
+        QObject::connect(owner, &QObject::destroyed, qApp, [owner](QObject*) {
+            popup_host_map().remove(owner);
+        });
+    }
+}
+
+inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
+{
+    const QString popup_tok =
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size()));
+    const QString owner_tok =
+        QString::fromUtf8(owner_token.data(), static_cast<qsizetype>(owner_token.size()));
+    if (!dae_qt_attach_popup(popup_tok, owner_tok))
+        return false;
+    register_popup_dismiss_filter(popup_tok, owner_tok);
+    return true;
+}
+
+inline bool dae_qt_apply_popup_backdrop_rs(
+    rust::Str token, bool blur_requested, bool dark)
+{
+    return dae_qt_apply_popup_backdrop(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
+        blur_requested,
+        dark);
+}
+
+inline int dae_qt_popup_chrome_mode_rs(rust::Str token)
+{
+    return dae_qt_popup_chrome_mode(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())));
+}
+
+/// Maps `(local_x, local_y)` inside `owner_token` to global logical screen
+/// coordinates (`gx`, `gy`) and returns the active monitor's available work area
+/// (`sx`, `sy`, `sw`, `sh`) as JSON so popup menus clamp to the monitor instead
+/// of the app window.
+inline rust::String dae_qt_popup_anchor_bounds_rs(
+    rust::Str owner_token, double local_x, double local_y)
+{
+    const QString token = QString::fromUtf8(
+        owner_token.data(), static_cast<qsizetype>(owner_token.size()));
+    QQuickWindow* owner = find_window_by_token(token);
+
+    QPoint global_pt(qRound(local_x), qRound(local_y));
+    if (owner)
+        global_pt = owner->mapToGlobal(global_pt);
+
+    QScreen* screen = QGuiApplication::screenAt(global_pt);
+    if (!screen && owner)
+        screen = owner->screen();
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+
+    const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
+    const QString json = QStringLiteral(
+        "{\"gx\":%1,\"gy\":%2,\"sx\":%3,\"sy\":%4,\"sw\":%5,\"sh\":%6}")
+        .arg(global_pt.x())
+        .arg(global_pt.y())
+        .arg(avail.x())
+        .arg(avail.y())
+        .arg(avail.width())
+        .arg(avail.height());
+    const QByteArray utf8 = json.toUtf8();
+    return rust::String(utf8.constData(), static_cast<std::size_t>(utf8.size()));
 }
 
 } // namespace dae_qt
