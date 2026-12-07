@@ -46,7 +46,7 @@ pub async fn read_media_preview(path: String) -> Result<MediaPreview, FileSystem
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
-fn read_media_preview_sync(path_string: &str) -> Result<MediaPreview, FileSystemError> {
+pub(crate) fn read_media_preview_sync(path_string: &str) -> Result<MediaPreview, FileSystemError> {
     let path = Path::new(path_string);
     let extension = path
         .extension()
@@ -1205,7 +1205,7 @@ pub async fn read_image_exif(path: String) -> Result<ImageExif, FileSystemError>
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
-fn read_image_exif_sync(path_string: &str) -> Result<ImageExif, FileSystemError> {
+pub(crate) fn read_image_exif_sync(path_string: &str) -> Result<ImageExif, FileSystemError> {
     use exif::{In, Tag};
 
     let path = Path::new(path_string);

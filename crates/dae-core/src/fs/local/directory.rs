@@ -341,7 +341,7 @@ fn listing_row(entry: fs::DirEntry) -> Option<ListingRow> {
 }
 
 /// The row for a child whose name and metadata are in hand.
-fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
+pub(crate) fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
     let kind = entry_kind(metadata.file_type());
     let size = matches!(kind, EntryKind::File).then_some(metadata.len());
     let (hidden, read_only) = entry_state_flags(&metadata, &name);

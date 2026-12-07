@@ -41,8 +41,11 @@
 
 pub mod activation;
 pub mod appearance;
+pub mod bulk_rename_bridge;
+pub mod checksum_bridge;
 pub mod config;
 mod default_manager;
+pub mod duplicate_bridge;
 /// The `org.freedesktop.FileManager1` service that makes "show in file
 /// manager" callers (Zed, Chrome, the portal) land in dae on Linux.
 #[cfg(target_os = "linux")]
@@ -82,6 +85,7 @@ pub mod search_model;
 mod selection;
 pub mod session;
 pub mod share;
+pub mod shelf_model;
 pub mod shell;
 pub mod shell_command_model;
 pub mod sidebar_model;
@@ -109,6 +113,10 @@ pub fn init() {
     appearance::Appearance::register();
     network_discovery::NetworkDiscovery::register();
     preferences::ExplorerPrefs::register();
+    bulk_rename_bridge::BulkRenameBridge::register();
+    checksum_bridge::ChecksumBridge::register();
+    duplicate_bridge::DuplicateBridge::register();
+    shelf_model::ShelfStore::register();
     sidebar_model::SidebarModel::register();
     markdown_model::MarkdownModel::register();
     trash_model::TrashModel::register();

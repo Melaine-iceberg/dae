@@ -24,6 +24,9 @@ pub use directory::{
     DirectoryListing, DirectoryListingCursor, build_breadcrumbs, create_directory_watcher,
     open_canonical_listing, read_directory_sync, stat_named_children,
 };
+pub(crate) use directory::{
+    created_at_millis, entry_state_flags, modified_at_millis, row_from,
+};
 pub(crate) use ignores::ALWAYS_IGNORED;
 pub use operations::{
     copy_entries_with_progress, delete_entries_with_progress, move_entries_with_progress,

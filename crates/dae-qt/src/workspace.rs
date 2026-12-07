@@ -548,6 +548,8 @@ mod workspace_impl {
         #[qsignal]
         fn compare_finished(&mut self, equal: bool);
         #[qsignal]
+        fn checksum_verify_requested(&mut self, path: String);
+        #[qsignal]
         fn folder_sizes_measured(&mut self, sizes: String);
         #[qsignal]
         fn file_holders_found(&mut self,
@@ -3209,11 +3211,20 @@ mod workspace_impl {
                 );
                 return;
             }
+            if dae_core::fs::checksums::is_checksum_manifest_path(&path) {
+                self.checksum_verify_requested(path);
+                return;
+            }
             if let Err(message) = platform::open_path(&path) {
                 self.finish_operation("open", "", Some(message));
                 return;
             }
             self.record_recent(String::from(path.as_str()), false, true);
+        }
+
+        #[qslot]
+        fn is_checksum_manifest(&self, path: String) -> bool {
+            dae_core::fs::checksums::is_checksum_manifest_path(&path)
         }
 
         #[qslot]
@@ -3528,6 +3539,11 @@ mod workspace_impl {
                     crate::jump_list::refresh();
                 }
             });
+        }
+
+        #[qslot]
+        fn pinyin_keys(&self, text: String) -> String {
+            dae_core::pinyin::search_keywords(&text)
         }
 
         #[qslot]

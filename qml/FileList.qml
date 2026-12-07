@@ -498,7 +498,7 @@ Item {
     /// not because the directory has nothing in it. The empty state must not
     /// tell the user the folder is empty, and must offer the way back.
     readonly property bool emptyIsFiltered: emptyVisible && searchModel === null
-        && model !== null && model.entryFiltersActive && !emptyIsError
+        && model !== null && (model.entryFiltersActive || model.instantFilter !== "") && !emptyIsError
     readonly property bool emptyIsError: {
         if (!emptyVisible || model === null || model.status === "")
             return false
@@ -574,6 +574,33 @@ Item {
     /// the pointer does not.
     property bool keyboardCursor: false
     property string typeAheadBuffer: ""
+    property bool instantFilterOpen: false
+
+    function openInstantFilter(seed: string): void {
+        if (root.searchModel !== null || root.model === null || root.tab === null)
+            return
+        root.typeAheadBuffer = ""
+        typeAheadTimer.stop()
+        root.instantFilterOpen = true
+        const initial = String(seed)
+        if (instantFilterInput.text !== initial)
+            instantFilterInput.text = initial
+        root.model.setInstantFilter(initial)
+        Qt.callLater(function () {
+            if (root.instantFilterOpen) {
+                instantFilterInput.forceActiveFocus()
+                instantFilterInput.cursorPosition = instantFilterInput.text.length
+            }
+        })
+    }
+
+    function closeInstantFilter(): void {
+        root.instantFilterOpen = false
+        instantFilterInput.text = ""
+        if (root.model !== null && root.searchModel === null)
+            root.model.setInstantFilter("")
+        root.takeFocus()
+    }
 
     /// Selected rows, read from whichever model is showing. The count is a
     /// property the model maintains as flags move, so this binding updates on
@@ -1860,6 +1887,19 @@ Item {
             root.createFolderRequested()
             return true
         }
+        if (event.key === Qt.Key_Escape
+                && (root.instantFilterOpen
+                    || (root.searchModel === null && root.model !== null
+                        && root.model.instantFilter !== ""))) {
+            root.closeInstantFilter()
+            return true
+        }
+        if (event.text === "/" && root.searchModel === null && root.tab !== null
+                && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier
+                                       | Qt.MetaModifier)) === 0) {
+            root.openInstantFilter("")
+            return true
+        }
         // Type-ahead comes last so every rebindable action and the navigation
         // keys get first refusal. Space is excluded: it is preview, and a
         // name that starts with a space is not worth stealing it for. Anything
@@ -1869,6 +1909,10 @@ Item {
                 && event.text.charCodeAt(0) >= 0x20
                 && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier
                                        | Qt.MetaModifier)) === 0) {
+            if (ExplorerPrefs.typingAction === "filter" && root.searchModel === null) {
+                root.openInstantFilter(event.text)
+                return true
+            }
             root.typeAhead(event.text)
             return true
         }
@@ -2359,7 +2403,9 @@ Item {
                 readonly property int tagDotCount: Math.min(3, row.tagColorsList.length)
                 readonly property real tagDotsWidth: row.tagDotCount === 0 ? 0
                     : row.tagDotCount * 6 + (row.tagDotCount - 1) * 3 + 8
-                readonly property bool hasPath: root.searchModel !== null
+                readonly property bool hasPath: (root.searchModel !== null
+                    || (root.tab !== null && root.tab.listing !== null
+                        && root.tab.listing.flattened))
                     && row.relativePath !== "" && row.relativePath !== row.fileName
                 /// §7.1.3: the stem keeps the name, the extension is a second
                 /// run at 12 dp/400 so the two never merge into one ellipsis.
@@ -3532,6 +3578,8 @@ Item {
                     else
                         root.contentSearchRequested()
                 } else if (root.emptyIsFiltered) {
+                    if (root.model !== null && root.model.instantFilter !== "")
+                        root.closeInstantFilter()
                     ExplorerPrefs.resetFilters()
                 } else if (root.emptyIsError) {
                     if (root.emptyIsMissing)
@@ -3557,6 +3605,127 @@ Item {
                     }
                 } else {
                     root.pasteIntoCurrent()
+                }
+            }
+        }
+
+        Rectangle {
+            id: instantFilterBar
+
+            visible: root.searchModel === null && root.model !== null
+                && (root.instantFilterOpen || root.model.instantFilter !== "")
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 12
+            height: 36
+            z: 35
+            radius: Theme.radiusMd
+            color: Theme.raised
+            border.width: 1
+            border.color: instantFilterInput.activeFocus ? Theme.accent : Theme.hairline
+
+            Row {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 8
+                spacing: 8
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "/"
+                    color: Theme.accent
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.typeBody
+                    font.weight: Font.Bold
+                    Accessible.ignored: true
+                }
+
+                TextInput {
+                    id: instantFilterInput
+                    width: Math.max(80, parent.width - 140)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.textColor
+                    selectionColor: Theme.accentSoft
+                    selectedTextColor: root.textColor
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeBody
+                    clip: true
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: qsTr("即时过滤当前目录")
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: instantFilterInput.text === ""
+                        text: qsTr("即时过滤（支持文件名与拼音首字母）…")
+                        color: Theme.inkTertiary
+                        font.pixelSize: Theme.typeCaption
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
+
+                    onTextEdited: {
+                        if (root.model !== null && root.searchModel === null)
+                            root.model.setInstantFilter(text)
+                    }
+                    Keys.onEscapePressed: root.closeInstantFilter()
+                    Keys.onReturnPressed: {
+                        const idx = root.cursorIndex()
+                        if (idx >= 0)
+                            root.handleActivate(idx)
+                        else
+                            root.takeFocus()
+                    }
+                    Keys.onEnterPressed: {
+                        const idx = root.cursorIndex()
+                        if (idx >= 0)
+                            root.handleActivate(idx)
+                        else
+                            root.takeFocus()
+                    }
+                    Keys.onDownPressed: {
+                        root.takeFocus()
+                        if (root.model !== null && root.model.loaded > 0 && root.cursorIndex() < 0)
+                            root.model.selectOnly(0)
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.model !== null
+                        ? qsTr("%1 项").arg(root.model.loaded)
+                        : ""
+                    color: Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.features: { "tnum": 1 }
+                    Accessible.ignored: true
+                }
+
+                Item {
+                    width: 24
+                    height: 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("关闭即时过滤")
+                    Accessible.onPressAction: root.closeInstantFilter()
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        kind: "close"
+                        width: 12
+                        height: 12
+                        tint: closeFilterMouse.containsMouse ? root.textColor : Theme.inkTertiary
+                    }
+
+                    MouseArea {
+                        id: closeFilterMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        Accessible.ignored: true
+                        onClicked: root.closeInstantFilter()
+                    }
                 }
             }
         }

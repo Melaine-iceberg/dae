@@ -68,6 +68,11 @@
         <source>比较 SHA-256</source>
         <translation>Compare SHA-256</translation>
     </message>
+    <message>
+        <location filename="../ActionBar.qml"/>
+        <source>暂存</source>
+        <translation>Shelf</translation>
+    </message>
 </context>
 <context>
     <name>ArchivePasswordDialog</name>
@@ -277,6 +282,224 @@
         <location filename="../BulkRenameDialog.qml" line="681"/>
         <source>重命名</source>
         <translation>Rename</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>预设：</source>
+        <translation>Presets:</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>暂无已保存规则</source>
+        <translation>No saved presets</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>应用预设 %1</source>
+        <translation>Apply preset %1</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>删除预设 %1</source>
+        <translation>Delete preset %1</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>请输入预设名称</source>
+        <translation>Enter a preset name</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>预设名称…</source>
+        <translation>Preset name…</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>保存</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>取消保存预设</source>
+        <translation>Cancel saving preset</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>存为预设…</source>
+        <translation>Save as preset…</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>模板 / 元数据</source>
+        <translation>Template / Metadata</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>外部编辑器</source>
+        <translation>External editor</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>例如：&lt;EXIF:Date&gt;_&lt;Name&gt; 或 &lt;Artist&gt;-&lt;Title&gt;</source>
+        <translation>e.g. &lt;EXIF:Date&gt;_&lt;Name&gt; or &lt;Artist&gt;-&lt;Title&gt;</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>读取元数据…</source>
+        <translation>Reading metadata…</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>插入占位符 %1</source>
+        <translation>Insert placeholder %1</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>同时修改扩展名</source>
+        <translation>Edit extension as well</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>扩展名也将参与重命名规则，请确认保留有效后缀。</source>
+        <translation>File extensions will also be renamed; ensure a valid extension remains.</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>将当前文件名导出为编号 UTF-8 清单，像 vidir / yazi 一样用任意编辑器修改并保存。</source>
+        <translation>Export current filenames as a numbered UTF-8 manifest to edit in any text editor like vidir / yazi.</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>清单文件：%1（保存文本文件后将自动更新预览）</source>
+        <translation>Manifest: %1 (preview refreshes automatically on save)</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>从清单刷新预览</source>
+        <translation>Refresh preview from manifest</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>重新生成并打开清单</source>
+        <translation>Regenerate &amp; open manifest</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>在外部编辑器中打开清单</source>
+        <translation>Open manifest in external editor</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>请先在外部编辑器中打开清单</source>
+        <translation>Open the manifest in an external editor first</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>无法读取外部编辑清单</source>
+        <translation>Unable to read external edit manifest</translation>
+    </message>
+    <message>
+        <location filename="../BulkRenameDialog.qml"/>
+        <source>清单行无效</source>
+        <translation>Invalid manifest line</translation>
+    </message>
+</context>
+<context>
+    <name>ChecksumDialog</name>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>校验文件清单</source>
+        <translation>Verify Checksum Manifest</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>生成校验清单</source>
+        <translation>Generate Checksum Manifest</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>批量校验哈希</source>
+        <translation>Batch Checksum Verification</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>为选中的 %1 项计算并保存校验和文件</source>
+        <translation>Compute and save checksums for %1 selected item(s)</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>已生成校验文件（共 %1 项）：%2</source>
+        <translation>Generated checksum file (%1 entries): %2</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>算法：</source>
+        <translation>Algorithm:</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>输出文件名：</source>
+        <translation>Output filename:</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>输出文件名</source>
+        <translation>Output filename</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>生成中…</source>
+        <translation>Generating…</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>生成清单</source>
+        <translation>Generate manifest</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>通过</source>
+        <translation>Matched</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>不匹配</source>
+        <translation>Mismatch</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>缺失</source>
+        <translation>Missing</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>错误</source>
+        <translation>Error</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>期望 %1 · 实际 %2</source>
+        <translation>Expected %1 · Actual %2</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>立即校验</source>
+        <translation>Verify now</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>复制报告</source>
+        <translation>Copy report</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>校验报告已复制到剪贴板</source>
+        <translation>Verification report copied to clipboard</translation>
+    </message>
+    <message>
+        <location filename="../ChecksumDialog.qml"/>
+        <source>关闭</source>
+        <translation>Close</translation>
     </message>
 </context>
 <context>
@@ -916,6 +1139,41 @@
         <source>按类型选择…</source>
         <translation>Select by type…</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>显示/隐藏暂存篮</source>
+        <translation>Toggle Shelf</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>查找重复文件…</source>
+        <translation>Find Duplicate Files…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>生成校验清单 (.sha256 / .md5)…</source>
+        <translation>Generate Checksum Manifest (.sha256 / .md5)…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>校验当前清单 (.sha256 / .md5 / .sha1)</source>
+        <translation>Verify Checksum Manifest (.sha256 / .md5 / .sha1)</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>压平视图（展开子目录）</source>
+        <translation>Flatten View (Expand Subdirectories)</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>常去目录</source>
+        <translation>Frequent Directories</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>常去</source>
+        <translation>Frequent</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1288,6 +1546,144 @@
         <location filename="../DisplayMenu.qml" line="252"/>
         <source>图标大小</source>
         <translation>Icon size</translation>
+    </message>
+    <message>
+        <location filename="../DisplayMenu.qml"/>
+        <source>压平视图（展开子目录）</source>
+        <translation>Flatten View (Expand Subdirectories)</translation>
+    </message>
+</context>
+<context>
+    <name>DuplicateFinderDialog</name>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>查找重复文件</source>
+        <translation>Find Duplicate Files</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>包含子目录</source>
+        <translation>Include subdirectories</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>跳过隐藏文件</source>
+        <translation>Skip hidden files</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>最小体积：</source>
+        <translation>Min size:</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>最小体积 %1</source>
+        <translation>Minimum size %1</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>停止扫描</source>
+        <translation>Stop scan</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>重新扫描</source>
+        <translation>Rescan</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>智能勾选副本：</source>
+        <translation>Smart select copies:</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>保留最新修改</source>
+        <translation>Keep newest modified</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>保留最早创建</source>
+        <translation>Keep oldest created</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>保留最浅路径</source>
+        <translation>Keep shallowest path</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>全部取消勾选</source>
+        <translation>Clear checks</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>正在扫描…</source>
+        <translation>Scanning…</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>无法完成扫描</source>
+        <translation>Scan could not complete</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>未发现内容相同的重复文件</source>
+        <translation>No identical duplicate files found</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>%1 · %2 个相同文件 · 冗余 %3</source>
+        <translation>%1 · %2 identical files · %3 wasted</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>勾选重复项 %1</source>
+        <translation>Select duplicate %1</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>勾选要清理的副本；保留每组中未勾选的原文件</source>
+        <translation>Check duplicates to clean up; unchecked originals in each group are kept</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>已勾选 %1 个文件（可释放 %2）</source>
+        <translation>Checked %1 file(s) (%2 reclaimable)</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>替换为硬链接</source>
+        <translation>Replace with hard links</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>移至回收站</source>
+        <translation>Move to Trash</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>已将选中的重复文件移入回收站（支持撤销）</source>
+        <translation>Moved checked duplicates to Trash (undoable)</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>阶段 1/3：按大小分组扫描中（已扫描 %1 个文件）…</source>
+        <translation>Stage 1/3: Grouping files by size (%1 scanned)…</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>阶段 2/3：计算首尾 64 KiB 快速指纹（%1 / %2）…</source>
+        <translation>Stage 2/3: Computing 64 KiB head/tail fingerprints (%1 / %2)…</translation>
+    </message>
+    <message>
+        <location filename="../DuplicateFinderDialog.qml"/>
+        <source>阶段 3/3：全量 SHA-256 精确校验（%1 / %2）…</source>
+        <translation>Stage 3/3: Full SHA-256 verification (%1 / %2)…</translation>
     </message>
 </context>
 <context>
@@ -1675,6 +2071,21 @@
         <location filename="../FileList.qml" line="1"/>
         <source>当前筛选隐藏了这个文件夹里的所有项目。</source>
         <translation>Current filters hide every item in this folder.</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>即时过滤（支持文件名与拼音首字母）…</source>
+        <translation>Instant filter (supports filename &amp; Pinyin initials)…</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>即时过滤当前目录</source>
+        <translation>Instant filter current directory</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>关闭即时过滤</source>
+        <translation>Close instant filter</translation>
     </message>
 </context>
 <context>
@@ -6705,6 +7116,119 @@
         <source>外观与等宽字体立即生效，界面字体修改后需重启生效</source>
         <translation>Appearance and monospace fonts apply immediately; UI font applies on restart</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接键入行为</source>
+        <translation>Type-ahead behavior</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>在列表内直接按下字符键时，按拼音首字母跳行定位或打开即时过滤栏。</source>
+        <translation>When typing keys directly in the file list, jump by Pinyin/name or open instant filter.</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>跳行定位</source>
+        <translation>Jump to match</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>即时过滤</source>
+        <translation>Instant filter</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>压平视图</source>
+        <translation>Flatten view</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>将当前文件夹子目录中的文件平铺列出</source>
+        <translation>List files from all subdirectories in a single flat view</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>暂存篮</source>
+        <translation>Shelf</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>显示或隐藏侧栏暂存篮</source>
+        <translation>Show or hide the sidebar Shelf basket</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>查找重复文件</source>
+        <translation>Find duplicate files</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>扫描当前目录中的重复文件</source>
+        <translation>Scan the current directory for duplicate files</translation>
+    </message>
+</context>
+<context>
+    <name>ShelfPanel</name>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>暂存篮</source>
+        <translation>Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>暂存篮，已收录 %1 项</source>
+        <translation>Shelf, %1 item(s) collected</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>空</source>
+        <translation>Empty</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>清空暂存篮</source>
+        <translation>Clear Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>将不同文件夹的项目拖到此处暂存，或右键选择“加入暂存篮”</source>
+        <translation>Drag items from different folders here, or right-click and choose "Add to Shelf"</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>暂存项 %1</source>
+        <translation>Shelf item %1</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>从暂存篮拖出 %1 项</source>
+        <translation>Drag %1 item(s) out of Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>从暂存篮移除 %1</source>
+        <translation>Remove %1 from Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>复制至此</source>
+        <translation>Copy here</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>移动至此</source>
+        <translation>Move here</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>压缩</source>
+        <translation>Compress</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>重命名</source>
+        <translation>Rename</translation>
+    </message>
 </context>
 <context>
     <name>ShellWindow</name>
@@ -8205,6 +8729,71 @@
         <location filename="../ShellWindow.qml"/>
         <source>已筛选</source>
         <translation>Filtered</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>压平</source>
+        <translation>Flatten</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>压平视图（展开子目录）</source>
+        <translation>Flatten View (Expand Subdirectories)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮</source>
+        <translation>Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮 (%1)</source>
+        <translation>Shelf (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>加入暂存篮</source>
+        <translation>Add to Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已加入暂存篮（%1 项）</source>
+        <translation>Added %1 item(s) to Shelf</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>查找重复文件…</source>
+        <translation>Find Duplicate Files…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>查找重复文件仅支持本地目录</source>
+        <translation>Duplicate Finder only supports local directories</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>生成校验清单 (.sha256 / .md5)…</source>
+        <translation>Generate Checksum Manifest (.sha256 / .md5)…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>校验当前清单</source>
+        <translation>Verify Checksum Manifest</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>校验清单仅支持本地文件</source>
+        <translation>Checksum operations only support local files</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>请先选择要计算校验和的文件或文件夹</source>
+        <translation>Select files or folders to hash first</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>请选择一个本地 .sha256 / .md5 / .sha1 清单文件</source>
+        <translation>Select a local .sha256 / .md5 / .sha1 manifest file</translation>
     </message>
 </context>
 <context>

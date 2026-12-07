@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
-import "DialogFocus.js" as DialogFocus
 
 // Renames a whole selection from one rule: a numbered sequence, a find and
 // replace, or a case change.
@@ -18,7 +17,7 @@ FocusScope {
 
     /// `[{ path, name }]` — the selection the menu was opened on.
     property var entries: []
-    /// `sequence`, `replace` or `case`.
+    /// `sequence`, `replace`, `case`, `template` or `external`.
     property string mode: "sequence"
 
     property string baseName: ""
@@ -33,6 +32,24 @@ FocusScope {
     /// `lower`, `upper`, `title` or `sentence`. Named `caseTransform` because
     /// `transform` is a FINAL member of `Item` and cannot be overridden.
     property string caseTransform: "lower"
+
+    property string templatePattern: "<EXIF:Date>_<Name>"
+    property bool includeExtension: false
+    property var metadataMap: ({})
+    property var externalNames: []
+    property var externalRowErrors: []
+    property string externalGlobalError: ""
+    property bool savingPreset: false
+    property string presetMessage: ""
+
+    readonly property var presets: {
+        try {
+            const parsed = JSON.parse(BulkRenameBridge.presetsJson)
+            return Array.isArray(parsed) ? parsed : []
+        } catch (error) {
+            return []
+        }
+    }
 
     property string globalError: ""
     property var planItems: []
@@ -56,6 +73,32 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("批量重命名")
 
+    Connections {
+        target: BulkRenameBridge
+
+        function onMetadataJsonChanged() {
+            try {
+                root.metadataMap = JSON.parse(BulkRenameBridge.metadataJson)
+            } catch (error) {
+                root.metadataMap = ({})
+            }
+            if (root.visible)
+                root.recompute()
+        }
+    }
+
+    Timer {
+        id: externalPollTimer
+        interval: 900
+        repeat: true
+        running: root.visible && root.mode === "external"
+            && BulkRenameBridge.externalManifestPath !== ""
+        onTriggered: {
+            if (BulkRenameBridge.externalChanged())
+                root.reloadExternalEditor(false)
+        }
+    }
+
     function open(paths: list<string>): void {
         const next = []
         for (let i = 0; i < paths.length; i += 1)
@@ -71,14 +114,25 @@ FocusScope {
         root.caseSensitive = false
         root.useRegex = false
         root.caseTransform = "lower"
+        root.templatePattern = "<EXIF:Date>_<Name>"
+        root.includeExtension = false
+        root.metadataMap = ({})
+        root.externalNames = []
+        root.externalRowErrors = []
+        root.externalGlobalError = ""
+        root.savingPreset = false
+        root.presetMessage = ""
         // The fields keep their text between openings; a new selection starts
         // from the defaults, not from the previous entry's names.
         baseField.reset("")
         findField.reset("")
         replacementField.reset("")
+        templateField.reset(root.templatePattern)
+        presetNameField.reset("")
         startField.reset(1)
         stepField.reset(1)
         paddingField.reset(2)
+        BulkRenameBridge.probeMetadata(paths)
         root.recompute()
         root.visible = true
         modalFrame.activateModal()
@@ -93,6 +147,7 @@ FocusScope {
     }
 
     function close(): void {
+        BulkRenameBridge.discardExternalEditor()
         root.visible = false
         root.closed()
     }
@@ -167,11 +222,195 @@ FocusScope {
         return /[ .]$/.test(name)
     }
 
-    function newNameFor(entry: var, index: int): var {
+    function formatDateWithParts(parts: var, pattern: string): string {
+        if (!parts || !parts.yyyy)
+            return ""
+        return String(pattern)
+            .replace(/yyyy/g, parts.yyyy || "")
+            .replace(/MM/g, parts.MM || "")
+            .replace(/dd/g, parts.dd || "")
+            .replace(/HH/g, parts.HH || "")
+            .replace(/mm/g, parts.mm || "")
+            .replace(/ss/g, parts.ss || "")
+    }
+
+    function expandPlaceholders(templateText: string, entry: var, index: int): string {
         const parts = root.splitName(entry.name)
+        const meta = root.metadataMap[entry.path] || ({})
+        const rawExt = parts.ext.startsWith(".") ? parts.ext.substring(1) : parts.ext
+        const seqNum = root.start + index * root.step
+        const defaultDims = meta.dimensions || ((meta.width && meta.height)
+            ? (meta.width + "x" + meta.height) : "")
+
+        return String(templateText).replace(/<([^>]+)>/g, function (whole, token) {
+            const lower = token.toLowerCase()
+            if (lower === "name")
+                return parts.base
+            if (lower === "ext")
+                return rawExt
+            if (lower === "parent" || lower === "folder")
+                return meta.parent || ""
+            if (lower === "width")
+                return meta.width || ""
+            if (lower === "height")
+                return meta.height || ""
+            if (lower === "dimensions" || lower === "width>x<height")
+                return defaultDims
+            if (lower === "artist")
+                return meta.artist || ""
+            if (lower === "title")
+                return meta.title || ""
+            if (lower === "album")
+                return meta.album || ""
+            if (lower === "track")
+                return meta.track || ""
+            if (lower === "year")
+                return meta.year || ""
+            if (lower === "exif:camera" || lower === "camera")
+                return meta.exifCamera || ""
+            if (lower === "exif:date")
+                return meta.exifDate || meta.modifiedDate || ""
+            if (lower === "exif:datetime")
+                return meta.exifDateTime || meta.modifiedDateTime || ""
+            if (lower.indexOf("exif:date:") === 0) {
+                const fmt = token.substring("exif:date:".length)
+                const ex = root.formatDateWithParts(meta.exifParts, fmt)
+                return ex !== "" ? ex : root.formatDateWithParts(meta.modifiedParts, fmt)
+            }
+            if (lower === "modified")
+                return meta.modifiedDate || ""
+            if (lower.indexOf("modified:") === 0)
+                return root.formatDateWithParts(meta.modifiedParts, token.substring("modified:".length))
+            if (lower === "created")
+                return meta.createdDate || ""
+            if (lower.indexOf("created:") === 0)
+                return root.formatDateWithParts(meta.createdParts, token.substring("created:".length))
+            if (lower === "index")
+                return root.padNumber(seqNum, root.padding)
+            if (lower.indexOf("index:") === 0) {
+                const w = parseInt(token.substring("index:".length), 10)
+                return root.padNumber(seqNum, isNaN(w) ? root.padding : Math.max(0, Math.min(8, w)))
+            }
+            return whole
+        })
+    }
+
+    function insertToken(token: string): void {
+        root.templatePattern += token
+        templateField.reset(root.templatePattern)
+        templateField.focusInput()
+        root.recompute()
+    }
+
+    function applyPreset(preset: var): void {
+        root.mode = preset.mode || "sequence"
+        root.baseName = preset.baseName || ""
+        root.start = preset.start !== undefined ? preset.start : 1
+        root.step = preset.step !== undefined ? Math.max(1, preset.step) : 1
+        root.padding = preset.padding !== undefined ? preset.padding : 2
+        root.find = preset.find || ""
+        root.replacement = preset.replacement || ""
+        root.caseSensitive = preset.caseSensitive === true
+        root.useRegex = preset.useRegex === true
+        root.caseTransform = preset.caseTransform || "lower"
+        root.templatePattern = preset.template || "<EXIF:Date>_<Name>"
+        root.includeExtension = preset.includeExtension === true
+        baseField.reset(root.baseName)
+        startField.reset(root.start)
+        stepField.reset(root.step)
+        paddingField.reset(root.padding)
+        findField.reset(root.find)
+        replacementField.reset(root.replacement)
+        templateField.reset(root.templatePattern)
+        root.presetMessage = ""
+        root.recompute()
+    }
+
+    function saveCurrentPreset(name: string): void {
+        const trimmed = String(name).trim()
+        if (trimmed === "") {
+            root.presetMessage = qsTr("请输入预设名称")
+            return
+        }
+        const err = BulkRenameBridge.savePreset(JSON.stringify({
+            id: "",
+            name: trimmed,
+            mode: root.mode === "external" ? "template" : root.mode,
+            baseName: root.baseName,
+            start: root.start,
+            step: root.step,
+            padding: root.padding,
+            find: root.find,
+            replacement: root.replacement,
+            caseSensitive: root.caseSensitive,
+            useRegex: root.useRegex,
+            caseTransform: root.caseTransform,
+            template: root.templatePattern,
+            includeExtension: root.includeExtension
+        }))
+        if (err !== "") {
+            root.presetMessage = err
+            return
+        }
+        presetNameField.reset("")
+        root.savingPreset = false
+        root.presetMessage = ""
+    }
+
+    function launchExternalEditor(): void {
+        const names = []
+        for (let i = 0; i < root.entries.length; i += 1)
+            names.push(root.entries[i].name)
+        const err = BulkRenameBridge.openExternalEditor(names)
+        if (err !== "") {
+            root.externalGlobalError = err
+        } else {
+            root.externalGlobalError = ""
+            root.externalNames = names
+            root.externalRowErrors = []
+        }
+        root.recompute()
+    }
+
+    function reloadExternalEditor(showErrorIfUnopened: bool): void {
+        if (BulkRenameBridge.externalManifestPath === "") {
+            if (showErrorIfUnopened)
+                root.externalGlobalError = qsTr("请先在外部编辑器中打开清单")
+            return
+        }
+        let result = null
+        try {
+            result = JSON.parse(BulkRenameBridge.readExternalEditor(root.entries.length))
+        } catch (error) {
+            root.externalGlobalError = qsTr("无法读取外部编辑清单")
+            root.recompute()
+            return
+        }
+        root.externalNames = Array.isArray(result.names) ? result.names : []
+        root.externalRowErrors = Array.isArray(result.rowErrors) ? result.rowErrors : []
+        root.externalGlobalError = result.error || ""
+        root.recompute()
+    }
+
+    function newNameFor(entry: var, index: int): var {
+        if (root.mode === "external") {
+            if (root.externalNames.length === root.entries.length && index < root.externalNames.length)
+                return root.externalNames[index]
+            return entry.name
+        }
+        const parts = root.splitName(entry.name)
+        const target = root.includeExtension ? entry.name : parts.base
+        const tailExt = root.includeExtension ? "" : parts.ext
+
         if (root.mode === "sequence") {
             const number = root.start + index * root.step
-            return root.baseName + root.padNumber(number, root.padding) + parts.ext
+            const stemOrFull = root.expandPlaceholders(root.baseName, entry, index)
+                + root.padNumber(number, root.padding)
+            return stemOrFull + tailExt
+        }
+        if (root.mode === "template") {
+            const expanded = root.expandPlaceholders(root.templatePattern, entry, index)
+            return expanded + tailExt
         }
         if (root.mode === "replace") {
             if (root.find === "")
@@ -183,16 +422,17 @@ FocusScope {
             } catch (error) {
                 return null
             }
-            return parts.base.replace(pattern, root.replacement) + parts.ext
+            const rep = root.expandPlaceholders(root.replacement, entry, index)
+            return target.replace(pattern, rep) + tailExt
         }
-        return root.transformCase(parts.base, root.caseTransform) + parts.ext
+        return root.transformCase(target, root.caseTransform) + tailExt
     }
 
     function recompute(): void {
         const items = []
         let renameCount = 0
         let errorCount = 0
-        let globalError = ""
+        let globalError = root.mode === "external" ? root.externalGlobalError : ""
 
         const seen = ({})
         for (let i = 0; i < root.entries.length; i += 1) {
@@ -200,8 +440,14 @@ FocusScope {
             const newName = root.newNameFor(entry, i)
             let status = "rename"
             let errorKey = ""
+            let customError = ""
 
-            if (newName === null) {
+            if (root.mode === "external" && i < root.externalRowErrors.length
+                    && root.externalRowErrors[i] !== "") {
+                status = "error"
+                errorKey = "custom"
+                customError = root.externalRowErrors[i]
+            } else if (newName === null) {
                 globalError = qsTr("正则表达式无效")
                 status = "error"
                 errorKey = "invalid"
@@ -233,7 +479,8 @@ FocusScope {
                 name: entry.name,
                 newName: newName === null ? entry.name : newName,
                 status: status,
-                errorKey: errorKey
+                errorKey: errorKey,
+                customError: customError
             })
         }
 
@@ -244,6 +491,8 @@ FocusScope {
     }
 
     function errorTextFor(item: var): string {
+        if (item.errorKey === "custom")
+            return item.customError || qsTr("清单行无效")
         if (item.errorKey === "empty")
             return qsTr("名称不能为空")
         if (item.errorKey === "invalid")
@@ -259,8 +508,8 @@ FocusScope {
         active: root.visible
         dark: root.dark
         accessibleTitle: root.Accessible.name
-        panelWidth: Math.min(620, root.width - 40)
-        panelHeight: Math.min(600, root.height - 48)
+        panelWidth: Math.min(680, root.width - 40)
+        panelHeight: Math.min(680, root.height - 40)
         radius: Theme.radiusXl
 
         onScrimCanceled: root.close()
@@ -279,7 +528,195 @@ FocusScope {
                 onCloseRequested: root.close()
             }
 
-            Item { width: 1; height: 12 }
+            Item { width: 1; height: 8 }
+
+            // ---- Presets bar ------------------------------------------------
+            Item {
+                width: parent.width
+                height: root.savingPreset ? 32 : 26
+
+                Row {
+                    anchors.left: parent.left
+                    anchors.right: savePresetRow.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    clip: true
+                    visible: !root.savingPreset
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("预设：")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.presets.length === 0
+                        text: qsTr("暂无已保存规则")
+                        color: Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                    }
+
+                    Repeater {
+                        model: root.presets
+
+                        delegate: Rectangle {
+                            id: presetChip
+                            required property var modelData
+                            width: presetLabel.implicitWidth + 30
+                            height: 22
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: Theme.radiusSm
+                            color: presetChipMouse.containsMouse ? Theme.hover : Theme.surface
+                            border.width: 1
+                            border.color: root.hairline
+
+                            Text {
+                                id: presetLabel
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: presetChip.modelData.name
+                                color: root.textColor
+                                font.pixelSize: Theme.typeMicro
+                                textFormat: Text.PlainText
+                            }
+
+                            MouseArea {
+                                id: presetChipMouse
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("应用预设 %1").arg(presetChip.modelData.name)
+                                anchors.fill: parent
+                                anchors.rightMargin: 18
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.applyPreset(presetChip.modelData)
+                            }
+
+                            Item {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 2
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 16
+                                height: 16
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("删除预设 %1").arg(presetChip.modelData.name)
+                                Accessible.onPressAction: BulkRenameBridge.deletePreset(presetChip.modelData.id)
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "\u00d7"
+                                    color: Theme.inkTertiary
+                                    font.pixelSize: Theme.typeMicro
+                                    Accessible.ignored: true
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.ignored: true
+                                    onClicked: BulkRenameBridge.deletePreset(presetChip.modelData.id)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row {
+                    id: savePresetRow
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+
+                    Field {
+                        id: presetNameField
+                        visible: root.savingPreset
+                        width: 170
+                        height: 26
+                        placeholder: qsTr("预设名称…")
+                        onEdited: function (_v) { root.presetMessage = "" }
+                    }
+
+                    Rectangle {
+                        width: saveBtnLabel.implicitWidth + 16
+                        height: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Theme.radiusSm
+                        color: savePresetMouse.containsMouse ? Theme.hover : "transparent"
+                        border.width: 1
+                        border.color: root.hairline
+
+                        Text {
+                            id: saveBtnLabel
+                            anchors.centerIn: parent
+                            text: root.savingPreset ? qsTr("保存") : qsTr("存为预设…")
+                            color: root.accent
+                            font.pixelSize: Theme.typeMicro
+                        }
+
+                        MouseArea {
+                            id: savePresetMouse
+                            Accessible.role: Accessible.Button
+                            Accessible.name: saveBtnLabel.text
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (!root.savingPreset) {
+                                    root.savingPreset = true
+                                    presetNameField.focusInput()
+                                } else {
+                                    root.saveCurrentPreset(presetNameField.currentText())
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: root.savingPreset
+                        width: 44
+                        height: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Theme.radiusSm
+                        color: cancelPresetMouse.containsMouse ? Theme.hover : "transparent"
+                        border.width: 1
+                        border.color: root.hairline
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("取消")
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                        }
+
+                        MouseArea {
+                            id: cancelPresetMouse
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("取消保存预设")
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.savingPreset = false
+                                root.presetMessage = ""
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                visible: root.presetMessage !== ""
+                text: root.presetMessage
+                color: root.dangerColor
+                font.pixelSize: Theme.typeMicro
+                textFormat: Text.PlainText
+            }
+
+            Item { width: 1; height: 6 }
 
             Row {
                 id: modeTabs
@@ -291,7 +728,9 @@ FocusScope {
                     model: [
                         { key: "sequence", label: qsTr("按序号") },
                         { key: "replace", label: qsTr("替换") },
-                        { key: "case", label: qsTr("大小写") }
+                        { key: "case", label: qsTr("大小写") },
+                        { key: "template", label: qsTr("模板 / 元数据") },
+                        { key: "external", label: qsTr("外部编辑器") }
                     ]
 
                     delegate: Item {
@@ -347,7 +786,9 @@ FocusScope {
             // ---- Mode-specific inputs ---------------------------------------
             Item {
                 width: parent.width
-                height: root.mode === "replace" ? 84 : 34
+                height: root.mode === "template" ? 96
+                    : (root.mode === "replace" ? 84
+                        : (root.mode === "external" ? 72 : 34))
 
                 Row {
                     id: sequenceFields
@@ -507,9 +948,191 @@ FocusScope {
                         }
                     }
                 }
+
+                Column {
+                    width: parent.width
+                    spacing: 8
+                    visible: root.mode === "template"
+
+                    Row {
+                        width: parent.width
+                        height: Theme.controlLg
+                        spacing: 10
+
+                        Field {
+                            id: templateField
+                            width: Math.max(240, parent.width - (BulkRenameBridge.metadataBusy ? 116 : 0))
+                            placeholder: qsTr("例如：<EXIF:Date>_<Name> 或 <Artist>-<Title>")
+                            onEdited: function (value) {
+                                root.templatePattern = value
+                                root.recompute()
+                            }
+                        }
+
+                        Text {
+                            visible: BulkRenameBridge.metadataBusy
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("读取元数据…")
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                        }
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { token: "<EXIF:Date>", label: "<EXIF:Date>" },
+                                { token: "<Width>x<Height>", label: "<Width>x<Height>" },
+                                { token: "<Artist>-<Title>", label: "<Artist>-<Title>" },
+                                { token: "<Parent>", label: "<Parent>" },
+                                { token: "<Modified:yyyy-MM-dd>", label: "<Modified:yyyy-MM-dd>" },
+                                { token: "<Name>", label: "<Name>" },
+                                { token: "<Index:2>", label: "<Index:2>" },
+                                { token: "<Ext>", label: "<Ext>" }
+                            ]
+
+                            delegate: Rectangle {
+                                id: tokenChip
+                                required property var modelData
+                                width: tokenText.implicitWidth + 14
+                                height: 22
+                                radius: Theme.radiusSm
+                                color: tokenMouse.containsMouse ? Theme.hover : Theme.surface
+                                border.width: 1
+                                border.color: root.hairline
+
+                                Text {
+                                    id: tokenText
+                                    anchors.centerIn: parent
+                                    text: tokenChip.modelData.label
+                                    color: root.accent
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                }
+
+                                MouseArea {
+                                    id: tokenMouse
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("插入占位符 %1").arg(tokenChip.modelData.token)
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.insertToken(tokenChip.modelData.token)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: 8
+                    visible: root.mode === "external"
+
+                    Row {
+                        width: parent.width
+                        spacing: 10
+
+                        Rectangle {
+                            width: openExtLabel.implicitWidth + 24
+                            height: Theme.controlMd
+                            radius: Theme.radiusSm
+                            color: openExtMouse.containsMouse ? Theme.accentHover : Theme.accent
+
+                            Text {
+                                id: openExtLabel
+                                anchors.centerIn: parent
+                                text: BulkRenameBridge.externalManifestPath === ""
+                                    ? qsTr("在外部编辑器中打开清单")
+                                    : qsTr("重新生成并打开清单")
+                                color: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeCaption
+                            }
+
+                            MouseArea {
+                                id: openExtMouse
+                                Accessible.role: Accessible.Button
+                                Accessible.name: openExtLabel.text
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.launchExternalEditor()
+                            }
+                        }
+
+                        Rectangle {
+                            visible: BulkRenameBridge.externalManifestPath !== ""
+                            width: readExtLabel.implicitWidth + 20
+                            height: Theme.controlMd
+                            radius: Theme.radiusSm
+                            color: readExtMouse.containsMouse ? Theme.hover : "transparent"
+                            border.width: 1
+                            border.color: root.hairline
+
+                            Text {
+                                id: readExtLabel
+                                anchors.centerIn: parent
+                                text: qsTr("从清单刷新预览")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeCaption
+                            }
+
+                            MouseArea {
+                                id: readExtMouse
+                                Accessible.role: Accessible.Button
+                                Accessible.name: readExtLabel.text
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.reloadExternalEditor(true)
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: BulkRenameBridge.externalManifestPath !== ""
+                            ? qsTr("清单文件：%1（保存文本文件后将自动更新预览）")
+                                .arg(BulkRenameBridge.externalManifestPath)
+                            : qsTr("将当前文件名导出为编号 UTF-8 清单，像 vidir / yazi 一样用任意编辑器修改并保存。")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                    }
+                }
             }
 
-            Item { width: 1; height: 8 }
+            Item { width: 1; height: 6 }
+
+            Row {
+                width: parent.width
+                height: root.mode !== "external" ? Theme.controlSm : 0
+                visible: root.mode !== "external"
+                spacing: 18
+
+                Toggle {
+                    label: qsTr("同时修改扩展名")
+                    checked: root.includeExtension
+                    onToggled: {
+                        root.includeExtension = !root.includeExtension
+                        root.recompute()
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.includeExtension
+                    text: qsTr("扩展名也将参与重命名规则，请确认保留有效后缀。")
+                    color: Theme.warning
+                    font.pixelSize: Theme.typeMicro
+                }
+            }
+
+            Item { width: 1; height: 6 }
 
             // ---- Preview ----------------------------------------------------
             Text {
@@ -689,6 +1312,10 @@ FocusScope {
             fieldInput.text = value
         }
 
+        function currentText(): string {
+            return fieldInput.text
+        }
+
         height: Theme.controlMd
         radius: Theme.radiusSm
         color: root.fieldColor
@@ -832,6 +1459,9 @@ FocusScope {
         }
 
         MouseArea {
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: toggle.label
+            Accessible.checked: toggle.checked
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: toggle.toggled()

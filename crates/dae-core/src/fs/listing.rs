@@ -136,6 +136,14 @@ pub fn cancel_directory_listing(stream_id: String) {
     state().cancel(&stream_id);
 }
 
+pub(crate) fn register_stream(stream_id: &str) -> Arc<AtomicBool> {
+    state().register(stream_id)
+}
+
+pub(crate) fn forget_stream(stream_id: &str) {
+    state().forget(stream_id);
+}
+
 /// The process-wide registry of live listings.
 ///
 /// One app per process, so this is the lifetime Tauri's managed state had. The

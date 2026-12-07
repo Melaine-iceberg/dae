@@ -28,6 +28,8 @@ pub mod hashing;
 pub mod host;
 pub mod package;
 pub mod paths;
+pub mod pinyin;
+mod pinyin_data;
 pub mod progress;
 pub mod pty;
 pub mod settings;

@@ -20,6 +20,7 @@ Menu {
     /// opens it keeps the full width for the listing.
     property bool inspectorVisible: false
     property bool terminalVisible: false
+    property bool flattenActive: false
 
     signal toggleRequested(string property)
     signal actionRequested(string id)
@@ -43,6 +44,8 @@ Menu {
           label: qsTr("检查器") },
         { kind: "shellToggle", property: "terminalVisible", glyph: "terminal",
           label: qsTr("终端") },
+        { kind: "shellToggle", property: "flattenActive", glyph: "branch",
+          label: qsTr("压平视图（展开子目录）") },
         { kind: "sep" },
         { kind: "label", label: qsTr("排序") },
         { kind: "radio", group: "sortKey", value: "name", label: qsTr("名称") },

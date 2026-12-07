@@ -263,6 +263,14 @@ mod rows {
             serialize_rows_json(&self.rows)
         }
 
+        /// Frequently and recently visited directories ordered by decaying
+        /// frecency score (JSON array for `CommandPalette.qml`).
+        #[qslot]
+        fn frecency_json(&self) -> String {
+            let entries = dae_core::fs::frecency::ranked_directories(80).unwrap_or_default();
+            serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+        }
+
         fn apply_projects(&mut self, generation: u64, projects: Vec<OverviewRow>) {
             if self.generation != generation {
                 return;

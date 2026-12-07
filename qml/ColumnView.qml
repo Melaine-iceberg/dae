@@ -759,6 +759,8 @@ Item {
                 // copy, paste, preview, refresh and type-ahead all mean the
                 // same thing here as in the detail list.
                 const typing = event.text.length === 1 && event.text !== " "
+                    && event.text !== "/"
+                    && ExplorerPrefs.typingAction !== "filter"
                     && event.key < Qt.Key_Delete
                     && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier
                                            | Qt.MetaModifier)) === 0

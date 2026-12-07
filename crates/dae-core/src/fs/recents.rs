@@ -114,16 +114,20 @@ pub async fn record_recent(
         let store_path = recents_path()?;
         let item = RecentItem {
             name: display_name_from_path(&path),
-            path,
+            path: path.clone(),
             kind,
             source,
             accessed_at: now_millis(),
         };
 
-        state().edit(&store_path, |items| {
+        let updated = state().edit(&store_path, |items| {
             upsert_recent(items, item, MAX_RECENT_ITEMS);
             items.clone()
-        })
+        })?;
+        if kind == EntryKind::Directory {
+            let _ = super::frecency::record_directory_visit_sync(&path);
+        }
+        Ok(updated)
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -133,10 +137,12 @@ pub async fn record_recent(
 pub async fn remove_recent(path: String) -> Result<Vec<RecentItem>, FileSystemError> {
     tokio::task::spawn_blocking(move || {
         let store_path = recents_path()?;
-        state().edit(&store_path, |items| {
+        let updated = state().edit(&store_path, |items| {
             items.retain(|item| item.path != path);
             items.clone()
-        })
+        })?;
+        let _ = super::frecency::remove_directory_sync(&path);
+        Ok(updated)
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -146,7 +152,9 @@ pub async fn remove_recent(path: String) -> Result<Vec<RecentItem>, FileSystemEr
 pub async fn clear_recents() -> Result<(), FileSystemError> {
     tokio::task::spawn_blocking(move || {
         let store_path = recents_path()?;
-        state().edit(&store_path, |items| items.clear())
+        state().edit(&store_path, |items| items.clear())?;
+        let _ = super::frecency::clear_sync();
+        Ok(())
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?

@@ -601,7 +601,8 @@ impl RowFilter {
             return false;
         }
         if let Some(needle) = &self.name
-            && !ascii_fold_contains(&row.name, needle)
+            && !(ascii_fold_contains(&row.name, needle)
+                || dae_core::pinyin::matches_query(&row.name, needle))
         {
             return false;
         }
@@ -1588,6 +1589,14 @@ mod rows {
         sort_request: u64,
         order: ViewOrder,
         filter: RowFilter,
+        /// Live in-memory filter text from `/` instant filter bar. Empty when
+        /// inactive.
+        instant_filter: String,
+        /// Snapshot of all filter-eligible rows kept only while `instant_filter`
+        /// is active so keystrokes filter in memory without disk reloads.
+        instant_unfiltered: Option<Vec<StoredRow>>,
+        /// When true, recursively flat-lists nested files from subdirectories.
+        flattened: bool,
         /// The name/kind/date/size chips can hide rows. The hidden-file switch
         /// is excluded: hiding dotfiles is the default, not a narrow filter.
         /// Empty states read this to say "no matches" instead of "the folder
@@ -1678,6 +1687,9 @@ mod rows {
                 sort_request: 0,
                 order: ViewOrder::default(),
                 filter: RowFilter::default(),
+                instant_filter: String::new(),
+                instant_unfiltered: None,
+                flattened: false,
                 entry_filters_active: false,
                 selection: Selection::default(),
                 git_root: String::new(),
@@ -1748,7 +1760,17 @@ mod rows {
             match role {
                 ROLE_NAME => QVariant::from(&QString::from(row.name.as_str())),
                 ROLE_PATH => QVariant::from(&QString::from(row.full_path(&self.base))),
-                ROLE_RELATIVE => QVariant::from(&QString::from(row.name.as_str())),
+                ROLE_RELATIVE => {
+                    if self.flattened {
+                        let full = row.full_path(&self.base);
+                        let rel = dae_core::fs::flatten::relative_display_path(
+                            &self.base, &full, &row.name,
+                        );
+                        QVariant::from(&QString::from(rel))
+                    } else {
+                        QVariant::from(&QString::from(row.name.as_str()))
+                    }
+                }
                 // A folder's byte total is not known without walking it, so the
                 // detail view shows an em dash instead of a made-up "0 B".
                 ROLE_SIZE => {
@@ -1917,6 +1939,8 @@ mod rows {
         qproperty!("selectedCount", Member = selected_count, Notify = selected_count_changed);
         qproperty!("selectedSizeText", Member = selected_size_text, Notify = selected_size_text_changed);
         qproperty!("finished", Member = finished, Notify = finished_changed);
+        qproperty!("instantFilter", Member = instant_filter, Notify = instant_filter_changed);
+        qproperty!("flattened", Member = flattened, Notify = flattened_changed);
         qproperty!("entryFiltersActive", Member = entry_filters_active, Notify = entry_filters_active_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("path", Member = path, Notify = path_changed);
@@ -1955,6 +1979,10 @@ mod rows {
         fn selected_size_text_changed(&mut self);
         #[qsignal]
         fn finished_changed(&mut self);
+        #[qsignal]
+        fn instant_filter_changed(&mut self);
+        #[qsignal]
+        fn flattened_changed(&mut self);
         #[qsignal]
         fn entry_filters_active_changed(&mut self);
         #[qsignal]
@@ -2010,6 +2038,8 @@ mod rows {
             set_selected_count(i32) => selected_count, selected_count_changed;
             set_selected_size_text(String) => selected_size_text, selected_size_text_changed;
             set_finished(bool) => finished, finished_changed;
+            set_instant_filter_prop(String) => instant_filter, instant_filter_changed;
+            set_flattened_prop(bool) => flattened, flattened_changed;
             set_entry_filters_active(bool) => entry_filters_active, entry_filters_active_changed;
             set_status(String) => status, status_changed;
             set_path(String) => path, path_changed;
@@ -2086,6 +2116,7 @@ mod rows {
                     let rust = &mut *self;
                     rust.generation = generation;
                     rust.rows.clear();
+                    rust.instant_unfiltered = None;
                     rust.base.clear();
                     rust.folder_sizes.clear();
                     // A selection belongs to the rows it was made on. Staying
@@ -2098,6 +2129,15 @@ mod rows {
                     rust.closed = false;
                 }
                 self.end_reset_model();
+                if !self.instant_filter.is_empty() {
+                    self.set_instant_filter_prop(String::new());
+                }
+                if !refreshing && self.flattened {
+                    self.set_flattened_prop(false);
+                }
+            }
+            if remote && self.flattened {
+                self.set_flattened_prop(false);
             }
             self.set_remote(remote);
             self.load_failed = false;
@@ -2147,6 +2187,8 @@ mod rows {
             let worker = Arc::clone(&target);
             let requested_path = requested.clone();
             let watcher_id = self.watcher_id.clone();
+            let flattened = self.flattened && !remote;
+            let show_hidden = self.filter.show_hidden;
 
             std::thread::spawn(move || {
                 if remote {
@@ -2181,13 +2223,25 @@ mod rows {
                     return;
                 }
 
-                match listing::open_streamed_listing(
-                    watch_host,
-                    PathBuf::from(&requested_path),
-                    stream_id,
-                    Some(watcher_id),
-                    worker.clone(),
-                ) {
+                let listing_result = if flattened {
+                    dae_core::fs::flatten::open_flattened_listing(
+                        watch_host,
+                        PathBuf::from(&requested_path),
+                        stream_id,
+                        Some(watcher_id),
+                        show_hidden,
+                        worker.clone(),
+                    )
+                } else {
+                    listing::open_streamed_listing(
+                        watch_host,
+                        PathBuf::from(&requested_path),
+                        stream_id,
+                        Some(watcher_id),
+                        worker.clone(),
+                    )
+                };
+                match listing_result {
                     Ok(view) => {
                         let done = view.stream_id.is_none();
                         let base = entry_codec::base_of(&view.path);
@@ -2241,6 +2295,7 @@ mod rows {
                 rust.tag_definitions = dae_core::fs::tags::definitions();
                 rust.tags_cache.clear();
                 rust.rows.clear();
+                rust.instant_unfiltered = None;
                 rust.base.clear();
                 rust.folder_sizes.clear();
                 rust.selection.reset();
@@ -2885,6 +2940,126 @@ mod rows {
             }
         }
 
+        #[qslot]
+        fn set_flattened(&mut self, value: bool) {
+            if self.remote && value {
+                return;
+            }
+            if self.flattened == value {
+                return;
+            }
+            self.set_flattened_prop(value);
+            self.instant_unfiltered = None;
+            if !self.instant_filter.is_empty() {
+                self.set_instant_filter_prop(String::new());
+            }
+            if !self.path.is_empty() {
+                self.reload();
+            }
+        }
+
+        #[qslot]
+        fn toggle_flattened(&mut self) {
+            let next = !self.flattened;
+            self.set_flattened(next);
+        }
+
+        /// Filters already-loaded rows in memory (supporting literal substrings
+        /// and Pinyin) without touching disk. Passing an empty string restores
+        /// the unfiltered snapshot immediately.
+        #[qslot]
+        fn set_instant_filter(&mut self, query: String) {
+            let next = query.trim().to_owned();
+            if self.instant_filter == next {
+                return;
+            }
+            let keep: HashSet<String> = if self.selection.count() > 0 {
+                self.selection
+                    .selected_keys(&self.rows)
+                    .into_iter()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+
+            if next.is_empty() {
+                self.set_instant_filter_prop(String::new());
+                if let Some(mut restored) = self.instant_unfiltered.take() {
+                    self.decorate_rows(&mut restored);
+                    if !rows_are_sorted(&restored, &self.order) {
+                        sort_rows(&mut restored, &self.order);
+                    }
+                    self.about_to_reload();
+                    self.begin_reset_model();
+                    {
+                        let Self {
+                            rows: stored,
+                            selection,
+                            ..
+                        } = self;
+                        *stored = restored;
+                        *selection = Selection::default();
+                        selection.flag(stored, &keep);
+                    }
+                    self.end_reset_model();
+                    self.publish_counts();
+                    self.publish_selection_count();
+                    let total = self.rows.len() as i32;
+                    self.set_loaded(total);
+                    if self.finished {
+                        self.set_status(format!(
+                            "{total} item{}",
+                            if total == 1 { "" } else { "s" }
+                        ));
+                    }
+                }
+                return;
+            }
+
+            if self.instant_unfiltered.is_none() {
+                self.instant_unfiltered = Some(std::mem::take(&mut self.rows));
+            }
+            self.set_instant_filter_prop(next.clone());
+
+            let mut filtered: Vec<StoredRow> = self
+                .instant_unfiltered
+                .as_ref()
+                .map(|all| {
+                    all.iter()
+                        .filter(|row| row_matches_instant(row, &next))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.decorate_rows(&mut filtered);
+            if !rows_are_sorted(&filtered, &self.order) {
+                sort_rows(&mut filtered, &self.order);
+            }
+            self.about_to_reload();
+            self.begin_reset_model();
+            {
+                let Self {
+                    rows: stored,
+                    selection,
+                    ..
+                } = self;
+                *stored = filtered;
+                *selection = Selection::default();
+                selection.flag(stored, &keep);
+            }
+            self.end_reset_model();
+            self.publish_counts();
+            self.publish_selection_count();
+            let total = self.rows.len() as i32;
+            self.set_loaded(total);
+            if self.finished {
+                self.set_status(format!(
+                    "{total} item{}",
+                    if total == 1 { "" } else { "s" }
+                ));
+            }
+        }
+
         /// Re-sorts the rows already in the model. The viewport is told to
         /// remember its position first: a reset drops both the rows and the
         /// position, and `FileList` restores the latter once the rows are back.
@@ -3280,6 +3455,7 @@ mod rows {
                 rust.generation = generation;
                 rust.git_generation = git_generation;
                 rust.rows.clear();
+                rust.instant_unfiltered = None;
                 rust.base.clear();
                 rust.selection.reset();
                 rust.tags_cache.clear();
@@ -3290,6 +3466,8 @@ mod rows {
                 rust.git_directory_untracked = false;
             }
             self.end_reset_model();
+            self.set_instant_filter_prop(String::new());
+            self.set_flattened_prop(false);
             self.set_remote(false);
             self.set_loaded(0);
             self.publish_selection_count();
@@ -3410,6 +3588,13 @@ mod rows {
 
             let mut rows = self.keep_visible(rows);
             self.decorate_rows(&mut rows);
+            if !self.instant_filter.is_empty() {
+                let query = self.instant_filter.clone();
+                self.instant_unfiltered
+                    .get_or_insert_with(Vec::new)
+                    .extend(rows.iter().cloned());
+                rows.retain(|row| row_matches_instant(row, &query));
+            }
             let added = rows.len() as i32;
             let first = self.loaded;
             if added > 0 {
@@ -3700,12 +3885,19 @@ mod rows {
         fn apply_refresh(
             &mut self,
             generation: u64,
-            fresh: Vec<StoredRow>,
+            mut fresh: Vec<StoredRow>,
             base: String,
             path: String,
         ) {
             if self.generation != generation {
                 return;
+            }
+            if !self.instant_filter.is_empty() {
+                let query = self.instant_filter.clone();
+                self.instant_unfiltered = Some(fresh.clone());
+                fresh.retain(|row| row_matches_instant(row, &query));
+            } else {
+                self.instant_unfiltered = None;
             }
             // The rows below are rebuilt, so the selection is captured by key: a
             // row that only moved keeps its flag, and one that really went away
@@ -3865,6 +4057,8 @@ mod rows {
                 // A non-default filter dropped rows at insert time, so a row that
                 // now passes it cannot be recovered without a re-read.
                 && self.filter == RowFilter::default()
+                && self.instant_filter.is_empty()
+                && !self.flattened
         }
 
         /// Reads the changed children off the GUI thread; `apply_patch` lands on the
@@ -3905,6 +4099,8 @@ mod rows {
                 || self.load_failed
                 || self.order.key != SortKey::Name
                 || self.filter != RowFilter::default()
+                || !self.instant_filter.is_empty()
+                || self.flattened
             {
                 log::debug!(
                     target: "dae::listing",
@@ -4342,6 +4538,14 @@ fn row_for_path(rows: &[StoredRow], base: &str, path: &str) -> Option<usize> {
 /// common case — costs no cxx-qt call, no `QString` and no JS `toLowerCase` per
 /// row. `needle` must already be lowercase; [`folded_starts_with`] folds the
 /// row names as it compares.
+fn row_matches_instant(row: &StoredRow, query: &str) -> bool {
+    dae_core::pinyin::matches_query(&row.name, query)
+        || row
+            .path
+            .as_deref()
+            .is_some_and(|p| dae_core::pinyin::matches_query(p, query))
+}
+
 fn find_name_prefix(rows: &[StoredRow], start: usize, needle: &str) -> Option<usize> {
     if rows.is_empty() {
         return None;
@@ -4349,7 +4553,10 @@ fn find_name_prefix(rows: &[StoredRow], start: usize, needle: &str) -> Option<us
     let start = start % rows.len();
     (start..rows.len())
         .chain(0..start)
-        .find(|&index| folded_starts_with(&rows[index].name, needle))
+        .find(|&index| {
+            folded_starts_with(&rows[index].name, needle)
+                || dae_core::pinyin::matches_prefix(&rows[index].name, needle)
+        })
 }
 
 /// The paths a full tag load asks for, one per distinct spelling. Dedup runs

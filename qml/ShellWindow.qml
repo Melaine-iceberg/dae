@@ -222,6 +222,8 @@ Window {
     readonly property bool contentSearchActive: searchActive && searchMode === "content"
     readonly property bool splitActive: ExplorerPrefs.splitEnabled
         && folderActive && !searchActive
+    readonly property bool flattenActive: activeTab !== null
+        && activeTab.listing !== null && activeTab.listing.flattened
     /// Built on first use so single-pane windows pay no second FileList/Locator.
     property bool splitLoaded: splitActive
     onSplitActiveChanged: if (splitActive) splitLoaded = true
@@ -562,7 +564,7 @@ Window {
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
-        || locksmithDialog.shown
+        || locksmithDialog.shown || duplicateFinderDialog.shown || checksumDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown
@@ -2876,6 +2878,16 @@ Window {
             ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
         } else if (id === "filters-reset") {
             ExplorerPrefs.resetFilters()
+        } else if (id === "toggle-flatten") {
+            root.toggleFlatten()
+        } else if (id === "toggle-shelf") {
+            root.toggleShelf()
+        } else if (id === "find-duplicates") {
+            root.openFindDuplicates("")
+        } else if (id === "generate-checksums") {
+            root.openGenerateChecksums(undefined, "")
+        } else if (id === "verify-checksum") {
+            root.openVerifyChecksum("")
         }
     }
 
@@ -2891,6 +2903,9 @@ Window {
               checked: ExplorerPrefs.showHiddenFiles,
               shortcut: root.shortcutDisplay("explorer.toggleHidden") },
             { id: "filters", glyph: "filter", label: qsTr("筛选…") },
+            { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
+              enabled: root.folderActive && !root.remoteLocation,
+              shortcut: root.shortcutDisplay("explorer.findDuplicates") },
             { separator: true },
             { id: "settings", glyph: "gear", label: qsTr("设置"),
               shortcut: root.shortcutDisplay("app.openSettings") }
@@ -2991,6 +3006,8 @@ Window {
             ExplorerPrefs.setString("sortOrder", id.substring(6))
         } else if (id === "filters") {
             root.openFiltersMenu()
+        } else if (id === "findDuplicates") {
+            root.openFindDuplicates("")
         } else if (id === "settings") {
             settingsPanel.open()
         } else if (id === "checkUpdates") {
@@ -3297,6 +3314,8 @@ Window {
         }
         items.push(
             { separator: true },
+            { id: "addToShelf", glyph: "plus", label: qsTr("加入暂存篮"),
+              enabled: hasPath && !remote },
             { id: "moveTo", glyph: "arrowRight", label: qsTr("移动到…"),
               enabled: hasPath },
             { separator: true },
@@ -3443,7 +3462,14 @@ Window {
               enabled: hasPath && !remote && root.selectionHasDirectory() },
             { id: "compareHashes", glyph: "check", label: qsTr("比较 SHA-256"),
               enabled: root.currentSelection().length === 2 && !remote
-                  && !root.selectionHasDirectory() }
+                  && !root.selectionHasDirectory() },
+            { id: "generateChecksums", glyph: "check",
+              label: qsTr("生成校验清单 (.sha256 / .md5)…"),
+              enabled: hasPath && !remote },
+            { id: "verifyChecksum", glyph: "check",
+              label: qsTr("校验当前清单"),
+              enabled: hasPath && !isDir && !manySelection() && !remote
+                  && Workspace.isChecksumManifest(path) }
         ]
 
         // 打开方式、压缩、移动到 and the applications' verbs are on the first
@@ -3703,6 +3729,64 @@ Window {
             fileList.takeFocus()
     }
 
+    function toggleFlatten() {
+        const target = root.splitActive && root.splitFocused && root.splitTab !== null
+            ? root.splitTab : root.activeTab
+        if (target === null || target.listing === null || target.listing.remote)
+            return
+        target.listing.toggleFlattened()
+    }
+
+    function toggleShelf() {
+        if (!ShelfStore.panelOpen && !root.sidebarVisible)
+            root.sidebarVisible = true
+        ShelfStore.togglePanel()
+    }
+
+    function activeDirectory(): string {
+        const target = root.splitActive && root.splitFocused && root.splitTab !== null
+            ? root.splitTab : root.activeTab
+        if (target !== null && target.listing !== null)
+            return target.listing.path
+        return root.activePath
+    }
+
+    function openFindDuplicates(directory) {
+        const targetDir = directory !== undefined && directory !== ""
+            ? directory : root.activeDirectory()
+        if (targetDir === "" || root.remoteLocation || root.isRemotePath(targetDir)) {
+            toast.show(qsTr("查找重复文件仅支持本地目录"), true)
+            return
+        }
+        duplicateFinderDialog.open(targetDir)
+    }
+
+    function openGenerateChecksums(paths, directory) {
+        const list = paths !== undefined ? paths : root.shortcutSelection()
+        if (list.length === 0) {
+            toast.show(qsTr("请先选择要计算校验和的文件或文件夹"), true)
+            return
+        }
+        const dir = directory !== undefined && directory !== ""
+            ? directory : root.activeDirectory()
+        if (dir === "" || root.remoteLocation || root.isRemotePath(dir)) {
+            toast.show(qsTr("校验清单仅支持本地文件"), true)
+            return
+        }
+        checksumDialog.openGenerate(list, dir)
+    }
+
+    function openVerifyChecksum(path) {
+        const sel = path !== undefined && path !== ""
+            ? path : (root.shortcutSelection().length === 1 ? root.shortcutSelection()[0] : "")
+        if (sel === "" || root.remoteLocation || root.isRemotePath(sel)
+                || !Workspace.isChecksumManifest(sel)) {
+            toast.show(qsTr("请选择一个本地 .sha256 / .md5 / .sha1 清单文件"), true)
+            return
+        }
+        checksumDialog.openVerify(sel)
+    }
+
     /// Applies a measured folder total to whichever listing shows that path.
     /// Both panes are told; a model ignores paths it does not list.
     function applyFolderSize(path, size) {
@@ -3859,6 +3943,13 @@ Window {
               shortcut: root.shortcutDisplay("explorer.selectAll") },
             { id: "refresh", glyph: "refresh", label: qsTr("刷新"),
               shortcut: root.shortcutDisplay("explorer.refresh") },
+            { id: "toggleFlatten", glyph: "branch", label: qsTr("压平视图（展开子目录）"),
+              checked: root.flattenActive,
+              enabled: !remote,
+              shortcut: root.shortcutDisplay("explorer.toggleFlatten") },
+            { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
+              enabled: !remote,
+              shortcut: root.shortcutDisplay("explorer.findDuplicates") },
             { separator: true },
             { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
               enabled: !remote }
@@ -4042,6 +4133,14 @@ Window {
         case "compareHashes":
             if (paths.length === 2 && !list.remote)
                 Workspace.compareHashes(paths)
+            break
+        case "addToShelf":
+            if (!list.remote && paths.length > 0) {
+                ShelfStore.addPaths(paths)
+                if (!root.sidebarVisible)
+                    root.sidebarVisible = true
+                toast.show(qsTr("已加入暂存篮（%1 项）").arg(paths.length), false)
+            }
             break
         }
     }
@@ -4244,6 +4343,20 @@ Window {
         case "moveTo":
             moveToDialog.open(root.contextDirectory(), root.currentSelection())
             break
+        case "addToShelf":
+            if (!root.rowMenuRemote()) {
+                const chosen = root.currentSelection()
+                if (chosen.length > 0) {
+                    ShelfStore.addPaths(chosen)
+                    if (!root.sidebarVisible)
+                        root.sidebarVisible = true
+                    toast.show(qsTr("已加入暂存篮（%1 项）").arg(chosen.length), false)
+                }
+            }
+            break
+        case "toggleFlatten":
+            root.toggleFlatten()
+            break
         case "bulkRename":
             bulkRenameDialog.open(root.currentSelection())
             break
@@ -4327,6 +4440,15 @@ Window {
             break
         case "compareHashes":
             Workspace.compareHashes(root.currentSelection())
+            break
+        case "findDuplicates":
+            root.openFindDuplicates(root.contextDirectory())
+            break
+        case "generateChecksums":
+            root.openGenerateChecksums(root.currentSelection(), root.contextDirectory())
+            break
+        case "verifyChecksum":
+            root.openVerifyChecksum(path)
             break
         case "tabDuplicate":
             root.duplicateTab(root.tabMenuIndex)
@@ -4511,7 +4633,13 @@ Window {
             root.confirmMode = ""
         }
 
+        function onChecksumVerifyRequested(path) {
+            checksumDialog.openVerify(path)
+        }
+
         function onOperationFinished(kind, focus) {
+            if (ShelfStore.count > 0)
+                ShelfStore.refresh()
             if (kind === "openWith" && openWithDialog.shown) {
                 openWithDialog.close()
                 root.modalClosed()
@@ -5707,10 +5835,27 @@ Window {
                 material: root.material
                 dpr: root.dpr
                 activePath: root.activePath
+                remoteActive: root.remoteLocation
                 trashActive: root.trashActive
                 trashCount: trashModel.count
                 onNavigateRequested: function (path) {
                     root.navigate(path)
+                }
+                onShelfCopyHereRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.transferEntries(paths, root.activePath, false)
+                }
+                onShelfMoveHereRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.transferEntries(paths, root.activePath, true)
+                }
+                onShelfCompressRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.compressEntries(paths, root.activePath, "zip", "")
+                }
+                onShelfBulkRenameRequested: function (paths) {
+                    if (paths.length > 0)
+                        bulkRenameDialog.open(paths)
                 }
                 onTrashRequested: root.openTrash()
                 onTagActivated: function (name) {
@@ -7049,12 +7194,32 @@ Window {
                     }
                 }
 
+                StatusChip {
+                    id: flattenStatus
+                    label: qsTr("压平")
+                    glyph: "branch"
+                    checked: root.flattenActive
+                    visible: root.folderActive && !root.remoteLocation
+                    onActivated: root.toggleFlatten()
+                }
+
+                StatusChip {
+                    id: shelfStatus
+                    label: ShelfStore.count > 0
+                        ? qsTr("暂存篮 (%1)").arg(ShelfStore.count)
+                        : qsTr("暂存篮")
+                    glyph: "plus"
+                    checked: ShelfStore.panelOpen
+                    visible: ShelfStore.count > 0 || ShelfStore.panelOpen
+                    onActivated: root.toggleShelf()
+                }
+
                 Rectangle {
                     width: Theme.ruleWidth(Screen.devicePixelRatio)
                     height: 12
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.hairline
-                    visible: filtersStatus.visible
+                    visible: filtersStatus.visible || flattenStatus.visible || shelfStatus.visible
                 }
 
                 Item {
@@ -7282,6 +7447,7 @@ Window {
         sidebarVisible: root.sidebarVisible
         inspectorVisible: root.inspectorVisible
         terminalVisible: root.terminalActive
+        flattenActive: root.flattenActive
 
         onToggleRequested: function (property) {
             if (property === "sidebarVisible") {
@@ -7290,6 +7456,8 @@ Window {
                 root.toggleInspector()
             } else if (property === "terminalVisible") {
                 root.toggleTerminal()
+            } else if (property === "flattenActive") {
+                root.toggleFlatten()
             }
         }
 
@@ -7618,6 +7786,53 @@ Window {
             retryable: bool
         ): void {
             instantiate().openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: duplicateFinderDialog
+        anchors.fill: parent
+        z: 1009
+        surface: Component {
+            DuplicateFinderDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(path: string): void {
+            instantiate().open(path);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: checksumDialog
+        anchors.fill: parent
+        z: 1010
+        surface: Component {
+            ChecksumDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+
+                onClosed: root.modalClosed()
+            }
+        }
+        function openVerify(path: string): void {
+            instantiate().openVerify(path);
+        }
+        function openGenerate(paths: list<string>, directory: string): void {
+            instantiate().openGenerate(paths, directory);
         }
         function close(): void {
             if (content !== null)
@@ -8272,6 +8487,24 @@ Window {
         onActivated: root.toggleSizeUnits()
     }
 
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.toggleFlatten")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
+        onActivated: root.toggleFlatten()
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.toggleShelf")
+        enabled: !root.modalOpen && sequence !== ""
+        onActivated: root.toggleShelf()
+    }
+
+    Shortcut {
+        sequence: root.shortcutSequence("explorer.findDuplicates")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
+        onActivated: root.openFindDuplicates("")
+    }
+
     /// One Escape handler for whichever overlay is on top. Per-overlay
     /// shortcuts would race each other when two are visible.
     Shortcut {
@@ -8295,6 +8528,10 @@ Window {
                 moveToDialog.close()
             else if (locksmithDialog.shown)
                 locksmithDialog.close()
+            else if (duplicateFinderDialog.shown)
+                duplicateFinderDialog.close()
+            else if (checksumDialog.shown)
+                checksumDialog.close()
             else if (openWithDialog.shown)
                 openWithDialog.dismiss()
             else if (namePrompt.shown)

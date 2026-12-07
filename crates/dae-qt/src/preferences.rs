@@ -51,6 +51,7 @@ const SIZE_UNITS: &[&str] = &["binary", "decimal"];
 const GRID_THUMBS: &[&str] = &["portrait", "square"];
 const TIMESTAMP_FORMATS: &[&str] = &["relative", "absolute"];
 const NEW_TAB_TARGETS: &[&str] = &["current", "home", "overview"];
+const TYPING_ACTIONS: &[&str] = &["jump", "filter"];
 const TOOLBAR_EXTRA_IDS: &[&str] = &["newFolder", "split", "terminal", "copyPath", "hidden"];
 
 /// One named search: the query and everything the bar needs to re-run it
@@ -123,6 +124,7 @@ struct StoredPrefs {
     confirm_delete: bool,
     timestamp_format: String,
     new_tab_target: String,
+    typing_action: String,
     search_history: Vec<String>,
     saved_searches: Vec<SavedSearch>,
 }
@@ -179,6 +181,7 @@ impl Default for StoredPrefs {
             confirm_delete: true,
             timestamp_format: "relative".to_owned(),
             new_tab_target: "current".to_owned(),
+            typing_action: "jump".to_owned(),
             search_history: Vec::new(),
             saved_searches: Vec::new(),
         }
@@ -311,6 +314,7 @@ impl StoredPrefs {
         boolean("confirmDelete", &mut self.confirm_delete);
         string("timestampFormat", TIMESTAMP_FORMATS, &mut self.timestamp_format);
         string("newTabTarget", NEW_TAB_TARGETS, &mut self.new_tab_target);
+        string("typingAction", TYPING_ACTIONS, &mut self.typing_action);
         if let Some(value) = fields.get("searchHistory") {
             self.search_history = serde_json::from_str(value).unwrap_or_default();
             self.search_history.truncate(SEARCH_HISTORY_LIMIT);
@@ -390,6 +394,7 @@ impl StoredPrefs {
         write(&mut out, "confirmDelete", bool_text(self.confirm_delete));
         write(&mut out, "timestampFormat", &self.timestamp_format);
         write(&mut out, "newTabTarget", &self.new_tab_target);
+        write(&mut out, "typingAction", &self.typing_action);
         // One line of JSON: the INI reader is line-based, so a newline-
         // separated list would end the value at the first entry.
         if let Ok(encoded) = serde_json::to_string(&self.search_history) {
@@ -672,6 +677,7 @@ pub struct ExplorerPrefs {
     confirm_delete: bool,
     timestamp_format: String,
     new_tab_target: String,
+    typing_action: String,
     search_history: String,
     saved_searches: String,
     current_path: String,
@@ -734,6 +740,7 @@ impl ExplorerPrefs {
             confirm_delete: prefs.confirm_delete,
             timestamp_format: String::from(prefs.timestamp_format.as_str()),
             new_tab_target: String::from(prefs.new_tab_target.as_str()),
+            typing_action: String::from(prefs.typing_action.as_str()),
             search_history: String::from(
                 serde_json::to_string(&prefs.search_history)
                     .unwrap_or_else(|_| "[]".to_owned())
@@ -793,6 +800,7 @@ impl ExplorerPrefs {
             confirm_delete: self.confirm_delete,
             timestamp_format: self.timestamp_format.clone(),
             new_tab_target: self.new_tab_target.clone(),
+            typing_action: self.typing_action.clone(),
             search_history: serde_json::from_str(&self.search_history).unwrap_or_default(),
             saved_searches: serde_json::from_str(&self.saved_searches).unwrap_or_default(),
         }
@@ -955,6 +963,7 @@ impl ExplorerPrefs {
         set_confirm_delete(bool) => confirm_delete, confirm_delete_changed;
         set_timestamp_format(String) => timestamp_format, timestamp_format_changed;
         set_new_tab_target(String) => new_tab_target, new_tab_target_changed;
+        set_typing_action(String) => typing_action, typing_action_changed;
     }
 }
 
@@ -1142,6 +1151,11 @@ impl ExplorerPrefs {
         Member = new_tab_target,
         Notify = new_tab_target_changed
     );
+    qproperty!(
+        "typingAction",
+        Member = typing_action,
+        Notify = typing_action_changed
+    );
 
     #[qsignal]
     fn view_mode_changed(&mut self);
@@ -1235,6 +1249,8 @@ impl ExplorerPrefs {
     fn timestamp_format_changed(&mut self);
     #[qsignal]
     fn new_tab_target_changed(&mut self);
+    #[qsignal]
+    fn typing_action_changed(&mut self);
 
     /// `grid`, `column` or `list` for a directory with no stored layout,
     /// from its contents.
@@ -1405,6 +1421,7 @@ impl ExplorerPrefs {
             "sizeUnits" => SIZE_UNITS,
             "timestampFormat" => TIMESTAMP_FORMATS,
             "newTabTarget" => NEW_TAB_TARGETS,
+            "typingAction" => TYPING_ACTIONS,
             _ => return,
         };
         if !allowed.contains(&value.as_str()) {
@@ -1532,6 +1549,14 @@ impl ExplorerPrefs {
                     return;
                 }
                 self.set_new_tab_target(next);
+                true
+            }
+            "typingAction" => {
+                let next = String::from(value.as_str());
+                if self.typing_action == next {
+                    return;
+                }
+                self.set_typing_action(next);
                 true
             }
             _ => false,
@@ -2088,11 +2113,12 @@ mod tests {
         assert!(prefs.confirm_delete);
         assert_eq!(prefs.timestamp_format, "relative");
         assert_eq!(prefs.new_tab_target, "current");
+        assert_eq!(prefs.typing_action, "jump");
         assert_eq!(prefs.toolbar_extras, "");
 
         prefs.apply_document(
             "singleClickOpen=true\nconfirmTrash=true\nconfirmDelete=false\n\
-             timestampFormat=absolute\nnewTabTarget=overview\n\
+             timestampFormat=absolute\nnewTabTarget=overview\ntypingAction=filter\n\
              toolbarExtras=split,bogus,terminal\n",
         );
         assert!(prefs.single_click_open);
@@ -2100,6 +2126,7 @@ mod tests {
         assert!(!prefs.confirm_delete);
         assert_eq!(prefs.timestamp_format, "absolute");
         assert_eq!(prefs.new_tab_target, "overview");
+        assert_eq!(prefs.typing_action, "filter");
         assert_eq!(prefs.toolbar_extras, "split,terminal");
 
         let mut reparsed = StoredPrefs::default();
@@ -2107,8 +2134,9 @@ mod tests {
         assert_eq!(reparsed, prefs);
 
         let mut invalid = StoredPrefs::default();
-        invalid.apply_document("timestampFormat=bogus\nnewTabTarget=bogus\n");
+        invalid.apply_document("timestampFormat=bogus\nnewTabTarget=bogus\ntypingAction=bogus\n");
         assert_eq!(invalid.timestamp_format, "relative");
         assert_eq!(invalid.new_tab_target, "current");
+        assert_eq!(invalid.typing_action, "jump");
     }
 }

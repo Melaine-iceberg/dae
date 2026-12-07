@@ -15,6 +15,7 @@ Item {
     property string activePath: ""
     property bool trashActive: false
     property int trashCount: 0
+    property bool remoteActive: false
     property real dpr: Screen.devicePixelRatio
 
     /// The volume tree expansion lives on the sidebar, not in the delegate:
@@ -49,6 +50,10 @@ Item {
     signal discoveredActivated(string protocol, string host, string port)
     /// A folder row could not be expanded. The window owns the toast.
     signal errorRequested(string message)
+    signal shelfCopyHereRequested(var paths)
+    signal shelfMoveHereRequested(var paths)
+    signal shelfCompressRequested(var paths)
+    signal shelfBulkRenameRequested(var paths)
 
     /// A folder drag is hovering the favorites group, which is the add target.
     /// Set by the section header and the empty hint row, so both light while
@@ -1230,7 +1235,7 @@ Item {
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: trashArea.top
+        anchors.bottom: shelfArea.top
         visible: tags.length > 0
         height: visible ? 32 + tagList.height + 8 : 0
 
@@ -1361,6 +1366,21 @@ Item {
                 }
             }
         }
+    }
+
+    ShelfPanel {
+        id: shelfArea
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: trashArea.top
+        activeDirectory: root.activePath
+        remoteActive: root.remoteActive
+        dpr: root.dpr
+
+        onCopyHereRequested: function (paths) { root.shelfCopyHereRequested(paths) }
+        onMoveHereRequested: function (paths) { root.shelfMoveHereRequested(paths) }
+        onCompressRequested: function (paths) { root.shelfCompressRequested(paths) }
+        onBulkRenameRequested: function (paths) { root.shelfBulkRenameRequested(paths) }
     }
 
     /// The bin is a fixed destination at the bottom, not a path the model

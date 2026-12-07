@@ -191,6 +191,7 @@ Item {
     }
 
     function command(id: string, label: string, hint: string, glyph: string, group: string): var {
+        const py = Workspace.pinyinKeys(label)
         return {
             group: group,
             label: label,
@@ -198,7 +199,7 @@ Item {
             glyph: glyph,
             kind: "command",
             value: id,
-            keywords: label + " " + id
+            keywords: label + " " + id + (py !== "" ? " " + py : "")
         }
     }
 
@@ -264,13 +265,24 @@ Item {
             root.command("toggle-inspector", qsTr("切换检查器"),
                          root.shortcutHint("app.toggleInspector", "Ctrl+I"),
                          "panel", qsTr("文件")),
-            root.command("toggle-sidebar", qsTr("切换侧栏"), root.chord("Mod+B"), "panel", qsTr("文件"))
+            root.command("toggle-sidebar", qsTr("切换侧栏"), root.chord("Mod+B"), "panel", qsTr("文件")),
+            root.command("toggle-shelf", qsTr("显示/隐藏暂存篮"),
+                         root.shortcutHint("explorer.toggleShelf", ""), "plus", qsTr("文件")),
+            root.command("find-duplicates", qsTr("查找重复文件…"),
+                         root.shortcutHint("explorer.findDuplicates", ""), "copy", qsTr("文件")),
+            root.command("generate-checksums", qsTr("生成校验清单 (.sha256 / .md5)…"),
+                         "", "check", qsTr("文件")),
+            root.command("verify-checksum", qsTr("校验当前清单 (.sha256 / .md5 / .sha1)"),
+                         "", "check", qsTr("文件"))
         ]
         // Trash and terminal have no remote implementation, so neither row
         // should be offered on a network tab.
         return root.remoteLocation
             ? items.filter(function (item) {
                 return item.value !== "trash-selection" && item.value !== "open-terminal"
+                    && item.value !== "find-duplicates"
+                    && item.value !== "generate-checksums"
+                    && item.value !== "verify-checksum"
             })
             : items
     }
@@ -313,6 +325,9 @@ Item {
             root.command("hidden-files", qsTr("显示隐藏文件"),
                          root.shortcutHint("explorer.toggleHidden", "Ctrl+H"),
                          "", qsTr("视图")),
+            root.command("toggle-flatten", qsTr("压平视图（展开子目录）"),
+                         root.shortcutHint("explorer.toggleFlatten", "Ctrl+Shift+B"),
+                         "branch", qsTr("视图")),
             root.command("filters-reset", qsTr("清除过滤"), "", "close", qsTr("视图"))
         ]
     }
@@ -328,6 +343,13 @@ Item {
         root.commandsDirty = false
     }
 
+    function normalizeJumpKey(path: string): string {
+        let p = String(path).trim()
+        if (p.length > 3)
+            p = p.replace(/[\\/]+$/, "")
+        return Qt.platform.os === "windows" ? p.replace(/\//g, "\\").toLowerCase() : p
+    }
+
     function refreshOverviewCache() {
         const items = []
         if (root.overviewModel === null) {
@@ -335,12 +357,32 @@ Item {
             root.overviewDirty = false
             return
         }
+        const frecencyByPath = ({})
+        let frecencyRows = []
+        try {
+            frecencyRows = JSON.parse(root.overviewModel.frecencyJson())
+        } catch (error) {
+            frecencyRows = []
+        }
+        for (let i = 0; i < frecencyRows.length; i += 1) {
+            const entry = frecencyRows[i]
+            const key = root.normalizeJumpKey(entry.path)
+            const bonus = Math.min(48, Math.round(Math.log(1 + Math.max(0, entry.score || 0)) * 12))
+            frecencyByPath[key] = {
+                bonus: bonus,
+                keywords: entry.keywords || "",
+                score: entry.score || 0,
+                entry: entry
+            }
+        }
+
         let rows = []
         try {
             rows = JSON.parse(root.overviewModel.rowsJson())
         } catch (error) {
             rows = []
         }
+        const seenPaths = ({})
         for (let index = 0; index < rows.length; index += 1) {
             const row = rows[index]
             const kind = row.kind
@@ -348,7 +390,12 @@ Item {
             const path = row.path
             const detail = row.detail
             const isDir = row.isDir
+            const py = Workspace.pinyinKeys(name)
+            const fk = root.normalizeJumpKey(path)
+            const fdata = frecencyByPath[fk]
+            const fbonus = fdata !== undefined ? fdata.bonus : 0
             if (kind === "favorite") {
+                seenPaths[fk] = true
                 items.push({
                     group: qsTr("已固定"),
                     label: name,
@@ -356,9 +403,11 @@ Item {
                     glyph: "star",
                     kind: "navigate",
                     value: path,
-                    keywords: qsTr("已固定 固定 favorite ") + path
+                    frecencyBonus: fbonus + 6,
+                    keywords: qsTr("已固定 固定 favorite ") + path + (py !== "" ? " " + py : "")
                 })
             } else if (kind === "recent") {
+                seenPaths[fk] = true
                 items.push({
                     group: qsTr("最近"),
                     label: name,
@@ -366,9 +415,11 @@ Item {
                     glyph: isDir ? "folder" : "file",
                     kind: isDir ? "navigate" : "file",
                     value: path,
-                    keywords: qsTr("最近 recent ") + path
+                    frecencyBonus: isDir ? fbonus : 0,
+                    keywords: qsTr("最近 recent ") + path + (py !== "" ? " " + py : "")
                 })
             } else if (kind === "project") {
+                seenPaths[fk] = true
                 items.push({
                     group: qsTr("项目"),
                     label: name,
@@ -376,9 +427,30 @@ Item {
                     glyph: "folder",
                     kind: "navigate",
                     value: path,
-                    keywords: qsTr("项目 project ") + detail
+                    frecencyBonus: fbonus + 8,
+                    keywords: qsTr("项目 project ") + detail + (py !== "" ? " " + py : "")
                 })
             }
+        }
+        // Append high-frecency directories that aged out of the top recent slice
+        for (let i = 0; i < frecencyRows.length; i += 1) {
+            const entry = frecencyRows[i]
+            const key = root.normalizeJumpKey(entry.path)
+            if (seenPaths[key] === true)
+                continue
+            seenPaths[key] = true
+            const fdata = frecencyByPath[key]
+            items.push({
+                group: qsTr("常去目录"),
+                label: entry.name,
+                hint: entry.path,
+                glyph: "folder",
+                kind: "navigate",
+                value: entry.path,
+                frecencyBonus: fdata !== undefined ? fdata.bonus : 0,
+                keywords: qsTr("常去") + " frequent " + entry.path
+                    + (entry.keywords ? " " + entry.keywords : "")
+            })
         }
         root.cachedOverview = items
         root.overviewDirty = false
@@ -406,14 +478,16 @@ Item {
         for (let index = 0; index < limit; index += 1) {
             const isDir = paletteSearchModel.isDirectoryAt(index)
             const path = paletteSearchModel.pathAt(index)
+            const name = paletteSearchModel.nameAt(index)
+            const py = Workspace.pinyinKeys(name)
             items.push({
                 group: qsTr("文件"),
-                label: paletteSearchModel.nameAt(index),
+                label: name,
                 hint: paletteSearchModel.relativePathAt(index),
                 glyph: isDir ? "folder" : "file",
                 kind: isDir ? "navigate" : "file",
                 value: path,
-                keywords: qsTr("文件 file search ") + path
+                keywords: qsTr("文件 file search ") + path + (py !== "" ? " " + py : "")
             })
         }
         return items
@@ -498,17 +572,28 @@ Item {
         const buckets = []
         const byGroup = ({})
         if (q.length === 0) {
-            // Registration order, which keeps each source's own ordering.
+            // Registration order, but promote frequented directories inside 位置
+            // so recent+frequent targets surface immediately.
             for (let index = 0; index < candidates.length; index += 1) {
                 const item = candidates[index]
                 const label = root.displayGroup(item)
                 let bucket = byGroup[label]
                 if (bucket === undefined) {
-                    bucket = { group: label, entries: [] }
+                    bucket = { group: label, entries: [], topScore: 0 }
                     byGroup[label] = bucket
                     buckets.push(bucket)
                 }
-                bucket.entries.push({ item: item, indices: [] })
+                bucket.entries.push({ item: item, indices: [],
+                                      bonus: item.frecencyBonus || 0, order: index })
+            }
+            for (let b = 0; b < buckets.length; b += 1) {
+                if (buckets[b].group === qsTr("位置")) {
+                    buckets[b].entries.sort(function (left, right) {
+                        if (right.bonus !== left.bonus)
+                            return right.bonus - left.bonus
+                        return left.order - right.order
+                    })
+                }
             }
         } else {
             const ranked = []
@@ -518,7 +603,8 @@ Item {
                                                + " " + item.keywords)
                 if (match === null)
                     continue
-                ranked.push({ item: item, score: match.score, indices: match.indices,
+                const weightedScore = match.score + (item.frecencyBonus || 0)
+                ranked.push({ item: item, score: weightedScore, indices: match.indices,
                               order: index })
             }
             ranked.sort(function (left, right) {
@@ -533,14 +619,18 @@ Item {
                 const label = root.displayGroup(entry.item)
                 let bucket = byGroup[label]
                 if (bucket === undefined) {
-                    bucket = { group: label, entries: [] }
+                    bucket = { group: label, entries: [], topScore: entry.score }
                     byGroup[label] = bucket
                     buckets.push(bucket)
+                } else if (entry.score > bucket.topScore) {
+                    bucket.topScore = entry.score
                 }
                 bucket.entries.push(entry)
             }
         }
         buckets.sort(function (left, right) {
+            if (q.length > 0 && right.topScore !== left.topScore)
+                return right.topScore - left.topScore
             return root.groupRank(left.group) - root.groupRank(right.group)
         })
         for (let index = 0; index < buckets.length; index += 1) {

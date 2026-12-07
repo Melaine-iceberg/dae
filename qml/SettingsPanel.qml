@@ -294,6 +294,10 @@ FocusScope {
                   detail: qsTr("直接切换到 Miller 分栏") },
                 { id: "explorer.toggleSizeUnits", label: qsTr("切换大小单位"),
                   detail: qsTr("在 KB/MB 与 KiB/MiB 之间切换") },
+                { id: "explorer.toggleFlatten", label: qsTr("压平视图"),
+                  detail: qsTr("将当前文件夹子目录中的文件平铺列出") },
+                { id: "explorer.toggleShelf", label: qsTr("暂存篮"),
+                  detail: qsTr("显示或隐藏侧栏暂存篮") },
                 { id: "explorer.terminalJumpFolder", label: qsTr("终端跳转当前目录"),
                   detail: qsTr("让内嵌终端 cd 到当前标签的文件夹") }
             ]
@@ -331,6 +335,8 @@ FocusScope {
                   detail: qsTr("统计选中文件夹占用的空间") },
                 { id: "explorer.compareHashes", label: qsTr("比较 SHA-256"),
                   detail: qsTr("比较两个本地文件的 SHA-256") },
+                { id: "explorer.findDuplicates", label: qsTr("查找重复文件"),
+                  detail: qsTr("扫描当前目录中的重复文件") },
                 { id: "explorer.duplicate", label: qsTr("创建副本"),
                   detail: qsTr("在同目录创建选中项的副本") },
                 { id: "explorer.createShortcut", label: qsTr("创建快捷方式"),
@@ -897,6 +903,26 @@ FocusScope {
                                 label: qsTr("单击打开")
                                 selected: ExplorerPrefs.singleClickOpen
                                 onClicked: ExplorerPrefs.setBool("singleClickOpen", true)
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: qsTr("直接键入行为")
+                        description: qsTr("在列表内直接按下字符键时，按拼音首字母跳行定位或打开即时过滤栏。")
+                        onReset: ExplorerPrefs.setString("typingAction", "jump")
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("跳行定位")
+                                selected: ExplorerPrefs.typingAction !== "filter"
+                                onClicked: ExplorerPrefs.setString("typingAction", "jump")
+                            }
+                            ChoiceChip {
+                                label: qsTr("即时过滤")
+                                selected: ExplorerPrefs.typingAction === "filter"
+                                onClicked: ExplorerPrefs.setString("typingAction", "filter")
                             }
                         }
                     }
