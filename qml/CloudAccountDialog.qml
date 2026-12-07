@@ -45,9 +45,12 @@ Item {
         root.copied = false
         root.errorText = ""
         root.visible = true
+        modalFrame.activateModal()
         Qt.callLater(function () {
-            if (root.visible)
+            if (root.visible) {
+                modalFrame.activateModal()
                 clientIdField.inputItem.forceActiveFocus()
+            }
         })
     }
 
@@ -119,14 +122,6 @@ Item {
         copyReset.restart()
     }
 
-    Keys.onEscapePressed: root.dismiss()
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
-
     Timer {
         id: copyReset
         interval: 1500
@@ -140,40 +135,22 @@ Item {
         opacity: 0
     }
 
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: root.dismiss()
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: card
-    }
-
-    Rectangle {
-        id: card
-        anchors.centerIn: parent
-        width: Math.min(490, root.width - 48)
-        height: 470
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.Accessible.name
+        panelWidth: Math.min(490, root.width - 48)
+        panelHeight: 470
         radius: Theme.radiusXl
-        color: "transparent"
 
-        Glass { radius: Theme.radiusXl }
-        border.width: 1
-        border.color: Theme.overlayLine
+        onScrimCanceled: root.dismiss()
+        onEscapePressed: root.dismiss()
 
-        MouseArea {
+        Item {
+            id: card
             anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
 
         DialogHeader {
             width: parent.width
@@ -416,6 +393,7 @@ Item {
                 hoverEnabled: true
                 onClicked: root.dismiss()
             }
+        }
         }
     }
 

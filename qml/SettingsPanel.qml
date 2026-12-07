@@ -526,7 +526,14 @@ FocusScope {
         root.captureId = id
         root.captureLabel = label
         root.shortcutError = ""
+        captureOverlay.activateModal()
         captureLayer.forceActiveFocus()
+        Qt.callLater(function () {
+            if (root.capturing) {
+                captureOverlay.activateModal()
+                captureLayer.forceActiveFocus()
+            }
+        })
     }
 
     function cancelCapture(): void {
@@ -737,10 +744,8 @@ FocusScope {
         id: panel
         anchors.fill: parent
         anchors.topMargin: Theme.shellTitle
-        color: "transparent"
+        color: Theme.hasBackground ? Theme.content : Theme.canvas
         clip: true
-
-        Glass { radius: 0 }
 
         MouseArea {
             anchors.fill: parent
@@ -3084,36 +3089,26 @@ FocusScope {
         }
 
         // ------------------------------------------------------------ capture
-        FocusScope {
-            id: captureLayer
+        ModalOverlay {
+            id: captureOverlay
             anchors.fill: parent
-            visible: root.captureId !== ""
-            focus: visible
-            z: 50
+            active: root.captureId !== ""
+            dark: root.dark
+            accessibleTitle: qsTr("设置快捷键")
+            panelWidth: Math.min(420, root.width - 64)
+            panelHeight: 164
+            radius: Theme.radiusXl
+            closeOnScrim: false
+            interceptKeys: false
 
-            Keys.onPressed: function (event) {
-                root.handleCaptureKey(event)
-            }
-
-            MouseArea {
+            FocusScope {
+                id: captureLayer
                 anchors.fill: parent
-                acceptedButtons: Qt.AllButtons
-            }
+                focus: true
 
-            Rectangle {
-                anchors.fill: parent
-                color: Theme.scrim
-            }
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: Math.min(420, parent.width - 64)
-                height: 164
-                radius: Theme.radiusXl
-                color: "transparent"
-                border.width: 0
-
-                Glass { radius: Theme.radiusXl }
+                Keys.onPressed: function (event) {
+                    root.handleCaptureKey(event)
+                }
 
                 Text {
                     x: 22; y: 20

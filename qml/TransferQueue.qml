@@ -25,17 +25,28 @@ Item {
 
     property bool dark: true
     property color accent: Theme.accent
+    property bool everOpened: false
+    property bool hadFocus: false
+    property int openEpoch: 0
+    property var hostBounds: ({
+        "gx": 0,
+        "gy": 0,
+        "sx": 0,
+        "sy": 0,
+        "sw": 1920,
+        "sh": 1080
+    })
+
+    property real windowOpacity: root.visible ? 1 : 0
+    Behavior on windowOpacity {
+        enabled: Theme.motion
+        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+    }
+
+    readonly property Window hostWindow: root.Window.window
 
     visible: false
-    /// Arrives rather than appears. Hiding stays instant: a menu that fades
-    /// out is a menu that ignores the next click.
-    opacity: visible ? 1 : 0
-    Behavior on opacity {
-        enabled: Theme.motion
-        OpacityAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
-    }
-    focus: visible
-    z: 1002
+    Accessible.ignored: true
 
     readonly property color panelColor: Theme.raised
     readonly property color borderColor: Theme.line
@@ -119,8 +130,31 @@ Item {
     /// the window rather than to the chip: at 326 px it would otherwise jump
     /// sideways every time the progress digits changed width.
     function openAbove(x: real, y: real): void {
+        root.openEpoch += 1
+        root.hadFocus = false
+        root.everOpened = true
+        root.speedMenuOpen = false
+        root.hostBounds = queueWindow.anchorBounds(0, 0)
+        queueWindow.ensureAttached()
+        queueWindow.syncBackdrop()
         root.visible = true
-        root.forceActiveFocus()
+        Qt.callLater(root.activateQueue, root.openEpoch)
+    }
+
+    function activateQueue(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch)
+            return
+        queueWindow.raise()
+        queueWindow.requestActivate()
+        queueScope.forceActiveFocus()
+    }
+
+    function deactivateCheck(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch || !root.hadFocus)
+            return
+        if (queueWindow.active || (speedWindow.visible && speedWindow.active))
+            return
+        root.close()
     }
 
     function close(): void {
@@ -128,37 +162,97 @@ Item {
         root.visible = false
     }
 
-    Keys.onEscapePressed: root.close()
-
-    MouseArea {
-        Accessible.ignored: true
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        onClicked: root.close()
-        onWheel: root.close()
+    Connections {
+        target: root.hostWindow
+        function onXChanged(): void { if (root.visible) root.close() }
+        function onYChanged(): void { if (root.visible) root.close() }
+        function onWidthChanged(): void { if (root.visible) root.close() }
+        function onHeightChanged(): void { if (root.visible) root.close() }
+        function onClosing(): void { if (root.visible) root.close() }
     }
 
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: panel
+    Connections {
+        target: Qt.application
+        function onStateChanged(): void {
+            if (root.visible && Qt.application.state !== Qt.ApplicationActive)
+                root.close()
+        }
     }
 
-    Rectangle {
-        id: panel
+    BackdropWindow {
+        id: queueWindow
+
+        hostWindow: root.hostWindow
+        darkTheme: root.dark
+        cornerRadius: Theme.radiusLg
+        dismissOnHostInput: true
+        grabPopupOnWayland: true
+
+        visible: root.everOpened
+            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+        opacity: root.windowOpacity
+
+        readonly property real hostSpanW: root.hostWindow !== null
+            ? root.hostWindow.width : 1180
+        readonly property real hostSpanH: root.hostWindow !== null
+            ? root.hostWindow.height : 780
 
         width: 326
-        height: Math.min(320, body.height + header.height + 8)
-        x: Math.round((root.width - width) / 2)
-        y: root.height - height - 32
-        radius: Theme.radiusLg
-        color: "transparent"
-        border.width: 0
+        height: Math.max(88, Math.min(320, Math.round(body.height + header.height + 8)))
+        x: Math.round(Math.max(root.hostBounds.sx + 8,
+                               Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
+                                        root.hostBounds.sx + root.hostBounds.sw - width - 8)))
+        y: Math.round(Math.max(root.hostBounds.sy + 8,
+                               Math.min(root.hostBounds.gy + hostSpanH - height - 32,
+                                        root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        Glass { radius: Theme.radiusLg }
+        onActiveChanged: {
+            if (active)
+                root.hadFocus = true
+            else if (root.visible && root.hadFocus)
+                Qt.callLater(root.deactivateCheck, root.openEpoch)
+        }
 
-        Item {
-            id: header
+        onVisibleChanged: {
+            if (useNativePopup && !visible && root.visible)
+                root.close()
+            if (!visible)
+                root.speedMenuOpen = false
+        }
+
+        onClosing: function (close) {
+            if (!useNativePopup) {
+                close.accepted = false
+                if (root.visible)
+                    root.close()
+            }
+        }
+
+        FocusScope {
+            id: queueScope
+            anchors.fill: parent
+            focus: true
+            Accessible.role: Accessible.PopupMenu
+            Accessible.ignored: !root.visible
+
+            Keys.onEscapePressed: {
+                if (root.speedMenuOpen)
+                    root.speedMenuOpen = false
+                else
+                    root.close()
+            }
+
+            Rectangle {
+                id: panel
+
+                anchors.fill: parent
+                radius: queueWindow.plateRadius
+                color: queueWindow.plateColor
+                border.width: queueWindow.plateBorderWidth
+                border.color: queueWindow.plateBorderColor
+
+                Item {
+                    id: header
             width: parent.width
             height: Theme.controlMd
 
@@ -265,77 +359,109 @@ Item {
             }
         }
 
-        // The rate menu. Above the header, so it never covers the rows the
-        // user is watching; it closes on selection, on Esc and with the plate.
-        Rectangle {
-            id: speedMenu
+        // The rate menu. Floats above the header in its own non-activating
+        // BackdropWindow so it matches the queue's Acrylic chrome without
+        // clipping or stealing focus.
+        BackdropWindow {
+            id: speedWindow
 
-            visible: root.speedMenuOpen
+            hostWindow: queueWindow
+            darkTheme: root.dark
+            cornerRadius: Theme.radiusMd
+            nonActivating: true
+            dismissOnHostInput: false
+            grabPopupOnWayland: true
+
+            property var speedBounds: ({
+                "gx": 0,
+                "gy": 0,
+                "sx": 0,
+                "sy": 0,
+                "sw": 1920,
+                "sh": 1080
+            })
+
+            visible: root.visible && root.speedMenuOpen
             width: 132
-            height: speedColumn.height + 8
-            x: panel.width - width - 8
-            y: -height - 6
-            z: 2
-            radius: Theme.radiusMd
-            color: "transparent"
-            border.width: 0
+            height: Math.max(36, Math.round(speedColumn.height + 8))
+            x: Math.round(Math.max(speedBounds.sx + 8,
+                                   Math.min(speedBounds.gx,
+                                            speedBounds.sx + speedBounds.sw - width - 8)))
+            y: Math.round(Math.max(speedBounds.sy + 8,
+                                   Math.min(speedBounds.gy - height - 6,
+                                            speedBounds.sy + speedBounds.sh - height - 8)))
 
-            Glass { radius: Theme.radiusMd }
+            onVisibleChanged: {
+                if (visible) {
+                    speedBounds = speedWindow.anchorBounds(queueWindow.width - width - 8, 0)
+                    speedWindow.ensureAttached()
+                    speedWindow.syncBackdrop()
+                }
+            }
 
-            Column {
-                id: speedColumn
-                y: 4
-                width: parent.width
+            Rectangle {
+                id: speedMenu
+                anchors.fill: parent
+                radius: speedWindow.plateRadius
+                color: speedWindow.plateColor
+                border.width: speedWindow.plateBorderWidth
+                border.color: speedWindow.plateBorderColor
 
-                Repeater {
-                    model: root.speedPresets
+                Column {
+                    id: speedColumn
+                    y: 4
+                    width: parent.width
 
-                    Rectangle {
-                        id: preset
-                        required property var modelData
+                    Repeater {
+                        model: root.speedPresets
 
-                        width: speedColumn.width
-                        height: Theme.controlMd
-                        color: presetMouse.containsMouse ? Theme.hover : "transparent"
+                        Rectangle {
+                            id: preset
+                            required property var modelData
 
-                        readonly property bool active: Workspace.transferSpeedLimit === modelData.kib
+                            width: speedColumn.width
+                            height: Theme.controlMd
+                            color: presetMouse.containsMouse ? Theme.hover : "transparent"
 
-                        Text {
-                            x: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: preset.modelData.label
-                            color: preset.active
-                                ? Theme.accent
-                                : (presetMouse.containsMouse ? root.textColor : root.mutedColor)
-                            font.pixelSize: Theme.typeCaption
-                            textFormat: Text.PlainText
-                        }
+                            readonly property bool active: Workspace.transferSpeedLimit === modelData.kib
 
-                        Glyph {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 12
-                            height: 12
-                            visible: preset.active
-                            kind: "check"
-                            tint: Theme.accent
-                        }
+                            Text {
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: preset.modelData.label
+                                color: preset.active
+                                    ? Theme.accent
+                                    : (presetMouse.containsMouse ? root.textColor : root.mutedColor)
+                                font.pixelSize: Theme.typeCaption
+                                textFormat: Text.PlainText
+                            }
 
-                        Accessible.role: Accessible.Button
-                        Accessible.name: preset.modelData.label
-                        Accessible.onPressAction: {
-                            Workspace.applyTransferSpeedLimit(preset.modelData.kib)
-                            root.speedMenuOpen = false
-                        }
+                            Glyph {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 12
+                                height: 12
+                                visible: preset.active
+                                kind: "check"
+                                tint: Theme.accent
+                            }
 
-                        MouseArea {
-                            id: presetMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: {
+                            Accessible.role: Accessible.Button
+                            Accessible.name: preset.modelData.label
+                            Accessible.onPressAction: {
                                 Workspace.applyTransferSpeedLimit(preset.modelData.kib)
                                 root.speedMenuOpen = false
+                            }
+
+                            MouseArea {
+                                id: presetMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: {
+                                    Workspace.applyTransferSpeedLimit(preset.modelData.kib)
+                                    root.speedMenuOpen = false
+                                }
                             }
                         }
                     }
@@ -436,6 +562,8 @@ Item {
                         font.pixelSize: Theme.typeMicro
                     }
                 }
+            }
+        }
             }
         }
     }

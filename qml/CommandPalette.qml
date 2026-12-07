@@ -51,21 +51,8 @@ Item {
         && paletteSearchModel.busy
 
     visible: false
-    /// Arrives rather than appears. Hiding stays instant: a menu that fades
-    /// out is a menu that ignores the next click.
-    opacity: visible ? 1 : 0
-    Behavior on opacity {
-        enabled: Theme.motion
-        OpacityAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
-    }
-    focus: visible
     z: 1200
-
-    /// One dialog, one name: everything inside it is announced relative to the
-    /// surface, so the scrim's click target and the keycaps never turn up as
-    /// controls of their own.
-    Accessible.role: Accessible.Dialog
-    Accessible.name: qsTr("命令面板")
+    Accessible.ignored: true
 
     signal activated(string kind, string value)
     signal closed()
@@ -93,10 +80,13 @@ Item {
         root.overviewDirty = true
         root.visible = true
         root.rebuild()
+        modalFrame.activateModal()
         input.forceActiveFocus()
         Qt.callLater(function () {
-            if (root.visible)
+            if (root.visible) {
+                modalFrame.activateModal()
                 input.forceActiveFocus()
+            }
         })
     }
 
@@ -725,51 +715,23 @@ Item {
     onShortcutMapChanged: root.commandsDirty = true
     onIsMacChanged: root.commandsDirty = true
 
-    // The overlay dims the window, eats its own clicks and closes on the empty
-    // space, like every other modal in this shell.
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: root.closePalette()
-
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: panel
-    }
-
-    Rectangle {
-        id: panel
-
-        anchors.horizontalCenter: parent.horizontalCenter
-        // §7.5: 15 % down from the top of the window. A fixed 64 was tied to
-        // the old 800-high design; the palette belongs at the same optical
-        // height on any window.
-        y: Math.round(root.height * 0.15)
-        width: Math.min(560, root.width - 32)
-        height: Math.min(430, root.height - y - 96)
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: qsTr("命令面板")
+        panelWidth: Math.min(560, root.width - 32)
+        topRatio: 0.15
+        panelHeight: Math.min(430, root.height - Math.round(root.height * 0.15) - 96)
         radius: Theme.radiusXl
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.overlayLine
+        animateIn: true
+        onScrimCanceled: root.closePalette()
+        onEscapePressed: root.closePalette()
 
-        /// The palette appears where it belongs; hiding stays instant so the
-        /// next open never stacks on a departing one.
-        Glass { radius: Theme.radiusXl }
-
-        MouseArea {
+        Item {
+            id: panel
             anchors.fill: parent
-            acceptedButtons: Qt.NoButton
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
 
         // Search bar: a 40 dp well with the small desktop corner, inset from
         // the panel's top edge. The palette's own chord is stated by the
@@ -1180,6 +1142,7 @@ Item {
                 color: Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
             }
+        }
         }
     }
 }

@@ -1,13 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import dae 1.0
 
 // The outcome line: one M3 snackbar per finished operation, stacked at the
 // bottom centre of the content area.
 //
-// The snackbar is `inverseSurface` with `inverseOnSurface` text, a 12 dp
-// corner and a pill undo action in `inversePrimary`; the error mark borrows
-// the error container so it stays legible on both inverse surfaces. At most
-// three at once, 4.5 s each (8 s when it offers an undo).
+// The snackbar uses inverse dark acrylic (`inverseSurface` with
+// `inverseOnSurface` text), rounded corners, and a pill undo action in
+// `inversePrimary`. Hosted in non-activating OS BackdropWindows where positioned
+// overlays are supported (Windows/macOS/X11) so blur matches menus and dialogs,
+// with a matching inverse fallback on Wayland.
 Item {
     id: root
 
@@ -18,13 +20,15 @@ Item {
     readonly property int dwellUndoable: 8000
     /// Three is what the bottom band can hold without covering the listing.
     readonly property int maxVisible: 3
+    readonly property bool useWindowOverlay: Shell.supportsPositionedOverlays()
+    readonly property Window hostWindow: root.Window.window
 
     signal undoRequested()
 
     visible: messages.count > 0
     z: 900
-    width: column.width
-    height: column.height
+    width: Math.max(1, column.implicitWidth)
+    height: Math.max(1, column.implicitHeight)
 
     ListModel { id: messages }
     property int nextId: 1
@@ -77,9 +81,51 @@ Item {
                 required property bool isError
                 required property bool undoable
 
-                width: column.width
-                implicitWidth: bubble.width
-                implicitHeight: bubble.height
+                property real pillX: 0
+                property real pillY: 0
+                readonly property int pillWidth: Math.min(440,
+                    Math.ceil(pillMeasure.implicitWidth + 24))
+                readonly property int pillHeight: 40
+
+                x: Math.round((column.width - width) / 2)
+                width: slot.pillWidth
+                height: slot.pillHeight
+                implicitWidth: slot.pillWidth
+                implicitHeight: slot.pillHeight
+
+                function syncWindowPos(): void {
+                    if (!root.useWindowOverlay || root.hostWindow === null)
+                        return
+                    const winPt = slot.mapToItem(null, 0, 0)
+                    const bounds = toastWindow.anchorBounds(winPt.x, winPt.y)
+                    slot.pillX = Math.round(Math.max(bounds.sx + 8,
+                        Math.min(bounds.gx, bounds.sx + bounds.sw - slot.pillWidth - 8)))
+                    slot.pillY = Math.round(Math.max(bounds.sy + 8,
+                        Math.min(bounds.gy, bounds.sy + bounds.sh - slot.pillHeight - 8)))
+                }
+
+                Component.onCompleted: {
+                    slot.syncWindowPos()
+                    Qt.callLater(slot.syncWindowPos)
+                }
+                onXChanged: slot.syncWindowPos()
+                onYChanged: slot.syncWindowPos()
+                onWidthChanged: slot.syncWindowPos()
+                onPillWidthChanged: slot.syncWindowPos()
+
+                Connections {
+                    target: root.hostWindow
+                    function onXChanged(): void { slot.syncWindowPos() }
+                    function onYChanged(): void { slot.syncWindowPos() }
+                    function onWidthChanged(): void { slot.syncWindowPos() }
+                    function onHeightChanged(): void { slot.syncWindowPos() }
+                }
+
+                Connections {
+                    target: root
+                    function onXChanged(): void { slot.syncWindowPos() }
+                    function onYChanged(): void { slot.syncWindowPos() }
+                }
 
                 Timer {
                     interval: slot.undoable ? root.dwellUndoable : root.dwell
@@ -88,34 +134,33 @@ Item {
                     onTriggered: root.dismiss(slot.uid)
                 }
 
-                Shadow {
-                    target: bubble
+                // Offscreen row width mirror so `slot.implicitWidth` settles
+                // synchronously before the OS window mounts.
+                Row {
+                    id: pillMeasure
+                    visible: false
+                    spacing: 8
+                    Item { width: 14; height: 14 }
+                    Text {
+                        width: Math.min(320, implicitWidth)
+                        text: slot.message
+                        font.pixelSize: Theme.typeCaption
+                    }
+                    Text {
+                        visible: slot.undoable
+                        text: qsTr("撤销")
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Theme.weightStrong
+                        width: visible ? implicitWidth + 20 : 0
+                    }
+                    Item { width: 20; height: Theme.controlXs }
                 }
 
-                Rectangle {
-                    id: bubble
-
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    /// Long enough for a sentence, bounded so an error's stack
-                    /// trace does not become the window.
-                    width: Math.min(440, row.implicitWidth + 24)
-                    height: 40
-                    radius: Theme.radiusMd
-                    color: "transparent"
-
-                    Glass {
-                        radius: Theme.radiusMd
-                        veil: Qt.rgba(Theme.inverseSurface.r, Theme.inverseSurface.g,
-                                      Theme.inverseSurface.b, 0.85)
-                        solidVeil: Theme.inverseSurface
-                    }
+                Component {
+                    id: pillContentComponent
 
                     Row {
                         id: row
-
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
                         spacing: 8
 
                         Glyph {
@@ -130,7 +175,6 @@ Item {
 
                         Text {
                             id: label
-
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(320, implicitWidth)
                             text: slot.message
@@ -175,8 +219,7 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     // Undo first, then close: the toast must not
-                                    // outlive the action it is offering to
-                                    // reverse.
+                                    // outlive the action it is offering to reverse.
                                     root.dismiss(slot.uid)
                                     root.undoRequested()
                                 }
@@ -222,6 +265,66 @@ Item {
                                 onClicked: root.dismiss(slot.uid)
                             }
                         }
+                    }
+                }
+
+                BackdropWindow {
+                    id: toastWindow
+
+                    hostWindow: root.hostWindow
+                    darkTheme: root.dark
+                    tone: 1
+                    cornerRadius: Theme.radiusMd
+                    nonActivating: true
+                    dismissOnHostInput: false
+
+                    visible: root.useWindowOverlay && root.visible
+                        && (root.hostWindow === null || root.hostWindow.visible)
+                    x: Math.round(slot.pillX)
+                    y: Math.round(slot.pillY)
+                    width: slot.pillWidth
+                    height: slot.pillHeight
+
+                    onVisibleChanged: {
+                        if (visible)
+                            slot.syncWindowPos()
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: toastWindow.plateRadius
+                        color: toastWindow.plateColor
+                        border.width: toastWindow.plateBorderWidth
+                        border.color: toastWindow.plateBorderColor
+
+                        Loader {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            active: toastWindow.visible
+                            sourceComponent: pillContentComponent
+                        }
+                    }
+                }
+
+                // Inline fallback only when positioned OS overlays are unsupported (Wayland).
+                Rectangle {
+                    id: inlineBubble
+                    visible: !root.useWindowOverlay
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: slot.pillWidth
+                    height: slot.pillHeight
+                    radius: Theme.radiusMd
+                    color: Theme.inverseSurface
+                    border.width: 1
+                    border.color: root.dark ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.12)
+
+                    Loader {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        active: !root.useWindowOverlay
+                        sourceComponent: pillContentComponent
                     }
                 }
             }

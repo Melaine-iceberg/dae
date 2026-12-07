@@ -36,18 +36,18 @@ FocusScope {
     /// A destructive question does not dismiss on a stray click: "empty the
     /// bin" has to be answered, not clicked away.
     property bool closeOnScrim: true
+    property bool customTabHandler: false
     property Component footer: null
 
     default property alias content: bodyArea.data
 
     signal cancelRequested()
+    signal tabRequested(bool forward)
+    signal returnPressed()
 
     visible: false
     z: 1002
-    focus: visible
-
-    Accessible.role: Accessible.Dialog
-    Accessible.name: root.heading
+    Accessible.ignored: true
 
     readonly property int footerHeight: footerLoader.implicitHeight
 
@@ -56,78 +56,31 @@ FocusScope {
     /// would then call that override instead of this one.
     function show() {
         root.visible = true
-        root.forceActiveFocus()
-        // A modal opened from a menu is shown while the menu is still
-        // unwinding; asking for focus again on the next turn is what actually
-        // lands it in the dialog rather than back on the path field.
-        Qt.callLater(function () {
-            if (root.visible)
-                root.forceActiveFocus()
-        })
+        modalFrame.activateModal()
     }
 
     function dismiss() {
         root.visible = false
     }
 
-    Keys.onEscapePressed: root.cancelRequested()
-
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: {
-                if (root.closeOnScrim)
-                    root.cancelRequested()
-            }
-        }
-    }
-
-    /// The plate's soft shadow, declared before the plate so it paints behind
-    /// it (see `Shadow.qml`).
-    Shadow {
-        target: panel
-    }
-
-    Rectangle {
-        id: panel
-
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.max(16, Math.round((root.height - height) / 2))
-        width: Math.min(root.panelWidth, root.width - 32)
-        height: head.height + 12 + root.bodyHeight + 12
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.heading
+        panelWidth: Math.min(root.panelWidth, root.width - 32)
+        panelHeight: head.height + 12 + root.bodyHeight + 12
             + (root.footerHeight > 0 ? root.footerHeight + 16 : 0)
         radius: Theme.radiusXl
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.overlayLine
+        closeOnScrim: root.closeOnScrim
+        animateIn: true
+        customTabHandler: root.customTabHandler
 
-        /// A desktop dialog fades in where it belongs. The scrim is the
-        /// arrival; the plate does not scale up out of nowhere. Hiding stays
-        /// instant so the next dialog never opens on top of a departing one.
-        opacity: root.visible ? 1 : 0
-        Behavior on opacity {
-            enabled: Theme.motion && root.visible
-            OpacityAnimator {
-                duration: Theme.motionOverlay
-                easing.type: Easing.OutCubic
-            }
-        }
-
-        Glass { radius: Theme.radiusXl }
-
-        // The plate is not an input item, so a press on its padding would
-        // otherwise reach the scrim behind it and close the dialog. This is
-        // declared before the head and body, so the controls above it still
-        // receive their presses; only the plate's empty space is swallowed.
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {}
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
+        onScrimCanceled: root.cancelRequested()
+        onEscapePressed: root.cancelRequested()
+        onTabPressed: function (forward) { root.tabRequested(forward) }
+        onReturnPressed: root.returnPressed()
 
         DialogHeader {
             id: head

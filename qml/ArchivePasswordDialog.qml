@@ -40,9 +40,12 @@ FocusScope {
         confirmInput.text = ""
         errorText.text = Localize.message(error) || ""
         root.visible = true
+        modalFrame.activateModal()
         Qt.callLater(function () {
-            if (root.visible)
+            if (root.visible) {
+                modalFrame.activateModal()
                 passwordInput.forceActiveFocus()
+            }
         })
     }
 
@@ -67,53 +70,23 @@ FocusScope {
         root.accepted(passwordInput.text)
     }
 
-    Keys.onEscapePressed: {
-        root.close()
-        root.canceled()
-    }
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
-
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: {
-                root.close()
-                root.canceled()
-            }
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: dialogPanel
-    }
-
-    Rectangle {
-        id: dialogPanel
-        anchors.centerIn: parent
-        width: Math.min(420, root.width - 48)
-        height: Math.max(236, contentColumn.implicitHeight + 78)
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.Accessible.name
+        panelWidth: Math.min(420, root.width - 48)
+        panelHeight: Math.max(236, contentColumn.implicitHeight + 78)
         radius: Theme.radiusXl
-        color: "transparent"
 
-        Glass { radius: Theme.radiusXl }
-        border.width: 1
-        border.color: Theme.overlayLine
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onWheel: function (wheel) { wheel.accepted = true }
+        onScrimCanceled: {
+            root.close()
+            root.canceled()
+        }
+        onEscapePressed: {
+            root.close()
+            root.canceled()
         }
 
         Column {

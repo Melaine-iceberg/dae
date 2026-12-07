@@ -79,6 +79,8 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/CommandPalette.qml", "qml/CommandPalette.qml"),
     ("../../qml/Menu.qml", "qml/Menu.qml"),
     ("../../qml/MenuList.qml", "qml/MenuList.qml"),
+    ("../../qml/BackdropWindow.qml", "qml/BackdropWindow.qml"),
+    ("../../qml/ModalOverlay.qml", "qml/ModalOverlay.qml"),
     ("../../qml/ToolTip.qml", "qml/ToolTip.qml"),
     ("../../qml/NamePrompt.qml", "qml/NamePrompt.qml"),
     ("../../qml/Dialog.qml", "qml/Dialog.qml"),

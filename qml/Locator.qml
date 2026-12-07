@@ -868,34 +868,52 @@ Item {
         return true
     }
 
-    Shadow {
-        target: completionPopup
-        z: 59
+    readonly property bool completionsOpen: bar.visible && bar.editing && bar.completions.length > 0
+    readonly property bool useWindowCompletion: Shell.supportsPositionedOverlays()
+    readonly property Window hostWindow: bar.Window.window
+    property var completionBounds: ({
+        "gx": 0,
+        "gy": 0,
+        "sx": 0,
+        "sy": 0,
+        "sw": 1920,
+        "sh": 1080
+    })
+
+    function updateCompletionBounds(): void {
+        if (!bar.useWindowCompletion || !bar.completionsOpen || bar.hostWindow === null)
+            return
+        const winPt = bar.mapToItem(null, 0, bar.height + 6)
+        bar.completionBounds = completionWindow.anchorBounds(winPt.x, winPt.y)
     }
 
-    Rectangle {
-        id: completionPopup
+    onCompletionsOpenChanged: {
+        if (completionsOpen)
+            bar.updateCompletionBounds()
+    }
 
-        visible: bar.editing && bar.completions.length > 0
-        x: 0
-        y: bar.height + 6
-        width: bar.width
-        height: completionColumn.implicitHeight + 10
-        radius: Theme.radiusLg
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.overlayLine
-        z: 60
+    Connections {
+        target: bar
+        function onXChanged(): void { bar.updateCompletionBounds() }
+        function onYChanged(): void { bar.updateCompletionBounds() }
+        function onWidthChanged(): void { bar.updateCompletionBounds() }
+        function onHeightChanged(): void { bar.updateCompletionBounds() }
+    }
 
-        Glass { radius: Theme.radiusLg }
-        Accessible.role: Accessible.List
+    Connections {
+        target: bar.hostWindow
+        function onXChanged(): void { bar.updateCompletionBounds() }
+        function onYChanged(): void { bar.updateCompletionBounds() }
+        function onWidthChanged(): void { bar.updateCompletionBounds() }
+        function onHeightChanged(): void { bar.updateCompletionBounds() }
+    }
+
+    Component {
+        id: completionListComponent
 
         Column {
             id: completionColumn
-
-            x: 5
-            y: 5
-            width: parent.width - 10
+            width: parent !== null ? parent.width : Math.max(0, bar.width - 10)
             spacing: 1
 
             Repeater {
@@ -971,6 +989,74 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    BackdropWindow {
+        id: completionWindow
+
+        hostWindow: bar.hostWindow
+        darkTheme: bar.dark
+        cornerRadius: Theme.radiusLg
+        nonActivating: true
+        dismissOnHostInput: false
+
+        visible: bar.useWindowCompletion && bar.completionsOpen
+            && (bar.hostWindow === null || bar.hostWindow.visible)
+        width: Math.max(80, Math.round(bar.width))
+        height: Math.max(32, Math.round(bar.completions.length * 33 + 9))
+        x: Math.round(Math.max(bar.completionBounds.sx + 8,
+                               Math.min(bar.completionBounds.gx,
+                                        bar.completionBounds.sx + bar.completionBounds.sw - width - 8)))
+        y: Math.round(Math.max(bar.completionBounds.sy + 8,
+                               Math.min(bar.completionBounds.gy,
+                                        bar.completionBounds.sy + bar.completionBounds.sh - height - 8)))
+
+        onVisibleChanged: {
+            if (visible)
+                bar.updateCompletionBounds()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: completionWindow.plateRadius
+            color: completionWindow.plateColor
+            border.width: completionWindow.plateBorderWidth
+            border.color: completionWindow.plateBorderColor
+
+            Loader {
+                x: 5
+                y: 5
+                width: Math.max(0, parent.width - 10)
+                active: completionWindow.visible
+                sourceComponent: completionListComponent
+            }
+        }
+    }
+
+    // Inline fallback when positioned non-grab windows are unavailable (Wayland).
+    Rectangle {
+        id: completionPopup
+
+        visible: !bar.useWindowCompletion && bar.completionsOpen
+        x: 0
+        y: bar.height + 6
+        width: bar.width
+        height: Math.max(32, bar.completions.length * 33 + 9)
+        radius: Theme.radiusLg
+        color: Theme.raised
+        border.width: 1
+        border.color: Theme.overlayLine
+        z: 60
+
+        Accessible.role: Accessible.List
+
+        Loader {
+            x: 5
+            y: 5
+            width: Math.max(0, parent.width - 10)
+            active: completionPopup.visible
+            sourceComponent: completionListComponent
         }
     }
 

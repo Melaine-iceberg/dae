@@ -559,7 +559,7 @@ Window {
         || passwordDialog.shown || settingsPanel.shown || confirmDialog.shown
         || connectDialog.shown || cloudDialog.shown || openWithDialog.shown
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
-        || statusCenter.shown || quickPreview.open
+        || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
@@ -4607,12 +4607,9 @@ Window {
         }
     }
 
-    // Everything the floating surfaces frost over: the canvas, the optional
-    // wallpaper and the whole chrome-and-content column. `Glass.qml` grabs this
-    // item by name to blur the scene behind a dialog or menu, so it must hold
-    // the visible scene and *not* the overlays that sit above it — grabbing an
-    // overlay would feed the frost its own output. The resize border, the tab
-    // drop area and every overlay stay outside it.
+    // Everything in the main window scene below overlays (wallpaper, chrome,
+    // and content columns). Floating popups, tooltips, and dialogs run in their
+    // own OS-level windows with native behind-window blur above this window.
     Item {
         id: glassScene
         objectName: "daeGlassScene"
@@ -4671,9 +4668,7 @@ Window {
                 controller: chrome
                 dark: root.dark
                 material: root.material
-                windowActive: root.active || menu.shown || displayMenu.shown
-                    || filterMenu.shown || moreMenu.shown || tagsMenu.shown
-                    || searchHistoryMenu.shown || searchTypeMenu.shown
+                windowActive: root.active || root.modalOpen
                 title: root.title
                 tabs: root.tabs
                 activeIndex: root.activeIndex
@@ -7084,42 +7079,6 @@ Window {
             drop.accept(Qt.MoveAction)
             ShellState.recordTabDrop(tab.token, tab.index, root.token,
                                      drop.x, drop.y, tab.onStrip)
-        }
-    }
-
-    /// The first frosted plate of a session is the one that builds the blur and
-    /// mask pipelines on the render thread; the pipeline cache is per run, so
-    /// the menu or dialog that asks for that first plate drops frames while it
-    /// is built, and every later plate is smooth. A 2 dp plate in the corner
-    /// renders both passes shortly after the window is up — past the first
-    /// frame, before anyone can open a plate — for about a hundred milliseconds,
-    /// then is hidden again. With the frost off there is nothing to warm.
-    Item {
-        id: glassWarmup
-
-        property bool arming: false
-        property bool done: false
-
-        width: 2
-        height: 2
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        visible: glassWarmup.arming && !glassWarmup.done && Theme.glassEnabled
-
-        Glass { radius: 1 }
-
-        Timer {
-            interval: 150
-            running: root.active
-            repeat: false
-            onTriggered: glassWarmup.arming = true
-        }
-
-        Timer {
-            interval: 100
-            running: glassWarmup.arming
-            repeat: false
-            onTriggered: glassWarmup.done = true
         }
     }
 

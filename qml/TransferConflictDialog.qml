@@ -42,7 +42,7 @@ FocusScope {
 
     onVisibleChanged: {
         if (visible) {
-            root.forceActiveFocus()
+            modalFrame.activateModal()
         } else {
             root.applyToAll = false
             root.modalClosed()
@@ -50,14 +50,6 @@ FocusScope {
     }
 
     signal modalClosed()
-
-    Keys.onEscapePressed: Workspace.cancelConflict(Workspace.conflictJobId)
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
 
     // A new job's question replacing this one is a new question; the tick
     // never carries across jobs, only within one job's own batch.
@@ -70,42 +62,20 @@ FocusScope {
         Workspace.resolveConflict(Workspace.conflictJobId, action, root.applyToAll)
     }
 
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.Accessible.name
+        panelWidth: Math.min(520, root.width - 48)
+        panelHeight: content.implicitHeight + 36
+        radius: Theme.radiusXl
 
         // Dismissing the scrim cancels the whole batch, which is what the Tauri
         // shell's dialog did when it was closed: nothing is transferred.
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: Workspace.cancelConflict(Workspace.conflictJobId)
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: panel
-    }
-
-    Rectangle {
-        id: panel
-        anchors.centerIn: parent
-        width: Math.min(520, root.width - 48)
-        height: content.implicitHeight + 36
-        radius: Theme.radiusXl
-        color: "transparent"
-        border.width: 0
-
-        Glass { radius: Theme.radiusXl }
-
-        // Wheel events must not scroll the listing behind the dialog.
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.NoButton
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
+        onScrimCanceled: Workspace.cancelConflict(Workspace.conflictJobId)
+        onEscapePressed: Workspace.cancelConflict(Workspace.conflictJobId)
 
         Column {
             id: content

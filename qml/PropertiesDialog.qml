@@ -97,14 +97,14 @@ FocusScope {
         root.aclNewKind = "user"
         controller.open(path)
         root.visible = true
-        root.forceActiveFocus()
+        modalFrame.activateModal()
         // Opening from a click leaves the release event still to be
         // delivered to whatever is underneath; asking once more on the next
         // turn is what actually lands the focus here, and Escape only works
         // when it does.
         Qt.callLater(function () {
             if (root.visible)
-                root.forceActiveFocus()
+                modalFrame.activateModal()
         })
     }
 
@@ -272,48 +272,18 @@ FocusScope {
         }
     }
 
-    Keys.onEscapePressed: root.close()
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
-
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: root.close()
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: dialogPanel
-    }
-
-    Rectangle {
-        id: dialogPanel
-        anchors.centerIn: parent
-        width: Math.min(600, root.width - 40)
-        height: Math.min(620, root.height - 48)
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.Accessible.name
+        panelWidth: Math.min(600, root.width - 40)
+        panelHeight: Math.min(620, root.height - 48)
         radius: Theme.radiusXl
-        color: "transparent"
 
-        Glass { radius: Theme.radiusXl }
-        border.width: 1
-        border.color: Theme.overlayLine
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
+        onScrimCanceled: root.close()
+        onEscapePressed: root.close()
 
         Column {
             id: layout

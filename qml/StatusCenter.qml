@@ -18,15 +18,28 @@ Item {
 
     property bool dark: true
     property color accent: Theme.accent
+    property bool everOpened: false
+    property bool hadFocus: false
+    property int openEpoch: 0
+    property var hostBounds: ({
+        "gx": 0,
+        "gy": 0,
+        "sx": 0,
+        "sy": 0,
+        "sw": 1920,
+        "sh": 1080
+    })
+
+    property real windowOpacity: root.visible ? 1 : 0
+    Behavior on windowOpacity {
+        enabled: Theme.motion
+        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+    }
+
+    readonly property Window hostWindow: root.Window.window
 
     visible: false
-    opacity: visible ? 1 : 0
-    Behavior on opacity {
-        enabled: Theme.motion
-        OpacityAnimator { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
-    }
-    focus: visible
-    z: 1003
+    Accessible.ignored: true
 
     readonly property color panelColor: Theme.raised
     readonly property color borderColor: Theme.overlayLine
@@ -50,16 +63,55 @@ Item {
     }
 
     function openAbove(x: real, y: real): void {
+        root.openEpoch += 1
+        root.hadFocus = false
+        root.everOpened = true
         historyModel.sync()
+        root.hostBounds = statusWindow.anchorBounds(0, 0)
+        statusWindow.ensureAttached()
+        statusWindow.syncBackdrop()
         root.visible = true
         // Opening the panel is what clears the badge; the rows stay until the
         // user clears them.
         Workspace.markOperationsRead()
-        root.forceActiveFocus()
+        Qt.callLater(root.activateStatus, root.openEpoch)
+    }
+
+    function activateStatus(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch)
+            return
+        statusWindow.raise()
+        statusWindow.requestActivate()
+        statusScope.forceActiveFocus()
+    }
+
+    function deactivateCheck(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch || !root.hadFocus)
+            return
+        if (statusWindow.active)
+            return
+        root.close()
     }
 
     function close(): void {
         root.visible = false
+    }
+
+    Connections {
+        target: root.hostWindow
+        function onXChanged(): void { if (root.visible) root.close() }
+        function onYChanged(): void { if (root.visible) root.close() }
+        function onWidthChanged(): void { if (root.visible) root.close() }
+        function onHeightChanged(): void { if (root.visible) root.close() }
+        function onClosing(): void { if (root.visible) root.close() }
+    }
+
+    Connections {
+        target: Qt.application
+        function onStateChanged(): void {
+            if (root.visible && Qt.application.state !== Qt.ApplicationActive)
+                root.close()
+        }
     }
 
     function statusText(status: string, detail: string): string {
@@ -73,39 +125,74 @@ Item {
         return Qt.formatDateTime(stamp, "MM-dd HH:mm")
     }
 
-    Keys.onEscapePressed: root.close()
+    BackdropWindow {
+        id: statusWindow
 
-    MouseArea {
-        Accessible.ignored: true
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        onClicked: root.close()
-        // No close on wheel: a wheel the message list cannot take at its
-        // bounds falls through to this scrim, so scrolling the list to either
-        // end dismissed the panel. Clicking outside still closes it.
-    }
+        hostWindow: root.hostWindow
+        darkTheme: root.dark
+        cornerRadius: Theme.radiusXl
+        dismissOnHostInput: true
+        grabPopupOnWayland: true
 
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: panel
-    }
+        visible: root.everOpened
+            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+        opacity: root.windowOpacity
 
-    Rectangle {
-        id: panel
+        readonly property real hostSpanW: root.hostWindow !== null
+            ? root.hostWindow.width : 1180
+        readonly property real hostSpanH: root.hostWindow !== null
+            ? root.hostWindow.height : 780
 
         width: 380
-        height: Math.min(420, headerRow.height + Math.max(96, list.contentHeight) + 20)
-        x: Math.round((root.width - width) / 2)
-        y: root.height - height - 32
-        radius: Theme.radiusXl
-        color: "transparent"
-        border.width: 0
+        height: Math.max(120, Math.min(420,
+            Math.round(headerRow.height + Math.max(96, list.contentHeight) + 20)))
+        x: Math.round(Math.max(root.hostBounds.sx + 8,
+                               Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
+                                        root.hostBounds.sx + root.hostBounds.sw - width - 8)))
+        y: Math.round(Math.max(root.hostBounds.sy + 8,
+                               Math.min(root.hostBounds.gy + hostSpanH - height - 32,
+                                        root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        Glass { radius: Theme.radiusXl }
+        onActiveChanged: {
+            if (active)
+                root.hadFocus = true
+            else if (root.visible && root.hadFocus)
+                Qt.callLater(root.deactivateCheck, root.openEpoch)
+        }
 
-        Item {
-            id: headerRow
+        onVisibleChanged: {
+            if (useNativePopup && !visible && root.visible)
+                root.close()
+        }
+
+        onClosing: function (close) {
+            if (!useNativePopup) {
+                close.accepted = false
+                if (root.visible)
+                    root.close()
+            }
+        }
+
+        FocusScope {
+            id: statusScope
+            anchors.fill: parent
+            focus: true
+            Accessible.role: Accessible.Dialog
+            Accessible.ignored: !root.visible
+
+            Keys.onEscapePressed: root.close()
+
+            Rectangle {
+                id: panel
+
+                anchors.fill: parent
+                radius: statusWindow.plateRadius
+                color: statusWindow.plateColor
+                border.width: statusWindow.plateBorderWidth
+                border.color: statusWindow.plateBorderColor
+
+                Item {
+                    id: headerRow
             width: parent.width
             height: 44
 
@@ -341,6 +428,8 @@ Item {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

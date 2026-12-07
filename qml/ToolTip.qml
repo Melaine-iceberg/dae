@@ -1,17 +1,17 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import dae 1.0
 
 // The one-line label shown when the pointer rests on a control.
 //
-// §7.5: 12 px, `raised`, `md` corners, the one shadow, 500 ms delay, text
-// only. Tooltips explain, they never carry actions — anything that needs a
-// click is a menu item or a button with a label.
+// §7.5: 12 px, `raised`, `md` corners, native OS shadow and behind-window blur,
+// 500 ms delay, text only. Tooltips explain, they never carry actions —
+// anything that needs a click is a menu item or a button with a label.
 //
 // Declare it *inside* the item it describes; the HoverHandler attaches to
-// that item through `target`, which defaults to `parent`. The plate itself
-// is loaded lazily on first reveal and reparented to the window's content item
-// so a tooltip inside a toolbar is not clipped, and hidden tooltips pay zero
-// Shadow/BorderImage items.
+// that item through `target`, which defaults to `parent`. Hosted lazily inside a
+// click-through top-level BackdropWindow so tooltips inside small menus or near
+// window edges are never clipped and match every other frosted surface.
 Item {
     id: root
 
@@ -33,18 +33,6 @@ Item {
     height: 0
     z: 1100
 
-    /// The plate lives outside this item while it is visible (see `reveal`),
-    /// so it would otherwise outlive a toolbar slot that is rebuilt. Hand it
-    /// back to the Loader, which owns and destroys it; `Item.destroy()` is
-    /// only for objects built with `Qt.createComponent`.
-    Component.onDestruction: {
-        const plate = plateLoader.item as Item
-        if (plate !== null && plate.parent !== root && plate.parent !== plateLoader) {
-            plate.visible = false
-            plate.parent = plateLoader
-        }
-    }
-
     HoverHandler {
         id: hover
         parent: root.target
@@ -61,6 +49,14 @@ Item {
         id: wait
         interval: root.delay
         onTriggered: root.reveal()
+    }
+
+    Connections {
+        target: root.Window.window
+        function onVisibleChanged(): void {
+            if (root.Window.window !== null && !root.Window.window.visible)
+                root.hide()
+        }
     }
 
     function scheduleFor(targetItem: Item, tipText: string): void {
@@ -92,13 +88,10 @@ Item {
         if (root.sharedTarget === null && !hover.hovered)
             return
         root.plateLoaded = true
-        const plate = plateLoader.item as Item
-        if (plate === null)
+        if (plateLoader.item === null)
             return
-        const window = root.Window.window
-        plate.parent = window !== null ? window.contentItem : root
         // qmllint disable missing-property
-        plate.showFor(activeTarget, activeText)
+        plateLoader.item.showFor(activeTarget, activeText)
         // qmllint enable missing-property
     }
 
@@ -111,66 +104,77 @@ Item {
     Component {
         id: plateComponent
 
-        /// Shadow and plate move together, so they share one wrapper. Built
-        /// lazily on first reveal so hidden tooltips carry no BorderImage.
         Item {
             id: plate
 
-            visible: root.shown
-            width: 0
-            height: 0
+            property real tipX: 0
+            property real tipY: 0
+            property real tipWidth: 80
+            readonly property real tipHeight: 24
 
             function showFor(anchor: Item, tipText: string): void {
+                if (anchor === null)
+                    return
                 label.text = tipText
-                plate.width = Math.min(360, label.implicitWidth + 16)
-                plate.height = 24
-                plate.place(anchor)
+                plate.tipWidth = Math.min(360, Math.max(32, Math.ceil(label.implicitWidth + 16)))
+                const host = root.Window.window
+                if (host === null)
+                    return
+                const winPt = anchor.mapToItem(null, 0, 0)
+                const bounds = tipWindow.anchorBounds(winPt.x, winPt.y)
+                const gap = 6
+                let gx = bounds.gx + (anchor.width - plate.tipWidth) / 2
+                let gy = bounds.gy - plate.tipHeight - gap
+                if (gy < bounds.sy + 8)
+                    gy = bounds.gy + anchor.height + gap
+                gx = Math.max(bounds.sx + 8,
+                              Math.min(gx, bounds.sx + bounds.sw - plate.tipWidth - 8))
+                gy = Math.max(bounds.sy + 8,
+                              Math.min(gy, bounds.sy + bounds.sh - plate.tipHeight - 8))
+                plate.tipX = Math.round(gx)
+                plate.tipY = Math.round(gy)
+                tipWindow.ensureAttached()
+                tipWindow.syncBackdrop()
                 root.shown = true
             }
 
-            Shadow {
-                target: bubble
-            }
+            BackdropWindow {
+                id: tipWindow
 
-            Rectangle {
-                id: bubble
+                hostWindow: root.Window.window
+                darkTheme: Theme.dark
+                cornerRadius: Theme.radiusMd
+                nonActivating: true
+                clickThrough: true
+                dismissOnHostInput: false
 
-                width: plate ? plate.width : 0
-                height: plate ? plate.height : 0
-                radius: Theme.radiusMd
-                color: "transparent"
-                border.width: 0
+                visible: root.shown
+                    && (tipWindow.hostWindow === null || tipWindow.hostWindow.visible)
+                x: Math.round(plate.tipX)
+                y: Math.round(plate.tipY)
+                width: Math.max(32, Math.round(plate.tipWidth))
+                height: plate.tipHeight
 
-                Glass { plate: bubble; radius: Theme.radiusMd }
-            }
+                Rectangle {
+                    id: bubble
+                    anchors.fill: parent
+                    radius: tipWindow.plateRadius
+                    color: tipWindow.plateColor
+                    border.width: tipWindow.plateBorderWidth
+                    border.color: tipWindow.plateBorderColor
 
-            Text {
-                id: label
-
-                anchors.centerIn: parent
-                text: ""
-                color: Theme.ink
-                font.pixelSize: Theme.typeCaption
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
-            }
-
-            /// Above the target by default; below it when the window's top edge
-            /// would cut the label off. Both axes are clamped, so a control at the
-            /// window's corner still gets a readable tooltip.
-            function place(anchor: Item): void {
-                if (anchor === null || plate.parent === null)
-                    return
-                const point = anchor.mapToItem(plate.parent, 0, 0)
-                const gap = 6
-                let x = point.x + (anchor.width - plate.width) / 2
-                let y = point.y - plate.height - gap
-                if (y < 8)
-                    y = point.y + anchor.height + gap
-                x = Math.max(8, Math.min(x, plate.parent.width - plate.width - 8))
-                y = Math.max(8, Math.min(y, plate.parent.height - plate.height - 8))
-                plate.x = Math.round(x)
-                plate.y = Math.round(y)
+                    Text {
+                        id: label
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width - 16, implicitWidth)
+                        text: ""
+                        color: Theme.ink
+                        font.pixelSize: Theme.typeCaption
+                        elide: Text.ElideRight
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                }
             }
         }
     }

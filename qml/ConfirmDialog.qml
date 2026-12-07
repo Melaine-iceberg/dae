@@ -55,18 +55,10 @@ Dialog {
         root.focusIndex = root.focusIndex === 1 ? 0 : 1
     }
 
+    customTabHandler: true
     onCancelRequested: root.cancel()
-
-    Keys.onReturnPressed: root.confirm()
-    Keys.onEnterPressed: root.confirm()
-    Keys.onTabPressed: function (event) {
-        root.cycleFocus()
-        event.accepted = true
-    }
-    Keys.onBacktabPressed: function (event) {
-        root.cycleFocus()
-        event.accepted = true
-    }
+    onReturnPressed: root.confirm()
+    onTabRequested: root.cycleFocus()
 
     Text {
         id: messageText

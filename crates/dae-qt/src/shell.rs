@@ -67,8 +67,20 @@ pub mod ffi {
         fn dae_qt_popup_uses_native_popup() -> bool;
 
         #[namespace = "dae_qt"]
+        #[rust_name = "supports_positioned_overlays"]
+        fn dae_qt_supports_positioned_overlays() -> bool;
+
+        #[namespace = "dae_qt"]
         #[rust_name = "attach_popup"]
         fn dae_qt_attach_popup_rs(token: &str, owner_token: &str) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "attach_overlay"]
+        fn dae_qt_attach_overlay_rs(
+            token: &str,
+            owner_token: &str,
+            dismiss_on_host_input: bool,
+        ) -> bool;
 
         #[namespace = "dae_qt"]
         #[rust_name = "apply_popup_backdrop"]
@@ -76,6 +88,15 @@ pub mod ffi {
             token: &str,
             blur_requested: bool,
             dark: bool,
+        ) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "apply_backdrop_tone"]
+        fn dae_qt_apply_backdrop_tone_rs(
+            token: &str,
+            blur_requested: bool,
+            dark: bool,
+            tone: i32,
         ) -> bool;
 
         #[namespace = "dae_qt"]
@@ -140,13 +161,39 @@ mod shell_impl {
         }
 
         #[qslot]
+        fn supports_positioned_overlays(&self) -> bool {
+            ffi::supports_positioned_overlays()
+        }
+
+        #[qslot]
         fn attach_popup(&self, token: String, owner_token: String) -> bool {
             ffi::attach_popup(&token, &owner_token)
         }
 
         #[qslot]
+        fn attach_overlay(
+            &self,
+            token: String,
+            owner_token: String,
+            dismiss_on_host_input: bool,
+        ) -> bool {
+            ffi::attach_overlay(&token, &owner_token, dismiss_on_host_input)
+        }
+
+        #[qslot]
         fn apply_popup_backdrop(&self, token: String, blur: bool, dark: bool) -> bool {
             ffi::apply_popup_backdrop(&token, blur, dark)
+        }
+
+        #[qslot]
+        fn apply_backdrop_tone(
+            &self,
+            token: String,
+            blur: bool,
+            dark: bool,
+            tone: i32,
+        ) -> bool {
+            ffi::apply_backdrop_tone(&token, blur, dark, tone)
         }
 
         #[qslot]

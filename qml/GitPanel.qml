@@ -19,6 +19,25 @@ Item {
     property color accent: Theme.accent
     property real openX: 0
     property real openY: 0
+    property bool everOpened: false
+    property bool hadFocus: false
+    property int openEpoch: 0
+    property var hostBounds: ({
+        "gx": 0,
+        "gy": 0,
+        "sx": 0,
+        "sy": 0,
+        "sw": 1920,
+        "sh": 1080
+    })
+
+    property real windowOpacity: root.visible ? 1 : 0
+    Behavior on windowOpacity {
+        enabled: Theme.motion
+        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+    }
+
+    readonly property Window hostWindow: root.Window.window
 
     property bool creating: false
     property bool createPending: false
@@ -26,8 +45,7 @@ Item {
     property string createError: ""
 
     visible: false
-    focus: visible
-    z: 1002
+    Accessible.ignored: true
 
     readonly property color panelColor: Theme.raised
     readonly property color borderColor: Theme.line
@@ -80,6 +98,9 @@ Item {
     }
 
     function openAbove(x: real, y: real): void {
+        root.openEpoch += 1
+        root.hadFocus = false
+        root.everOpened = true
         root.openX = x
         root.openY = y
         root.creating = false
@@ -87,10 +108,29 @@ Item {
         root.createCheckout = true
         root.createError = ""
         branchInput.text = ""
+        root.hostBounds = gitWindow.anchorBounds(root.openX, root.openY)
+        gitWindow.ensureAttached()
+        gitWindow.syncBackdrop()
         root.visible = true
-        root.forceActiveFocus()
+        Qt.callLater(root.activateGit, root.openEpoch)
         if (root.repo !== null)
             root.repo.refreshGit()
+    }
+
+    function activateGit(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch)
+            return
+        gitWindow.raise()
+        gitWindow.requestActivate()
+        gitScope.forceActiveFocus()
+    }
+
+    function deactivateCheck(expectedEpoch: int): void {
+        if (!root.visible || expectedEpoch !== root.openEpoch || !root.hadFocus)
+            return
+        if (gitWindow.active)
+            return
+        root.close()
     }
 
     function close(): void {
@@ -98,6 +138,23 @@ Item {
         root.creating = false
         root.createPending = false
         root.createError = ""
+    }
+
+    Connections {
+        target: root.hostWindow
+        function onXChanged(): void { if (root.visible) root.close() }
+        function onYChanged(): void { if (root.visible) root.close() }
+        function onWidthChanged(): void { if (root.visible) root.close() }
+        function onHeightChanged(): void { if (root.visible) root.close() }
+        function onClosing(): void { if (root.visible) root.close() }
+    }
+
+    Connections {
+        target: Qt.application
+        function onStateChanged(): void {
+            if (root.visible && Qt.application.state !== Qt.ApplicationActive)
+                root.close()
+        }
     }
 
     function beginCreate(): void {
@@ -154,16 +211,6 @@ Item {
             root.close()
     }
 
-    Keys.onEscapePressed: {
-        if (root.creating) {
-            root.creating = false
-            root.createPending = false
-            root.createError = ""
-        } else {
-            root.close()
-        }
-    }
-
     Connections {
         target: root.repo
 
@@ -188,39 +235,78 @@ Item {
         }
     }
 
-    MouseArea {
-        Accessible.ignored: true
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        onClicked: root.close()
-        onWheel: root.close()
-    }
+    BackdropWindow {
+        id: gitWindow
 
-    Rectangle {
-        id: panel
+        hostWindow: root.hostWindow
+        darkTheme: root.dark
+        cornerRadius: Theme.radiusLg
+        dismissOnHostInput: true
+        grabPopupOnWayland: true
+
+        visible: root.everOpened
+            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+        opacity: root.windowOpacity
 
         width: 300
-        height: Math.min(root.height - 16, content.implicitHeight + 12)
-        x: Math.max(8, Math.min(root.openX, root.width - width - 8))
-        y: Math.max(8, root.openY - height - 6)
-        radius: Theme.radiusLg
-        color: "transparent"
-        border.width: 0
+        height: Math.max(80, Math.min(Math.max(200, root.hostBounds.sh - 16),
+                                     Math.round(content.implicitHeight + 12)))
+        x: Math.round(Math.max(root.hostBounds.sx + 8,
+                               Math.min(root.hostBounds.gx,
+                                        root.hostBounds.sx + root.hostBounds.sw - width - 8)))
+        y: Math.round(Math.max(root.hostBounds.sy + 8,
+                               Math.min(root.hostBounds.gy - height - 6,
+                                        root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        Glass { radius: Theme.radiusLg }
-        clip: true
-
-        // A click on blank panel space must not reach the backdrop. Children
-        // declared later sit above this and keep their own mouse handling.
-        MouseArea {
-            Accessible.ignored: true
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-            onWheel: wheel.accepted = true
+        onActiveChanged: {
+            if (active)
+                root.hadFocus = true
+            else if (root.visible && root.hadFocus)
+                Qt.callLater(root.deactivateCheck, root.openEpoch)
         }
 
-        Column {
-            id: content
+        onVisibleChanged: {
+            if (useNativePopup && !visible && root.visible)
+                root.close()
+        }
+
+        onClosing: function (close) {
+            if (!useNativePopup) {
+                close.accepted = false
+                if (root.visible)
+                    root.close()
+            }
+        }
+
+        FocusScope {
+            id: gitScope
+            anchors.fill: parent
+            focus: true
+            Accessible.role: Accessible.Dialog
+            Accessible.ignored: !root.visible
+
+            Keys.onEscapePressed: {
+                if (root.creating) {
+                    root.creating = false
+                    root.createPending = false
+                    root.createError = ""
+                } else {
+                    root.close()
+                }
+            }
+
+            Rectangle {
+                id: panel
+
+                anchors.fill: parent
+                radius: gitWindow.plateRadius
+                color: gitWindow.plateColor
+                border.width: gitWindow.plateBorderWidth
+                border.color: gitWindow.plateBorderColor
+                clip: true
+
+                Column {
+                    id: content
             width: parent.width
 
             Item {
@@ -583,6 +669,8 @@ Item {
             Item {
                 width: parent.width
                 height: 7
+            }
+        }
             }
         }
     }

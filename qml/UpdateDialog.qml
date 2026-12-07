@@ -35,12 +35,12 @@ FocusScope {
                 && !Updater.checked)
             Updater.check(true)
         else
-            root.forceActiveFocus()
+            modalFrame.activateModal()
         // Opening from a menu: the menu is still unwinding and would take the
         // focus back, which silently disables Escape.
         Qt.callLater(function () {
             if (root.visible)
-                root.forceActiveFocus()
+                modalFrame.activateModal()
         })
     }
 
@@ -60,48 +60,18 @@ FocusScope {
             Updater.check(true)
     }
 
-    Keys.onEscapePressed: root.dismiss()
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
-
-    Rectangle {
+    ModalOverlay {
+        id: modalFrame
         anchors.fill: parent
-        color: Theme.scrim
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onClicked: root.dismiss()
-        }
-    }
-
-    /// The plate's hard shadow, declared before the plate so it paints
-    /// behind it (see `Shadow.qml`).
-    Shadow {
-        target: dialogPanel
-    }
-
-    Rectangle {
-        id: dialogPanel
-        anchors.centerIn: parent
-        width: Math.min(470, root.width - 40)
-        height: Math.min(410, root.height - 48)
+        active: root.visible
+        dark: root.dark
+        accessibleTitle: root.Accessible.name
+        panelWidth: Math.min(470, root.width - 40)
+        panelHeight: Math.min(410, root.height - 48)
         radius: Theme.radiusXl
-        color: "transparent"
 
-        Glass { radius: Theme.radiusXl }
-        border.width: 1
-        border.color: Theme.overlayLine
-
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onWheel: function (wheel) { wheel.accepted = true }
-        }
+        onScrimCanceled: root.dismiss()
+        onEscapePressed: root.dismiss()
 
         Item {
             id: inner

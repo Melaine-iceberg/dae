@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import "DialogFocus.js" as DialogFocus
 
 // The one-line name dialog used by "new folder", "new file" and rename.
 // A real modal is overkill for a single input, and the frameless window has no
@@ -33,10 +32,8 @@ Dialog {
         // the second attempt the field is focused but the dialog is not, and
         // Escape goes to the page behind it.
         Qt.callLater(function () {
-            if (root.visible) {
-                root.forceActiveFocus()
+            if (root.visible)
                 input.forceActiveFocus()
-            }
         })
         input.selectAll()
     }
@@ -59,13 +56,6 @@ Dialog {
     function cancel() {
         root.close()
         root.canceled()
-    }
-
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
     }
 
     Rectangle {

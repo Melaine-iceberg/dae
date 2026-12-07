@@ -1032,8 +1032,8 @@ inline bool dae_qt_attach_popup(const QString& token, const QString& owner_token
 /// aligned with the active light/dark theme even when focus moves between parent
 /// and submenu windows. Returns `true` only when native behind-window blur is
 /// actively composited; `false` directs QML to paint a solid `Theme.raised` surface.
-inline bool dae_qt_apply_popup_backdrop(
-    const QString& token, bool blur_requested, bool dark)
+inline bool dae_qt_apply_popup_backdrop_tone(
+    const QString& token, bool blur_requested, bool dark, int tone)
 {
     QQuickWindow* window = find_window_by_token(token);
     if (!window)
@@ -1042,7 +1042,8 @@ inline bool dae_qt_apply_popup_backdrop(
     if (!hwnd)
         return false;
 
-    const BOOL immersive_dark = dark ? TRUE : FALSE;
+    const bool effective_dark = (tone == 1) ? !dark : dark;
+    const BOOL immersive_dark = effective_dark ? TRUE : FALSE;
     DwmSetWindowAttribute(
         hwnd, kDwmwaUseImmersiveDarkMode, &immersive_dark, sizeof(immersive_dark));
 
@@ -1050,18 +1051,27 @@ inline bool dae_qt_apply_popup_backdrop(
     DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
 
     // COLORREF is 0x00BBGGRR. Match subtle 1px Windows 11 flyout border.
-    const DWORD border = dark ? 0x00454545u : 0x00D8D8D8u;
+    const DWORD border = effective_dark ? 0x00454545u : 0x00D8D8D8u;
     DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border, sizeof(border));
 
     const bool want_blur = blur_requested && windows_transparency_enabled();
-    // Accent gradient is 0xAABBGGRR.
-    const DWORD tint = dark ? 0xC42B2B2Bu : 0xD6F6F6F6u;
+    // Accent gradient is 0xAABBGGRR. Tone 1 matches Theme.inverseSurface
+    // (#E3E3E3 on dark themes, #303134 on light themes).
+    const DWORD tint = tone == 1
+        ? (dark ? 0xD9E3E3E3u : 0xD9343130u)
+        : (dark ? 0xC42B2B2Bu : 0xD6F6F6F6u);
     const bool active_blur = want_blur && set_window_acrylic_composition(hwnd, true, tint);
     if (!active_blur)
         set_window_acrylic_composition(hwnd, false, 0);
 
     window->update();
     return active_blur;
+}
+
+inline bool dae_qt_apply_popup_backdrop(
+    const QString& token, bool blur_requested, bool dark)
+{
+    return dae_qt_apply_popup_backdrop_tone(token, blur_requested, dark, 0);
 }
 
 /// Returns how popup window corners/chrome are composited:
@@ -1458,27 +1468,37 @@ inline bool dae_qt_attach_popup(const QString& token, const QString& owner_token
     return true;
 }
 
-inline bool dae_qt_apply_popup_backdrop(
-    const QString& token, bool blur_requested, bool dark)
+inline bool dae_qt_apply_popup_backdrop_tone(
+    const QString& token, bool blur_requested, bool dark, int tone)
 {
     QQuickWindow* window = find_window_by_token(token);
     if (!window)
         return false;
 #if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
+    Q_UNUSED(dark)
+    Q_UNUSED(tone)
     if (!blur_requested) {
         set_wayland_blur(window, false);
         return false;
     }
     return set_wayland_blur(window, true);
 #elif defined(Q_OS_MACOS)
+    const bool effective_dark = (tone == 1) ? !dark : dark;
     const bool applied = ::dae_qt_macos_apply_popup_blur(
-        reinterpret_cast<void*>(window->winId()), blur_requested, dark, 12.0);
+        reinterpret_cast<void*>(window->winId()), blur_requested, effective_dark, 12.0);
     return blur_requested && applied;
 #else
     Q_UNUSED(blur_requested)
     Q_UNUSED(dark)
+    Q_UNUSED(tone)
     return false;
 #endif
+}
+
+inline bool dae_qt_apply_popup_backdrop(
+    const QString& token, bool blur_requested, bool dark)
+{
+    return dae_qt_apply_popup_backdrop_tone(token, blur_requested, dark, 0);
 }
 
 inline int dae_qt_popup_chrome_mode(const QString& token)
@@ -2094,7 +2114,13 @@ inline void register_popup_dismiss_filter(const QString& token, const QString& o
     }
 }
 
-inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
+inline bool dae_qt_supports_positioned_overlays()
+{
+    return !dae_qt_popup_uses_native_popup();
+}
+
+inline bool dae_qt_attach_overlay_rs(
+    rust::Str token, rust::Str owner_token, bool dismiss_on_host_input)
 {
     const QString popup_tok =
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size()));
@@ -2102,17 +2128,34 @@ inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
         QString::fromUtf8(owner_token.data(), static_cast<qsizetype>(owner_token.size()));
     if (!dae_qt_attach_popup(popup_tok, owner_tok))
         return false;
-    register_popup_dismiss_filter(popup_tok, owner_tok);
+    if (dismiss_on_host_input)
+        register_popup_dismiss_filter(popup_tok, owner_tok);
     return true;
+}
+
+inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
+{
+    return dae_qt_attach_overlay_rs(token, owner_token, true);
+}
+
+inline bool dae_qt_apply_backdrop_tone_rs(
+    rust::Str token, bool blur_requested, bool dark, int tone)
+{
+    return dae_qt_apply_popup_backdrop_tone(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
+        blur_requested,
+        dark,
+        tone);
 }
 
 inline bool dae_qt_apply_popup_backdrop_rs(
     rust::Str token, bool blur_requested, bool dark)
 {
-    return dae_qt_apply_popup_backdrop(
+    return dae_qt_apply_popup_backdrop_tone(
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
         blur_requested,
-        dark);
+        dark,
+        0);
 }
 
 inline int dae_qt_popup_chrome_mode_rs(rust::Str token)
