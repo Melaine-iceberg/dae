@@ -109,11 +109,17 @@ pub mod ffi {
             path: &str,
             size: i32,
             modified_ms: i64,
+            cache_only: bool,
         ) -> ThumbnailImage;
 
         /// Whether a path addresses the local disk. The thumbnail provider
         /// asks before it touches `QFileInfo`, which only knows local files.
         fn dae_qt_is_local_path(path: &str) -> bool;
+
+        /// The raw Windows `FILE_ATTRIBUTE_*` mask, or zero off Windows. The
+        /// thumbnail provider reads the Cloud Files bits from it before it
+        /// opens the file: reading a placeholder hydrates it from the cloud.
+        fn dae_qt_file_attributes(path: &str) -> u32;
 
         /// Bounded bytes for a thumbnail over a remote backend: resolve the
         /// scheme, stat, and read up to `max_bytes`. An empty answer is a
@@ -299,7 +305,12 @@ fn render(
         .into_ffi()
 }
 
-fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ffi::ThumbnailImage {
+fn dae_qt_render_system_thumbnail(
+    path: &str,
+    size: i32,
+    modified_ms: i64,
+    cache_only: bool,
+) -> ffi::ThumbnailImage {
     let empty = || ffi::ThumbnailImage {
         bytes: Vec::new(),
         path: String::new(),
@@ -310,9 +321,12 @@ fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ff
         premultiplied: false,
     };
 
-    let Some(thumbnail) =
+    let thumbnail = if cache_only {
+        dae_core::fs::thumbnails::extract_cached(path, clamp_edge(size), modified_from_ms(modified_ms))
+    } else {
         dae_core::fs::thumbnails::extract(path, clamp_edge(size), modified_from_ms(modified_ms))
-    else {
+    };
+    let Some(thumbnail) = thumbnail else {
         return empty();
     };
 
@@ -349,6 +363,23 @@ fn dae_qt_render_system_thumbnail(path: &str, size: i32, modified_ms: i64) -> ff
 
 fn dae_qt_is_local_path(path: &str) -> bool {
     dae_core::fs::vfs::is_local_path(path)
+}
+
+fn dae_qt_file_attributes(path: &str) -> u32 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // `symlink_metadata` never opens the data stream, so it cannot make a
+        // Cloud Files placeholder start hydrating.
+        std::fs::symlink_metadata(path)
+            .map(|metadata| metadata.file_attributes())
+            .unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        0
+    }
 }
 
 fn dae_qt_fetch_remote_thumbnail(path: &str, max_bytes: i64) -> Vec<u8> {

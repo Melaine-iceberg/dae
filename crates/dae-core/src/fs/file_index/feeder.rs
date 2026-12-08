@@ -891,6 +891,9 @@ fn entry_from_path(path: &str, is_dir: bool) -> Entry {
         name: display_name_from_path(path),
         parent: parent_of(path),
         is_dir,
+        // A directory walk cannot see file reference numbers; the USN path
+        // supplies those on the volumes it covers.
+        frn: None,
     }
 }
 
@@ -956,6 +959,7 @@ mod tests {
                 name: "notes.txt".to_owned(),
                 parent: "C:\\Users\\ada".to_owned(),
                 is_dir: false,
+                frn: None,
             }
         );
 

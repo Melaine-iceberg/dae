@@ -357,6 +357,16 @@ pub(crate) fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
         }
     };
     let (created_at, created_fallback) = created_at_millis(&metadata);
+    // The same DOS mask `FindFirstFileExW` returns; the std walk on Windows
+    // reads it from the `Metadata` it already built, so the two row
+    // constructors agree field for field.
+    #[cfg(windows)]
+    let attributes = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes()
+    };
+    #[cfg(not(windows))]
+    let attributes = 0;
 
     ListingRow {
         name,
@@ -373,6 +383,7 @@ pub(crate) fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
         // directory descriptor that makes the check cheap. The model checks
         // rows that leave it unset.
         broken_link: None,
+        attributes,
     }
 }
 

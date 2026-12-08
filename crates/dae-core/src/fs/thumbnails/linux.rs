@@ -680,7 +680,12 @@ enum Rendered {
 /// reasons answer it, and the caller has no use for the distinction: nothing on
 /// this machine renders this type, the producer failed, or the producer wrote
 /// something that is not a PNG.
-pub(super) fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Thumbnail> {
+pub(super) fn extract(
+    path: &str,
+    size: u32,
+    modified: Option<SystemTime>,
+    _cache_only: bool,
+) -> Option<Thumbnail> {
     let root = cache_home()?.join(THUMBNAIL_DIR);
     let entry = CacheEntry::for_path(path, size);
 

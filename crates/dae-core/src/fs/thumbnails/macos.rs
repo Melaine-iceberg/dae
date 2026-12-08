@@ -33,7 +33,12 @@ impl Drop for Scratch {
     }
 }
 
-pub(super) fn extract(path: &str, size: u32, _modified: Option<SystemTime>) -> Option<Thumbnail> {
+pub(super) fn extract(
+    path: &str,
+    size: u32,
+    _modified: Option<SystemTime>,
+    _cache_only: bool,
+) -> Option<Thumbnail> {
     let scratch = Scratch::new()?;
     let output = scratch.0.as_path();
     let pixel_size = size.clamp(32, 1024).to_string();

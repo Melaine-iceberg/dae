@@ -20,6 +20,14 @@
 //! theirs: `C:\`, `/`). Comparison case follows the platform's file system —
 //! folded on Windows and macOS, verbatim on Linux — via [`fold`], so the
 //! behaviour is identical whether a match is made in SQL or in [`is_under`].
+//!
+//! Two more columns/tables carry the Windows journal across restarts. Rows
+//! store the file reference number (`frn`) when the producer knows it, so a
+//! journal record can name a path directly; the `volumes` table stores the
+//! journal id and the position already applied, which is what lets a restart
+//! resume the journal instead of re-sweeping the MFT. Both are optional: the
+//! crawl-based feeder leaves `frn` NULL, and a store without a `volumes` row
+//! simply sweeps again.
 
 use crate::fs::search_query::{IndexNameClause, SearchQuery};
 use rusqlite::{Connection, params, params_from_iter, types::Value};
@@ -34,12 +42,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// it, `""` for a volume-root entry. Callers build these from a canonicalized
 /// path — the store stores what it is given verbatim and never re-derives
 /// the components.
+///
+/// `frn` is the volume-local file reference number when the producer knows
+/// it (the USN sweep and journal do; the directory crawl does not). It is
+/// what lets a later journal record name a path without re-walking the tree,
+/// so a row written without one is still valid — merely slower to resolve.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: String,
     pub name: String,
     pub parent: String,
     pub is_dir: bool,
+    pub frn: Option<u128>,
+}
+
+/// Where a volume's journal reader left off, as persisted by the USN watcher.
+///
+/// `root_frn` is the volume root's 128-bit file ID, needed to resolve records
+/// whose parent is the root when a rooted row is not (yet) in `entries`.
+/// `next_usn` is the USN of the first record not yet applied: replaying from
+/// there after a restart repeats nothing and misses nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeCursor {
+    pub journal_id: u64,
+    pub next_usn: i64,
+    pub root_frn: u128,
 }
 
 /// The persistent index. Cheap to clone: every clone shares one connection.
@@ -70,14 +97,32 @@ impl Store {
                  path   TEXT PRIMARY KEY,
                  name   TEXT NOT NULL,
                  parent TEXT NOT NULL,
-                 is_dir INTEGER NOT NULL
+                 is_dir INTEGER NOT NULL,
+                 frn    BLOB
              );
              CREATE TABLE IF NOT EXISTS roots(
                  root    TEXT PRIMARY KEY,
                  covered INTEGER NOT NULL,
                  touched INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS volumes(
+                 root       TEXT PRIMARY KEY,
+                 journal_id INTEGER NOT NULL,
+                 next_usn   INTEGER NOT NULL,
+                 root_frn   TEXT NOT NULL,
+                 indexed_at INTEGER NOT NULL
              );",
         )?;
+        // A database created before `frn` existed keeps its `entries` table;
+        // `CREATE TABLE IF NOT EXISTS` cannot add the column, and the index
+        // below would fail against the old shape. `PRAGMA table_info` is the
+        // portable way to tell the two apart — a duplicate-column `ALTER`
+        // would also work, but only by treating an expected error as control
+        // flow.
+        if !has_column(&conn, "entries", "frn")? {
+            conn.execute("ALTER TABLE entries ADD COLUMN frn BLOB", [])?;
+        }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS entries_frn ON entries(frn);")?;
         Ok(Store {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -91,13 +136,20 @@ impl Store {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         {
-            let mut stmt = tx.prepare("INSERT OR REPLACE INTO entries VALUES(?1, ?2, ?3, ?4)")?;
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO entries(path, name, parent, is_dir, frn)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )?;
             for entry in batch {
+                // `as_deref` hands rusqlite a borrowed 16-byte slice, so a
+                // populated FRN costs no allocation per row.
+                let frn = entry.frn.map(u128::to_le_bytes);
                 stmt.execute(params![
                     entry.path,
                     entry.name,
                     entry.parent,
-                    i64::from(entry.is_dir)
+                    i64::from(entry.is_dir),
+                    frn.as_ref().map(|bytes| &bytes[..])
                 ])?;
             }
         }
@@ -134,9 +186,9 @@ impl Store {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let (pred, exact, pattern) = subtree_predicates(from);
-        let rows: Vec<(String, String, bool)> = {
+        let rows: Vec<(String, String, bool, Option<u128>)> = {
             let mut stmt = tx.prepare(&format!(
-                "SELECT path, parent, is_dir FROM entries WHERE {pred}"
+                "SELECT path, parent, is_dir, frn FROM entries WHERE {pred}"
             ))?;
             let found = stmt
                 .query_map(params![exact, pattern], |row| {
@@ -144,6 +196,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)? != 0,
+                        frn_from_blob(row.get::<_, Option<Vec<u8>>>(3)?),
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -164,7 +217,7 @@ impl Store {
             format!("{from}{}", std::path::MAIN_SEPARATOR)
         };
         let from_folded = fold(from);
-        for (path, parent, is_dir) in rows {
+        for (path, parent, is_dir, frn) in rows {
             let suffix = match strip_prefix_folded(&path, &from_sep) {
                 Some(suffix) => suffix,
                 // The moved entry itself: `from` verbatim, no separator.
@@ -179,6 +232,7 @@ impl Store {
                     name: to_name.clone(),
                     parent: to_parent.clone(),
                     is_dir,
+                    frn,
                 });
                 continue;
             }
@@ -201,18 +255,24 @@ impl Store {
                     }
                 },
                 is_dir,
+                frn,
             });
         }
         {
             let mut stmt = tx.prepare(&format!("DELETE FROM entries WHERE {pred}"))?;
             stmt.execute(params![exact, pattern])?;
-            let mut upsert = tx.prepare("INSERT OR REPLACE INTO entries VALUES(?1, ?2, ?3, ?4)")?;
+            let mut upsert = tx.prepare(
+                "INSERT OR REPLACE INTO entries(path, name, parent, is_dir, frn)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )?;
             for entry in &updates {
+                let frn = entry.frn.map(u128::to_le_bytes);
                 upsert.execute(params![
                     entry.path,
                     entry.name,
                     entry.parent,
-                    i64::from(entry.is_dir)
+                    i64::from(entry.is_dir),
+                    frn.as_ref().map(|bytes| &bytes[..])
                 ])?;
             }
         }
@@ -297,7 +357,10 @@ impl Store {
                     match clause {
                         IndexNameClause::PositiveLike(pat) => {
                             bind_values.push(Value::Text(pat));
-                            parts.push(format!("lower(name) LIKE ?{} ESCAPE '\\'", bind_values.len()));
+                            parts.push(format!(
+                                "lower(name) LIKE ?{} ESCAPE '\\'",
+                                bind_values.len()
+                            ));
                         }
                         IndexNameClause::ExcludeLike(pat) => {
                             bind_values.push(Value::Text(pat));
@@ -330,14 +393,14 @@ impl Store {
                 return;
             }
         };
-        let rows = match stmt.query_map(params_from_iter(bind_values), |row| row.get::<_, String>(0))
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                log::warn!("file index advanced query failed: {error}");
-                return;
-            }
-        };
+        let rows =
+            match stmt.query_map(params_from_iter(bind_values), |row| row.get::<_, String>(0)) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    log::warn!("file index advanced query failed: {error}");
+                    return;
+                }
+            };
         for row in rows {
             let Ok(path) = row else {
                 break;
@@ -393,7 +456,137 @@ impl Store {
             params![exact, pattern],
         )?;
         tx.execute("DELETE FROM roots WHERE root = ?1", params![root])?;
+        tx.execute("DELETE FROM volumes WHERE root = ?1", params![root])?;
         tx.commit()
+    }
+
+    /// Persists where a volume's journal reader stands.
+    ///
+    /// Writing the position *after* applying the records it covers (and
+    /// before the reader blocks for more) is what makes the next start
+    /// incremental: the restart replays from `next_usn`, so the window
+    /// between an applied record and a commit can only repeat work, never
+    /// lose it. `root_frn` is stored as lowercase hex because SQLite's
+    /// INTEGER is signed 64-bit and a ReFS ID needs all 128.
+    pub fn set_volume_cursor(
+        &self,
+        root: &str,
+        journal_id: u64,
+        next_usn: i64,
+        root_frn: u128,
+    ) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO volumes(root, journal_id, next_usn, root_frn, indexed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root) DO UPDATE
+                 SET journal_id = excluded.journal_id,
+                     next_usn   = excluded.next_usn,
+                     root_frn   = excluded.root_frn,
+                     indexed_at = excluded.indexed_at",
+            params![
+                root,
+                // Bit-reinterpreted, not range-checked: journal ids are
+                // opaque 64-bit values and may carry the high bit.
+                journal_id as i64,
+                next_usn,
+                format!("{root_frn:032x}"),
+                now_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The persisted journal position for `root`, when one was written and
+    /// still parses. A corrupt row answers `None`, which costs one re-sweep
+    /// and never a wrong index.
+    pub fn volume_cursor(&self, root: &str) -> Option<VolumeCursor> {
+        let conn = self.lock();
+        let row = conn.query_row(
+            "SELECT journal_id, next_usn, root_frn FROM volumes WHERE root = ?1",
+            params![root],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        );
+        match row {
+            Ok((journal_id, next_usn, root_frn)) => {
+                let root_frn = u128::from_str_radix(&root_frn, 16).ok()?;
+                Some(VolumeCursor {
+                    journal_id: journal_id as u64,
+                    next_usn,
+                    root_frn,
+                })
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                log::warn!("file index volume cursor read failed: {error}");
+                None
+            }
+        }
+    }
+
+    /// Drops a volume's persisted position. Called when a warm resume is
+    /// impossible and the fresh sweep fails too, so the next start does not
+    /// try to resume from a position whose rows are gone.
+    pub fn clear_volume_cursor(&self, root: &str) {
+        let conn = self.lock();
+        if let Err(error) = conn.execute("DELETE FROM volumes WHERE root = ?1", params![root]) {
+            log::warn!("file index volume cursor delete failed: {error}");
+        }
+    }
+
+    /// The path indexed for `frn`, if any row carries that file reference
+    /// number. The journal watcher asks this first for every record; a miss
+    /// falls back to opening the file by ID.
+    pub fn path_of_frn(&self, frn: u128) -> Option<String> {
+        let conn = self.lock();
+        let bytes = frn.to_le_bytes();
+        match conn.query_row(
+            "SELECT path FROM entries WHERE frn = ?1 LIMIT 1",
+            params![&bytes[..]],
+            |row| row.get::<_, String>(0),
+        ) {
+            Ok(path) => Some(path),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                log::warn!("file index FRN lookup failed: {error}");
+                None
+            }
+        }
+    }
+
+    /// Removes `path` itself and, for a directory, every row beneath it.
+    ///
+    /// A journal delete reports only the top of a directory tree, so the
+    /// subtree sweep is the caller's intention, not a convenience. One
+    /// transaction, like every other mutation: a crash cannot leave a
+    /// directory's children behind a deleted parent.
+    pub fn remove_path(&self, path: &str, is_dir: bool) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        if is_dir {
+            let (pred, exact, pattern) = subtree_predicates(path);
+            tx.execute(
+                &format!("DELETE FROM entries WHERE {pred}"),
+                params![exact, pattern],
+            )?;
+        } else {
+            tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
+        }
+        tx.commit()
+    }
+
+    /// Test-only row count for the real-machine probes.
+    #[cfg(test)]
+    pub fn count_entries(&self) -> i64 {
+        self.lock()
+            .query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))
+            .unwrap_or(0)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -552,6 +745,35 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// Whether `table` already carries `column` — the migration probe for a
+/// database written before `frn` existed.
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The 128-bit FRN from its 16-byte little-endian column value. Anything
+/// else is treated as absent: a malformed row only costs the fallback path.
+fn frn_from_blob(bytes: Option<Vec<u8>>) -> Option<u128> {
+    let bytes: [u8; 16] = bytes?.try_into().ok()?;
+    Some(u128::from_le_bytes(bytes))
+}
+
+/// Whether two spellings denote the same path under the platform's case
+/// rules. The journal watcher uses it to skip a rename that only re-cases a
+/// name, where the row must be replaced rather than moved.
+#[cfg(windows)]
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
+    fold(a) == fold(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Entry, Store, fold, is_under, split_last};
@@ -596,6 +818,7 @@ mod tests {
             name,
             parent,
             is_dir,
+            frn: None,
         }
     }
 
@@ -649,6 +872,7 @@ mod tests {
                     name,
                     parent,
                     is_dir: false,
+                    frn: None,
                 }
             })
             .collect();
@@ -671,6 +895,45 @@ mod tests {
         assert_eq!(store.query("b.txt", &[root()], 10).len(), 1);
         // Removing an unknown path is not an error.
         store.remove(&[path(&["nope.txt"])]).expect("remove a miss");
+    }
+
+    #[test]
+    fn opens_a_database_written_before_frn_and_migrates_it() {
+        let dir = tempfile::TempDir::new().expect("create a temp dir");
+        let database = dir.path().join("file-index.db");
+        {
+            let conn = rusqlite::Connection::open(&database).expect("create the old schema");
+            conn.execute(
+                "CREATE TABLE entries(
+                     path   TEXT PRIMARY KEY,
+                     name   TEXT NOT NULL,
+                     parent TEXT NOT NULL,
+                     is_dir INTEGER NOT NULL
+                 )",
+                [],
+            )
+            .expect("old entries table");
+            conn.execute(
+                "INSERT INTO entries VALUES(?1, ?2, ?3, 0)",
+                rusqlite::params![path(&["old.txt"]), "old.txt", root()],
+            )
+            .expect("seed the old row");
+        }
+
+        let store = Store::open(dir.path()).expect("migrate the old database");
+        // The existing row is still answerable, so the `ALTER` did not
+        // rebuild or drop the table.
+        assert_eq!(store.query("old", &[root()], 10), vec![path(&["old.txt"])]);
+        // And the added column is usable: an upsert can store an FRN.
+        let mut row = entry(&["new.txt"], false);
+        row.frn = Some(42);
+        store.upsert(&[row]).expect("upsert after the migration");
+        assert_eq!(store.path_of_frn(42), Some(path(&["new.txt"])));
+        // The `volumes` table is part of the same schema batch.
+        store
+            .set_volume_cursor(&root(), 9, 100, 42)
+            .expect("persist a cursor into the migrated database");
+        assert_eq!(store.volume_cursor(&root()).map(|c| c.next_usn), Some(100));
     }
 
     #[test]
@@ -776,6 +1039,7 @@ mod tests {
                 name,
                 parent,
                 is_dir: false,
+                frn: None,
             });
         }
         batch.push(entry(&["elsewhere", "match-other.txt"], false));
@@ -853,6 +1117,92 @@ mod tests {
         assert_eq!(store.query("plain", &[root()], 10).len(), 1);
         // `_` is a wildcard too; escaped, it matches only itself.
         assert_eq!(store.query("list_a", &[root()], 10).len(), 1);
+    }
+
+    #[test]
+    fn volume_cursor_round_trips_and_forget_clears_it() {
+        let (_dir, store) = store();
+        let cursor = store.volume_cursor(&root());
+        assert!(cursor.is_none(), "no row before anything was persisted");
+
+        // Journal ids are opaque 64-bit values, so the high bit must survive.
+        let journal_id = u64::MAX - 7;
+        let root_frn = 0x0000_0000_0000_0600_0000_0000_0000_1234u128;
+        store
+            .set_volume_cursor(&root(), journal_id, 4096, root_frn)
+            .expect("persist the cursor");
+        assert_eq!(
+            store.volume_cursor(&root()),
+            Some(super::VolumeCursor {
+                journal_id,
+                next_usn: 4096,
+                root_frn,
+            })
+        );
+
+        // An update replaces the position rather than appending a row.
+        store
+            .set_volume_cursor(&root(), journal_id, 8192, root_frn)
+            .expect("advance the cursor");
+        assert_eq!(store.volume_cursor(&root()).map(|c| c.next_usn), Some(8192));
+
+        store.forget_root(&root()).expect("forget the root");
+        assert!(
+            store.volume_cursor(&root()).is_none(),
+            "forgetting a root must drop its journal position too"
+        );
+    }
+
+    #[test]
+    fn path_of_frn_finds_the_row() {
+        let (_dir, store) = store();
+        let file = 0x0000_0000_0000_0600_0000_0000_0000_00a1u128;
+        let mut row = entry(&["proj", "main.rs"], false);
+        row.frn = Some(file);
+        store.upsert(&[row]).expect("upsert a row with an FRN");
+        assert_eq!(store.path_of_frn(file), Some(path(&["proj", "main.rs"])));
+        assert!(store.path_of_frn(file + 1).is_none());
+
+        // Replacing a row through `rename` must keep the FRN attached.
+        let to = path(&["proj", "lib.rs"]);
+        store
+            .rename(&path(&["proj", "main.rs"]), &to)
+            .expect("rename the row");
+        assert_eq!(store.path_of_frn(file), Some(to));
+    }
+
+    #[test]
+    fn remove_path_drops_a_directory_subtree() {
+        let (_dir, store) = store();
+        store
+            .upsert(&[
+                entry(&["keep.txt"], false),
+                entry(&["gone"], true),
+                entry(&["gone", "child.txt"], false),
+                entry(&["gone", "sub"], true),
+                entry(&["gone", "sub", "grand.txt"], false),
+                entry(&["gone-elsewhere"], true),
+            ])
+            .expect("upsert the tree");
+
+        store
+            .remove_path(&path(&["gone"]), true)
+            .expect("remove the directory subtree");
+        assert!(store.query("child", &[root()], 10).is_empty());
+        assert!(store.query("grand", &[root()], 10).is_empty());
+        // The removed directory is gone; the prefix-sharing sibling (whose
+        // name also contains "gone") is the only remaining match.
+        assert_eq!(
+            store.query("gone", &[root()], 10),
+            vec![path(&["gone-elsewhere"])]
+        );
+        assert_eq!(store.query("keep", &[root()], 10).len(), 1);
+
+        // A file removal is exact-path only.
+        store
+            .remove_path(&path(&["keep.txt"]), false)
+            .expect("remove the file");
+        assert!(store.query("keep", &[root()], 10).is_empty());
     }
 
     #[test]

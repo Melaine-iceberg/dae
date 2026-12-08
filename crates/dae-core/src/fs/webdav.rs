@@ -347,6 +347,7 @@ impl FileSystemBackend for WebDavBackend {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             });
         }
 

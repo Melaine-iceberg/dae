@@ -109,6 +109,13 @@ const ROLE_TREE_DEPTH: i32 = 0x011A;
 const ROLE_TREE_EXPANDED: i32 = 0x011B;
 const ROLE_TREE_LOADING: i32 = 0x011C;
 const ROLE_COMPARE_STATUS: i32 = 0x011D;
+/// Raw Windows `FILE_ATTRIBUTE_*` bits for this row; zero elsewhere. The
+/// Cloud Files, SYSTEM, sparse and compressed facts all come from the mask the
+/// enumeration already read, so the badge costs no extra system call.
+const ROLE_ATTRIBUTES: i32 = 0x011E;
+/// The Files On-Demand state (`pinned`, `unpinned`, `offline`, `online`) or
+/// empty for a local file. The `cloud` status mark is painted from it.
+const ROLE_CLOUD_STATE: i32 = 0x011F;
 
 /// `PartialEq` is what lets a refresh keep the rows it already has: the diff
 /// compares old and new entries field by field, so an unchanged row costs no
@@ -131,10 +138,13 @@ struct StoredRow {
     hidden: bool,
     read_only: bool,
     executable: bool,
-    /// A symbolic link whose target no longer resolves. Read once when the row
-    /// is built — symlinks are rare, and the listing pipeline must not stat
-    /// every ordinary row again.
+    /// A symbolic link whose target no longer resolves. Filled by a background
+    /// check after the listing lands: the pipeline must not pay a `stat` per
+    /// symlink while rows are still being inserted, and a dead network mount
+    /// made that synchronous check stall the whole listing.
     broken_link: bool,
+    /// Raw Windows `FILE_ATTRIBUTE_*` bits the enumeration already carried.
+    attributes: u32,
     selected: bool,
     /// The group this row falls into under the current grouping, computed once
     /// per grouping change so the comparator and the section header agree.
@@ -248,6 +258,7 @@ impl PartialEq for StoredRow {
             && self.read_only == other.read_only
             && self.executable == other.executable
             && self.broken_link == other.broken_link
+            && self.attributes == other.attributes
             && self.tree_depth == other.tree_depth
             && self.tree_parent_path == other.tree_parent_path
     }
@@ -290,9 +301,10 @@ impl StoredRow {
             hidden: entry.hidden,
             read_only: entry.read_only,
             executable: false,
-            broken_link: entry
-                .broken_link
-                .unwrap_or_else(|| link_is_broken(entry.kind, &entry.path)),
+            // Unchecked rows enter as healthy and are corrected by the
+            // background verifier; see `schedule_link_checks`.
+            broken_link: entry.broken_link.unwrap_or(false),
+            attributes: entry.attributes,
             selected: false,
             group_label: String::new(),
             group_rank: 0,
@@ -305,19 +317,12 @@ impl StoredRow {
         }
     }
 
-    fn from_listing(row: ListingRow, base: &str) -> Self {
-        // The Linux walk already followed the link relative to the directory
-        // descriptor it enumerated with; only a row that does not carry an
-        // answer (every other platform, and rows that came back from a
-        // `DirectoryEntry`) pays for re-spelling the path and stating it.
-        let broken_link = row.broken_link.unwrap_or_else(|| {
-            matches!(row.kind, EntryKind::Symlink)
-                && row
-                    .path
-                    .as_deref()
-                    .map(|path| link_is_broken(row.kind, path))
-                    .unwrap_or_else(|| link_is_broken(row.kind, &format!("{base}{}", row.name)))
-        });
+    fn from_listing(row: ListingRow) -> Self {
+        // Unchecked links enter as healthy; `schedule_link_checks` verifies them
+        // off-thread once the batch is inserted. The synchronous `stat` this
+        // used to run here sat on the row-build thread for every symlink, which
+        // a directory of links on a dead mount turned into a frozen listing.
+        let broken_link = row.broken_link.unwrap_or(false);
         Self {
             name: row.name,
             path: row.path,
@@ -330,6 +335,7 @@ impl StoredRow {
             read_only: row.read_only,
             executable: row.executable,
             broken_link,
+            attributes: row.attributes,
             selected: false,
             group_label: String::new(),
             group_rank: 0,
@@ -348,15 +354,6 @@ impl StoredRow {
             None => format!("{base}{}", self.name),
         }
     }
-}
-
-/// Whether a symbolic link's target still resolves. Only symlinks pay for the
-/// second stat: the listing reader already knows every other row's kind, and
-/// re-statting ordinary files here would undo the pipeline's one-pass cost.
-fn link_is_broken(kind: EntryKind, path: &str) -> bool {
-    kind == EntryKind::Symlink
-        && vfs::is_local_path(path)
-        && std::fs::metadata(path).is_err()
 }
 
 /// The selected files' byte total, as the action bar prints it. Directories
@@ -1897,9 +1894,16 @@ mod rows {
                         &row.name,
                         is_dir,
                         !self.remote && row.executable,
-                        // READONLY is Explorer's gate for a `desktop.ini` icon;
-                        // see `directory_source`. Remote rows never get here.
-                        !self.remote && is_dir && !row.read_only,
+                        // Explorer reads a `desktop.ini` icon for SYSTEM and
+                        // READONLY directories only; see `directory_source`.
+                        // A SYSTEM-only system folder must stay path-keyed or
+                        // its custom icon collapses into the shared glyph.
+                        !self.remote
+                            && is_dir
+                            && !dae_core::fs::attributes::has_custom_folder_icon(
+                                row.attributes,
+                                row.read_only,
+                            ),
                         || {
                             if self.remote {
                                 row.name.clone()
@@ -1911,6 +1915,10 @@ mod rows {
                     );
                     QVariant::from(&QString::from(url.as_str()))
                 }
+                ROLE_ATTRIBUTES => QVariant::from(&row.attributes),
+                ROLE_CLOUD_STATE => QVariant::from(&QString::from(
+                    dae_core::fs::attributes::cloud_state(row.attributes),
+                )),
                 ROLE_CATEGORY => QVariant::from(&QString::from(category_of(row.kind, &row.name))),
                 ROLE_EXTENSION => QVariant::from(&QString::from(extension_of(&row.name))),
                 ROLE_THUMBNAIL => {
@@ -2036,6 +2044,8 @@ mod rows {
             roles.insert(ROLE_TREE_EXPANDED, QByteArray::from("treeExpanded"));
             roles.insert(ROLE_TREE_LOADING, QByteArray::from("treeLoading"));
             roles.insert(ROLE_COMPARE_STATUS, QByteArray::from("compareStatus"));
+            roles.insert(ROLE_ATTRIBUTES, QByteArray::from("attributes"));
+            roles.insert(ROLE_CLOUD_STATE, QByteArray::from("cloudState"));
             roles
         }
 
@@ -3974,6 +3984,68 @@ mod rows {
             self.set_breadcrumb_paths(paths);
         }
 
+        /// Starts the off-thread broken-link check for the symlinks in `rows`.
+        ///
+        /// Rows enter the model with `broken_link == false` because the row
+        /// builder must not `stat` each link: a directory whose links live on
+        /// an unplugged network share paid that call synchronously for every
+        /// row before the first batch could paint. The check runs once per
+        /// batch, touches only link rows, and repaints the rows whose verdict
+        /// changed.
+        fn schedule_link_checks<'a>(
+            &self,
+            base: &str,
+            rows: impl IntoIterator<Item = &'a StoredRow>,
+        ) {
+            let mut candidates: Vec<String> = Vec::new();
+            for row in rows {
+                if row.kind != EntryKind::Symlink || row.broken_link {
+                    continue;
+                }
+                let path = row.full_path(base);
+                if vfs::is_local_path(&path) {
+                    candidates.push(path);
+                }
+            }
+            if candidates.is_empty() {
+                return;
+            }
+            let generation = self.generation;
+            let thread = self.get_thread_handle();
+            let _ = std::thread::Builder::new()
+                .name("dae-link-check".into())
+                .spawn(move || {
+                    let results: Vec<(String, bool)> = candidates
+                        .into_iter()
+                        .map(|path| {
+                            let broken = std::fs::metadata(&path).is_err();
+                            (path, broken)
+                        })
+                        .collect();
+                    thread.invoke_mut(move |model| model.apply_link_results(generation, results));
+                });
+        }
+
+        /// Publishes the background link verdicts. A batch that navigated away
+        /// is dropped by the generation check; rows that moved or vanished are
+        /// simply not found.
+        fn apply_link_results(&mut self, generation: u64, results: Vec<(String, bool)>) {
+            if self.closed || self.generation != generation {
+                return;
+            }
+            for (path, broken) in results {
+                let Some(index) = row_for_path(&self.rows, &self.base, &path) else {
+                    continue;
+                };
+                if self.rows[index].broken_link == broken {
+                    continue;
+                }
+                self.rows[index].broken_link = broken;
+                let cell = self.index(index as i32, 0, &QModelIndex::default());
+                self.data_changed(&cell, &cell);
+            }
+        }
+
         pub(super) fn append_head(
             &mut self,
             generation: u64,
@@ -4045,6 +4117,7 @@ mod rows {
             }
 
             let mut rows = self.keep_visible(rows);
+            self.schedule_link_checks(&self.base, &rows);
             self.decorate_rows(&mut rows);
             if !self.instant_filter.is_empty() {
                 let query = self.instant_filter.clone();
@@ -4361,6 +4434,7 @@ mod rows {
             } else {
                 self.instant_unfiltered = None;
             }
+            self.schedule_link_checks(&base, &fresh);
             // The rows below are rebuilt, so the selection is captured by key: a
             // row that only moved keeps its flag, and one that really went away
             // leaves the count with it.
@@ -4610,6 +4684,14 @@ mod rows {
                 insertions,
             } = patch;
             let (removed, replaced, inserted) = (removals.len(), replacements.len(), insertions.len());
+            // A watcher patch carries a freshly built link row too; verify it
+            // on the same background path as a full listing.
+            self.schedule_link_checks(
+                &self.base,
+                insertions
+                    .iter()
+                    .chain(replacements.iter().map(|(_, row)| row)),
+            );
             removals.sort_unstable();
 
             for &index in removals.iter().rev() {
@@ -4889,11 +4971,10 @@ impl QtBatchTarget {
 
     fn queue_batch(&self, batch: Batch) -> bool {
         let done = batch.done;
-        let base = entry_codec::base_of(&batch.path);
         let rows = batch
             .rows
             .into_iter()
-            .map(|row| StoredRow::from_listing(row, &base))
+            .map(StoredRow::from_listing)
             .collect();
         self.queue_rows(rows, done)
     }
@@ -5248,6 +5329,7 @@ mod tests {
             hidden: true,
             read_only: true,
             broken_link: None,
+            attributes: 0,
         }
     }
 
@@ -5392,6 +5474,7 @@ mod tests {
             read_only: false,
             executable: false,
             broken_link: false,
+            attributes: 0,
             selected: false,
             group_label: String::new(),
             group_rank: 0,
@@ -6479,7 +6562,7 @@ mod tests {
                 let mut batch = 512usize;
                 loop {
                     let (chunk, done) = cursor.take_rows(batch);
-                    rows.extend(chunk.into_iter().map(|entry| StoredRow::from_listing(entry, &base)));
+                    rows.extend(chunk.into_iter().map(StoredRow::from_listing));
                     if done {
                         break;
                     }

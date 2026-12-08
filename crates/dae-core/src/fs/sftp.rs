@@ -238,6 +238,7 @@ impl SftpBackend {
                     hidden: name.starts_with('.'),
                     read_only: attrs.permissions.is_some_and(|mode| mode & 0o200 == 0),
                     broken_link: None,
+                    attributes: 0,
                 }
             })
             .collect::<Vec<_>>();

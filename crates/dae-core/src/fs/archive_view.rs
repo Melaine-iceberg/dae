@@ -377,6 +377,7 @@ fn directory_entry(
         hidden: name.starts_with('.'),
         read_only: false,
         broken_link: None,
+        attributes: 0,
     })
 }
 

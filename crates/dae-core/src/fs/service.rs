@@ -702,44 +702,83 @@ pub async fn trash_entries(
         );
         progress.start(paths.len() as u64);
 
-        let mut records = Vec::with_capacity(paths.len());
-        let mut first_error: Option<FileSystemError> = None;
-        for path in &paths {
-            match trash::delete(path) {
-                Ok(()) => {
-                    let entry_path = Path::new(path);
-                    if let (Some(parent), Some(name)) =
-                        (entry_path.parent(), entry_path.file_name())
-                    {
-                        records.push(TrashRecord {
-                            parent: path_to_string(parent),
-                            name: name.to_string_lossy().into_owned(),
-                        });
-                    }
-                    progress.advance(entry_path);
+        // Windows recycles the whole batch as one shell transaction, so every
+        // path is either handed to that transaction or the batch failed. The
+        // undo record is written only for a batch that reached the bin.
+        #[cfg(target_os = "windows")]
+        {
+            let started = std::time::SystemTime::now();
+            if let Err(error) = super::trash_view::recycle_bin::move_to_trash(&paths) {
+                // Any path can be the one a program is holding; inspect the
+                // whole batch rather than guessing which item failed.
+                progress.finish();
+                return Err(super::occupancy::annotate_lock_error(&paths, error));
+            }
+            // Naming the payloads here is what makes a Ctrl+Z later a direct
+            // restore instead of a walk over every `$I` file in the bin.
+            let ids = super::trash_view::recycle_bin::ids_since(started);
+
+            let mut records = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let entry_path = Path::new(path);
+                if let (Some(parent), Some(name)) = (entry_path.parent(), entry_path.file_name()) {
+                    records.push(TrashRecord {
+                        trash_id: ids
+                            .get(&super::trash_view::recycle_bin::normalized_location(path))
+                            .cloned(),
+                        parent: path_to_string(parent),
+                        name: name.to_string_lossy().into_owned(),
+                    });
                 }
-                Err(error) => {
-                    // The usual reason a move to the trash fails is a program
-                    // holding the file or folder; inspect only the failing entry
-                    // so unrelated items in a batch aren't blamed.
-                    first_error = Some(super::occupancy::annotate_lock_error(
-                        std::slice::from_ref(path),
-                        FileSystemError::Internal(error.to_string()),
-                    ));
-                    break;
+                progress.advance(entry_path);
+            }
+            undo::state().record(host.as_ref(), Operation::Trash { records });
+            progress.finish();
+            Ok(())
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut records = Vec::with_capacity(paths.len());
+            let mut first_error: Option<FileSystemError> = None;
+            for path in &paths {
+                match trash::delete(path) {
+                    Ok(()) => {
+                        let entry_path = Path::new(path);
+                        if let (Some(parent), Some(name)) =
+                            (entry_path.parent(), entry_path.file_name())
+                        {
+                            records.push(TrashRecord {
+                                parent: path_to_string(parent),
+                                name: name.to_string_lossy().into_owned(),
+                                trash_id: None,
+                            });
+                        }
+                        progress.advance(entry_path);
+                    }
+                    Err(error) => {
+                        // The usual reason a move to the trash fails is a program
+                        // holding the file or folder; inspect only the failing entry
+                        // so unrelated items in a batch aren't blamed.
+                        first_error = Some(super::occupancy::annotate_lock_error(
+                            std::slice::from_ref(path),
+                            FileSystemError::Internal(error.to_string()),
+                        ));
+                        break;
+                    }
                 }
             }
-        }
 
-        // Even when a later entry fails, the ones that did reach the trash
-        // stay undoable.
-        undo::state().record(host.as_ref(), Operation::Trash { records });
-        progress.finish();
+            // Even when a later entry fails, the ones that did reach the trash
+            // stay undoable.
+            undo::state().record(host.as_ref(), Operation::Trash { records });
+            progress.finish();
 
-        if let Some(error) = first_error {
-            return Err(error);
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+            Ok(())
         }
-        Ok(())
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?

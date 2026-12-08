@@ -163,13 +163,18 @@ fn ensure_windows(store: &store::Store, root: &str) {
         return;
     }
     if USN_CLAIMED.swap(true, AtomicOrdering::Relaxed) {
-        // Lost the claim to another thread: its sweep covers this root, or
-        // the next search hands the root to the feeder. Nothing to do.
+        // Lost the claim to another thread. Its sweep may not reach this root
+        // yet (or at all, if it turns out to be journal-less), so the helper
+        // decides: idempotent through `covered()` and `STARTED`, it starts a
+        // crawl only for a root nothing else has taken.
+        spawn_feeder_if_uncovered(store, root);
         return;
     }
     if !usn::capable(store) {
         // Probed at claim time: a journal-less machine would otherwise hold
-        // the claim and never hand any root to the feeder.
+        // the claim and never hand any root to the feeder — the first search
+        // on a non-elevated process would index nothing.
+        spawn_feeder_if_uncovered(store, root);
         return;
     }
     let sweep_store = store.clone();

@@ -157,6 +157,9 @@ fn row_from_find_data(data: &WIN32_FIND_DATAW) -> ListingRow {
         // The find data does not say whether a reparse point's target resolves,
         // and asking would cost a per-symlink open. The model checks it.
         broken_link: None,
+        // Cloud Files state, SYSTEM, compression and sparse are all in the
+        // same kernel-filled mask; handing it on costs one integer per row.
+        attributes,
     }
 }
 
@@ -248,5 +251,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(row_from_find_data(&directory).size, None);
+    }
+
+    /// The full DOS mask travels on the row: the same kernel-filled field
+    /// carries the Cloud Files state and SYSTEM, and the UI reads both without
+    /// a second `CreateFileW` per entry.
+    #[test]
+    fn carries_the_whole_attribute_mask() {
+        let data = WIN32_FIND_DATAW {
+            dwFileAttributes: 0x0040_0000 // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+                | 0x0000_0004,            // FILE_ATTRIBUTE_SYSTEM
+            ..Default::default()
+        };
+
+        let row = row_from_find_data(&data);
+        assert_eq!(row.attributes, 0x0040_0004);
+        assert!(crate::fs::attributes::is_cloud_placeholder(row.attributes));
+        assert_eq!(
+            crate::fs::attributes::cloud_state(row.attributes),
+            "online"
+        );
     }
 }

@@ -46,6 +46,17 @@ pub struct DirectoryEntry {
     /// means the row did not carry an answer and the consumer may check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken_link: Option<bool>,
+    /// Raw Windows `FILE_ATTRIBUTE_*` bits the enumeration already read from
+    /// the same kernel call that produced the row. Zero on other platforms and
+    /// on backends that do not carry attributes.
+    ///
+    /// The Cloud Files state (`OFFLINE`, `RECALL_ON_OPEN`,
+    /// `RECALL_ON_DATA_ACCESS`, `PINNED`, `UNPINNED`) and the storage flags
+    /// (`SYSTEM`, `SPARSE_FILE`, `COMPRESSED`) therefore cost no extra system
+    /// call anywhere in the listing pipeline. Consumers use the helpers in
+    /// [`crate::fs::attributes`] rather than the raw bits.
+    #[serde(default)]
+    pub attributes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -604,6 +615,7 @@ mod tests {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "alpha".into(),
@@ -616,6 +628,7 @@ mod tests {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "Beta".into(),
@@ -628,6 +641,7 @@ mod tests {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
         ];
 

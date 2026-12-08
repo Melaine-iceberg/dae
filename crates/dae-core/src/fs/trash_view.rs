@@ -2,10 +2,11 @@
 //!
 //! Listing the whole bin is expensive through the shell, so the delete flow
 //! records `(parent, name)` pairs instead of enumerating — see
-//! `commands::trash_entries` — and Windows lists the bin by parsing its own
-//! metadata files — see `recycle_bin`. Restoring, purging, and emptying stay on
-//! the shell on every platform: they are user-initiated, confirmed, and
-//! progress-reported, so their cost is paid once per operation.
+//! `commands::trash_entries` — and Windows lists, restores, purges, and empties
+//! it by operating on its own `$I`/`$R` metadata files — see `recycle_bin`.
+//! Other freedesktop systems keep the shell-backed operations: they are
+//! user-initiated, confirmed, and progress-reported, so the shell cost is paid
+//! once per operation there.
 //!
 //! Listing is a deliberate scan, so it runs on blocking threads; the long
 //! restore/purge operations stream progress.
@@ -91,10 +92,12 @@ impl TrashEntry {
     }
 }
 
-/// Windows reads the recycle bin's `$I` metadata files instead of enumerating
-/// the bin through the shell; see the module for the measured cost.
+/// Windows reads and edits the recycle bin's `$I`/`$R` pairs instead of
+/// enumerating the bin through the shell; see the module for the measured
+/// cost. Public to the crate so `undo` can restore and re-trash records
+/// without scanning the shell's view.
 #[cfg(target_os = "windows")]
-mod recycle_bin;
+pub(crate) mod recycle_bin;
 
 /// Linux reads the freedesktop `.trashinfo` files directly and takes one
 /// `symlink_metadata` per payload instead of counting deleted directories.
@@ -120,9 +123,11 @@ mod browse {
         emit_preparing,
     };
     use super::TrashEntry;
+    #[cfg(all(unix, not(target_os = "macos")))]
     use std::ffi::OsString;
     #[cfg(all(unix, not(target_os = "macos")))]
     use std::path::Path;
+    #[cfg(all(unix, not(target_os = "macos")))]
     use std::path::PathBuf;
 
     /// See `commands::list_trash` for the contract; this half is engine-free.
@@ -174,28 +179,48 @@ mod browse {
         emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Move);
 
         tokio::task::spawn_blocking(move || {
-            let selected = take_trash_items(&ids)?;
-            if selected.is_empty() {
-                return Err(FileSystemError::InvalidInput(
-                    "fs.trash_entries_missing".into(),
-                ));
+            #[cfg(target_os = "windows")]
+            {
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Move,
+                );
+                let restored = super::recycle_bin::restore(&ids, &progress)?;
+                if restored == 0 {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
+                progress.finish();
+                Ok(restored)
             }
 
-            let progress = FileOperationProgressReporter::new(
-                std::sync::Arc::clone(&host),
-                operation_id,
-                FileOperationKind::Move,
-            );
-            progress.start(selected.len() as u64);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let selected = take_trash_items(&ids)?;
+                if selected.is_empty() {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
 
-            let mut restored = 0u64;
-            for item in selected {
-                let destination = restore_item(item)?;
-                restored += 1;
-                progress.advance(&destination);
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Move,
+                );
+                progress.start(selected.len() as u64);
+
+                let mut restored = 0u64;
+                for item in selected {
+                    let destination = restore_item(item)?;
+                    restored += 1;
+                    progress.advance(&destination);
+                }
+                progress.finish();
+                Ok(restored)
             }
-            progress.finish();
-            Ok(restored)
         })
         .await
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -214,29 +239,49 @@ mod browse {
         emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Delete);
 
         tokio::task::spawn_blocking(move || {
-            let selected = take_trash_items(&ids)?;
-            if selected.is_empty() {
-                return Err(FileSystemError::InvalidInput(
-                    "fs.trash_entries_missing".into(),
-                ));
+            #[cfg(target_os = "windows")]
+            {
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Delete,
+                );
+                let purged = super::recycle_bin::purge(&ids, &progress)?;
+                if purged == 0 {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
+                progress.finish();
+                Ok(purged)
             }
 
-            let progress = FileOperationProgressReporter::new(
-                std::sync::Arc::clone(&host),
-                operation_id,
-                FileOperationKind::Delete,
-            );
-            progress.start(selected.len() as u64);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let selected = take_trash_items(&ids)?;
+                if selected.is_empty() {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
 
-            let mut purged = 0u64;
-            for item in selected {
-                let original = item.original_path();
-                trash::os_limited::purge_all(std::iter::once(item)).map_err(trash_error)?;
-                purged += 1;
-                progress.advance(&original);
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Delete,
+                );
+                progress.start(selected.len() as u64);
+
+                let mut purged = 0u64;
+                for item in selected {
+                    let original = item.original_path();
+                    trash::os_limited::purge_all(std::iter::once(item)).map_err(trash_error)?;
+                    purged += 1;
+                    progress.advance(&original);
+                }
+                progress.finish();
+                Ok(purged)
             }
-            progress.finish();
-            Ok(purged)
         })
         .await
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -250,27 +295,44 @@ mod browse {
         emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Delete);
 
         tokio::task::spawn_blocking(move || {
-            let items = trash::os_limited::list().map_err(trash_error)?;
-            if items.is_empty() {
-                return Ok(0);
+            #[cfg(target_os = "windows")]
+            {
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Delete,
+                );
+                let purged = super::recycle_bin::empty(&progress)?;
+                if purged > 0 {
+                    progress.finish();
+                }
+                Ok(purged)
             }
 
-            let progress = FileOperationProgressReporter::new(
-                std::sync::Arc::clone(&host),
-                operation_id,
-                FileOperationKind::Delete,
-            );
-            progress.start(items.len() as u64);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let items = trash::os_limited::list().map_err(trash_error)?;
+                if items.is_empty() {
+                    return Ok(0);
+                }
 
-            let mut purged = 0u64;
-            for item in items {
-                let original = item.original_path();
-                trash::os_limited::purge_all(std::iter::once(item)).map_err(trash_error)?;
-                purged += 1;
-                progress.advance(&original);
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Delete,
+                );
+                progress.start(items.len() as u64);
+
+                let mut purged = 0u64;
+                for item in items {
+                    let original = item.original_path();
+                    trash::os_limited::purge_all(std::iter::once(item)).map_err(trash_error)?;
+                    purged += 1;
+                    progress.advance(&original);
+                }
+                progress.finish();
+                Ok(purged)
             }
-            progress.finish();
-            Ok(purged)
         })
         .await
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -279,6 +341,7 @@ mod browse {
     /// Fetches the current trash contents and keeps only the items whose id the
     /// caller asked for. Entries purged or restored elsewhere meanwhile are
     /// silently dropped; an empty result is reported as an error by the caller.
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn take_trash_items(ids: &[String]) -> Result<Vec<trash::TrashItem>, FileSystemError> {
         let wanted: Vec<OsString> = ids.iter().map(OsString::from).collect();
         let items = trash::os_limited::list().map_err(trash_error)?;
@@ -292,10 +355,10 @@ mod browse {
     ///
     /// `trash::os_limited::restore_all` recreates the original parent, which
     /// contradicts the trash page's promise ("原位置不存在时放回主目录") and
-    /// fails outright when an unplugged medium took that parent with it. On
-    /// freedesktop systems the id names the payload's `.trashinfo`, so a
-    /// missing parent can be redirected to the home directory. Windows has no
-    /// such path in the shell item and keeps the shell's own restore.
+    /// fails outright when an unplugged medium took that parent with it. The
+    /// id names the payload's `.trashinfo`, so a missing parent can be
+    /// redirected to the home directory.
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn restore_item(item: trash::TrashItem) -> Result<PathBuf, FileSystemError> {
         let original = item.original_path();
         if item.original_parent.is_dir() {
@@ -303,18 +366,9 @@ mod browse {
             return Ok(original);
         }
 
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let home = dirs::home_dir()
-                .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_restore_no_home".into()))?;
-            return restore_payload_to_home(&item, &home);
-        }
-
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        {
-            trash::os_limited::restore_all(std::iter::once(item)).map_err(trash_error)?;
-            Ok(original)
-        }
+        let home = dirs::home_dir()
+            .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_restore_no_home".into()))?;
+        restore_payload_to_home(&item, &home)
     }
 
     /// Moves one freedesktop trash payload into `home`, under a name that does
@@ -373,6 +427,7 @@ mod browse {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn trash_error(error: trash::Error) -> FileSystemError {
         FileSystemError::Internal(error.to_string())
     }

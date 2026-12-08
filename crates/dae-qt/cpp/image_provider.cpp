@@ -34,6 +34,25 @@ constexpr int kMaxSize = 2048;
 constexpr qint64 kMaxSourceBytes = 64LL * 1024 * 1024;
 constexpr int kCacheEntries = 256;
 
+// Windows `FILE_ATTRIBUTE_*` bits that say reading the bytes will recall the
+// file from the cloud. `dae_qt_file_attributes` hands over the raw mask.
+constexpr quint32 kFileAttributeOffline = 0x00001000u;
+constexpr quint32 kFileAttributeRecallOnOpen = 0x00040000u;
+constexpr quint32 kFileAttributeRecallOnDataAccess = 0x00400000u;
+
+/// Whether opening this file for its pixels would make the Cloud Files filter
+/// driver download the whole original. The in-process decoder must not do
+/// that while the user is scrolling past a 36 px tile; the cached shell
+/// thumbnail (`SIIGBF_INCACHEONLY`) is the only answer allowed.
+bool isCloudPlaceholder(const QString& path)
+{
+    const quint32 attributes = dae_qt_file_attributes(path.toStdString());
+    return (attributes
+            & (kFileAttributeOffline | kFileAttributeRecallOnOpen
+               | kFileAttributeRecallOnDataAccess))
+        != 0;
+}
+
 QString decodedPath(QString id)
 {
     int query = id.indexOf(QLatin1Char('?'));
@@ -127,12 +146,17 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
         }
     }
 
+    // A dehydrated Cloud Files placeholder reports its full cloud size, so the
+    // byte cap alone would let the decoder hydrate it. Ask the attributes
+    // first: no read of the original file, no download.
+    const bool cloudPlaceholder = isCloudPlaceholder(path);
+
     QImage image;
     // The in-process decode stays bounded by the byte cap, and only runs for a
     // suffix Qt's image plugins claim. A desktop-produced thumbnail runs out of
     // process, so the video this check would have rejected is still eligible
     // for a first frame — through the producer, not through a doomed probe.
-    if (info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
+    if (!cloudPlaceholder && info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
         QImageReader reader(path);
         reader.setAutoTransform(true);
         const QSize original = reader.size();
@@ -155,7 +179,8 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     // PNG out of the bridge and out of a second in-memory copy.
     if (image.isNull()) {
         const ThumbnailImage thumbnail = dae_qt_render_system_thumbnail(
-            path.toStdString(), dimension, info.lastModified().toMSecsSinceEpoch());
+            path.toStdString(), dimension, info.lastModified().toMSecsSinceEpoch(),
+            cloudPlaceholder);
         if (!thumbnail.path.empty()) {
             const QString cached = QString::fromUtf8(
                 thumbnail.path.data(), static_cast<qsizetype>(thumbnail.path.size()));

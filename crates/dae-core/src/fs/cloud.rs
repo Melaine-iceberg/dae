@@ -410,6 +410,7 @@ impl FileSystemBackend for CloudBackend {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             })
             .collect();
         entries.sort_by_cached_key(entry_sort_key);

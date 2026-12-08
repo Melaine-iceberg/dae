@@ -25,6 +25,10 @@ pub enum ShellImage {
     /// A desktop-produced thumbnail. `SIIGBF_THUMBNAILONLY` makes a file with
     /// no thumbnail handler a miss instead of a 384 px copy of its icon.
     Thumbnail,
+    /// A thumbnail the shell already has cached. Used for Cloud Files
+    /// placeholders: without `SIIGBF_INCACHEONLY` the filter driver may hydrate
+    /// the original from the cloud just to draw a 36 px tile.
+    ThumbnailCached,
 }
 
 /// A shell-produced bitmap as top-down RGBA8 pixels.
@@ -42,13 +46,16 @@ pub fn shell_image_bitmap(path: &str, size: u32, kind: ShellImage) -> Option<She
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY,
-        SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+        SIIGBF_INCACHEONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
     use windows::core::HSTRING;
 
     let flags: SIIGBF = match kind {
         ShellImage::Icon => SIIGBF_ICONONLY | SIIGBF_RESIZETOFIT,
         ShellImage::Thumbnail => SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT,
+        ShellImage::ThumbnailCached => {
+            SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT | SIIGBF_INCACHEONLY
+        }
     };
 
     unsafe {

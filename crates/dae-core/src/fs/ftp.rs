@@ -1015,6 +1015,7 @@ impl FileSystemBackend for FtpBackend {
                 hidden: entry.name.starts_with('.'),
                 read_only: entry.read_only,
                 broken_link: None,
+                attributes: 0,
             });
         }
         if skipped > 0 {

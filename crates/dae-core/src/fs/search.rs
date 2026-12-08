@@ -809,6 +809,7 @@ mod tests {
                 name: "needle-in-haystack.txt".to_owned(),
                 parent: root.clone(),
                 is_dir: false,
+                frn: None,
             }])
             .expect("seed the row");
         store.mark_root(&root, true).expect("mark the root covered");
@@ -884,18 +885,21 @@ mod tests {
                     name: "main.rs".into(),
                     parent: path_to_string(&src_dir),
                     is_dir: false,
+                    frn: None,
                 },
                 IndexEntry {
                     path: path_to_string(&big_pdf),
                     name: "spec.pdf".into(),
                     parent: path_to_string(&docs_dir),
                     is_dir: false,
+                    frn: None,
                 },
                 IndexEntry {
                     path: path_to_string(&small_docx),
                     name: "notes.docx".into(),
                     parent: path_to_string(&docs_dir),
                     is_dir: false,
+                    frn: None,
                 },
             ])
             .unwrap();

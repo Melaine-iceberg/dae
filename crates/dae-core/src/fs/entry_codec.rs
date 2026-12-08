@@ -237,6 +237,11 @@ pub struct ListingRow {
     /// which has no broken-link field. Only the direct row handoff to the Qt
     /// model reads it.
     pub broken_link: Option<bool>,
+    /// Raw Windows `FILE_ATTRIBUTE_*` bits; zero elsewhere. Carried alongside
+    /// [`crate::types::DirectoryEntry::attributes`] but, like `broken_link`,
+    /// outside the packet format: the columnar layout has no version slot left
+    /// for it and the direct handoff is the only consumer.
+    pub attributes: u32,
 }
 
 impl ListingRow {
@@ -261,6 +266,7 @@ impl ListingRow {
             hidden: self.hidden,
             read_only: self.read_only,
             broken_link: self.broken_link,
+            attributes: self.attributes,
         }
     }
 }
@@ -279,6 +285,7 @@ impl From<&DirectoryEntry> for ListingRow {
             read_only: entry.read_only,
             executable: false,
             broken_link: None,
+            attributes: entry.attributes,
         }
     }
 }
@@ -652,6 +659,7 @@ impl<'a> Packet<'a> {
             hidden: self.is_hidden(index),
             read_only: self.is_read_only(index),
             broken_link: None,
+            attributes: 0,
         })
     }
 
@@ -746,6 +754,7 @@ mod tests {
             hidden: false,
             read_only: false,
             broken_link: None,
+            attributes: 0,
         }
     }
 
@@ -801,6 +810,7 @@ mod tests {
                 hidden: true,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "🦀-emoji".to_owned(),
@@ -813,6 +823,7 @@ mod tests {
                 hidden: false,
                 read_only: true,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "e\u{301}combining".to_owned(),
@@ -825,6 +836,7 @@ mod tests {
                 hidden: true,
                 read_only: true,
                 broken_link: None,
+                attributes: 0,
             },
             entry("", EntryKind::File),
             entry("a\tb\nc", EntryKind::File),
@@ -978,6 +990,7 @@ mod tests {
             hidden: false,
             read_only: false,
             broken_link: None,
+            attributes: 0,
         };
 
         let buffer = pack_entries(std::slice::from_ref(&entry));
@@ -1004,6 +1017,7 @@ mod tests {
             hidden: false,
             read_only: false,
             broken_link: None,
+            attributes: 0,
         };
 
         let buffer = pack_entries(std::slice::from_ref(&entry));
@@ -1451,6 +1465,7 @@ mod tests {
                     hidden: index % 23 == 0,
                     read_only: index % 31 == 0,
                     broken_link: None,
+                    attributes: 0,
                 }
             })
             .collect()
@@ -1477,6 +1492,7 @@ mod tests {
                 hidden: true,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "🦀".to_owned(),
@@ -1489,6 +1505,7 @@ mod tests {
                 hidden: false,
                 read_only: true,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: "e\u{301}".to_owned(),
@@ -1501,6 +1518,7 @@ mod tests {
                 hidden: true,
                 read_only: true,
                 broken_link: None,
+                attributes: 0,
             },
             DirectoryEntry {
                 name: String::new(),
@@ -1513,6 +1531,7 @@ mod tests {
                 hidden: false,
                 read_only: false,
                 broken_link: None,
+                attributes: 0,
             },
         ]);
 

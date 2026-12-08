@@ -15,30 +15,42 @@
 //!   from that list, so the orchestrator can hand exactly those to the
 //!   feeder; being on the list means the watcher thread is already running.
 //!
-//! The sweep speaks file reference numbers (FRN), not paths, so the tree in
-//! memory — FRN → (parent FRN, name, is a directory) — is what turns records
-//! into the canonical spellings the store expects: `C:\Users\...`, native
-//! separators, no trailing separator except on volume roots. Those strings
-//! are already canonical (they come from the file system itself, symlink
-//! free), which is why nothing here calls `dunce`.
+//! The sweep speaks file reference numbers (FRN), not paths. The canonical
+//! spelling of a record therefore comes from the store: every row the sweep
+//! writes carries its FRN, so the watcher resolves a record by asking for the
+//! path of that FRN and falls back to `OpenFileById` — then
+//! `GetFinalPathNameByHandleW` for the parent — only when no row has it yet.
+//! This is what lets the watcher run without an in-memory FRN tree: the same
+//! table the search reads is the name resolver, and a restart resumes from
+//! the persisted journal position instead of re-reading the MFT.
+//!
+//! ReFS volumes whose `FSCTL_ENUM_USN_DATA` is unsupported (the local build
+//! answers `ERROR_INVALID_FUNCTION`) still have a readable journal, so they
+//! are crawled breadth-first instead of being handed to the feeder; from
+//! then on the journal keeps them current, with the `OpenFileById` fallback
+//! carrying the path resolution the missing rows would otherwise answer.
 //!
 //! Nothing propagates errors into a caller: every failure is a `log::warn!`
 //! and, for a whole volume, an omission from [`start`]'s list. Journal
-//! positions live in memory only — a restart re-sweeps from scratch, and
-//! that re-sweep is what repairs anything a missed event could leave behind.
+//! positions are persisted in the store's `volumes` table, once per second
+//! and before the reader blocks, so a graceful or an abrupt stop resumes
+//! incrementally.
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::time::{Duration, Instant};
 use std::{mem::size_of, ptr, slice, thread};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_JOURNAL_ENTRY_DELETED,
-    GENERIC_READ, HANDLE,
+    CloseHandle, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
+    ERROR_JOURNAL_ENTRY_DELETED, GENERIC_READ, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetLogicalDrives, OPEN_EXISTING,
+    CreateFileW, ExtendedFileIdType, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_INFO, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+    FileIdType, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetLogicalDrives, OPEN_EXISTING, OpenFileById,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
@@ -49,11 +61,18 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
-use crate::fs::file_index::store::{Entry, Store};
+use crate::fs::file_index::store::{Entry, Store, VolumeCursor, same_path};
+use crate::fs::local::windows_find::FindEntries;
 
-/// One `DeviceIoControl` output buffer: large enough to amortize a sweep
-/// round trip over hundreds of records, small enough to stay in cache.
-const IO_BUFFER_BYTES: usize = 64 * 1024;
+/// One `DeviceIoControl` output buffer. A megabyte amortizes the round trip
+/// over thousands of records; the watcher parks on a blocking read, so the
+/// extra memory is held by one thread and buys fewer wakeups on a busy disk.
+const IO_BUFFER_BYTES: usize = 1024 * 1024;
+
+/// How often the watcher may rewrite its persisted journal position while
+/// records keep arriving. The read position is always written before the
+/// thread blocks again, so this only coalesces bursts.
+const CURSOR_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Store rows per upsert transaction during a sweep — the feeder's batch
 /// size, so both population paths cost the same per row on huge volumes.
@@ -108,16 +127,18 @@ struct Record {
 }
 
 /// Where a volume's journal stands: its identity and the ends of its
-/// record range.
+/// record range. `lowest_valid_usn` is the oldest position still readable,
+/// which is what gates a warm resume — a persisted position below it names
+/// records the journal already discarded.
 struct Journal {
     id: u64,
     next_usn: i64,
     max_usn: i64,
+    lowest_valid_usn: i64,
 }
 
-/// Everything a successful sweep produced that the watcher thread needs.
+/// Everything a successful coverage produced that the watcher thread needs.
 struct Covered {
-    tree: FrnTree,
     root_frn: u128,
     journal_id: u64,
     start_usn: i64,
@@ -148,9 +169,10 @@ pub fn capable(_store: &Store) -> bool {
 /// the feeder crawl instead.
 ///
 /// The watcher threads outlive the call and each owns its volume's share of
-/// the store. `NextUsn` is captured before the sweep, so the watcher replays
-/// whatever changed while the MFT was being read; replayed upserts land on
-/// rows the sweep already wrote, which is harmless.
+/// the store. A volume with a usable persisted cursor is resumed in place
+/// (no sweep); otherwise `NextUsn` is captured before the sweep, so the
+/// watcher replays whatever changed while the MFT was being read. Replayed
+/// upserts land on rows the sweep already wrote, which is harmless.
 pub fn start(store: Store) -> Vec<String> {
     let mut covered = Vec::new();
     for root in fixed_volume_roots() {
@@ -159,7 +181,6 @@ pub fn start(store: Store) -> Vec<String> {
         let Some(volume) = cover_volume(&store, &root) else {
             continue;
         };
-        eprintln!("USN test: starting the incremental watcher");
         let watcher_store = store.clone();
         let watcher_root = root.clone();
         let spawn = thread::Builder::new()
@@ -169,7 +190,6 @@ pub fn start(store: Store) -> Vec<String> {
                     watcher_store,
                     watcher_root,
                     volume.root_frn,
-                    volume.tree,
                     volume.journal_id,
                     volume.start_usn,
                 )
@@ -280,45 +300,182 @@ fn root_file_id(root: &str) -> Option<u128> {
     Some(u128::from_le_bytes(info.FileId.Identifier))
 }
 
-/// Sweeps one volume into the store: journal query, MFT sweep, full-path
-/// resolution, batched upserts, `mark_root`. Each failure is logged with its
-/// reason and answered with `None`, which is what routes the volume to the
-/// feeder.
+/// Covers one volume: journal query, warm resume or fresh population, cursor
+/// persistence, `mark_root`. Each failure is logged with its reason and
+/// answered with `None`, which is what routes the volume to the feeder.
+///
+/// A **warm resume** is the fast path: when the store already says this root
+/// is covered and holds a cursor for the same journal, inside the journal's
+/// still-readable range, the MFT is not read at all — the watcher simply
+/// starts replaying from the persisted position. Anything unexpected falls
+/// through to the cold path, whose sweep repairs whatever the cursor could
+/// not vouch for.
 fn cover_volume(store: &Store, root: &str) -> Option<Covered> {
-    let covered = (|| -> Result<Covered, String> {
-        let handle = VolumeHandle::open(root).map_err(|error| error.to_string())?;
-        let journal = query_journal(handle.0).map_err(|error| error.to_string())?;
-        let tree = sweep(handle.0, journal.max_usn).map_err(|error| error.to_string())?;
-        // The real 128-bit root ID is what ReFS V3 records name. NTFS's
-        // enumeration omits the root record itself on some builds, so the
-        // root is also usable when the tree only names it as a parent. Keep
-        // the tree-shape fallback for a volume whose `FileIdInfo` read failed
-        // or whose 128-bit encoding disagrees with the journal.
-        let root_frn = root_file_id(root)
-            .filter(|frn| tree_names_root(&tree, *frn))
-            .or_else(|| find_root_frn(&tree))
-            .ok_or_else(|| "the MFT sweep found no root directory record".to_owned())?;
-        upsert_tree(store, root, root_frn, &tree).map_err(|error| error.to_string())?;
-        store
-            .mark_root(root, true)
-            .map_err(|error| error.to_string())?;
-        Ok(Covered {
-            tree,
-            root_frn,
-            journal_id: journal.id,
-            // Before the sweep on purpose: the watcher replays the changes
-            // that happened while the MFT was being read.
-            start_usn: journal.next_usn,
-        })
-    })();
+    let handle = match VolumeHandle::open(root) {
+        Ok(handle) => handle,
+        Err(error) => {
+            log::warn!("USN index skipped {root}: {error}; the crawl fallback covers it");
+            return None;
+        }
+    };
+    let journal = match query_journal(handle.0) {
+        Ok(journal) => journal,
+        Err(error) => {
+            log::warn!("USN index skipped {root}: {error}; the crawl fallback covers it");
+            return None;
+        }
+    };
 
-    match covered {
-        Ok(volume) => Some(volume),
-        Err(reason) => {
-            log::warn!("USN index skipped {root}: {reason}; the crawl fallback covers it");
+    if let Some(cursor) = warm_cursor(store, root, &journal) {
+        log::info!(
+            "USN index resuming {root} at {}/{} without a sweep",
+            cursor.next_usn,
+            journal.next_usn
+        );
+        return Some(Covered {
+            root_frn: cursor.root_frn,
+            journal_id: journal.id,
+            start_usn: cursor.next_usn,
+        });
+    }
+
+    // `journal.next_usn` was captured before the populate below, so the
+    // persisted position is at or before the sweep's own start: replaying
+    // from it repeats the changes made during the sweep, which is harmless
+    // (upserts and removes are idempotent) and never skips one.
+    let Some(root_frn) = populate_volume(store, root, handle.0, journal.max_usn) else {
+        // No rows to trust, so a cursor from an earlier life would resume
+        // into a half-empty table. Drop it; the next start sweeps again.
+        store.clear_volume_cursor(root);
+        return None;
+    };
+    if let Err(error) = store.set_volume_cursor(root, journal.id, journal.next_usn, root_frn) {
+        // The rows are queryable; only the restart is slower.
+        log::warn!("Could not persist the USN position for {root}: {error}");
+    }
+    if let Err(error) = store.mark_root(root, true) {
+        log::warn!("USN index could not mark {root} covered: {error}");
+        return None;
+    }
+    Some(Covered {
+        root_frn,
+        journal_id: journal.id,
+        start_usn: journal.next_usn,
+    })
+}
+
+/// The persisted position, if replaying from it is provably safe: same
+/// journal, inside `[LowestValidUsn, NextUsn]`, and the root still covered.
+/// Any miss costs a sweep, never a wrong index.
+fn warm_cursor(store: &Store, root: &str, journal: &Journal) -> Option<VolumeCursor> {
+    let cursor = store.volume_cursor(root)?;
+    let resumable = cursor.journal_id == journal.id
+        && cursor.next_usn >= journal.lowest_valid_usn
+        && cursor.next_usn <= journal.next_usn
+        && store.covered_roots().iter().any(|covered| covered == root);
+    resumable.then_some(cursor)
+}
+
+/// Fills the store for one volume and answers its root FRN.
+///
+/// The MFT sweep is the normal path. A volume whose file system refuses
+/// `FSCTL_ENUM_USN_DATA` (`ERROR_INVALID_FUNCTION`, which ReFS on the local
+/// build answers) still has a readable journal, so it gets the breadth-first
+/// crawl instead of the feeder: the journal then keeps it current, and rows
+/// without an FRN are resolved through `OpenFileById`.
+fn populate_volume(store: &Store, root: &str, handle: HANDLE, max_usn: i64) -> Option<u128> {
+    match sweep(handle, max_usn) {
+        Ok(tree) => {
+            // The real 128-bit root ID is what ReFS V3 records name. NTFS's
+            // enumeration omits the root record itself on some builds, so the
+            // root is also usable when the tree only names it as a parent. Keep
+            // the tree-shape fallback for a volume whose `FileIdInfo` read
+            // failed or whose 128-bit encoding disagrees with the journal.
+            let root_frn = root_file_id(root)
+                .filter(|frn| tree_names_root(&tree, *frn))
+                .or_else(|| find_root_frn(&tree))?;
+            if let Err(error) = upsert_tree(store, root, root_frn, &tree) {
+                log::warn!("Could not populate the USN index for {root}: {error}");
+                return None;
+            }
+            Some(root_frn)
+        }
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_INVALID_FUNCTION.0) => {
+            // ReFS hybrid: the enumeration is unsupported, but the journal is
+            // not. No feeder here, because the journal can keep this volume
+            // fresh — the crawl only has to supply the initial names.
+            log::info!("USN sweep unsupported on {root}; using the ReFS crawl hybrid");
+            if let Err(error) = crawl_volume(store, root) {
+                log::warn!("ReFS crawl of {root} failed: {error}");
+                return None;
+            }
+            // Without a swept root ID, 0 means "unknown": the watcher then
+            // resolves every parent through `OpenFileById`, which is slower
+            // but always correct.
+            let root_frn = root_file_id(root).unwrap_or_else(|| {
+                log::warn!(
+                    "Could not read the root file id of {root}; journal paths use OpenFileById"
+                );
+                0
+            });
+            Some(root_frn)
+        }
+        Err(error) => {
+            log::warn!("USN index skipped {root}: {error}; the crawl fallback covers it");
             None
         }
     }
+}
+
+/// Breadth-first crawl for a journal-capable volume whose MFT cannot be
+/// enumerated. Rows carry no FRN — the `FindFirstFileExW` API does not
+/// report one — so the watcher's `OpenFileById` fallback resolves them.
+/// Unreadable directories are skipped, matching the feeder's behaviour; a
+/// partially readable volume is still worth indexing.
+fn crawl_volume(store: &Store, root: &str) -> rusqlite::Result<()> {
+    let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
+    batch.push(Entry {
+        path: root.to_owned(),
+        name: root.trim_end_matches('\\').to_owned(),
+        parent: String::new(),
+        is_dir: true,
+        frn: None,
+    });
+    let mut pending: VecDeque<String> = VecDeque::new();
+    pending.push_back(root.to_owned());
+    while let Some(directory) = pending.pop_front() {
+        let Ok(mut entries) = FindEntries::open(Path::new(&directory)) else {
+            continue;
+        };
+        while let Some(found) = entries.next_entry() {
+            // Following a reparse point could revisit a directory and never
+            // terminate; the sweep omits them by never having a child edge.
+            if found.is_symlink() {
+                continue;
+            }
+            let name = found.name().to_string_lossy().into_owned();
+            let path = join_component(&directory, &name);
+            let is_dir = found.is_directory();
+            batch.push(Entry {
+                path: path.clone(),
+                name,
+                parent: directory.clone(),
+                is_dir,
+                frn: None,
+            });
+            if is_dir {
+                pending.push_back(path);
+            }
+            if batch.len() >= UPSERT_BATCH {
+                store.upsert(&batch)?;
+                batch.clear();
+            }
+        }
+    }
+    if !batch.is_empty() {
+        store.upsert(&batch)?;
+    }
+    Ok(())
 }
 
 /// `FSCTL_QUERY_USN_JOURNAL`: whether this volume keeps a journal at all,
@@ -354,6 +511,7 @@ fn query_journal(handle: HANDLE) -> windows::core::Result<Journal> {
         id: state.UsnJournalID,
         next_usn: state.NextUsn,
         max_usn: state.MaxUsn,
+        lowest_valid_usn: state.LowestValidUsn,
     })
 }
 
@@ -450,27 +608,6 @@ fn find_root_frn(tree: &FrnTree) -> Option<u128> {
     })
 }
 
-/// The full path of `frn`: its name, its parent's name, and so on up to
-/// `root_frn`, joined onto `root_path` with native separators. `None` means
-/// the chain never reaches the root — an orphan, a missing ancestor, or a
-/// loop in a corrupt record.
-fn resolve_path(root_path: &str, root_frn: u128, frn: u128, tree: &FrnTree) -> Option<String> {
-    // Collected leaf-first, joined root-first.
-    let mut components: Vec<&str> = Vec::new();
-    let mut current = frn;
-    while current != root_frn {
-        let node = tree.get(&current)?;
-        if components.len() > tree.len() {
-            // A chain longer than the tree has repeated a record: corrupt
-            // parent loop rather than a real ancestor.
-            return None;
-        }
-        components.push(node.name.as_str());
-        current = node.parent;
-    }
-    Some(joined(root_path, &components))
-}
-
 /// Every reachable path in one pass: each unresolved node's parents are
 /// walked until one already has a path, then the walked chain resolves in a
 /// single unwind. Every node is walked at most once, so a sweep of five
@@ -515,22 +652,6 @@ fn resolve_tree(root_path: &str, root_frn: u128, tree: &FrnTree) -> HashMap<u128
     paths
 }
 
-/// `root_path` followed by `components` outermost-first, one `\` between
-/// them. A volume root (`C:\`) already ends in its separator and never gets
-/// a second one.
-fn joined(root_path: &str, components: &[&str]) -> String {
-    let names_len: usize = components.iter().map(|name| name.len()).sum();
-    let mut path = String::with_capacity(root_path.len() + names_len + components.len());
-    path.push_str(root_path);
-    for name in components.iter().rev() {
-        if !path.ends_with('\\') {
-            path.push('\\');
-        }
-        path.push_str(name);
-    }
-    path
-}
-
 /// One name under a resolved directory path, native separator between.
 fn join_component(base: &str, name: &str) -> String {
     let mut path = String::with_capacity(base.len() + name.len() + 1);
@@ -573,14 +694,13 @@ fn classify_record(reason: u32) -> Plan {
 /// the volume stays readable: `ReadUsnJournal` with `BytesToWaitFor: 1` parks
 /// the thread until the system writes the next record, so an idle disk costs
 /// nothing.
-fn watch_volume(
-    store: Store,
-    root: String,
-    mut root_frn: u128,
-    mut tree: FrnTree,
-    journal_id: u64,
-    start_usn: i64,
-) {
+///
+/// Paths are resolved through the store rather than a tree held here: a
+/// record's FRN names its row, and a parent the index has not seen yet is
+/// opened by ID. The recorded journal position is persisted as it advances
+/// (rate-limited, and always before the thread sleeps on an empty read), so a
+/// restart resumes instead of re-sweeping.
+fn watch_volume(store: Store, root: String, mut root_frn: u128, journal_id: u64, start_usn: i64) {
     let handle = match VolumeHandle::open(&root) {
         Ok(handle) => handle,
         Err(error) => {
@@ -600,8 +720,23 @@ fn watch_volume(
         MaxMajorVersion: 3,
     };
     let mut buffer = vec![0u8; IO_BUFFER_BYTES];
+    // Renames arrive as two records. A directory's old spelling is kept here
+    // until its new-name record turns it into one subtree move; memory-only,
+    // because a lost pair degrades to two independent row operations, which
+    // the next sweep repairs.
+    let mut pending_renames: HashMap<u128, String> = HashMap::new();
+    let mut dirty = false;
+    let mut last_persist = Instant::now();
 
     loop {
+        // The read below may park until the next change arrives, so a
+        // position the throttle is still holding must reach disk before it:
+        // otherwise an idle volume keeps the newest position in memory only.
+        if dirty {
+            persist_cursor(&store, &root, journal_id, read.StartUsn, root_frn);
+            dirty = false;
+            last_persist = Instant::now();
+        }
         let mut bytes = 0u32;
         // SAFETY: `read` is an owned CTL input, `buffer` is output storage
         // sized for a batch of records, and `bytes` receives the count.
@@ -626,7 +761,13 @@ fn watch_volume(
                 // The first 8 bytes are where the next read continues.
                 read.StartUsn = i64::from_le_bytes(buffer[..8].try_into().unwrap());
                 for record in decode_records(&buffer[8..bytes as usize]) {
-                    apply_record(&store, &root, root_frn, &mut tree, record);
+                    apply_record(&store, &root, handle.0, &mut pending_renames, record);
+                }
+                dirty = true;
+                if last_persist.elapsed() >= CURSOR_PERSIST_INTERVAL {
+                    persist_cursor(&store, &root, journal_id, read.StartUsn, root_frn);
+                    dirty = false;
+                    last_persist = Instant::now();
                 }
             }
             Err(error) if error.code() == HRESULT::from_win32(ERROR_JOURNAL_ENTRY_DELETED.0) => {
@@ -634,9 +775,12 @@ fn watch_volume(
                 // window is gone, so rebuild from a fresh sweep instead of
                 // trusting a partial history.
                 log::warn!("USN journal for {root} wrapped past the reader; re-sweeping");
-                if !resweep(&store, &root, handle.0, &mut read, &mut root_frn, &mut tree) {
+                if !resweep(&store, &root, handle.0, &mut read, &mut root_frn) {
                     return;
                 }
+                pending_renames.clear();
+                dirty = false;
+                last_persist = Instant::now();
             }
             Err(error) => {
                 // A deleted or disabled journal, or the volume went away:
@@ -648,7 +792,15 @@ fn watch_volume(
     }
 }
 
-/// Rebuild after the journal wrapped: fresh sweep, stale rows dropped with
+/// Persists the reader's next position, logging a failure. Losing the write
+/// only means the next start replays a little history.
+fn persist_cursor(store: &Store, root: &str, journal_id: u64, next_usn: i64, root_frn: u128) {
+    if let Err(error) = store.set_volume_cursor(root, journal_id, next_usn, root_frn) {
+        log::warn!("Could not persist the USN position for {root}: {error}");
+    }
+}
+
+/// Rebuild after the journal wrapped: fresh coverage, stale rows dropped with
 /// `forget_root`, journal position re-anchored. `false` means give up on
 /// this volume; the caller then lets the index go stale until the next
 /// start, which is the only honest answer once neither the replay window
@@ -659,7 +811,6 @@ fn resweep(
     handle: HANDLE,
     read: &mut READ_USN_JOURNAL_DATA_V1,
     root_frn: &mut u128,
-    tree: &mut FrnTree,
 ) -> bool {
     let journal = match query_journal(handle) {
         Ok(journal) => journal,
@@ -668,178 +819,181 @@ fn resweep(
             return false;
         }
     };
-    let swept = match sweep(handle, journal.max_usn) {
-        Ok(swept) => swept,
-        Err(error) => {
-            log::warn!("Re-sweep of {root} failed: {error}");
-            return false;
-        }
-    };
-    let Some(swept_root) = find_root_frn(&swept) else {
-        log::warn!("Re-sweep of {root} found no root directory record");
-        return false;
-    };
     if let Err(error) = store.forget_root(root) {
         log::warn!("Could not drop stale rows for {root}: {error}");
         return false;
     }
-    *tree = swept;
-    *root_frn = swept_root;
-    if let Err(error) = upsert_tree(store, root, swept_root, tree) {
-        log::warn!("Could not re-populate {root}: {error}");
+    // `populate_volume` can take minutes; the position was captured first,
+    // so the watcher replays everything that changed during the rebuild.
+    let Some(swept_root) = populate_volume(store, root, handle, journal.max_usn) else {
+        store.clear_volume_cursor(root);
         return false;
-    }
+    };
+    *root_frn = swept_root;
     if let Err(error) = store.mark_root(root, true) {
         log::warn!("Could not re-mark {root} covered: {error}");
     }
+    persist_cursor(store, root, journal.id, journal.next_usn, swept_root);
     // A recreated journal gets a new id; either way the read re-anchors.
     read.UsnJournalID = journal.id;
     read.StartUsn = journal.next_usn;
     true
 }
 
-/// Applies one journal record to the FRN tree and the store. Records arrive
-/// in journal order, so the tree is always the pre-event state the record
-/// describes — which is what makes an old-path resolution possible at all.
-fn apply_record(store: &Store, root: &str, root_frn: u128, tree: &mut FrnTree, record: Record) {
+/// Applies one journal record to the store. Records arrive in journal order,
+/// so the rows still describe the pre-event state the record names — which
+/// is what makes an old-path resolution possible at all.
+///
+/// `pending_renames` holds a directory's old spelling between its two rename
+/// records: the old-name record cannot remove a subtree, because the same
+/// rows must be moved to the new name a moment later.
+fn apply_record(
+    store: &Store,
+    root: &str,
+    volume: HANDLE,
+    pending_renames: &mut HashMap<u128, String>,
+    record: Record,
+) {
     let plan = classify_record(record.reason);
     if plan.delete {
-        remove_entry(store, root, root_frn, tree, &record);
+        // A delete names the object, not its spelling: its own row is the
+        // answer, and the record's parent+name covers one the index missed.
+        let path = store
+            .path_of_frn(record.frn)
+            .or_else(|| path_of_record(store, volume, &record));
+        if let Some(path) = path {
+            if let Err(error) = store.remove_path(&path, record.is_dir) {
+                log::warn!("Could not drop deleted rows for {root}: {error}");
+            }
+        }
         return;
     }
+
+    let parent_path = path_of_frn(store, volume, record.parent);
     if plan.remove_old {
-        // The old spelling of a rename. A directory's row is left standing
-        // for the new-name record to turn into one subtree move; a file has
-        // no subtree and can go immediately.
-        if !record.is_dir {
-            if let Some(old_path) = path_from_record(root, root_frn, tree, &record) {
-                if let Err(error) = store.remove(&[old_path]) {
-                    log::warn!("Could not drop a renamed-away row for {root}: {error}");
-                }
+        // The old spelling of a rename. A directory's subtree waits for the
+        // new-name record; a file has no subtree and can go immediately.
+        if let Some(parent) = parent_path.as_deref() {
+            let old_path = join_component(parent, &record.name);
+            if record.is_dir {
+                pending_renames.insert(record.frn, old_path);
+            } else if let Err(error) = store.remove_path(&old_path, false) {
+                log::warn!("Could not drop a renamed-away row for {root}: {error}");
             }
         }
     }
     if plan.upsert {
-        upsert_entry(store, root, root_frn, tree, record);
+        let Some(parent) = parent_path else {
+            return;
+        };
+        let new_path = join_component(&parent, &record.name);
+        // The old spelling comes from the paired old-name record, or from
+        // the row itself when the pair straddled a restart.
+        let old_path = pending_renames
+            .remove(&record.frn)
+            .or_else(|| store.path_of_frn(record.frn));
+        if let Some(old_path) = old_path {
+            if !same_path(&old_path, &new_path) {
+                // One rename moves a directory's whole subtree; a file's
+                // subtree is just its row.
+                if let Err(error) = store.rename(&old_path, &new_path) {
+                    log::warn!("Could not move {old_path} to {new_path} in the index: {error}");
+                }
+                return;
+            }
+            // A case-only rename: the row exists under the old spelling, so
+            // replace it (and its FRN) instead of a no-op move.
+        }
+        let entry = Entry {
+            path: new_path,
+            name: record.name,
+            parent,
+            is_dir: record.is_dir,
+            frn: Some(record.frn),
+        };
+        if let Err(error) = store.upsert(&[entry]) {
+            log::warn!("Could not index a change on {root}: {error}");
+        }
     }
 }
 
-/// The path a record spells itself: its own name under its parent, with the
-/// rest of the chain from the tree. Used where the record is the only
-/// witness of the spelling — a delete of something the tree never saw.
-fn path_from_record(root: &str, root_frn: u128, tree: &FrnTree, record: &Record) -> Option<String> {
-    let parent = resolve_path(root, root_frn, record.parent, tree)?;
+/// The path of `frn`, from its row or, for something the index has not seen
+/// yet, by opening the file ID.
+fn path_of_frn(store: &Store, volume: HANDLE, frn: u128) -> Option<String> {
+    store.path_of_frn(frn).or_else(|| path_by_id(volume, frn))
+}
+
+/// The path a record spells: its own name under its resolved parent.
+fn path_of_record(store: &Store, volume: HANDLE, record: &Record) -> Option<String> {
+    let parent = path_of_frn(store, volume, record.parent)?;
     Some(join_component(&parent, &record.name))
 }
 
-/// Turns a creation or new-name record into a store row. When the FRN was
-/// already known under a different spelling this is a move: the tree still
-/// holds the old state, so the old path resolves, and a directory's whole
-/// subtree is moved by one store `rename`.
-fn upsert_entry(store: &Store, root: &str, root_frn: u128, tree: &mut FrnTree, record: Record) {
-    let Some(parent_path) = resolve_path(root, root_frn, record.parent, tree) else {
-        return;
-    };
-    let path = join_component(&parent_path, &record.name);
-
-    let previous = tree.get(&record.frn);
-    let is_dir = previous.map_or(record.is_dir, |node| node.is_dir);
-    let old_path = previous
-        .filter(|node| node.parent != record.parent || node.name != record.name)
-        .and_then(|_| resolve_path(root, root_frn, record.frn, tree));
-    if let Some(old_path) = old_path {
-        if old_path != path {
-            let result = if is_dir {
-                store.rename(&old_path, &path)
-            } else {
-                store.remove(&[old_path.clone()])
-            };
-            if let Err(error) = result {
-                log::warn!("Could not move {old_path} to {path} in the index: {error}");
-            }
-        }
-    }
-
-    tree.insert(
-        record.frn,
-        Node {
-            parent: record.parent,
-            name: record.name.clone(),
-            is_dir: record.is_dir,
-        },
-    );
-    let entry = Entry {
-        path,
-        name: record.name,
-        parent: parent_path,
-        is_dir: record.is_dir,
-    };
-    if let Err(error) = store.upsert(&[entry]) {
-        log::warn!("Could not index a change on {root}: {error}");
-    }
-}
-
-/// A deletion's rows: the path the tree knows (or, for something it never
-/// saw, the record's own spelling), plus every descendant of a deleted
-/// directory, read out of the tree before the nodes go. The journal reports
-/// the directory alone, so the subtree is this module's job.
-fn remove_entry(store: &Store, root: &str, root_frn: u128, tree: &mut FrnTree, record: &Record) {
-    let is_dir = tree
-        .get(&record.frn)
-        .map_or(record.is_dir, |node| node.is_dir);
-    let path = resolve_path(root, root_frn, record.frn, tree)
-        .or_else(|| path_from_record(root, root_frn, tree, record));
-    let mut subtree: Vec<u128> = if is_dir {
-        descendants(tree, record.frn)
+/// Resolves a file ID to its full path through `OpenFileById`, for records
+/// whose parent the store has never indexed. The handle is opened with
+/// backup semantics so a directory works, and the answer is the DOS path the
+/// shell would show; `\\?\` is stripped because the store's contract is the
+/// plain spelling.
+fn path_by_id(volume: HANDLE, frn: u128) -> Option<String> {
+    let mut descriptor = FILE_ID_DESCRIPTOR::default();
+    descriptor.dwSize = size_of::<FILE_ID_DESCRIPTOR>() as u32;
+    // The union carries a 64-bit ID and a 128-bit ID under different `Type`
+    // discriminants; ReFS V3 records use the latter and NTFS the former.
+    if let Ok(id) = u64::try_from(frn) {
+        descriptor.Type = FileIdType;
+        descriptor.Anonymous.FileId = id as i64;
     } else {
-        Vec::new()
-    };
-    if !subtree.contains(&record.frn) {
-        subtree.push(record.frn);
+        descriptor.Type = ExtendedFileIdType;
+        descriptor.Anonymous.ExtendedFileId = FILE_ID_128 {
+            Identifier: frn.to_le_bytes(),
+        };
     }
+    let file = unsafe {
+        OpenFileById(
+            volume,
+            &descriptor,
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+    }
+    .ok()?;
 
-    let Some(path) = path else {
-        // No spelling to remove by, but the nodes must still go so later
-        // records do not resolve through a deleted parent.
-        for frn in &subtree {
-            tree.remove(frn);
+    let mut capacity = 512usize;
+    let path = loop {
+        let mut buffer = vec![0u16; capacity];
+        // SAFETY: `buffer` is writable storage for `capacity` UTF-16 units
+        // and the file handle is open for the call.
+        let written =
+            unsafe { GetFinalPathNameByHandleW(file, &mut buffer, FILE_NAME_NORMALIZED) } as usize;
+        if written == 0 {
+            break None;
         }
-        return;
+        if written < capacity {
+            break Some(String::from_utf16_lossy(&buffer[..written]));
+        }
+        // The API answers the required size when the buffer was too small.
+        capacity = written;
     };
-
-    let mut paths = vec![path];
-    for &frn in &subtree {
-        if frn != record.frn {
-            if let Some(under) = resolve_path(root, root_frn, frn, tree) {
-                paths.push(under);
-            }
-        }
+    // SAFETY: the handle came from `OpenFileById` and is closed exactly once.
+    unsafe {
+        let _ = CloseHandle(file);
     }
-    for frn in subtree {
-        tree.remove(&frn);
-    }
-    if let Err(error) = store.remove(&paths) {
-        log::warn!("Could not drop deleted rows for {root}: {error}");
-    }
+    path.map(|path| strip_verbatim(&path))
 }
 
-/// Every FRN inside `frn`'s subtree, `frn` included. Built by fixpoint over
-/// the parent edges rather than a child index: the tree is dominated by
-/// names, a second edge set would double it, and directory deletions are
-/// rare enough to pay a scan.
-fn descendants(tree: &FrnTree, frn: u128) -> Vec<u128> {
-    let mut known = HashSet::from([frn]);
-    let mut grew = true;
-    while grew {
-        grew = false;
-        for (&child, node) in tree.iter() {
-            if !known.contains(&child) && known.contains(&node.parent) {
-                known.insert(child);
-                grew = true;
-            }
-        }
+/// The plain spelling of a `GetFinalPathNameByHandleW` answer: the `\\?\`
+/// verbatim prefix removed, and `\\?\UNC\server` turned back into the
+/// `\\server` form the store indexes.
+fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
     }
-    known.into_iter().collect()
 }
 
 /// Resolves the whole FRN tree to paths and upserts it in batches, volume
@@ -855,6 +1009,7 @@ fn upsert_tree(store: &Store, root: &str, root_frn: u128, tree: &FrnTree) -> rus
         name: root.trim_end_matches('\\').to_owned(),
         parent: String::new(),
         is_dir: true,
+        frn: Some(root_frn),
     });
     for (&frn, node) in tree.iter() {
         if frn == root_frn {
@@ -870,6 +1025,7 @@ fn upsert_tree(store: &Store, root: &str, root_frn: u128, tree: &FrnTree) -> rus
             name: node.name.clone(),
             parent: parent.clone(),
             is_dir: node.is_dir,
+            frn: Some(frn),
         });
         if batch.len() >= UPSERT_BATCH {
             store.upsert(&batch)?;
@@ -1062,68 +1218,6 @@ mod tests {
             put_u16(&mut bytes, 76 + at * 2, *unit);
         }
         bytes
-    }
-
-    #[test]
-    fn resolves_a_nested_path_from_the_root_down() {
-        let tree = tree_of(&[
-            (ROOT, ROOT, "", true),
-            (0x5000_0000_0000_0011, ROOT, "Users", true),
-            (0x5000_0000_0000_0012, 0x5000_0000_0000_0011, "me", true),
-            (
-                0x5000_0000_0000_0013,
-                0x5000_0000_0000_0012,
-                "notes.txt",
-                false,
-            ),
-        ]);
-        let path = resolve_path("C:\\", ROOT, 0x5000_0000_0000_0013, &tree).unwrap();
-        assert_eq!(path, "C:\\Users\\me\\notes.txt");
-    }
-
-    #[test]
-    fn resolves_the_root_to_the_volume_path() {
-        let tree = tree_of(&[(ROOT, ROOT, "", true)]);
-        assert_eq!(resolve_path("C:\\", ROOT, ROOT, &tree).unwrap(), "C:\\");
-    }
-
-    #[test]
-    fn an_orphan_never_reaches_the_root() {
-        // `$MFT` and friends: parent 0, a chain that starts nowhere.
-        let tree = tree_of(&[
-            (ROOT, ROOT, "", true),
-            (0x5000_0000_0000_0000, 0, "$MFT", false),
-        ]);
-        assert_eq!(
-            resolve_path("C:\\", ROOT, 0x5000_0000_0000_0000, &tree),
-            None
-        );
-    }
-
-    #[test]
-    fn a_missing_ancestor_has_no_path() {
-        let tree = tree_of(&[(ROOT, ROOT, "", true)]);
-        assert_eq!(
-            resolve_path("C:\\", ROOT, 0x5000_0000_0000_0042, &tree),
-            None
-        );
-    }
-
-    #[test]
-    fn a_corrupt_parent_loop_has_no_path() {
-        let tree = tree_of(&[
-            (ROOT, ROOT, "", true),
-            (0x5000_0000_0000_0021, 0x5000_0000_0000_0022, "a", true),
-            (0x5000_0000_0000_0022, 0x5000_0000_0000_0021, "b", true),
-        ]);
-        assert_eq!(
-            resolve_path("C:\\", ROOT, 0x5000_0000_0000_0021, &tree),
-            None
-        );
-        assert_eq!(
-            resolve_path("C:\\", ROOT, 0x5000_0000_0000_0022, &tree),
-            None
-        );
     }
 
     #[test]
@@ -1358,19 +1452,13 @@ mod tests {
     }
 
     #[test]
-    fn resolves_a_refs_tree_under_its_128_bit_root() {
+    fn finds_a_refs_root_from_its_128_bit_self_parent() {
         let users = 0x0000_0000_0000_0600_0000_0000_0000_0011;
-        let notes = 0x0000_0000_0000_0600_0000_0000_0000_0012;
         let tree = tree_of(&[
             (REFS_ROOT, REFS_ROOT, "", true),
             (users, REFS_ROOT, "Users", true),
-            (notes, users, "notes.txt", false),
         ]);
         assert_eq!(find_root_frn(&tree), Some(REFS_ROOT));
-        assert_eq!(
-            resolve_path("K:\\", REFS_ROOT, notes, &tree).unwrap(),
-            "K:\\Users\\notes.txt"
-        );
     }
 
     #[test]
@@ -1400,28 +1488,139 @@ mod tests {
     }
 
     #[test]
-    fn descendants_cover_the_subtree_and_nothing_else() {
-        let tree = tree_of(&[
-            (5, 5, "", true),
-            (10, 5, "a", true),
-            (11, 10, "one.txt", false),
-            (12, 10, "two.txt", false),
-            (20, 5, "b", true),
-            (21, 20, "elsewhere.txt", false),
-            (30, 0, "$MFT", false),
-        ]);
-        let subtree: HashSet<u128> = descendants(&tree, 10).into_iter().collect();
-        assert_eq!(subtree.len(), 3);
-        assert!(subtree.contains(&10));
-        assert!(subtree.contains(&11));
-        assert!(subtree.contains(&12));
-    }
-
-    #[test]
     fn joins_without_doubling_the_root_separator() {
         assert_eq!(join_component("C:\\", "Users"), "C:\\Users");
         assert_eq!(join_component("C:\\Users", "me"), "C:\\Users\\me");
     }
+
+    /// The watcher's record application against a real store in a tempdir:
+    /// rows stand in for the volume, so every path is resolved through
+    /// `path_of_frn` and no system call is made. Pins the two-handle rename
+    /// pairing, the file rename's remove-then-insert, and the directory
+    /// delete's subtree removal.
+    #[test]
+    fn applies_rename_and_delete_records_through_the_store() {
+        let dir = tempfile::TempDir::new().expect("create a temp store dir");
+        let store = Store::open(dir.path()).expect("open the store");
+        let root = "C:\\";
+        let root_frn = ROOT;
+        let dir_frn = 0x5000_0000_0000_0011;
+        let file_frn = 0x5000_0000_0000_0012;
+        store
+            .upsert(&[
+                Entry {
+                    path: root.to_owned(),
+                    name: "C:".to_owned(),
+                    parent: String::new(),
+                    is_dir: true,
+                    frn: Some(root_frn),
+                },
+                Entry {
+                    path: "C:\\dir".to_owned(),
+                    name: "dir".to_owned(),
+                    parent: root.to_owned(),
+                    is_dir: true,
+                    frn: Some(dir_frn),
+                },
+                Entry {
+                    path: "C:\\dir\\a.txt".to_owned(),
+                    name: "a.txt".to_owned(),
+                    parent: "C:\\dir".to_owned(),
+                    is_dir: false,
+                    frn: Some(file_frn),
+                },
+            ])
+            .expect("seed the tree");
+
+        // The store answers every parent lookup here, so a null volume
+        // handle is never dereferenced.
+        let volume = HANDLE(std::ptr::null_mut());
+        let mut pending = HashMap::new();
+        let record = |frn, parent, name: &str, is_dir, reason| Record {
+            frn,
+            parent,
+            name: name.to_owned(),
+            is_dir,
+            reason,
+        };
+
+        // A directory rename arrives as an old-name and a new-name record.
+        apply_record(
+            &store,
+            root,
+            volume,
+            &mut pending,
+            record(dir_frn, root_frn, "dir", true, USN_REASON_RENAME_OLD_NAME),
+        );
+        apply_record(
+            &store,
+            root,
+            volume,
+            &mut pending,
+            record(
+                dir_frn,
+                root_frn,
+                "renamed",
+                true,
+                USN_REASON_RENAME_NEW_NAME,
+            ),
+        );
+        assert!(pending.is_empty(), "the pair consumed the remembered path");
+        let roots = [root.to_owned()];
+        assert_eq!(
+            store.query("a.txt", &roots, 10),
+            vec!["C:\\renamed\\a.txt".to_owned()]
+        );
+        assert!(
+            store.query("a.txt", &["C:\\dir".to_owned()], 10).is_empty(),
+            "the old spelling is gone"
+        );
+
+        // A file rename removes the old row and inserts the new one.
+        apply_record(
+            &store,
+            root,
+            volume,
+            &mut pending,
+            record(
+                file_frn,
+                dir_frn,
+                "a.txt",
+                false,
+                USN_REASON_RENAME_OLD_NAME,
+            ),
+        );
+        apply_record(
+            &store,
+            root,
+            volume,
+            &mut pending,
+            record(
+                file_frn,
+                dir_frn,
+                "b.txt",
+                false,
+                USN_REASON_RENAME_NEW_NAME,
+            ),
+        );
+        assert!(store.query("a.txt", &roots, 10).is_empty());
+        assert_eq!(
+            store.query("b.txt", &roots, 10),
+            vec!["C:\\renamed\\b.txt".to_owned()]
+        );
+
+        // A directory delete carries no children; the store removes the
+        // whole subtree under the resolved path.
+        apply_record(
+            &store,
+            root,
+            volume,
+            &mut pending,
+            record(dir_frn, root_frn, "renamed", true, USN_REASON_FILE_DELETE),
+        );
+        assert!(store.query("b.txt", &roots, 10).is_empty());
+    }
+
     /// End-to-end sweep on an NTFS volume (the enumeration path ReFS refuses
     /// on the local build). Creates a nested probe before the sweep and asks
     /// the store for it afterwards, so path resolution and the `u128` key
@@ -1461,19 +1660,41 @@ mod tests {
 
         let started = Instant::now();
         let covered = cover_volume(&store, &root).expect("the NTFS journal must be readable");
-        eprintln!(
-            "USN sweep: {} nodes in {:?}",
-            covered.tree.len(),
-            started.elapsed()
-        );
+        eprintln!("USN sweep: covered {root} in {:?}", started.elapsed());
         assert_eq!(covered.root_frn, root_file_id(&root).expect("root file id"));
+        // The sweep writes the root row with its FRN, which is what the
+        // watcher resolves records through.
+        assert_eq!(
+            store.path_of_frn(covered.root_frn).as_deref(),
+            Some(root.as_str())
+        );
+        // A successful coverage persists the journal position for the next
+        // start; a warm resume would then skip this sweep entirely.
+        let cursor = store
+            .volume_cursor(&root)
+            .expect("persisted journal position");
+        assert_eq!(cursor.root_frn, covered.root_frn);
+        assert_eq!(cursor.next_usn, covered.start_usn);
+
+        // The process this test runs in holds the volume handle the journal
+        // needs; `ensure` would therefore take the USN path rather than the
+        // feeder.
+        assert!(capable(&store), "the elevated probe must read the journal");
+        let rows = store.count_entries();
+        eprintln!("USN sweep: {rows} rows indexed");
+        assert!(rows > 0, "the sweep indexed nothing");
+
+        // Warm restart: the second coverage must resume from the cursor
+        // without reading the MFT again.
+        let warm_started = Instant::now();
+        let warm = cover_volume(&store, &root).expect("warm resume");
+        let warm_ms = warm_started.elapsed().as_millis();
+        eprintln!("USN warm resume: {warm_ms} ms");
+        assert_eq!(warm.root_frn, covered.root_frn);
+        assert_eq!(warm.start_usn, cursor.next_usn);
         assert!(
-            covered.tree.contains_key(&covered.root_frn)
-                || covered
-                    .tree
-                    .values()
-                    .any(|node| node.parent == covered.root_frn),
-            "the swept tree must name its root, even if the root record is omitted"
+            warm_ms < 1_000,
+            "warm resume took {warm_ms} ms; it must skip the sweep"
         );
 
         let probe_path = probe.to_string_lossy().into_owned();
@@ -1619,19 +1840,20 @@ mod tests {
         );
         std::fs::remove_file(&probe).expect("remove probe");
 
-        // The sweep is unavailable on this ReFS build, so seed the root node
+        // The sweep is unavailable on this ReFS build, so seed the root row
         // and let the real journal deliver every later record. The parent of
         // each file record is the 128-bit root, which is what would break if
         // `decode_v3` still kept only the low 64 bits.
         let journal = query_journal(handle.0).expect("journal after probe");
-        let tree = FrnTree::from([(
-            root_frn,
-            Node {
-                parent: root_frn,
-                name: String::new(),
+        store
+            .upsert(&[Entry {
+                path: root.clone(),
+                name: root.trim_end_matches('\\').to_owned(),
+                parent: String::new(),
                 is_dir: true,
-            },
-        )]);
+                frn: Some(root_frn),
+            }])
+            .expect("seed the root row");
         let watcher_store = store.clone();
         let watcher_root = root.clone();
         std::thread::Builder::new()
@@ -1641,7 +1863,6 @@ mod tests {
                     watcher_store,
                     watcher_root,
                     root_frn,
-                    tree,
                     journal.id,
                     journal.next_usn,
                 )

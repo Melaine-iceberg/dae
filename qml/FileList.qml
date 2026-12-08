@@ -2350,6 +2350,11 @@ Item {
                 /// A symlink whose target no longer resolves. The listing
                 /// pipeline decided this once while it had the path in hand.
                 required property bool brokenLink
+                /// The Windows Files On-Demand state (`pinned`, `unpinned`,
+                /// `offline`, `online`), empty for a local file. It comes from
+                /// the attribute mask the enumeration already read, so the
+                /// badge costs no extra system call.
+                required property string cloudState
                 required property int treeDepth
                 required property bool treeExpanded
                 required property bool treeLoading
@@ -2448,7 +2453,8 @@ Item {
                 /// suffix, so the mark only has to be a second channel.
                 readonly property string statusMark: row.brokenLink
                     ? "broken" : (row.readOnly ? "locked"
-                        : (row.transferring ? (row.cloudPath ? "cloud" : "busy") : ""))
+                        : (row.cloudState !== "" ? "cloud"
+                            : (row.transferring ? (row.cloudPath ? "cloud" : "busy") : "")))
                 /// §7.1.7: the new or just-pasted row is highlighted once.
                 readonly property bool flash: root.flashPath !== ""
                     && root.flashPath === row.filePath

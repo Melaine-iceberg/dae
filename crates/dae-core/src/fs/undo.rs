@@ -35,6 +35,11 @@ const MAX_HISTORY: usize = 50;
 pub struct TrashRecord {
     pub parent: String,
     pub name: String,
+    /// The `$R` payload path this batch's move produced, when the Windows
+    /// recycle bin could name it right away. With it a Ctrl+Z restores the
+    /// exact pair instead of scanning every `$I` file in the bin; `None` (and
+    /// every non-Windows platform) keeps the `(parent, name)` match.
+    pub trash_id: Option<String>,
 }
 
 /// One history entry: enough state to revert and re-apply an operation.
@@ -790,14 +795,59 @@ fn undo_trash(
     records: &[TrashRecord],
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<Vec<TrashRecord>, FileSystemError> {
-    #[cfg(any(
-        target_os = "windows",
-        all(
-            unix,
-            not(target_os = "macos"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        )
+    // Windows resolves each record against the recycle bin's `$I` files and
+    // moves the paired `$R` payload back itself, so a Ctrl+Z never enumerates
+    // the whole bin through the shell.
+    #[cfg(target_os = "windows")]
+    {
+        // The total is the record count, not the number that will be found:
+        // discovering a match may cost a bin scan, and the reporter's total
+        // cannot depend on finishing that scan first.
+        progress.start(records.len() as u64);
+        let mut restored = Vec::with_capacity(records.len());
+        for record in records {
+            // The id recorded at delete time names the exact pair; a record
+            // from before it existed (or one whose id has since been purged)
+            // falls back to the newest `(parent, name)` match, which is what
+            // the shell-backed flow always did.
+            let mut restored_now = match record.trash_id.as_deref() {
+                Some(id) => super::trash_view::recycle_bin::restore_one(id, progress).is_ok(),
+                None => false,
+            };
+            if !restored_now {
+                // The same (parent, name) can appear multiple times in the
+                // trash from earlier deletions; the newest one is ours.
+                if let Some(entry) =
+                    super::trash_view::recycle_bin::find_entry(&record.parent, &record.name)
+                {
+                    // A pair the shell removed between the scan and the move
+                    // is the same "already gone" case the recorded id skips.
+                    restored_now =
+                        super::trash_view::recycle_bin::restore_one(&entry.id, progress).is_ok();
+                }
+            }
+            if restored_now {
+                restored.push(record.clone());
+            } else {
+                // The bar counts processed records, not successes.
+                progress.advance(&restore_path(record));
+            }
+        }
+
+        if restored.is_empty() {
+            return Err(FileSystemError::InvalidInput(
+                "fs.undo_trash_missing".into(),
+            ));
+        }
+        Ok(restored)
+    }
+
+    // Other freedesktop systems keep the shell-backed restore.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
     ))]
     {
         let items = trash::os_limited::list().map_err(trash_error)?;
@@ -900,12 +950,41 @@ fn redo_trash(
     }
 
     progress.start(to_trash.len() as u64);
-    for record in &to_trash {
-        let path = restore_path(record);
-        let probe = [path_to_string(&path)];
-        trash::delete(&path)
-            .map_err(|error| super::occupancy::annotate_lock_error(&probe, trash_error(error)))?;
-        progress.advance(&path);
+
+    // Windows recycles the whole batch in one shell transaction; the lock
+    // annotation still covers every path, since any of them can be the one a
+    // program is holding.
+    #[cfg(target_os = "windows")]
+    {
+        let paths: Vec<String> = to_trash
+            .iter()
+            .map(|record| path_to_string(&restore_path(record)))
+            .collect();
+        let started = std::time::SystemTime::now();
+        super::trash_view::recycle_bin::move_to_trash(&paths)
+            .map_err(|error| super::occupancy::annotate_lock_error(&paths, error))?;
+        let ids = super::trash_view::recycle_bin::ids_since(started);
+        for record in &mut to_trash {
+            let path = restore_path(record);
+            record.trash_id = ids
+                .get(&super::trash_view::recycle_bin::normalized_location(
+                    &path_to_string(&path),
+                ))
+                .cloned();
+            progress.advance(&path);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for record in &to_trash {
+            let path = restore_path(record);
+            let probe = [path_to_string(&path)];
+            trash::delete(&path).map_err(|error| {
+                super::occupancy::annotate_lock_error(&probe, trash_error(error))
+            })?;
+            progress.advance(&path);
+        }
     }
 
     Ok(to_trash)
@@ -926,10 +1005,14 @@ fn restore_path(record: &TrashRecord) -> PathBuf {
         not(target_os = "android")
     )
 ))]
+// Only the freedesktop shell arm calls this; on Windows the recycle-bin
+// matching uses the same normalization directly, and only the tests below
+// still exercise it.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn same_trash_location(left: &Path, right: &str) -> bool {
     #[cfg(windows)]
     {
-        left.to_string_lossy().to_lowercase() == right.to_lowercase()
+        super::trash_view::recycle_bin::same_location(left.to_string_lossy().as_ref(), right)
     }
     #[cfg(not(windows))]
     {
@@ -1210,5 +1293,29 @@ mod tests {
         assert!(undone.is_some());
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// A record from a deletion must match the recycle bin's spelling of the
+    /// same parent even when one side carries a verbatim prefix, a trailing
+    /// separator, the other slash, or different letter case.
+    #[cfg(windows)]
+    #[test]
+    fn trash_locations_match_after_normalizing_windows_spelling() {
+        assert!(same_trash_location(
+            Path::new(r"C:\Users\me\Docs"),
+            r"c:/users/ME/docs/"
+        ));
+        assert!(same_trash_location(
+            Path::new(r"\\?\C:\Users\me\Docs"),
+            r"C:\Users\me\Docs"
+        ));
+        assert!(same_trash_location(
+            Path::new(r"\\?\UNC\server\share\Folder\"),
+            r"\\server\share\folder"
+        ));
+        assert!(!same_trash_location(
+            Path::new(r"C:\Users\me\Docs"),
+            r"C:\Users\me\Other"
+        ));
     }
 }

@@ -555,6 +555,7 @@ mod tests {
             hidden,
             read_only: false,
             broken_link: None,
+            attributes: 0,
         };
         let entries = vec![
             entry("b", EntryKind::Directory, false),

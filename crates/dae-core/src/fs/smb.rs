@@ -429,6 +429,7 @@ impl FileSystemBackend for SmbBackend {
                     hidden: false,
                     read_only: false,
                     broken_link: None,
+                    attributes: 0,
                 })
                 .collect::<Vec<_>>(),
             Some(share) => {
@@ -459,6 +460,7 @@ impl FileSystemBackend for SmbBackend {
                         hidden: false,
                         read_only: false,
                         broken_link: None,
+                        attributes: 0,
                     })
                     .collect::<Vec<_>>()
             }

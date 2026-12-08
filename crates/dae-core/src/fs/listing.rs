@@ -343,6 +343,7 @@ mod tests {
             read_only: false,
             executable: false,
             broken_link: None,
+            attributes: 0,
         };
 
         let target = EventsTarget::new(host);

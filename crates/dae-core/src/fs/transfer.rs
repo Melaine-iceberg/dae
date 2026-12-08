@@ -1479,6 +1479,7 @@ mod tests {
             hidden: false,
             read_only: false,
             broken_link: None,
+            attributes: 0,
         };
 
         let before = backend.stat_calls();

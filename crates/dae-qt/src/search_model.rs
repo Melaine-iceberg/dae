@@ -76,6 +76,10 @@ const SEARCH_TREE_DEPTH: i32 = 0x021A;
 const SEARCH_TREE_EXPANDED: i32 = 0x021B;
 const SEARCH_TREE_LOADING: i32 = 0x021C;
 const SEARCH_COMPARE_STATUS: i32 = 0x021D;
+/// The listing's Cloud Files badge role. Search rows are not enumerated by the
+/// Windows find walk, so they answer empty rather than carrying a second
+/// attribute source.
+const SEARCH_CLOUD_STATE: i32 = 0x021E;
 
 const CONTENT_IS_HEADER: i32 = 0x0300;
 const CONTENT_NAME: i32 = 0x0301;
@@ -346,6 +350,7 @@ mod search_rows {
                 SEARCH_TREE_EXPANDED => QVariant::from(&false),
                 SEARCH_TREE_LOADING => QVariant::from(&false),
                 SEARCH_COMPARE_STATUS => QVariant::from(&QString::default()),
+                SEARCH_CLOUD_STATE => QVariant::from(&QString::default()),
                 _ => QVariant::default(),
             }
         }
@@ -382,6 +387,7 @@ mod search_rows {
                 (SEARCH_TREE_EXPANDED, "treeExpanded"),
                 (SEARCH_TREE_LOADING, "treeLoading"),
                 (SEARCH_COMPARE_STATUS, "compareStatus"),
+                (SEARCH_CLOUD_STATE, "cloudState"),
             ])
         }
 

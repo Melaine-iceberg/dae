@@ -79,7 +79,17 @@ pub fn is_supported_path(path: &str) -> bool {
 /// `IShellItemImageFactory`'s own cache and ignores the value, so a caller that
 /// cannot date the source passes `None`.
 pub fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Thumbnail> {
-    backend::extract(path, size, modified)
+    backend::extract(path, size, modified, false)
+}
+
+/// [`extract`] restricted to what the desktop already cached.
+///
+/// The thumbnail provider uses this for Cloud Files placeholders: asking the
+/// shell for a fresh thumbnail would let the filter driver hydrate the whole
+/// original file from the cloud while the user is only scrolling past it.
+/// Platforms without such a filter driver ignore the restriction.
+pub fn extract_cached(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Thumbnail> {
+    backend::extract(path, size, modified, true)
 }
 
 /// Bounded bytes of a remote-backed image, for the in-process decoders to
@@ -138,13 +148,14 @@ mod backend {
         path: &str,
         size: u32,
         _modified: Option<SystemTime>,
+        cache_only: bool,
     ) -> Option<Thumbnail> {
-        crate::fs::windows_image::shell_image_bitmap(
-            path,
-            size,
-            crate::fs::windows_image::ShellImage::Thumbnail,
-        )
-        .map(|bitmap| Thumbnail {
+        let kind = if cache_only {
+            crate::fs::windows_image::ShellImage::ThumbnailCached
+        } else {
+            crate::fs::windows_image::ShellImage::Thumbnail
+        };
+        crate::fs::windows_image::shell_image_bitmap(path, size, kind).map(|bitmap| Thumbnail {
             mime: "image/rgba8",
             bytes: bitmap.bytes,
             path: None,

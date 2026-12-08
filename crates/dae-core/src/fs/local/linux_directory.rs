@@ -339,6 +339,7 @@ pub(super) fn row_from_stat(
         read_only,
         executable,
         broken_link,
+        attributes: 0,
     }
 }
 
