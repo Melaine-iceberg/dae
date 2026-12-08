@@ -43,6 +43,21 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Packaged Explorer context-menu server: this launch is COM activation,
+    // not the shell. It is checked before any Qt state exists for the same
+    // reason as the elevated child.
+    #[cfg(windows)]
+    if std::env::args()
+        .skip(1)
+        .any(|argument| argument == "-ExplorerCommand")
+    {
+        std::process::exit(dae_qt::explorer_command::run());
+    }
+
+    // Armed before any Qt object exists: a crash during startup is exactly the
+    // one a bug report cannot reproduce. The panic hook adds its own dump.
+    dae_qt::crash::install();
+
     // `DAE_STARTUP_PERF=1` prints process-relative marks on stderr. Started
     // before anything else so the first mark lines up with the spawn a harness
     // measures.

@@ -416,6 +416,54 @@ FocusScope {
         shellInput.text = ExplorerPrefs.terminalShell
     }
 
+    /// One menu row per probed shell. The probe is cached in Rust, so opening
+    /// this menu does not walk PATH or the WSL registry again.
+    function shellMenuItems(): var {
+        let profiles = []
+        try {
+            profiles = JSON.parse(Workspace.terminalShellProfiles())
+        } catch (error) {
+            console.warn("terminal profiles:", error)
+        }
+        return profiles.map(function (profile) {
+            return {
+                id: profile.id,
+                label: profile.label,
+                glyph: "terminal",
+                checked: ExplorerPrefs.terminalProfile === profile.id
+            }
+        })
+    }
+
+    function openShellMenu(anchor): void {
+        const point = anchor.mapToItem(null, 0, anchor.height)
+        shellMenu.openAt(point.x, point.y, root.shellMenuItems())
+    }
+
+    function pickShellProfile(id: string): void {
+        ExplorerPrefs.setString("terminalProfile", id)
+        let profiles = []
+        try {
+            profiles = JSON.parse(Workspace.terminalShellProfiles())
+        } catch (error) {
+            console.warn("terminal profiles:", error)
+        }
+        const profile = profiles.find(function (entry) { return entry.id === id })
+        if (profile) {
+            shellInput.text = profile.program
+            root.terminalStatus = qsTr("已选择 %1").arg(profile.label)
+        } else {
+            root.terminalStatus = qsTr("已选择 %1").arg(id)
+        }
+        terminalStatusTimer.restart()
+    }
+
+    function installShellIntegration(): void {
+        root.terminalStatus = Workspace.installShellIntegration()
+        root.terminalError = ""
+        terminalStatusTimer.restart()
+    }
+
     function syncFontFields(): void {
         uiFontInput.text = Appearance.uiFontFamily
         monoFontInput.text = Appearance.monoFontFamily
@@ -3013,7 +3061,7 @@ FocusScope {
                 FieldFrame {
                     id: shellFrame
                     x: 130; y: 244
-                    width: Math.min(420, content.width - 178)
+                    width: Math.max(120, Math.min(300, content.width - 300))
                     height: Theme.controlLg
                 }
                 TextInput {
@@ -3029,25 +3077,60 @@ FocusScope {
                     selectByMouse: true
                     clip: true
                     onAccepted: root.saveTerminal()
+                    /// A hand-typed command is the custom path; picking a
+                    /// profile from the menu is the other one.
+                    onTextEdited: ExplorerPrefs.setString("terminalProfile", "")
+                }
+                SecondaryButton {
+                    id: shellPickerButton
+                    x: shellFrame.x + shellFrame.width + 8
+                    anchors.verticalCenter: shellFrame.verticalCenter
+                    label: qsTr("已安装的 Shell…")
+                    onClicked: root.openShellMenu(shellPickerButton)
                 }
                 Text {
                     x: 130; y: 280
-                    width: Math.min(420, content.width - 178)
-                    text: qsTr("可执行文件名或完整路径；留空自动选择（Windows: pwsh / PowerShell，其他平台: $SHELL）")
+                    width: Math.min(560, content.width - 178)
+                    text: qsTr("留空自动选择（Windows: PowerShell 7 / Windows PowerShell / cmd）；从菜单选中的 Shell 优先")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
                     wrapMode: Text.WordWrap
                 }
 
                 Text {
-                    x: 24; y: 321
+                    x: 24; y: 324
+                    text: qsTr("Shell 集成")
+                    color: root.textColor
+                    font.pixelSize: Theme.typeRow
+                }
+                Row {
+                    x: 130; y: 316
+                    spacing: 8
+
+                    SecondaryButton {
+                        label: qsTr("安装到 PowerShell $PROFILE")
+                        visible: Qt.platform.os === "windows"
+                        onClicked: root.installShellIntegration()
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(360, content.width - 380)
+                        text: qsTr("写入前备份，可重复执行")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    x: 24; y: 366
                     text: qsTr("选中即复制")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
 
                 Row {
-                    x: 130; y: 312
+                    x: 130; y: 357
                     spacing: 8
 
                     Repeater {
@@ -3066,7 +3149,7 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 362
+                    x: 24; y: 402
                     text: qsTr("字号与行高立即应用；Shell 在下次启动终端时生效。")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
@@ -3074,7 +3157,7 @@ FocusScope {
 
                 Text {
                     id: terminalErrorText
-                    x: 24; y: 392
+                    x: 24; y: 432
                     width: Math.min(content.width - 48, 620)
                     visible: text !== ""
                     text: root.terminalError
@@ -3085,7 +3168,7 @@ FocusScope {
 
                 Row {
                     x: 24
-                    y: 420
+                    y: 460
                     spacing: 12
 
                     PrimaryButton {
@@ -3431,6 +3514,66 @@ FocusScope {
                     font.pixelSize: Theme.typeCaption
                     wrapMode: Text.WordWrap
                 }
+
+                Text {
+                    x: 24; y: 244
+                    text: qsTr("崩溃转储")
+                    color: root.textColor
+                    font.pixelSize: Theme.typeRow
+                    font.weight: Font.Medium
+                }
+
+                Rectangle {
+                    x: 24; y: 268
+                    width: Math.min(560, content.width - 48)
+                    height: Theme.controlLg
+                    radius: Theme.radiusSm
+                    color: root.fieldColor
+                    border.width: 1
+                    border.color: Theme.outlineVariant
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: Text.AlignVCenter
+                        text: Workspace.crashDumpDirectory
+                        color: root.textColor
+                        font.pixelSize: Theme.typeRow
+                        font.family: Theme.monoFamily
+                        elide: Text.ElideMiddle
+                    }
+                }
+
+                Row {
+                    x: 24; y: 314
+                    spacing: 8
+
+                    PrimaryButton {
+                        label: qsTr("打开崩溃转储目录")
+                        onClicked: Workspace.openCrashDumpDirectory()
+                    }
+                }
+
+                Text {
+                    x: 24; y: 350
+                    width: content.width - 48
+                    text: qsTr("程序异常退出或发生未处理的异常时会在这里留下 .dmp 文件；反馈问题时请连同最近的 dae.log 一起附上。")
+                    color: root.faintColor
+                    font.pixelSize: Theme.typeCaption
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+
+        /// The terminal page's shell picker. Rows come from the cached probe,
+        /// so each open only serializes the profiles.
+        Menu {
+            id: shellMenu
+            anchors.fill: parent
+            dark: root.dark
+            onActionTriggered: function (id) {
+                root.pickShellProfile(id)
             }
         }
 

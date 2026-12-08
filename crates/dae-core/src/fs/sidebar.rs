@@ -594,7 +594,7 @@ fn decode_udev_name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-pub(super) fn list_wsl_distros_sync() -> Vec<WslDistro> {
+pub(crate) fn list_wsl_distros_sync() -> Vec<WslDistro> {
     #[cfg(target_os = "windows")]
     {
         list_wsl_distros_windows()

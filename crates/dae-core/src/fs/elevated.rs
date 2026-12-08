@@ -20,14 +20,19 @@
 //! elevated *app* would leave elevated handles and tokens lying around, and one
 //! elevated *operation* leaves nothing behind but the bytes it moved.
 //!
-//! # Why the result is a file
+//! # How the child reports
 //!
-//! The child has no channel back to the parent's event loop — that is what
-//! elevation costs. Files next to the job are the smallest thing that survives
-//! a crash of either process: a result file the parent reads once the child
-//! exits, a progress file the child writes while it runs, and pause/cancel
-//! flag files the parent writes and the child watches. A result that is
-//! missing means the child died.
+//! The child cannot reach the parent's event loop, so the two processes meet
+//! on a Windows **named pipe**: the elevated child creates it with a DACL that
+//! allows only the current user SID, Administrators and SYSTEM, the parent
+//! connects to it, and progress flows up while `pause`/`cancel` flow down.
+//! Nothing polls the disk, and no `.progress.json`/`.cancel`/`.pause` files are
+//! written. The final result is still a file next to the job: it is the one
+//! thing that survives either process dying, and a missing result means the
+//! child never got that far.
+//!
+//! Linux and macOS keep the file channel: `pkexec`/`osascript` hand over no
+//! extra handle, so there is no pipe to create through the elevation prompt.
 
 use super::progress::{
     FileOperationKind, FileOperationPhase, FileOperationProgressReporterTrait,
@@ -124,8 +129,20 @@ pub fn run(
     // this function returns, so a late button press cannot reach a dead job.
     let (_registration, control) = ControlRegistration::new(operation_id);
 
-    let report = launch(&job_path).and_then(|waiter| {
-        poll_child(waiter, &job_path, &control, host, operation_id, kind)?;
+    let pipe_name = pipe::unique_name();
+    let report = launch(&job_path, pipe_name.as_deref()).and_then(|mut waiter| {
+        let channel = pipe_name
+            .as_deref()
+            .and_then(|name| pipe::connect(name, Some(&mut waiter)));
+        poll_child(
+            waiter,
+            &job_path,
+            &control,
+            host,
+            operation_id,
+            kind,
+            channel,
+        )?;
         read_result(&result_path)
     });
 
@@ -188,7 +205,7 @@ pub fn run_install_fonts(paths: Vec<String>) -> Result<(), FileSystemError> {
 /// listing has nothing to pause and finishes in a blink.
 fn run_job(job: ElevatedJob) -> Result<JobReport, FileSystemError> {
     let (job_path, result_path) = write_job(&job)?;
-    let outcome = launch(&job_path).and_then(|waiter| {
+    let outcome = launch(&job_path, None).and_then(|waiter| {
         wait_blocking(waiter)?;
         read_result(&result_path)
     });
@@ -241,22 +258,38 @@ pub fn job_directory() -> Result<PathBuf, FileSystemError> {
 pub fn run_from_args() -> Option<i32> {
     let mut arguments = std::env::args().skip(1);
     let mut job_path: Option<PathBuf> = None;
+    let mut pipe_name: Option<String> = None;
 
     while let Some(argument) = arguments.next() {
         if argument == JOB_FLAG {
             job_path = arguments.next().map(PathBuf::from);
-            break;
+            continue;
         }
         if let Some(rest) = argument.strip_prefix(&format!("{JOB_FLAG}=")) {
             job_path = Some(PathBuf::from(rest));
-            break;
+            continue;
+        }
+        if argument == pipe::ARG {
+            pipe_name = arguments.next();
+            continue;
+        }
+        if let Some(rest) = argument.strip_prefix(&format!("{}=", pipe::ARG)) {
+            pipe_name = Some(rest.to_owned());
+            continue;
         }
     }
 
     let job_path = job_path?;
 
+    // The parent may have given up (or be an older shell); a pipe that cannot
+    // be created falls back to the file reporter instead of failing the job.
+    let channel = pipe_name
+        .as_deref()
+        .and_then(pipe::serve)
+        .map(std::sync::Arc::new);
+
     let result_path = job_path.with_extension("result.json");
-    let report = execute_job_file(&job_path).unwrap_or_else(|error| JobReport {
+    let report = execute_job_file(&job_path, channel).unwrap_or_else(|error| JobReport {
         outcome: Err(error),
         view: None,
         journal: Vec::new(),
@@ -277,7 +310,10 @@ pub fn run_from_args() -> Option<i32> {
     Some(if payload.ok { 0 } else { 1 })
 }
 
-fn execute_job_file(path: &Path) -> Result<JobReport, FileSystemError> {
+fn execute_job_file(
+    path: &Path,
+    channel: Option<std::sync::Arc<pipe::Server>>,
+) -> Result<JobReport, FileSystemError> {
     // An elevated process must not be talked into running an arbitrary job
     // file: only the directory this user's own shell writes to is accepted.
     if !is_own_job(path) {
@@ -320,7 +356,7 @@ fn execute_job_file(path: &Path) -> Result<JobReport, FileSystemError> {
         });
     }
 
-    let (outcome, journal) = execute(&job, path);
+    let (outcome, journal) = execute(&job, path, channel);
     Ok(JobReport {
         outcome,
         view: None,
@@ -462,7 +498,11 @@ fn passwd_home_dir(uid: u32) -> Option<PathBuf> {
 /// written itself. Progress goes to a file the parent polls, and a watcher
 /// thread turns the parent's flag files into the same pause/cancel calls an
 /// in-process transfer answers.
-fn execute(job: &ElevatedJob, job_path: &Path) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
+fn execute(
+    job: &ElevatedJob,
+    job_path: &Path,
+    channel: Option<std::sync::Arc<pipe::Server>>,
+) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
     if job.sources.is_empty() {
         return (
             Err(FileSystemError::InvalidInput(
@@ -474,11 +514,32 @@ fn execute(job: &ElevatedJob, job_path: &Path) -> (Result<(), FileSystemError>, 
 
     let control = Arc::new(TransferControl::new(job.rate_limit));
     let done = Arc::new(AtomicBool::new(false));
-    let watcher = spawn_flag_watcher(job_path, &control, &done);
-    let progress = FileProgressReporter::new(
-        job_path.with_extension("progress.json"),
-        Arc::clone(&control),
-    );
+    #[cfg(windows)]
+    let (watcher, progress) = {
+        let watcher = match channel.as_ref() {
+            Some(server) => spawn_pipe_reader(Arc::clone(server), &control, &done),
+            None => spawn_flag_watcher(job_path, &control, &done),
+        };
+        let progress = FileProgressReporter::new(
+            match channel {
+                Some(server) => ProgressSink::Pipe(server),
+                None => ProgressSink::File(job_path.with_extension("progress.json")),
+            },
+            Arc::clone(&control),
+        );
+        (watcher, progress)
+    };
+    #[cfg(not(windows))]
+    let (watcher, progress) = {
+        let _ = &channel;
+        (
+            spawn_flag_watcher(job_path, &control, &done),
+            FileProgressReporter::new(
+                ProgressSink::File(job_path.with_extension("progress.json")),
+                Arc::clone(&control),
+            ),
+        )
+    };
 
     let run = || match job.kind.as_str() {
         "delete" => {
@@ -538,9 +599,33 @@ fn execute(job: &ElevatedJob, job_path: &Path) -> (Result<(), FileSystemError>, 
     (result, journal)
 }
 
-/// The child's side of the control seam: the parent cannot reach this
-/// process's atomics, so it writes flag files and this thread turns them into
-/// pause/cancel calls on the same [`TransferControl`] the engine gates on.
+/// Turns the parent's pipe commands into the same pause/cancel calls the
+/// in-process transfer answers. `PeekNamedPipe` keeps the wait off the disk and
+/// lets the loop see `done`, which a blocking read could not.
+#[cfg(windows)]
+fn spawn_pipe_reader(
+    server: Arc<pipe::Server>,
+    control: &Arc<TransferControl>,
+    done: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    let control = Arc::clone(control);
+    let done = Arc::clone(done);
+    std::thread::spawn(move || {
+        while !done.load(Ordering::Relaxed) {
+            for command in server.take_commands() {
+                match command.as_str() {
+                    "cancel" => control.cancel(),
+                    "pause" => control.pause(),
+                    "resume" => control.resume(),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    })
+}
+
+/// The fallback channel: pause/cancel flag files in the job directory.
 fn spawn_flag_watcher(
     job_path: &Path,
     control: &Arc<TransferControl>,
@@ -578,9 +663,17 @@ struct ProgressFile {
 /// throttled like the in-process reporter so a 35,000-entry copy does not
 /// become 35,000 file writes.
 struct FileProgressReporter {
-    path: PathBuf,
+    sink: ProgressSink,
     state: Mutex<ProgressState>,
     control: Arc<TransferControl>,
+}
+
+/// Where a non-Windows child (or a Windows child whose pipe could not be
+/// created) publishes progress.
+enum ProgressSink {
+    File(PathBuf),
+    #[cfg(windows)]
+    Pipe(Arc<pipe::Server>),
 }
 
 struct ProgressState {
@@ -591,9 +684,9 @@ struct ProgressState {
 }
 
 impl FileProgressReporter {
-    fn new(path: PathBuf, control: Arc<TransferControl>) -> Self {
+    fn new(sink: ProgressSink, control: Arc<TransferControl>) -> Self {
         Self {
-            path,
+            sink,
             state: Mutex::new(ProgressState {
                 completed: 0,
                 total: 0,
@@ -619,8 +712,14 @@ impl FileProgressReporter {
             total: state.total,
             current_path: state.current_path.clone(),
         };
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
-            let _ = fs::write(&self.path, bytes);
+        match &self.sink {
+            ProgressSink::File(path) => {
+                if let Ok(bytes) = serde_json::to_vec(&payload) {
+                    let _ = fs::write(path, bytes);
+                }
+            }
+            #[cfg(windows)]
+            ProgressSink::Pipe(server) => server.write_progress(&payload),
         }
     }
 }
@@ -784,7 +883,15 @@ fn poll_child(
     host: &dyn Host,
     operation_id: &str,
     kind: FileOperationKind,
+    channel: Option<pipe::Client>,
 ) -> Result<(), FileSystemError> {
+    #[cfg(windows)]
+    if let Some(mut channel) = channel {
+        return poll_child_pipe(waiter, &mut channel, control, host, operation_id, kind);
+    }
+    #[cfg(not(windows))]
+    let _ = channel;
+
     let progress_path = job_path.with_extension("progress.json");
     let cancel_path = job_path.with_extension("cancel");
     let pause_path = job_path.with_extension("pause");
@@ -830,6 +937,60 @@ fn poll_child(
     waiter.finish()
 }
 
+/// The pipe half of [`poll_child`]: progress arrives as JSON lines, control
+/// leaves as command lines. Only the pipe is polled — no file is read or
+/// written while the transfer runs.
+#[cfg(windows)]
+fn poll_child_pipe(
+    mut waiter: Waiter,
+    channel: &mut pipe::Client,
+    control: &TransferControl,
+    host: &dyn Host,
+    operation_id: &str,
+    kind: FileOperationKind,
+) -> Result<(), FileSystemError> {
+    let mut cancel_written = false;
+    let mut paused = false;
+    let mut last: Option<(u64, Option<String>)> = None;
+
+    loop {
+        let mut progressed = false;
+        for progress in channel.take_progress() {
+            let tick = (progress.completed, progress.current_path.clone());
+            if last.as_ref() != Some(&tick) {
+                emit_file_operation_progress(
+                    host,
+                    operation_id,
+                    kind,
+                    FileOperationPhase::Running,
+                    progress.completed,
+                    Some(progress.total),
+                    progress.current_path,
+                );
+                last = Some(tick);
+                progressed = true;
+            }
+        }
+        let _ = progressed;
+
+        if control.is_cancelled() && !cancel_written {
+            channel.send("cancel");
+            cancel_written = true;
+        }
+        let now_paused = control.is_paused();
+        if now_paused != paused {
+            channel.send(if now_paused { "pause" } else { "resume" });
+            paused = now_paused;
+        }
+
+        if waiter.try_wait()? {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    waiter.finish()
+}
+
 fn wait_blocking(mut waiter: Waiter) -> Result<(), FileSystemError> {
     while !waiter.try_wait()? {
         std::thread::sleep(Duration::from_millis(100));
@@ -838,11 +999,11 @@ fn wait_blocking(mut waiter: Waiter) -> Result<(), FileSystemError> {
 }
 
 #[cfg(windows)]
-fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
+fn launch(job_path: &Path, pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     use windows::core::PCWSTR;
 
     let executable =
@@ -851,7 +1012,10 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
     let mut file: Vec<u16> = executable.as_os_str().encode_wide().collect();
     file.push(0);
 
-    let parameters = format!("{JOB_FLAG} \"{}\"", job_path.display());
+    let mut parameters = format!("{JOB_FLAG} \"{}\"", job_path.display());
+    if let Some(pipe_name) = pipe_name {
+        parameters.push_str(&format!(" {} \"{pipe_name}\"", pipe::ARG));
+    }
     let mut parameters: Vec<u16> = parameters.encode_utf16().collect();
     parameters.push(0);
 
@@ -861,7 +1025,9 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
         lpVerb: windows::core::w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        // The child never creates a window; the UAC prompt comes from the
+        // `runas` verb itself, not from this show state.
+        nShow: SW_HIDE.0,
         ..Default::default()
     };
 
@@ -887,7 +1053,7 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
 }
 
 #[cfg(target_os = "linux")]
-fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
+fn launch(job_path: &Path, _pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     let executable =
         std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
@@ -908,7 +1074,7 @@ fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
 }
 
 #[cfg(target_os = "macos")]
-fn launch(job_path: &Path) -> Result<Waiter, FileSystemError> {
+fn launch(job_path: &Path, _pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     let executable =
         std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
@@ -959,10 +1125,361 @@ fn status_to_result(status: std::process::ExitStatus) -> Result<(), FileSystemEr
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn launch(_job_path: &Path) -> Result<Waiter, FileSystemError> {
+fn launch(_job_path: &Path, _pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     Err(FileSystemError::Unsupported(
         "Elevation is not implemented on this platform".to_owned(),
     ))
+}
+
+/// The Windows progress/control channel between the two tokens.
+///
+/// The child is elevated and the parent is not, so the pipe is created by the
+/// child with a DACL naming the *user* SID (present in both tokens),
+/// Administrators and SYSTEM. The parent is therefore a client of the elevated
+/// process, which is the only ordering that still works when the prompt is
+/// dismissed: no pipe exists, and the launch error is the whole story.
+mod pipe {
+    /// The flag that carries the pipe name into the elevated child.
+    pub(super) const ARG: &str = "--elevated-pipe";
+
+    #[cfg(windows)]
+    use super::{ProgressFile, Waiter};
+    #[cfg(windows)]
+    use std::sync::Mutex;
+    #[cfg(windows)]
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree,
+    };
+    #[cfg(windows)]
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    };
+    #[cfg(windows)]
+    use windows::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    #[cfg(windows)]
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+    };
+    #[cfg(windows)]
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+    };
+    #[cfg(windows)]
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    #[cfg(windows)]
+    use windows::core::{PCWSTR, PWSTR};
+
+    /// A private name; the parent passes it on the elevated child's command
+    /// line and the child is the one that listens.
+    pub(super) fn unique_name() -> Option<String> {
+        #[cfg(windows)]
+        {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0);
+            Some(format!(
+                r"\\.\pipe\dae-elevated-{}-{stamp}",
+                std::process::id()
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Encodes a string for the `W` APIs.
+    #[cfg(windows)]
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The current user's SID in SDDL form (`S-1-5-21-…`).
+    #[cfg(windows)]
+    fn current_user_sid() -> Option<String> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            let mut size = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
+            if size == 0 {
+                let _ = CloseHandle(token);
+                return None;
+            }
+            // The buffer holds pointers, so align it to a u64 rather than a
+            // byte; the returned SID points into it.
+            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+            let read = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+                size,
+                &mut size,
+            );
+            let _ = CloseHandle(token);
+            read.ok()?;
+            let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+            let mut sid = PWSTR::null();
+            ConvertSidToStringSidW(user.User.Sid, &mut sid).ok()?;
+            let text = sid.to_string().ok();
+            let _ = LocalFree(Some(HLOCAL(sid.0 as *mut core::ffi::c_void)));
+            text
+        }
+    }
+
+    /// The child side: creates the pipe with the restricted DACL and waits for
+    /// the parent's connection.
+    #[cfg(windows)]
+    pub(super) fn serve(name: &str) -> Option<Server> {
+        let sid = current_user_sid()?;
+        let sddl = wide(&format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"));
+        unsafe {
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                1,
+                &mut descriptor,
+                None,
+            )
+            .ok()?;
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: windows::Win32::Foundation::FALSE,
+            };
+            let path = wide(name);
+            let pipe = CreateNamedPipeW(
+                PCWSTR(path.as_ptr()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                64 * 1024,
+                64 * 1024,
+                0,
+                Some(&attributes),
+            );
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+            if pipe.is_invalid() {
+                return None;
+            }
+            // Already-connected is the normal race (the parent opened the
+            // handle while this call was in flight); every other failure means
+            // there is no channel, and the file reporter takes over.
+            if let Err(error) = ConnectNamedPipe(pipe, None) {
+                let expected =
+                    windows::core::HRESULT((0x8007_0000u32 | ERROR_PIPE_CONNECTED.0) as i32);
+                if error.code() != expected {
+                    let _ = CloseHandle(pipe);
+                    return None;
+                }
+            }
+            Some(Server {
+                handle: pipe,
+                pending: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    /// The parent side: waits for the child's instance and connects to it.
+    #[cfg(windows)]
+    pub(super) fn connect(name: &str, mut waiter: Option<&mut Waiter>) -> Option<Client> {
+        let path = wide(name);
+        for _ in 0..250 {
+            // SAFETY: the path is null-terminated and lives for the call.
+            let opened = unsafe {
+                CreateFileW(
+                    PCWSTR(path.as_ptr()),
+                    (windows::Win32::Foundation::GENERIC_READ
+                        | windows::Win32::Foundation::GENERIC_WRITE)
+                        .0,
+                    windows::Win32::Storage::FileSystem::FILE_SHARE_READ,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            };
+            match opened {
+                Ok(handle) => {
+                    return Some(Client {
+                        handle,
+                        pending: Vec::new(),
+                    });
+                }
+                Err(_) => {
+                    if let Some(waiter) = waiter.as_mut()
+                        && waiter.try_wait().ok()?
+                    {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        None
+    }
+
+    /// Progress frames the child writes and the parent reads.
+    #[cfg(windows)]
+    pub(super) struct Client {
+        handle: HANDLE,
+        pending: Vec<u8>,
+    }
+
+    #[cfg(windows)]
+    impl Client {
+        /// Complete JSON lines currently buffered in the pipe.
+        pub(super) fn take_progress(&mut self) -> Vec<ProgressFile> {
+            let mut out = Vec::new();
+            loop {
+                let mut available = 0u32;
+                // SAFETY: a size-only peek is the documented way to ask how
+                // much is ready without blocking; the handle is open.
+                if unsafe { PeekNamedPipe(self.handle, None, 0, None, Some(&mut available), None) }
+                    .is_err()
+                    || available == 0
+                {
+                    break;
+                }
+                let mut buffer = vec![0u8; available as usize];
+                let mut read = 0u32;
+                // SAFETY: `buffer` is `available` bytes, matching the peek.
+                if unsafe { ReadFile(self.handle, Some(&mut buffer), Some(&mut read), None) }
+                    .is_err()
+                {
+                    break;
+                }
+                self.pending.extend_from_slice(&buffer[..read as usize]);
+                while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = self.pending.drain(..=end).collect();
+                    if let Ok(progress) =
+                        serde_json::from_slice::<ProgressFile>(&line[..line.len() - 1])
+                    {
+                        out.push(progress);
+                    }
+                }
+            }
+            out
+        }
+
+        /// One control line for the child (`pause`, `resume`, `cancel`).
+        pub(super) fn send(&mut self, command: &str) {
+            let mut line = command.to_owned();
+            line.push('\n');
+            let mut written = 0u32;
+            // SAFETY: the payload outlives the call; a failed write only loses
+            // one control tick, the next loop sends the current state again.
+            unsafe {
+                let _ = WriteFile(self.handle, Some(line.as_bytes()), Some(&mut written), None);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Client {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateFileW and is closed once.
+            let _ = unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    /// The child's end of the same pipe.
+    #[cfg(windows)]
+    pub(super) struct Server {
+        handle: HANDLE,
+        pending: Mutex<Vec<u8>>,
+    }
+
+    #[cfg(windows)]
+    impl Server {
+        pub(super) fn write_progress(&self, payload: &ProgressFile) {
+            let Ok(mut bytes) = serde_json::to_vec(payload) else {
+                return;
+            };
+            bytes.push(b'\n');
+            let mut written = 0u32;
+            // SAFETY: the buffer outlives the call; a failed write drops one
+            // tick and the reporter's next one carries the truth.
+            unsafe {
+                let _ = WriteFile(self.handle, Some(&bytes), Some(&mut written), None);
+            }
+        }
+
+        /// Complete control lines the parent has sent.
+        pub(super) fn take_commands(&self) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut pending = self
+                .pending
+                .lock()
+                .expect("elevated pipe buffer lock poisoned");
+            loop {
+                let mut available = 0u32;
+                // SAFETY: see `Client::take_progress`.
+                if unsafe { PeekNamedPipe(self.handle, None, 0, None, Some(&mut available), None) }
+                    .is_err()
+                    || available == 0
+                {
+                    break;
+                }
+                let mut buffer = vec![0u8; available as usize];
+                let mut read = 0u32;
+                // SAFETY: `buffer` is `available` bytes.
+                if unsafe { ReadFile(self.handle, Some(&mut buffer), Some(&mut read), None) }
+                    .is_err()
+                {
+                    break;
+                }
+                pending.extend_from_slice(&buffer[..read as usize]);
+                while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=end).collect();
+                    out.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+                }
+            }
+            out
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Server {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateNamedPipeW and is closed once.
+            let _ = unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    // The pipe handle is used from the reporter and the command reader: the
+    // duplex handle is documented as safe for one reader and one writer, and
+    // closing happens once when the last `Arc` drops.
+    #[cfg(windows)]
+    unsafe impl Send for Server {}
+    #[cfg(windows)]
+    unsafe impl Sync for Server {}
+
+    /// Non-Windows builds keep the file channel; the launch path passes no
+    /// pipe name, so these placeholders are never constructed.
+    #[cfg(not(windows))]
+    use super::Waiter;
+
+    #[cfg(not(windows))]
+    pub(super) struct Client;
+
+    #[cfg(not(windows))]
+    pub(super) struct Server;
+
+    #[cfg(not(windows))]
+    pub(super) fn connect(_name: &str, _waiter: Option<&mut Waiter>) -> Option<Client> {
+        None
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn serve(_name: &str) -> Option<Server> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -992,6 +1509,36 @@ mod tests {
         assert_eq!(decoded.rate_limit, Some(4 * 1024 * 1024));
     }
 
+    /// The pipe is the child's half of the same seam: progress goes up,
+    /// control goes down, and both sides see what the other wrote.
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_round_trips_progress_and_control() {
+        let name = pipe::unique_name().expect("a pipe name");
+        let server_name = name.clone();
+        let server = std::thread::spawn(move || pipe::serve(&server_name));
+        let mut client = pipe::connect(&name, None).expect("the parent connects");
+        let server = server
+            .join()
+            .expect("the server thread exits")
+            .expect("the server creates its pipe");
+
+        server.write_progress(&ProgressFile {
+            completed: 3,
+            total: 9,
+            current_path: Some(r"C:\a.txt".to_owned()),
+        });
+        let progress = client.take_progress();
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0].completed, 3);
+        assert_eq!(progress[0].total, 9);
+        assert_eq!(progress[0].current_path.as_deref(), Some(r"C:\a.txt"));
+
+        client.send("cancel");
+        let commands = server.take_commands();
+        assert_eq!(commands, vec!["cancel".to_owned()]);
+    }
+
     #[test]
     fn a_job_outside_the_dae_directory_is_refused() {
         let outside = std::env::temp_dir().join("dae-elevated-outsider.json");
@@ -1013,6 +1560,7 @@ mod tests {
         let (outcome, journal) = execute(
             &job,
             &std::env::temp_dir().join("dae-elevated-unknown.json"),
+            None,
         );
         assert!(
             matches!(outcome, Err(FileSystemError::InvalidInput(_))),
@@ -1091,6 +1639,7 @@ mod tests {
         let (outcome, journal) = execute(
             &copy_job(&scratch, &["a.txt", "b.txt"]),
             &scratch.0.join("job.json"),
+            None,
         );
 
         assert!(outcome.is_ok(), "{outcome:?}");
@@ -1118,6 +1667,7 @@ mod tests {
         let (outcome, journal) = execute(
             &copy_job(&scratch, &["a.txt", "b.txt"]),
             &scratch.0.join("job.json"),
+            None,
         );
 
         // The plan check answers a Fail collision up front: nothing runs, so
@@ -1170,6 +1720,7 @@ mod tests {
         let (outcome, journal) = execute(
             &copy_job(&scratch, &["a.txt", "b.txt"]),
             &scratch.0.join("job.json"),
+            None,
         );
 
         // SAFETY: the handle came from CreateFileW above and is closed once.

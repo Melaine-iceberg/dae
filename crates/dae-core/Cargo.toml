@@ -137,6 +137,9 @@ windows = { version = "0.62.2", features = [
   # `HKEY_LOCAL_MACHINE` (`Win32_System_Registry`) and pumps the STA message
   # queue while it waits on a provider (`Win32_System_Threading`).
   "Win32_System_Registry",
+  # `fs::elevated` streams progress and pause/cancel over an ACL-restricted
+  # named pipe instead of polling files in the job directory.
+  "Win32_System_Pipes",
   # `fs::occupancy` asks the Restart Manager and `NtQueryInformationFile`
   # which processes hold a file or folder (including CWD / directory handles),
   # plus ToolHelp snapshots when `OpenProcess` is denied.

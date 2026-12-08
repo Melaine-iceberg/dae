@@ -115,6 +115,7 @@ struct StoredPrefs {
     sidebar_width: i32,
     terminal_height: i32,
     terminal_shell: String,
+    terminal_profile: String,
     copy_on_select: bool,
     toolbar_leading: String,
     toolbar_trailing: String,
@@ -174,6 +175,7 @@ impl Default for StoredPrefs {
             sidebar_width: 240,
             terminal_height: 240,
             terminal_shell: String::new(),
+            terminal_profile: String::new(),
             copy_on_select: false,
             toolbar_leading: "back,forward,up,refresh".to_owned(),
             toolbar_trailing: "search,trash,view,more".to_owned(),
@@ -295,6 +297,9 @@ impl StoredPrefs {
         if let Some(value) = fields.get("terminalShell") {
             self.terminal_shell = (*value).to_owned();
         }
+        if let Some(value) = fields.get("terminalProfile") {
+            self.terminal_profile = (*value).to_owned();
+        }
         boolean("copyOnSelect", &mut self.copy_on_select);
         // Free text: the shell's own model normalizes ids, and an image path
         // is whatever the file dialog handed over.
@@ -387,6 +392,7 @@ impl StoredPrefs {
         write(&mut out, "sidebarWidth", &self.sidebar_width.to_string());
         write(&mut out, "terminalHeight", &self.terminal_height.to_string());
         write(&mut out, "terminalShell", &self.terminal_shell);
+        write(&mut out, "terminalProfile", &self.terminal_profile);
         write(&mut out, "copyOnSelect", bool_text(self.copy_on_select));
         write(&mut out, "toolbarLeading", &self.toolbar_leading);
         write(&mut out, "toolbarTrailing", &self.toolbar_trailing);
@@ -676,6 +682,7 @@ pub struct ExplorerPrefs {
     sidebar_width: i32,
     terminal_height: i32,
     terminal_shell: String,
+    terminal_profile: String,
     copy_on_select: bool,
     toolbar_leading: String,
     toolbar_trailing: String,
@@ -741,6 +748,7 @@ impl ExplorerPrefs {
             sidebar_width: prefs.sidebar_width,
             terminal_height: prefs.terminal_height,
             terminal_shell: String::from(prefs.terminal_shell.as_str()),
+            terminal_profile: String::from(prefs.terminal_profile.as_str()),
             copy_on_select: prefs.copy_on_select,
             toolbar_leading: String::from(prefs.toolbar_leading.as_str()),
             toolbar_trailing: String::from(prefs.toolbar_trailing.as_str()),
@@ -803,6 +811,7 @@ impl ExplorerPrefs {
             sidebar_width: self.sidebar_width,
             terminal_height: self.terminal_height,
             terminal_shell: self.terminal_shell.clone(),
+            terminal_profile: self.terminal_profile.clone(),
             copy_on_select: self.copy_on_select,
             toolbar_leading: self.toolbar_leading.clone(),
             toolbar_trailing: self.toolbar_trailing.clone(),
@@ -968,6 +977,7 @@ impl ExplorerPrefs {
         set_sidebar_width(i32) => sidebar_width, sidebar_width_changed;
         set_terminal_height(i32) => terminal_height, terminal_height_changed;
         set_terminal_shell(String) => terminal_shell, terminal_shell_changed;
+        set_terminal_profile(String) => terminal_profile, terminal_profile_changed;
         set_copy_on_select(bool) => copy_on_select, copy_on_select_changed;
         set_toolbar_leading(String) => toolbar_leading, toolbar_leading_changed;
         set_toolbar_trailing(String) => toolbar_trailing, toolbar_trailing_changed;
@@ -1123,6 +1133,11 @@ impl ExplorerPrefs {
         Notify = terminal_shell_changed
     );
     qproperty!(
+        "terminalProfile",
+        Member = terminal_profile,
+        Notify = terminal_profile_changed
+    );
+    qproperty!(
         "copyOnSelect",
         Member = copy_on_select,
         Notify = copy_on_select_changed
@@ -1258,6 +1273,8 @@ impl ExplorerPrefs {
     #[qsignal]
     fn terminal_shell_changed(&mut self);
     #[qsignal]
+    fn terminal_profile_changed(&mut self);
+    #[qsignal]
     fn copy_on_select_changed(&mut self);
     #[qsignal]
     fn toolbar_leading_changed(&mut self);
@@ -1317,6 +1334,18 @@ impl ExplorerPrefs {
             let next = String::from(value.trim());
             if self.terminal_shell != next {
                 self.set_terminal_shell(next);
+                save(&self.stored());
+            }
+            return;
+        }
+
+        // The picked shell profile (a probed id such as `pwsh` or
+        // `wsl:Ubuntu`). Empty means "use `terminalShell` or the platform
+        // guess"; the two are mutually exclusive in the settings page.
+        if key == "terminalProfile" {
+            let next = String::from(value.trim());
+            if self.terminal_profile != next {
+                self.set_terminal_profile(next);
                 save(&self.stored());
             }
             return;

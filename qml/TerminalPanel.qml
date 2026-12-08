@@ -119,7 +119,8 @@ Item {
         }
         // qmllint disable missing-property
         const path = root.tab !== null && root.tab.folder ? root.tab.listing.path : ""
-        session.start(path, view.columns, view.rows, ExplorerPrefs.terminalShell)
+        session.start(path, view.columns, view.rows,
+                      ExplorerPrefs.terminalShell, ExplorerPrefs.terminalProfile)
         root.shellDirectory = path
     }
 

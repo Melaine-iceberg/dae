@@ -634,6 +634,16 @@ jobs:
           $zip = Join-Path $out "dae-$version-${{ matrix.platform_key }}.zip"
           Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 
+          # Symbols are not payload. Keep the release PDB beside the zip so a
+          # minidump from this build resolves to file/line instead of
+          # addresses; the feed job uploads it as its own release asset.
+          $pdb = Join-Path $PWD 'target\release\dae.pdb'
+          if (Test-Path $pdb) {
+            Copy-Item $pdb (Join-Path $out "dae-$version-${{ matrix.platform_key }}.pdb") -Force
+          } else {
+            Write-Warning 'target/release/dae.pdb is missing; the release has no Windows symbols'
+          }
+
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($zip)
           try {
@@ -1202,6 +1212,9 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "${GITHUB_REF_NAME}" dist-qt/*.zip --clobber
+          if compgen -G 'dist-qt/*.pdb' >/dev/null; then
+            gh release upload "${GITHUB_REF_NAME}" dist-qt/*.pdb --clobber
+          fi
           # The .deb and .rpm are not part of the update feed — a system package
           # is replaced by the system installer, not by the app — but they
           # belong on the same release as everything else.

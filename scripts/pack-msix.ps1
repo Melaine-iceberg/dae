@@ -83,6 +83,16 @@ Copy-Item (Join-Path $root 'crates\dae-core\ghostty-vt\lib\x86_64-pc-windows-msv
   (Join-Path $root 'dist\dae.exe')
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
 
+# windeployqt deploys every image format plugin it knows. The QML art is
+# PNG/SVG and previews go through dae's own decoders, so these three have no
+# consumer in this payload; dropping them shrinks the package without touching
+# a format the shell ever decodes.
+foreach ($plugin in @('imageformats\qpdf.dll', 'imageformats\qwbmp.dll',
+    'imageformats\qicns.dll')) {
+  $path = Join-Path $root "dist\$plugin"
+  if (Test-Path $path) { Remove-Item $path -Force }
+}
+
 # The same set the release workflow asserts before it packs: a payload without
 # these starts and then fails to open a window, which is far harder to read
 # from a bug report than a failed build.
@@ -94,6 +104,23 @@ foreach ($required in @('dae.exe', 'ghostty-vt.dll', 'platforms\qwindows.dll', '
 }
 $bytes = (Get-ChildItem dist -Recurse -File | Measure-Object Length -Sum).Sum
 Write-Host ("Payload: {0:N1} MB" -f ($bytes / 1MB))
+
+# Symbols are not payload — Windows never loads a PDB — but without them a
+# minidump is a pile of addresses. Keep the release PDB in its own archive next
+# to the package and upload that as the release's symbol artifact.
+$version = (Get-Content (Join-Path $root 'package.json') | ConvertFrom-Json).version
+$symbols = Join-Path $root 'dist-symbols'
+if (Test-Path $symbols) { Remove-Item $symbols -Recurse -Force }
+$pdb = Join-Path $root 'target\release\dae.pdb'
+if (Test-Path $pdb) {
+  New-Item -ItemType Directory $symbols | Out-Null
+  Copy-Item $pdb $symbols
+  $symbolArchive = Join-Path $root "dae-$version-symbols.zip"
+  Compress-Archive -Path (Join-Path $symbols '*') -DestinationPath $symbolArchive -Force
+  Write-Host ("Symbols: {0}" -f (Split-Path -Leaf $symbolArchive))
+} else {
+  Write-Warning 'target\release\dae.pdb is missing; the package has no symbol archive'
+}
 
 # Same certificate handling as the release workflow: a real .pfx from the
 # environment when one is configured, otherwise the throwaway development

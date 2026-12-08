@@ -3373,6 +3373,28 @@ mod workspace_impl {
             }
         }
 
+        /// The shells the terminal can start, as JSON the settings page turns
+        /// into menu rows. Probed once per process (see `pty::shell_profiles`),
+        /// so opening the picker never walks `PATH` again.
+        #[qslot]
+
+        fn terminal_shell_profiles(&self) -> String {
+            serde_json::to_string(dae_core::pty::shell_profiles())
+                .unwrap_or_else(|_| "[]".to_owned())
+        }
+
+        /// Writes dae's integration block into the PowerShell profile, backing
+        /// the file up and replacing an earlier block in place. Returns the
+        /// line the settings page shows beside the button.
+        #[qslot]
+
+        fn install_shell_integration(&mut self) -> String {
+            match dae_core::pty::install_shell_integration() {
+                Ok(path) => format!("已写入 {}", path.display()),
+                Err(error) => error,
+            }
+        }
+
         #[qslot]
 
         fn selection_size_text(&self, paths: Vec<String>) -> String {
@@ -4079,6 +4101,32 @@ mod workspace_impl {
             }
             match platform::open_path(&directory.to_string_lossy()) {
                 Ok(()) => self.set_status("Opened log directory".to_owned()),
+                Err(message) => self.set_last_error(message.to_owned()),
+            }
+        }
+
+        /// Where `crash` writes `.dmp` files: beside the logs, so one folder
+        /// holds everything a bug report needs.
+        #[qslot]
+
+        fn crash_dump_directory(&self) -> String {
+            crate::crash::dump_directory()
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        #[qslot]
+
+        fn open_crash_dump_directory(&mut self) {
+            let directory = crate::crash::dump_directory();
+            if let Err(error) = std::fs::create_dir_all(&directory) {
+                self.set_last_error(format!(
+                    "Could not create crash dump directory: {error}"
+                ));
+                return;
+            }
+            match platform::open_path(&directory.to_string_lossy()) {
+                Ok(()) => self.set_status("Opened crash dump directory".to_owned()),
                 Err(message) => self.set_last_error(message.to_owned()),
             }
         }

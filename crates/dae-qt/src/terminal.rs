@@ -123,6 +123,7 @@ mod session_impl {
             cols: i32,
             rows: i32,
             shell: String,
+            profile: String,
         ) {
             if let Some(previous) = self.session.take() {
                 previous.kill();
@@ -167,7 +168,8 @@ mod session_impl {
             let configured = shell.trim().to_owned();
             self.set_shell(configured.to_owned());
             let program = (!configured.is_empty()).then_some(configured);
-            match CoreSession::spawn(cwd, cols, rows, notify, program) {
+            let profile = (!profile.trim().is_empty()).then(|| profile.trim().to_owned());
+            match CoreSession::spawn(cwd, cols, rows, notify, program, profile) {
                 Ok(session) => {
                     // Publish the session before `running` flips: the painter
                     // resizes when it sees `runningChanged`, and that resize must

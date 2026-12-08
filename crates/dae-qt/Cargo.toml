@@ -99,10 +99,18 @@ windows = { version = "0.62.2", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  # `crash` writes a MiniDump on an unhandled exception and from the panic
+  # hook, so a vanished window leaves a file the diagnostics page can open.
+  # MiniDumpWriteDump is generated only with the kernel/memory surfaces too.
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
+  "Win32_System_Memory",
   # `virtual_file` starts the OLE drag loop for entries with no local path
   # (`DoDragDrop`, `IDropSource`, `IDragSourceHelper`).
   "Win32_System_Ole",
   "Win32_System_SystemServices",
+  # `crash`/`explorer_command` need the process, thread and process-id calls.
+  "Win32_System_Threading",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_WinRT",

@@ -67,6 +67,9 @@ pub mod ime;
 pub mod jump_list;
 mod linux_desktop;
 pub mod logging;
+pub mod crash;
+#[cfg(windows)]
+pub mod explorer_command;
 pub mod markdown_model;
 pub mod material;
 pub mod model;

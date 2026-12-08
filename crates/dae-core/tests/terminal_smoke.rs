@@ -113,6 +113,7 @@ fn spawn_session() -> (TerminalSession, Arc<Mutex<Vec<TerminalEvent>>>) {
         24,
         Arc::new(move |event| notify_events.lock().unwrap().push(event)),
         None,
+        None,
     )
     .expect("spawn a shell");
     (session, events)

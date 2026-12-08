@@ -175,6 +175,17 @@ fn install_panic_hook() {
 
         log::error!(target: "dae::panic", "Panicked at {location}: {message}");
 
+        // The release profile aborts before anything unwinds, so this is the
+        // last place a dump of the live process can be taken. Best-effort: a
+        // crash path must not fail twice.
+        if let Some(path) = crate::crash::write_dump("panic") {
+            log::error!(
+                target: "dae::panic",
+                "Wrote crash dump to {}",
+                path.display()
+            );
+        }
+
         // Keeps the default handler's stderr report and, under `RUST_BACKTRACE`,
         // its backtrace — free in release, where nothing is attached to stderr.
         previous(info);

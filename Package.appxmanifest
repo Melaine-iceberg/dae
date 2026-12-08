@@ -6,10 +6,13 @@
   xmlns:uap2="http://schemas.microsoft.com/appx/manifest/uap/windows10/2"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:desktop10="http://schemas.microsoft.com/appx/manifest/desktop/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap2 uap3 uap10 desktop desktop6 rescap">
+  IgnorableNamespaces="uap uap2 uap3 uap10 desktop desktop4 desktop6 desktop10 rescap">
 
   <Identity
     Name="dae"
@@ -69,6 +72,49 @@
             <desktop:ExecutionAlias Alias="dae.exe" />
           </uap3:AppExecutionAlias>
         </uap3:Extension>
+        <!-- Registry virtualization hides `HKCU\Software\Classes` from
+             Explorer, so the portable build's context-menu verbs never appear
+             for a packaged install. The manifest is the packaged equivalent:
+             the CLSID below matches `dae_qt::explorer_command::CLSID`, and
+             the ExeServer runs `dae.exe -ExplorerCommand`, which registers
+             `IExplorerCommand` and exits without creating a window. -->
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="OpenWithDae"
+                             Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
+            </desktop4:ItemType>
+            <!-- Folders, drives and the desktop background need desktop10
+                 (Windows 11 22H2); the toolbar-style `*` entry above covers
+                 files on older builds. -->
+            <desktop10:ItemType Type="Directory">
+              <desktop10:Verb Id="OpenWithDae"
+                              Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
+            </desktop10:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="$targetnametoken$.exe"
+                           Arguments="-ExplorerCommand"
+                           DisplayName="dae">
+              <com:Class Id="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42"
+                         DisplayName="dae Open With" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <!-- The portable association writes the same formats to HKCU; a
+             packaged install declares them so Explorer's "Open with" lists
+             dae even though that registry key is virtualized. -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="dae.archive">
+            <uap:DisplayName>Archive</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.7z</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
       </Extensions>
     </Application>
   </Applications>

@@ -15,9 +15,9 @@
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::mem::size_of;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -314,11 +314,12 @@ impl TerminalSession {
         rows: u16,
         notify: TerminalNotifier,
         shell: Option<String>,
+        profile: Option<String>,
     ) -> Result<Self, String> {
         let cols = cols.max(1);
         let rows = rows.max(1);
 
-        let mut command = shell_command(shell);
+        let mut command = shell_command(shell, profile.as_deref());
         if let Some(directory) = cwd.filter(|path| path.is_dir()) {
             command.cwd(directory);
         } else if let Some(home) = home_directory() {
@@ -1139,11 +1140,56 @@ fn home_directory() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// A configured shell wins over the platform guess. It is handed to the PTY as
-/// the program itself — no argument splitting, so a path with spaces stays one
-/// path.
-fn shell_command(shell: Option<String>) -> CommandBuilder {
-    if let Some(program) = shell {
+/// One shell the terminal can start, discovered once per process.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellProfile {
+    /// Stable id the settings store keeps (`pwsh`, `git-bash`, `wsl:Ubuntu`).
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Shells installed on this machine, probed once per process.
+///
+/// Probing walks `PATH` and the WSL registry; doing that per terminal tab
+/// delayed every spawn and made the settings page scan the disk on open. The
+/// first caller pays it once, every later tab and picker reads this slice.
+pub fn shell_profiles() -> &'static [ShellProfile] {
+    static PROFILES: OnceLock<Vec<ShellProfile>> = OnceLock::new();
+    PROFILES.get_or_init(probe_shell_profiles)
+}
+
+/// The profile a saved id names, if this machine still has it.
+fn profile_command(id: &str) -> Option<CommandBuilder> {
+    let profile = shell_profiles().iter().find(|profile| profile.id == id)?;
+    Some(command_for(profile))
+}
+
+fn command_for(profile: &ShellProfile) -> CommandBuilder {
+    let mut command = CommandBuilder::new(profile.program.clone());
+    if !profile.args.is_empty() {
+        command.args(&profile.args);
+    }
+    command
+}
+
+/// A probed profile wins over the free-text setting, which wins over the
+/// platform guess. The free-text shell is handed to the PTY as the program
+/// itself — no argument splitting, so a path with spaces stays one path.
+///
+/// `profile` names one of [`shell_profiles`]; it falls through when that id is
+/// no longer installed, so a stale profile id never blocks the terminal.
+fn shell_command(shell: Option<String>, profile: Option<&str>) -> CommandBuilder {
+    if let Some(command) = profile
+        .filter(|id| !id.trim().is_empty())
+        .and_then(profile_command)
+    {
+        return command;
+    }
+    if let Some(program) = shell.filter(|program| !program.trim().is_empty()) {
         return CommandBuilder::new(program);
     }
     default_shell_command()
@@ -1151,46 +1197,285 @@ fn shell_command(shell: Option<String>) -> CommandBuilder {
 
 #[cfg(target_os = "windows")]
 fn default_shell_command() -> CommandBuilder {
-    // No `-NoLogo`: the startup banner ("PowerShell 7.7.0") is the reference
-    // point every other terminal on this machine shows, so the pane shows it
-    // too instead of looking like something swallowed the first line.
-    let program = if is_in_path("pwsh.exe") {
-        "pwsh.exe"
-    } else if is_in_path("powershell.exe") {
-        "powershell.exe"
-    } else {
-        "cmd.exe"
-    };
-    CommandBuilder::new(program)
+    // The probe already preferred PowerShell 7, then Windows PowerShell, then
+    // cmd, so the first profile is the same guess without another PATH scan.
+    match shell_profiles().first() {
+        Some(profile) => command_for(profile),
+        None => CommandBuilder::new("cmd.exe"),
+    }
 }
 
 #[cfg(target_os = "windows")]
-fn is_in_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|directory| directory.join(program).is_file())
-        })
-        .unwrap_or(false)
+fn find_in_path(program: &str) -> Option<String> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|directory| directory.join(program))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn git_bash() -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(git) = find_in_path("git.exe") {
+        if let Some(directory) = Path::new(&git).parent() {
+            // `<Git>\cmd\git.exe` sits beside `<Git>\bin` and `<Git>\usr\bin`.
+            candidates.push(directory.join("..").join("bin").join("bash.exe"));
+            candidates.push(
+                directory
+                    .join("..")
+                    .join("usr")
+                    .join("bin")
+                    .join("bash.exe"),
+            );
+        }
+        // A shim (`scoop`, `chocolatey`) is not inside the Git tree, so ask
+        // Git itself where its runtime lives: `<Git>\mingw64\libexec\git-core`.
+        if let Ok(output) = std::process::Command::new(&git).arg("--exec-path").output() {
+            let exec = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            if let Some(root) = exec.ancestors().nth(3) {
+                candidates.push(root.join("bin").join("bash.exe"));
+                candidates.push(root.join("usr").join("bin").join("bash.exe"));
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        candidates.push(
+            PathBuf::from(home)
+                .join("scoop")
+                .join("apps")
+                .join("git")
+                .join("current")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    for base in [
+        std::env::var_os("ProgramFiles").map(PathBuf::from),
+        std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|base| base.join("Programs")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        candidates.push(base.join("Git").join("bin").join("bash.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn probe_shell_profiles() -> Vec<ShellProfile> {
+    let mut profiles = Vec::new();
+    for (id, label, program) in [
+        ("pwsh", "PowerShell 7", "pwsh.exe"),
+        ("powershell", "Windows PowerShell", "powershell.exe"),
+        ("cmd", "Command Prompt", "cmd.exe"),
+    ] {
+        if let Some(path) = find_in_path(program) {
+            profiles.push(ShellProfile {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(program) = git_bash() {
+        profiles.push(ShellProfile {
+            id: "git-bash".to_owned(),
+            label: "Git Bash".to_owned(),
+            program,
+            args: vec!["--login".to_owned(), "-i".to_owned()],
+        });
+    }
+    for distro in crate::fs::sidebar::list_wsl_distros_sync() {
+        profiles.push(ShellProfile {
+            id: format!("wsl:{}", distro.name),
+            label: format!("WSL · {}", distro.name),
+            program: "wsl.exe".to_owned(),
+            args: vec!["-d".to_owned(), distro.name],
+        });
+    }
+    profiles
+}
+
+#[cfg(not(target_os = "windows"))]
+fn probe_shell_profiles() -> Vec<ShellProfile> {
+    let mut profiles: Vec<ShellProfile> = Vec::new();
+    let configured = std::env::var("SHELL").ok().filter(|path| !path.is_empty());
+    for candidate in configured.into_iter().chain(
+        [
+            "/bin/zsh",
+            "/usr/bin/zsh",
+            "/bin/bash",
+            "/usr/bin/bash",
+            "/bin/fish",
+            "/usr/bin/fish",
+            "/bin/sh",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    ) {
+        if !Path::new(&candidate).is_file() {
+            continue;
+        }
+        let label = Path::new(&candidate)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| candidate.clone());
+        if profiles.iter().any(|profile| profile.label == label) {
+            continue;
+        }
+        profiles.push(ShellProfile {
+            id: label.to_lowercase(),
+            label,
+            program: candidate,
+            args: Vec::new(),
+        });
+    }
+    profiles
 }
 
 #[cfg(not(target_os = "windows"))]
 fn default_shell_command() -> CommandBuilder {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|path| !path.is_empty() && PathBuf::from(path).exists())
-        .or_else(|| {
-            [
-                "/bin/zsh",
-                "/usr/bin/zsh",
-                "/bin/bash",
-                "/usr/bin/bash",
-                "/bin/sh",
-            ]
-            .into_iter()
-            .find(|path| PathBuf::from(path).exists())
-            .map(str::to_string)
-        });
-    CommandBuilder::new(shell.unwrap_or_else(|| "/bin/sh".to_string()))
+    match shell_profiles().first() {
+        Some(profile) => command_for(profile),
+        None => CommandBuilder::new("/bin/sh".to_string()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn documents_directory() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    // SAFETY: the API allocates the string with CoTaskMemAlloc and the
+    // arguments are the documented ones; the pointer is freed below.
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: `path` is a valid null-terminated string until freed.
+    let text = unsafe { path.to_string() }.ok()?;
+    // SAFETY: `path` came from that same allocator and is freed exactly once.
+    unsafe { CoTaskMemFree(Some(path.0 as *const core::ffi::c_void)) };
+    Some(PathBuf::from(text))
+}
+
+/// The marker lines that make the profile edit idempotent.
+#[cfg(target_os = "windows")]
+const INTEGRATION_BEGIN: &str = "# >>> dae shell integration >>>";
+#[cfg(target_os = "windows")]
+const INTEGRATION_END: &str = "# <<< dae shell integration <<<";
+
+/// Ships inside the binary: an installed package has no `Assets/` tree, so the
+/// one-click install cannot point the profile at a repository path.
+#[cfg(target_os = "windows")]
+const POWERSHELL_INTEGRATION: &str =
+    include_str!("../../../Assets/terminal-integration/powershell.ps1");
+
+/// Installs the PowerShell integration into the profile `pwsh`/`powershell`
+/// loads on startup.
+///
+/// Writes one marked block between [`INTEGRATION_BEGIN`] and
+/// [`INTEGRATION_END`], replacing an earlier block in place so pressing the
+/// button twice is harmless. The existing profile is copied aside first. A
+/// UTF-8 BOM is written for Windows PowerShell 5.1, which reads non-BOM files
+/// as ANSI and would mangle any non-ASCII prompt in the windowed host.
+#[cfg(target_os = "windows")]
+pub fn install_shell_integration() -> Result<PathBuf, String> {
+    let Some(documents) = documents_directory() else {
+        return Err("Could not resolve the Documents folder".to_owned());
+    };
+    let folder = if find_in_path("pwsh.exe").is_some() {
+        documents.join("PowerShell")
+    } else if find_in_path("powershell.exe").is_some() {
+        documents.join("WindowsPowerShell")
+    } else {
+        return Err("PowerShell is not installed".to_owned());
+    };
+    let profile = folder.join("Microsoft.PowerShell_profile.ps1");
+    install_into(&profile)
+}
+
+/// The file half of the installer, split from the profile lookup so the
+/// idempotent block rewrite can be tested without touching a real profile.
+#[cfg(target_os = "windows")]
+fn install_into(profile: &Path) -> Result<PathBuf, String> {
+    use std::fs;
+
+    let existing = match fs::read(profile) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(format!("Could not read {}: {error}", profile.display()));
+        }
+    };
+    let (bom, payload) = if existing.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        (&existing[..3], &existing[3..])
+    } else {
+        (&[][..], &existing[..])
+    };
+    let text = std::str::from_utf8(payload)
+        .map_err(|_| format!("{} is not UTF-8; convert it first", profile.display()))?;
+
+    let block = format!(
+        "{INTEGRATION_BEGIN}\n# Added by dae; this block is replaced on reinstall.\n{}\n{INTEGRATION_END}\n",
+        POWERSHELL_INTEGRATION.trim_end()
+    );
+    let updated = match (text.find(INTEGRATION_BEGIN), text.find(INTEGRATION_END)) {
+        (Some(start), Some(end)) if end > start => {
+            let mut next = String::with_capacity(text.len() + block.len());
+            next.push_str(&text[..start]);
+            next.push_str(&block);
+            next.push_str(&text[end + INTEGRATION_END.len()..]);
+            next
+        }
+        _ => {
+            let separator = if text.is_empty() || text.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            format!("{text}{separator}{block}")
+        }
+    };
+
+    if profile.exists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0);
+        let name = profile
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "profile.ps1".to_owned());
+        let backup = profile.with_file_name(format!("{name}.dae-{stamp}.bak"));
+        fs::copy(profile, &backup)
+            .map_err(|error| format!("Could not back up {}: {error}", profile.display()))?;
+    }
+    if let Some(parent) = profile.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    let mut bytes = Vec::with_capacity(3 + updated.len());
+    // A profile that already had a BOM keeps it; a new one gets one.
+    if bom.is_empty() {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    } else {
+        bytes.extend_from_slice(bom);
+    }
+    bytes.extend_from_slice(updated.as_bytes());
+    fs::write(profile, bytes)
+        .map_err(|error| format!("Could not write {}: {error}", profile.display()))?;
+    Ok(profile.to_path_buf())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn install_shell_integration() -> Result<PathBuf, String> {
+    Err("Shell integration install is only implemented for PowerShell".to_owned())
 }
 
 #[cfg(test)]
@@ -1435,5 +1720,39 @@ mod tests {
         assert!(held.load(Ordering::Acquire));
         vt.write(b"\x1b[?2026l");
         assert!(!held.load(Ordering::Acquire));
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_profile_install_is_idempotent_and_keeps_the_rest() {
+        let root = std::env::temp_dir().join(format!(
+            "dae-pty-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("scratch directory");
+        let profile = root.join("Microsoft.PowerShell_profile.ps1");
+        std::fs::write(&profile, "Write-Host 'mine'\n").expect("existing profile");
+
+        install_into(&profile).expect("first install");
+        install_into(&profile).expect("second install");
+
+        let bytes = std::fs::read(&profile).expect("read profile");
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "5.1 needs a BOM");
+        let text = String::from_utf8_lossy(&bytes[3..]);
+        assert_eq!(text.matches(INTEGRATION_BEGIN).count(), 1);
+        assert_eq!(text.matches(INTEGRATION_END).count(), 1);
+        assert!(text.contains("Write-Host 'mine'"), "user lines stay");
+        assert!(text.contains("$env:DAE_TERM"), "the snippet is embedded");
+        let backups = std::fs::read_dir(&root)
+            .expect("scratch directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".bak"))
+            .count();
+        assert!(backups >= 1, "the previous profile is copied aside");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
