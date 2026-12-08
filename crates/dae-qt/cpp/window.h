@@ -38,13 +38,18 @@
 
 #include "rust/cxx.h"
 
+#include "platform_watch.h"
+
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <dbt.h>
 #include <dwmapi.h>
+
+#include <cwchar>
 
 #include <QAbstractNativeEventFilter>
 #include <QCoreApplication>
@@ -768,6 +773,33 @@ inline void maximize_after_release(QPointer<QQuickWindow> window, bool was_zoome
     timer->start();
 }
 
+/// Whether a `WM_SETTINGCHANGE` carries the personalization change.
+///
+/// Windows sends the same message for fonts, input languages and policies;
+/// only `"ImmersiveColorSet"` moves the accent and the light/dark preference.
+/// The string is the pointer Windows passes in `lParam`, valid for the call.
+inline bool is_immersive_color_set(LPARAM lParam)
+{
+    return lParam != 0
+        && std::wcscmp(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0;
+}
+
+/// Whether a `WM_DEVICECHANGE` is a volume arriving or leaving.
+///
+/// `DBT_DEVNODES_CHANGED` fires for every device-tree change — a mouse, a
+/// webcam, a Bluetooth pair — and other device types (interfaces, ports) are
+/// not mounted volumes, so only an arrival/removal with a `DBT_DEVTYP_VOLUME`
+/// header moves the sidebar's disk list.
+inline bool is_volume_change(WPARAM wParam, LPARAM lParam)
+{
+    const bool arrival = wParam == DBT_DEVICEARRIVAL;
+    const bool removal = wParam == DBT_DEVICEREMOVECOMPLETE;
+    if ((!arrival && !removal) || lParam == 0)
+        return false;
+    const auto* header = reinterpret_cast<const DEV_BROADCAST_HDR*>(lParam);
+    return header->dbch_devicetype == DBT_DEVTYP_VOLUME;
+}
+
 class NativeFilter final : public QAbstractNativeEventFilter
 {
 public:
@@ -857,6 +889,21 @@ public:
         case WM_DPICHANGED:
             if (state->window)
                 state->dpr = state->window->devicePixelRatio();
+            return false;
+        // Windows broadcasts the three OS changes the shell follows to every
+        // top-level window, so the main window is already the delivery
+        // channel: no watcher thread, no hidden window. Each stays unhandled
+        // for the default procedure and Qt's own translation.
+        case WM_SETTINGCHANGE:
+            if (is_immersive_color_set(msg->lParam))
+                dae_qt::notify_system_settings_changed();
+            return false;
+        case WM_DWMCOLORIZATIONCOLORCHANGED:
+            dae_qt::notify_system_settings_changed();
+            return false;
+        case WM_DEVICECHANGE:
+            if (is_volume_change(msg->wParam, msg->lParam))
+                dae_qt::notify_volumes_changed();
             return false;
         default:
             return false;

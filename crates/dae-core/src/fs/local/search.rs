@@ -218,6 +218,9 @@ fn search_walk_windows(
     let max_depth = filters.max_depth;
     let work = SearchWork::new(root.to_path_buf());
     let folded_query = folded_query.to_owned();
+    // Per-worker staging: a high-hit query would otherwise take the shared
+    // results lock once per entry. Batches of this many merge in one crawl.
+    const LOCAL_BATCH: usize = 64;
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
 
     std::thread::scope(|scope| {
@@ -236,6 +239,7 @@ fn search_walk_windows(
 
                     let mut children = Vec::new();
                     let mut interrupted = false;
+                    let mut local: Vec<SearchEntry> = Vec::with_capacity(LOCAL_BATCH);
                     while let Some(entry) = entries.next_entry() {
                         if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
                             interrupted = true;
@@ -298,24 +302,17 @@ fn search_walk_windows(
                                 hidden: entry.attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0,
                                 read_only: entry.attributes() & FILE_ATTRIBUTE_READONLY.0 != 0,
                             };
-
-                            let should_stop = {
-                                let mut entries =
-                                    shared.entries.lock().expect("search results lock poisoned");
-                                if entries.len() >= MAX_SEARCH_CANDIDATES {
-                                    true
-                                } else {
-                                    if filters.keeps(&candidate) {
-                                        entries.push(candidate);
-                                    }
-                                    false
+                            // The filters are pure, so applying them here keeps
+                            // the batch free of entries the merge would drop.
+                            if filters.keeps(&candidate) {
+                                local.push(candidate);
+                                if local.len() >= LOCAL_BATCH
+                                    && merge_search_results(shared, &mut local)
+                                {
+                                    shared.capped.store(true, AtomicOrdering::Relaxed);
+                                    interrupted = true;
+                                    break;
                                 }
-                            };
-
-                            if should_stop {
-                                shared.capped.store(true, AtomicOrdering::Relaxed);
-                                interrupted = true;
-                                break;
                             }
                         }
 
@@ -324,6 +321,12 @@ fn search_walk_windows(
                         }
                     }
 
+                    // Whatever the directory staged merges now, once; the cap
+                    // check that came with the last in-loop flush still holds.
+                    if !interrupted && merge_search_results(shared, &mut local) {
+                        shared.capped.store(true, AtomicOrdering::Relaxed);
+                        interrupted = true;
+                    }
                     work.finish(children, interrupted);
                 }
             });
@@ -331,6 +334,24 @@ fn search_walk_windows(
     });
 
     Ok(())
+}
+
+/// Merges a worker's staged hits into the shared list under one lock and
+/// reports whether the candidate cap is now reached.
+#[cfg(windows)]
+fn merge_search_results(shared: &SearchShared<'_>, local: &mut Vec<SearchEntry>) -> bool {
+    if local.is_empty() {
+        return false;
+    }
+    let mut entries = shared.entries.lock().expect("search results lock poisoned");
+    let room = MAX_SEARCH_CANDIDATES.saturating_sub(entries.len());
+    if local.len() > room {
+        local.truncate(room);
+        entries.append(local);
+        return true;
+    }
+    entries.append(local);
+    entries.len() >= MAX_SEARCH_CANDIDATES
 }
 
 /// The directory queue the Windows name search shares between its threads.

@@ -57,6 +57,16 @@ pub struct DiskVolume {
     /// `false` for a device that is present but not mounted: `mount_point` is
     /// empty and the sidebar offers to mount it.
     pub is_mounted: bool,
+    /// A mapped network drive, listed even while the server is unreachable.
+    pub is_network: bool,
+    /// A `SUBST` (or `DefineDosDevice`) alias of a directory, not a volume.
+    pub is_subst: bool,
+    /// A ReFS volume: the layout Windows 11 calls a Dev Drive.
+    pub is_dev_drive: bool,
+    /// `"disconnected"` for a mapped drive whose server is unreachable,
+    /// `"locked"` for a volume Windows refuses to open (BitLocker). Empty for
+    /// an ordinary mount or an unmounted device.
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,8 +278,18 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
                 String::new()
             },
             is_mounted: true,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
         })
         .collect();
+
+    // `sysinfo` only reports volumes it can size. A disconnected mapped drive
+    // or a locked BitLocker volume has no capacity figure, so the Win32 drive
+    // table fills those in — and labels ReFS/Dev Drive and SUBST rows.
+    #[cfg(target_os = "windows")]
+    augment_windows_volumes(&mut volumes);
 
     #[cfg(target_os = "linux")]
     collapse_duplicate_mounts(&mut volumes);
@@ -373,6 +393,10 @@ fn unmounted_volume(block: &super::udisks::BlockDevice) -> Option<DiskVolume> {
         is_removable: block.removable,
         device: block.device.clone(),
         is_mounted: false,
+        is_network: false,
+        is_subst: false,
+        is_dev_drive: false,
+        state: String::new(),
     })
 }
 
@@ -580,55 +604,440 @@ pub(super) fn list_wsl_distros_sync() -> Vec<WslDistro> {
     Vec::new()
 }
 
+/// Enumerates the registered distributions out of WSL's own registry store.
+///
+/// `wsl.exe --list --quiet` costs a process launch and wakes `WslService` on
+/// every sidebar refresh; the same list is one `HKCU` key walk, where each
+/// subkey carries the `DistributionName` WSL registers. The share path is the
+/// current `\\wsl.localhost\` form — `\\wsl$\` is a legacy alias.
 #[cfg(target_os = "windows")]
 fn list_wsl_distros_windows() -> Vec<WslDistro> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
-    // Without CREATE_NO_WINDOW a console flashes every time the sidebar refreshes.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const LXSS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
 
-    let output = Command::new("wsl.exe")
-        .args(["--list", "--quiet"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    let Ok(output) = output else {
+    let Some(root) = windows_registry::open_key(HKEY_CURRENT_USER, LXSS_KEY) else {
+        // WSL never ran: there is no store to enumerate.
         return Vec::new();
     };
-    if !output.status.success() {
-        // WSL not installed, or no distributions registered.
-        return Vec::new();
+
+    let mut distros = Vec::new();
+    let mut index = 0;
+    while let Some(subkey) = windows_registry::enum_subkey(root, index) {
+        index += 1;
+        let path = format!(r"{LXSS_KEY}\{subkey}");
+        let Some(key) = windows_registry::open_key(HKEY_CURRENT_USER, &path) else {
+            continue;
+        };
+        let name = windows_registry::read_string(key, "DistributionName");
+        windows_registry::close(key);
+        let Some(name) = name.filter(|name| !name.trim().is_empty()) else {
+            continue;
+        };
+        distros.push(WslDistro {
+            path: format!(r"\\wsl.localhost\{name}"),
+            name,
+        });
     }
 
-    decode_wsl_output(&output.stdout)
-        .lines()
-        .map(|line| line.trim_matches('\0').trim())
-        .filter(|line| !line.is_empty())
-        .map(|name| WslDistro {
-            name: name.to_owned(),
-            path: format!(r"\\wsl$\{name}"),
-        })
-        .collect()
+    windows_registry::close(root);
+    distros
 }
 
-/// `wsl.exe` emits UTF-16LE (with or without a BOM) when piped; raw UTF-8 otherwise.
+/// The small `HKCU` surface the sidebar reads: WSL registrations and mapped
+/// network drives.
 #[cfg(target_os = "windows")]
-fn decode_wsl_output(bytes: &[u8]) -> String {
-    let has_bom = bytes.starts_with(&[0xFF, 0xFE]);
-    let looks_utf16 = has_bom || bytes.iter().skip(1).step_by(2).any(|&byte| byte == 0);
-    if !looks_utf16 {
-        return String::from_utf8_lossy(bytes).into_owned();
+mod windows_registry {
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{
+        HKEY, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    pub(super) fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    let payload = if has_bom { &bytes[2..] } else { bytes };
-    let units: Vec<u16> = payload
-        .as_chunks::<2>()
-        .0
+    pub(super) fn open_key(hive: HKEY, path: &str) -> Option<HKEY> {
+        let path = wide(path);
+        let mut key = HKEY::default();
+        // SAFETY: `path` is null-terminated and outlives the call; `key` is a
+        // valid out-pointer.
+        let opened =
+            unsafe { RegOpenKeyExW(hive, PCWSTR(path.as_ptr()), Some(0), KEY_READ, &mut key) };
+        opened.is_ok().then_some(key)
+    }
+
+    /// Reads the `index`-th subkey name, or `None` past the last one.
+    pub(super) fn enum_subkey(key: HKEY, index: u32) -> Option<String> {
+        let mut buffer = [0u16; 256];
+        let mut length = buffer.len() as u32;
+        // SAFETY: `buffer`/`length` are a matching pair; the optional outputs
+        // are unrequested.
+        let result = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                Some(windows::core::PWSTR(buffer.as_mut_ptr())),
+                &mut length,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if result == ERROR_NO_MORE_ITEMS || result.is_err() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..length as usize]))
+    }
+
+    /// Reads a `REG_SZ`/`REG_EXPAND_SZ` value as text.
+    pub(super) fn read_string(key: HKEY, name: &str) -> Option<String> {
+        let name = wide(name);
+        let mut size = 0u32;
+        // SAFETY: a size probe with a null buffer; `size` is a valid
+        // out-pointer.
+        let sized = unsafe {
+            RegQueryValueExW(
+                key,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                None,
+                Some(&mut size),
+            )
+        };
+        if sized.is_err() || size == 0 {
+            return None;
+        }
+
+        let mut buffer = vec![0u8; size as usize];
+        // SAFETY: `buffer` is exactly the byte count the probe asked for.
+        let read = unsafe {
+            RegQueryValueExW(
+                key,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Some(buffer.as_mut_ptr()),
+                Some(&mut size),
+            )
+        };
+        if read.is_err() {
+            return None;
+        }
+
+        let units: Vec<u16> = buffer[..size as usize]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    pub(super) fn close(key: HKEY) {
+        // SAFETY: the handle came from `open_key` and is closed once.
+        let _ = unsafe { RegCloseKey(key) };
+    }
+}
+
+/// Completes the Win32 drive table behind `sysinfo::Disks`.
+///
+/// `sysinfo` drops every volume it cannot size, which hides a mapped drive
+/// whose server is offline and a BitLocker volume that is still locked. The
+/// drive table (`GetLogicalDrives` / `GetDriveTypeW`) still names both, so the
+/// rows appear with a `state` instead of vanishing. The same pass labels the
+/// three volume kinds `sysinfo` cannot: `SUBST` aliases (`QueryDosDeviceW`
+/// answers a path rather than `\Device\…`), ReFS (Windows 11's Dev Drive) and
+/// volumes mounted only into a folder, which have no drive letter at all.
+#[cfg(target_os = "windows")]
+fn augment_windows_volumes(volumes: &mut Vec<DiskVolume>) {
+    use windows::Win32::Storage::FileSystem::{
+        FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW, GetDriveTypeW,
+        GetLogicalDrives, GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, QueryDosDeviceW,
+    };
+    use windows::core::PCWSTR;
+
+    const NETWORK_KEY: &str = r"Network";
+
+    // The `DRIVE_*` return values of `GetDriveTypeW`. The crate keeps them in
+    // `WindowsProgramming`, whose surface this crate does not otherwise pull
+    // in; the four numbers are stable ABI.
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_RAMDISK: u32 = 6;
+
+    fn normalised(mount_point: &str) -> String {
+        mount_point
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_uppercase()
+    }
+
+    fn label_and_file_system(root: &str) -> Option<(String, String)> {
+        let root = windows_registry::wide(root);
+        let mut label = [0u16; 261];
+        let mut file_system = [0u16; 64];
+        // SAFETY: both buffers are sized as documented and live for the call.
+        unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root.as_ptr()),
+                Some(&mut label),
+                None,
+                None,
+                None,
+                Some(&mut file_system),
+            )
+        }
+        .ok()?;
+        let text = |units: &[u16]| {
+            let end = units
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(units.len());
+            String::from_utf16_lossy(&units[..end])
+        };
+        Some((text(&label), text(&file_system)))
+    }
+
+    fn free_space(root: &str) -> Option<(u64, u64)> {
+        let root = windows_registry::wide(root);
+        let mut available = 0u64;
+        let mut total = 0u64;
+        // SAFETY: the three out-pointers are valid for the call.
+        unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(root.as_ptr()),
+                Some(&mut available as *mut u64),
+                Some(&mut total as *mut u64),
+                None,
+            )
+        }
+        .ok()?;
+        Some((total, available))
+    }
+
+    /// `Some(path)` when the DOS device is a `SUBST`/`DefineDosDevice` alias:
+    /// a real volume answers `\Device\HarddiskVolumeN`, an alias a path.
+    fn subst_target(letter: char) -> Option<String> {
+        let device = windows_registry::wide(&format!("{letter}:"));
+        let mut target = [0u16; 1024];
+        // SAFETY: `target` is the capacity announced by its slice length.
+        let length = unsafe { QueryDosDeviceW(PCWSTR(device.as_ptr()), Some(&mut target)) };
+        if length == 0 {
+            return None;
+        }
+        let end = target
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(length as usize);
+        let target = String::from_utf16_lossy(&target[..end]);
+        if target.starts_with(r"\Device\") {
+            return None;
+        }
+        Some(target.trim_start_matches(r"\??\").to_owned())
+    }
+
+    let mut seen: std::collections::HashSet<String> = volumes
         .iter()
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .map(|volume| normalised(&volume.mount_point))
         .collect();
-    String::from_utf16_lossy(&units)
+
+    let drives = unsafe { GetLogicalDrives() };
+    for index in 0..26u32 {
+        if drives & (1 << index) == 0 {
+            continue;
+        }
+        let letter = char::from(b'A' + index as u8);
+        // A: and B: are floppy letter reservations; probing them stalls on the
+        // legacy driver for every refresh.
+        if matches!(letter, 'A' | 'B') {
+            continue;
+        }
+        let mount_point = format!("{letter}:");
+        let root = format!("{mount_point}\\");
+        let root_wide = windows_registry::wide(&root);
+        // SAFETY: the path is null-terminated and lives for the call.
+        let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) };
+
+        let existing = volumes
+            .iter_mut()
+            .find(|volume| normalised(&volume.mount_point) == normalised(&mount_point));
+
+        let subst = subst_target(letter);
+        if let Some(volume) = existing {
+            let file_system = volume.file_system.to_ascii_lowercase();
+            volume.is_dev_drive = file_system == "refs";
+            volume.is_network = drive_type == DRIVE_REMOTE;
+            if let Some(target) = subst {
+                volume.is_subst = true;
+                if volume.name.trim().is_empty() {
+                    volume.name = target;
+                }
+            }
+            continue;
+        }
+        if !seen.insert(normalised(&mount_point)) {
+            continue;
+        }
+
+        if drive_type == DRIVE_REMOTE {
+            // The drive table names the letter; `HKCU\Network\<letter>` keeps
+            // the persistent mapping, so the UNC survives a reboot with the
+            // server offline. Zero capacity is what keeps it out of `sysinfo`.
+            let remote = windows_registry::open_key(
+                windows::Win32::System::Registry::HKEY_CURRENT_USER,
+                &format!(r"{NETWORK_KEY}\{letter}"),
+            )
+            .and_then(|key| {
+                let path = windows_registry::read_string(key, "RemotePath");
+                windows_registry::close(key);
+                path
+            });
+            volumes.push(DiskVolume {
+                mount_point: mount_point.clone(),
+                name: remote.unwrap_or_else(|| mount_point.clone()),
+                file_system: "Network".to_owned(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: false,
+                device: String::new(),
+                is_mounted: false,
+                is_network: true,
+                is_subst: false,
+                is_dev_drive: false,
+                state: "disconnected".to_owned(),
+            });
+            continue;
+        }
+
+        if !matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK) {
+            continue;
+        }
+
+        match label_and_file_system(&root) {
+            Some((label, file_system)) => {
+                let (total_bytes, available_bytes) = free_space(&root).unwrap_or_default();
+                volumes.push(DiskVolume {
+                    mount_point,
+                    name: label,
+                    is_dev_drive: file_system.eq_ignore_ascii_case("ReFS"),
+                    file_system,
+                    total_bytes,
+                    available_bytes,
+                    is_removable: drive_type == DRIVE_REMOVABLE,
+                    device: String::new(),
+                    is_mounted: true,
+                    is_network: false,
+                    is_subst: subst.is_some(),
+                    state: String::new(),
+                });
+            }
+            // No readable filesystem but a real drive behind the letter: a
+            // locked BitLocker volume answers every information call with
+            // ERROR_NOT_READY. The row states why it cannot be opened.
+            None => volumes.push(DiskVolume {
+                mount_point,
+                name: String::new(),
+                file_system: "BitLocker".to_owned(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: drive_type == DRIVE_REMOVABLE,
+                device: String::new(),
+                is_mounted: false,
+                is_network: false,
+                is_subst: false,
+                is_dev_drive: false,
+                state: "locked".to_owned(),
+            }),
+        }
+    }
+
+    // Volumes mounted only into folders have no letter for the drive table to
+    // report. `FindFirstVolumeW` yields them; the path list distinguishes the
+    // folder mounts from the drive-letter ones already listed above.
+    let mut name = [0u16; 1024];
+    // SAFETY: `name` is the buffer the API fills, sized as documented.
+    let Ok(find) = (unsafe { FindFirstVolumeW(&mut name) }) else {
+        return;
+    };
+    loop {
+        let end = name
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(name.len());
+        let volume_name = String::from_utf16_lossy(&name[..end]);
+        let wide_name = windows_registry::wide(&volume_name);
+
+        let mut required = 0u32;
+        // SAFETY: asking for the size with a null buffer is the documented
+        // first step; `required` is a valid out-pointer.
+        let _ = unsafe {
+            GetVolumePathNamesForVolumeNameW(PCWSTR(wide_name.as_ptr()), None, &mut required)
+        };
+        if required > 0 {
+            let mut paths = vec![0u16; required as usize];
+            // SAFETY: `paths` is exactly `required` units, as the probe said.
+            if unsafe {
+                GetVolumePathNamesForVolumeNameW(
+                    PCWSTR(wide_name.as_ptr()),
+                    Some(&mut paths),
+                    &mut required,
+                )
+            }
+            .is_ok()
+            {
+                let mut start = 0usize;
+                while start < paths.len() {
+                    let tail = &paths[start..];
+                    let Some(end) = tail.iter().position(|unit| *unit == 0) else {
+                        break;
+                    };
+                    if end == 0 {
+                        break;
+                    }
+                    let path = String::from_utf16_lossy(&tail[..end]);
+                    start += end + 1;
+                    // `X:\` is the drive-letter form the loop above covered.
+                    let is_drive_root =
+                        path.len() == 3 && path.ends_with(":\\") && path.as_bytes()[1] == b':';
+                    if is_drive_root {
+                        continue;
+                    }
+                    let mount_point = path.trim_end_matches('\\').to_owned();
+                    if mount_point.is_empty() || !seen.insert(normalised(&mount_point)) {
+                        continue;
+                    }
+                    let (label, file_system) = label_and_file_system(&path).unwrap_or_default();
+                    let (total_bytes, available_bytes) = free_space(&path).unwrap_or_default();
+                    volumes.push(DiskVolume {
+                        mount_point,
+                        name: label,
+                        is_dev_drive: file_system.eq_ignore_ascii_case("ReFS"),
+                        file_system,
+                        total_bytes,
+                        available_bytes,
+                        is_removable: false,
+                        device: String::new(),
+                        is_mounted: true,
+                        is_network: false,
+                        is_subst: false,
+                        state: String::new(),
+                    });
+                }
+            }
+        }
+
+        // SAFETY: `find` came from FindFirstVolumeW; `name` is its buffer.
+        if unsafe { FindNextVolumeW(find, &mut name) }.is_err() {
+            break;
+        }
+    }
+    // SAFETY: `find` is closed exactly once, after the enumeration.
+    let _ = unsafe { FindVolumeClose(find) };
 }
 
 /// The volume holding the OS: the Windows %SystemDrive% volume, or the root volume elsewhere.
@@ -757,6 +1166,10 @@ mod tests {
             is_removable: false,
             device: String::new(),
             is_mounted: true,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
         }
     }
 

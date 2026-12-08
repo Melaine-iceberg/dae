@@ -245,17 +245,21 @@ fn search_local(
                 .map(|entry| path_key(&entry.path))
                 .collect();
             let mut added = 0usize;
-            for path in super::search_index::query(&text, MAX_RESULTS) {
+            for hit in super::search_index::query(&text, "", MAX_RESULTS) {
                 if added >= MAX_RESULTS {
                     break;
                 }
-                if !seen.insert(path_key(&path)) {
+                if !seen.insert(path_key(&hit.path)) {
                     continue;
                 }
-                let Some(root) = request.roots.iter().find(|root| path_is_under(&path, root)) else {
+                let Some(root) = request
+                    .roots
+                    .iter()
+                    .find(|root| path_is_under(&hit.path, root))
+                else {
                     continue;
                 };
-                let Some(entry) = index_entry(&path, root, &text, &request.filters) else {
+                let Some(entry) = platform_index_entry(&hit, root, &text, &request.filters) else {
                     continue;
                 };
                 candidates.push(entry);
@@ -363,19 +367,28 @@ fn search_local(
                 .map(|entry| path_key(&entry.path))
                 .collect();
             let mut added = 0usize;
-            for path in super::search_index::query(hint, MAX_RESULTS) {
+            let conditions = parsed.os_index_conditions();
+            for hit in super::search_index::query(hint, &conditions, MAX_RESULTS) {
                 if added >= MAX_RESULTS {
                     break;
                 }
-                if !seen.insert(path_key(&path)) {
+                if !seen.insert(path_key(&hit.path)) {
                     continue;
                 }
-                let Some(root) = request.roots.iter().find(|root| path_is_under(&path, root)) else {
+                let Some(root) = request
+                    .roots
+                    .iter()
+                    .find(|root| path_is_under(&hit.path, root))
+                else {
                     continue;
                 };
-                let Some(entry) =
-                    index_entry_parsed(&path, root, &parsed, tag_ctx.as_ref(), &request.filters)
-                else {
+                let Some(entry) = platform_index_entry_parsed(
+                    &hit,
+                    root,
+                    &parsed,
+                    tag_ctx.as_ref(),
+                    &request.filters,
+                ) else {
                     continue;
                 };
                 candidates.push(entry);
@@ -452,22 +465,49 @@ fn tagged_search(
 /// nothing. Hidden/read-only flags are left false: the walk is the only source
 /// that fills them, and a result row uses them for nothing but a badge.
 fn index_entry(path: &str, root: &str, text: &str, filters: &SearchFilters) -> Option<SearchEntry> {
+    index_entry_facts(path, None, root, text, filters)
+}
+
+/// An OS-index hit: the same merge, with the index's own metadata when it
+/// published enough of it to skip the stat.
+fn platform_index_entry(
+    hit: &super::search_index::IndexHit,
+    root: &str,
+    text: &str,
+    filters: &SearchFilters,
+) -> Option<SearchEntry> {
+    index_entry_facts(&hit.path, Some(hit), root, text, filters)
+}
+
+fn index_entry_facts(
+    path: &str,
+    hit: Option<&super::search_index::IndexHit>,
+    root: &str,
+    text: &str,
+    filters: &SearchFilters,
+) -> Option<SearchEntry> {
     let name = super::types::display_name_from_path(path);
     if !text.is_empty() && !name.to_lowercase().contains(&text.to_lowercase()) {
         return None;
     }
-    let backend = vfs::resolve(path).ok()?;
-    let stat = backend.stat(path).ok()?;
+    let (kind, size, modified_at, hidden, read_only) = match hit.and_then(indexed_facts) {
+        Some(facts) => facts,
+        None => {
+            let backend = vfs::resolve(path).ok()?;
+            let stat = backend.stat(path).ok()?;
+            (stat.kind, stat.size, stat.modified_at, false, false)
+        }
+    };
     let relative = relative_to(path, root);
     let entry = SearchEntry {
         name,
         path: path.to_owned(),
         relative_path: relative,
-        kind: stat.kind,
-        modified_at: stat.modified_at,
-        size: (stat.kind == EntryKind::File).then_some(stat.size),
-        hidden: false,
-        read_only: false,
+        kind,
+        modified_at,
+        size: (kind == EntryKind::File).then_some(size),
+        hidden,
+        read_only,
     };
     let in_scope = filters
         .max_depth
@@ -482,6 +522,28 @@ fn index_entry_parsed(
     tag_ctx: Option<&QueryEvalContext>,
     filters: &SearchFilters,
 ) -> Option<SearchEntry> {
+    index_entry_parsed_facts(path, None, root, parsed, tag_ctx, filters)
+}
+
+/// The syntax-query variant for an OS-index hit.
+fn platform_index_entry_parsed(
+    hit: &super::search_index::IndexHit,
+    root: &str,
+    parsed: &SearchQuery,
+    tag_ctx: Option<&QueryEvalContext>,
+    filters: &SearchFilters,
+) -> Option<SearchEntry> {
+    index_entry_parsed_facts(&hit.path, Some(hit), root, parsed, tag_ctx, filters)
+}
+
+fn index_entry_parsed_facts(
+    path: &str,
+    hit: Option<&super::search_index::IndexHit>,
+    root: &str,
+    parsed: &SearchQuery,
+    tag_ctx: Option<&QueryEvalContext>,
+    filters: &SearchFilters,
+) -> Option<SearchEntry> {
     let name = super::types::display_name_from_path(path);
     let relative = relative_to(path, root);
     if let Some(depth) = filters.max_depth {
@@ -489,17 +551,23 @@ fn index_entry_parsed(
             return None;
         }
     }
-    let backend = vfs::resolve(path).ok()?;
-    let stat = backend.stat(path).ok()?;
+    let (kind, size, modified_at, hidden, read_only) = match hit.and_then(indexed_facts) {
+        Some(facts) => facts,
+        None => {
+            let backend = vfs::resolve(path).ok()?;
+            let stat = backend.stat(path).ok()?;
+            (stat.kind, stat.size, stat.modified_at, false, false)
+        }
+    };
     let entry = SearchEntry {
         name,
         path: path.to_owned(),
         relative_path: relative,
-        kind: stat.kind,
-        modified_at: stat.modified_at,
-        size: (stat.kind == EntryKind::File).then_some(stat.size),
-        hidden: false,
-        read_only: false,
+        kind,
+        modified_at,
+        size: (kind == EntryKind::File).then_some(size),
+        hidden,
+        read_only,
     };
     let cand = SearchCandidate {
         name: &entry.name,
@@ -510,6 +578,44 @@ fn index_entry_parsed(
         modified_at: entry.modified_at,
     };
     (parsed.matches(&cand, tag_ctx) && filters.keeps(&entry)).then_some(entry)
+}
+
+/// Facts the index already published for a hit, or `None` when it did not
+/// give enough to skip the stat. The attributes tell file from directory, the
+/// size is meaningful for files only, and a missing modification time would
+/// silently disable every `dm:` predicate — so any gap falls back to a stat.
+#[cfg(windows)]
+fn indexed_facts(
+    hit: &super::search_index::IndexHit,
+) -> Option<(EntryKind, u64, Option<u64>, bool, bool)> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
+    };
+
+    let attributes = hit.attributes?;
+    let modified_at = hit.modified_ms?;
+    let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let size = if is_dir { 0 } else { hit.size? };
+    Some((
+        if is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        },
+        size,
+        Some(modified_at),
+        attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
+        attributes & FILE_ATTRIBUTE_READONLY.0 != 0,
+    ))
+}
+
+/// The portable indexes (tracker, baloo) only name paths, so every hit is
+/// stat-ed.
+#[cfg(not(windows))]
+fn indexed_facts(
+    _hit: &super::search_index::IndexHit,
+) -> Option<(EntryKind, u64, Option<u64>, bool, bool)> {
+    None
 }
 
 fn path_is_under(path: &str, root: &str) -> bool {

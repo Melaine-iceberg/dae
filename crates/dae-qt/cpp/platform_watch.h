@@ -13,6 +13,17 @@ namespace dae_qt {
 /// Calling it more than once is a no-op.
 void dae_qt_install_theme_watcher();
 
+/// Windows only: forwards `WM_SETTINGCHANGE` (`"ImmersiveColorSet"`) and
+/// `WM_DWMCOLORIZATIONCOLORCHANGED` to Rust, which re-reads the accent and the
+/// light/dark preference. The window's native filter calls this; it replaces
+/// the two blocking `RegNotifyChangeKeyValue` watcher threads.
+void notify_system_settings_changed();
+
+/// Windows only: forwards a volume `WM_DEVICECHANGE` to Rust after debouncing
+/// the burst one plug emits. The debounce timer lives here because the filter
+/// needs the same Qt thread the window runs on.
+void notify_volumes_changed();
+
 } // namespace dae_qt
 
 #endif // DAE_QT_PLATFORM_WATCH_H

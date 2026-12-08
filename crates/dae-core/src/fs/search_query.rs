@@ -457,6 +457,80 @@ impl SearchQuery {
     pub fn os_index_hints(&self) -> Vec<String> {
         self.ranking_needles()
     }
+
+    /// AQS property conditions the OS index can apply before answering.
+    ///
+    /// `windows_search` appends this text to the query it hands
+    /// `ISearchQueryHelper`, so extension, size and date predicates narrow the
+    /// candidate set inside the catalog instead of after the merge. Only a
+    /// top-level conjunction qualifies: under `|` one branch's predicate says
+    /// nothing about the other branch's hits, and negations (`-ext:log`) are
+    /// left to the post-filter. Date bounds are widened to whole days —
+    /// `System.DateModified` is compared as a date, and the index's local
+    /// interpretation must not clip the UTC range the AST built. The exact
+    /// predicate still runs on every candidate, so a widening cannot change
+    /// which entries match.
+    pub fn os_index_conditions(&self) -> String {
+        let Some(root) = self.root.as_ref() else {
+            return String::new();
+        };
+        let mut conditions = Vec::new();
+        collect_index_conditions(root, &mut conditions);
+        conditions.join(" ")
+    }
+}
+
+fn collect_index_conditions(expr: &QueryExpr, out: &mut Vec<String>) {
+    match expr {
+        QueryExpr::And(children) => {
+            for child in children {
+                collect_index_conditions(child, out);
+            }
+        }
+        QueryExpr::Atom {
+            negated: false,
+            predicate,
+        } => match predicate {
+            Predicate::Extensions(extensions) if !extensions.is_empty() => {
+                let clauses: Vec<String> = extensions
+                    .iter()
+                    .map(|extension| format!("System.FileExtension:{extension}"))
+                    .collect();
+                out.push(if clauses.len() == 1 {
+                    clauses[0].clone()
+                } else {
+                    format!("({})", clauses.join(" OR "))
+                });
+            }
+            Predicate::Size(range) => {
+                if let Some(min) = range.min.filter(|min| *min > 0) {
+                    out.push(format!("System.Size:>={min}"));
+                }
+                if let Some(max) = range.max {
+                    out.push(format!("System.Size:<={max}"));
+                }
+            }
+            Predicate::Modified(range) => {
+                // One day of slack on each side covers the UTC/local date
+                // boundary; the AST's exact range still filters afterwards.
+                if let Some(start) = range.start_ms {
+                    let day = (start / MILLIS_PER_DAY) as i64 - 1;
+                    out.push(format!("System.DateModified:>={}", aqs_date(day)));
+                }
+                if let Some(end) = range.end_ms {
+                    let day = (end / MILLIS_PER_DAY) as i64 + 1;
+                    out.push(format!("System.DateModified:<={}", aqs_date(day)));
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn aqs_date(days_since_epoch: i64) -> String {
+    let (year, month, day) = civil_from_days(days_since_epoch);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn has_keyword_prefix(text: &str) -> bool {
@@ -1388,6 +1462,43 @@ mod tests {
         assert!(q_or.matches(&file("foo_v1.txt", "foo_v1.txt", 1, today_morning), None));
         assert!(q_or.matches(&file("my_bar.log", "my_bar.log", 1, today_morning), None));
         assert!(!q_or.matches(&file("baz.txt", "baz.txt", 1, today_morning), None));
+    }
+
+    #[test]
+    fn pushes_and_only_structured_predicates_to_the_os_index() {
+        let conjunctive = SearchQuery::parse("report ext:pdf;docx size:>1kb");
+        let conditions = conjunctive.os_index_conditions();
+        assert!(
+            conditions.contains("(System.FileExtension:pdf OR System.FileExtension:docx)"),
+            "{conditions}"
+        );
+        assert!(conditions.contains("System.Size:>=1025"), "{conditions}");
+
+        // The widened day bounds depend on the machine's UTC offset, so the
+        // test only holds that both ends are pushed down.
+        let dated = SearchQuery::parse("dm:2026-01-15");
+        let conditions = dated.os_index_conditions();
+        assert!(
+            conditions.contains("System.DateModified:>="),
+            "{conditions}"
+        );
+        assert!(
+            conditions.contains("System.DateModified:<="),
+            "{conditions}"
+        );
+
+        // An OR branch's predicate says nothing about the other branch's hits,
+        // and a negated predicate cannot narrow the candidate set.
+        assert!(
+            SearchQuery::parse("*.png | *.jpg")
+                .os_index_conditions()
+                .is_empty()
+        );
+        assert!(
+            SearchQuery::parse("-ext:log")
+                .os_index_conditions()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -47,6 +47,8 @@ const ROLE_FILL: i32 = 0x0106;
 /// A removable volume: the drive menu's eject/unmount/format rows are gated
 /// on it, so a fixed disk never gets an "Eject" row.
 const ROLE_REMOVABLE: i32 = 0x0107;
+/// Why an unmounted volume cannot be opened; empty for every other row.
+const ROLE_STATE: i32 = 0x0108;
 
 #[derive(Clone)]
 struct SidebarRow {
@@ -68,6 +70,9 @@ struct SidebarRow {
     /// NTFS, APFS, ext4… Empty for everything that is not a volume.
     file_system: String,
     removable: bool,
+    /// Why an unmounted volume cannot be opened: `"disconnected"` or
+    /// `"locked"`. Empty for every other row and for ordinary mounts.
+    state: String,
 }
 
 #[qobject(Base = QAbstractItemModel, NoQmlElement, ConvertToCamelCase)]
@@ -125,6 +130,7 @@ mod rows {
                 ROLE_MOUNTED => QVariant::from(&row.mounted),
                 ROLE_FILL => QVariant::from(&row.fill),
                 ROLE_REMOVABLE => QVariant::from(&row.removable),
+                ROLE_STATE => QVariant::from(&QString::from(row.state.as_str())),
                 _ => QVariant::default(),
             }
         }
@@ -143,6 +149,7 @@ mod rows {
             roles.insert(ROLE_MOUNTED, QByteArray::from("mounted"));
             roles.insert(ROLE_FILL, QByteArray::from("fill"));
             roles.insert(ROLE_REMOVABLE, QByteArray::from("removable"));
+            roles.insert(ROLE_STATE, QByteArray::from("state"));
             roles
         }
 
@@ -233,6 +240,7 @@ mod rows {
                         },
                         file_system: volume.file_system,
                         removable: volume.is_removable,
+                        state: volume.state,
                     });
                 }
                 for distro in distros {
@@ -311,6 +319,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             fill: 0.0,
             file_system: String::new(),
             removable: false,
+            state: String::new(),
         });
     }
     let favorites = sidebar::load_favorites().unwrap_or_default();
@@ -331,6 +340,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             fill: 0.0,
             file_system: String::new(),
             removable: false,
+            state: String::new(),
         });
     } else {
         for favorite in favorites {
@@ -347,6 +357,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
                 fill: 0.0,
                 file_system: String::new(),
                 removable: false,
+                state: String::new(),
             });
         }
     }
@@ -411,6 +422,7 @@ fn place_row(kind: PlaceKind, path: &str) -> SidebarRow {
         fill: 0.0,
         file_system: String::new(),
         removable: false,
+        state: String::new(),
     }
 }
 
@@ -428,7 +440,7 @@ fn volume_name(label: &str, mount_point: &str) -> String {
     }
 }
 
-/// Each distro is reachable at its `\\wsl$\<name>` share. Accessing that path
+/// Each distro is reachable at its `\\wsl.localhost\<name>` share. Accessing that path
 /// starts a stopped distro, so the row needs no separate "start" action. It
 /// lives in the network section: a distro is reached over the same WSL network
 /// share as an SMB mount is reached over TCP.
@@ -446,6 +458,7 @@ fn distro_row(distro: WslDistro) -> SidebarRow {
         fill: 0.0,
         file_system: String::new(),
         removable: false,
+        state: String::new(),
     }
 }
 
@@ -468,6 +481,7 @@ fn connection_row(connection: StoredConnection) -> SidebarRow {
         fill: 0.0,
         file_system: String::new(),
         removable: false,
+        state: String::new(),
     }
 }
 
@@ -485,6 +499,7 @@ fn cloud_row(account: StoredCloudAccount) -> SidebarRow {
         fill: 0.0,
         file_system: String::new(),
         removable: false,
+        state: String::new(),
     }
 }
 
@@ -502,6 +517,7 @@ fn action_row(section: &str, name: &str, kind: &str) -> SidebarRow {
         fill: 0.0,
         file_system: String::new(),
         removable: false,
+        state: String::new(),
     }
 }
 
@@ -589,12 +605,12 @@ mod tests {
     fn a_wsl_distro_becomes_a_navigable_row() {
         let row = distro_row(WslDistro {
             name: "Ubuntu".into(),
-            path: r"\\wsl$\Ubuntu".into(),
+            path: r"\\wsl.localhost\Ubuntu".into(),
         });
 
         assert_eq!(row.section, SECTION_NETWORK);
         assert_eq!(row.name, "Ubuntu");
-        assert_eq!(row.path, r"\\wsl$\Ubuntu");
+        assert_eq!(row.path, r"\\wsl.localhost\Ubuntu");
         assert_eq!(row.kind, "wsl");
         assert_eq!(row.icon, "wsl");
         assert!(row.is_dir);

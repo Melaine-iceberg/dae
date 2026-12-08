@@ -144,9 +144,22 @@ Item {
     function volumeTitle(row: var): string {
         if (!row.isVolume || row.name !== "")
             return row.name
+        if (row.state !== "")
+            return root.stateLabel(row.state)
         if (row.detail !== "")
             return qsTr("%1 卷").arg(row.detail)
         return qsTr("未挂载的卷")
+    }
+
+    /// The second line of an unmounted volume: why it cannot be opened.
+    /// A mapped drive whose server is unreachable and a locked BitLocker
+    /// volume keep a row, so the reason has to be named instead of "未挂载".
+    function stateLabel(state: string): string {
+        if (state === "locked")
+            return qsTr("已锁定")
+        if (state === "disconnected")
+            return qsTr("未连接")
+        return qsTr("未挂载")
     }
 
     function volumeExpanded(path: string): bool {
@@ -582,7 +595,7 @@ Item {
             Accessible.description: row.isVolume
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
                   + (row.mounted
-                     ? qsTr("%1 可用").arg(row.detail) : qsTr("未挂载"))
+                     ? qsTr("%1 可用").arg(row.detail) : root.stateLabel(row.state))
                 : row.detail
             Accessible.selectable: !row.isAction
             Accessible.selected: row.focused
@@ -745,7 +758,8 @@ Item {
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
-                    text: row.mounted ? qsTr("%1 可用").arg(row.detail) : qsTr("未挂载")
+                    text: row.mounted ? qsTr("%1 可用").arg(row.detail)
+                        : root.stateLabel(row.state)
                     color: row.focused && !row.armed ? Theme.selectionInk
                         : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro

@@ -450,7 +450,17 @@ fn drive_rows(volumes: Vec<sidebar::DiskVolume>) -> Vec<OverviewRow> {
                     volume.name
                 },
                 path: volume.mount_point,
-                detail: format!("{} · {} / {}", volume.file_system, free, total),
+                detail: format!(
+                    "{}{} · {} / {}",
+                    volume.file_system,
+                    if volume.is_dev_drive {
+                        " (Dev Drive)"
+                    } else {
+                        ""
+                    },
+                    free,
+                    total
+                ),
                 icon: "drive",
                 is_directory: true,
                 branch: String::new(),
@@ -732,6 +742,10 @@ mod tests {
             is_removable: false,
             device: "C:\\".to_owned(),
             is_mounted: true,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
         }]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].section, SECTION_DRIVES);
@@ -754,6 +768,10 @@ mod tests {
             is_removable: true,
             device: "E:\\".to_owned(),
             is_mounted: true,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
         }]);
         assert_eq!(rows[0].name, "E:\\");
     }
@@ -769,6 +787,10 @@ mod tests {
             is_removable: false,
             device: "/dev/nvme0n1p3".to_owned(),
             is_mounted: false,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
         }]);
         assert!(rows.is_empty());
     }

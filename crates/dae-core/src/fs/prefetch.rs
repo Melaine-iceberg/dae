@@ -8,8 +8,8 @@
 //!
 //! Disks and WSL distros are deliberately NOT prefetched: their sidebar
 //! sections are collapsed by default and query lazily on first expand, so
-//! warming them here would spend startup time (the WSL probe spawns
-//! `wsl.exe`) on data that is usually never shown.
+//! warming them here would spend startup work (a device walk, a registry
+//! walk) on data that is usually never shown.
 
 use std::sync::{Mutex, OnceLock};
 

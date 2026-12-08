@@ -75,14 +75,46 @@ fn probe() -> Option<Backend> {
     }
 }
 
+/// One indexed path and the metadata the index published with it.
+///
+/// Windows Search returns `System.Size`, `System.DateModified` and
+/// `System.FileAttributes` in the same row, so the merge does not have to
+/// stat every candidate again. An index that only names paths — tracker and
+/// baloo — leaves the metadata empty and the caller falls back to a stat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexHit {
+    pub path: String,
+    pub size: Option<u64>,
+    /// Modification time in Unix milliseconds.
+    pub modified_ms: Option<u64>,
+    /// `FILE_ATTRIBUTE_*` bits.
+    pub attributes: Option<u32>,
+}
+
+impl IndexHit {
+    #[cfg(target_os = "linux")]
+    fn from_path(path: String) -> Self {
+        Self {
+            path,
+            size: None,
+            modified_ms: None,
+            attributes: None,
+        }
+    }
+}
+
 /// Paths the index associates with `text`. Blocking; callers already run the
 /// search on a blocking thread. An unavailable index or a failed query is an
 /// empty contribution, not an error the search has to surface.
-pub fn query(text: &str, limit: usize) -> Vec<String> {
+///
+/// `conditions` is the AQS property filter built by
+/// [`crate::fs::search_query::SearchQuery::os_index_conditions`]; backends that
+/// cannot push it down ignore it.
+pub fn query(text: &str, conditions: &str, limit: usize) -> Vec<IndexHit> {
     #[cfg(test)]
     QUERY_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match try_query(text, limit) {
-        Ok(paths) => paths,
+    match try_query(text, conditions, limit) {
+        Ok(hits) => hits,
         Err(error) => {
             log::debug!(target: "dae::search", "index query failed: {error}");
             Vec::new()
@@ -92,22 +124,28 @@ pub fn query(text: &str, limit: usize) -> Vec<String> {
 
 /// The same query with its failure kept, for diagnostics and tests. Production
 /// callers use [`query`], which logs instead of failing the search.
-pub fn try_query(text: &str, limit: usize) -> Result<Vec<String>, FileSystemError> {
+pub fn try_query(
+    text: &str,
+    conditions: &str,
+    limit: usize,
+) -> Result<Vec<IndexHit>, FileSystemError> {
     let Some(backend) = backend() else {
         return Ok(Vec::new());
     };
     let answer = match backend {
         #[cfg(windows)]
-        Backend::WindowsSearch => windows_search::query(text, limit),
+        Backend::WindowsSearch => windows_search::query(text, conditions, limit),
         #[cfg(target_os = "linux")]
         Backend::Tracker3 => linux_search::run(
             "tracker3",
             &["search", "--limit", &limit.to_string(), text],
             limit,
-        ),
+        )
+        .map(|paths| paths.into_iter().map(IndexHit::from_path).collect()),
         #[cfg(target_os = "linux")]
         Backend::Baloo => {
             linux_search::run("baloosearch", &["-l", &limit.to_string(), text], limit)
+                .map(|paths| paths.into_iter().map(IndexHit::from_path).collect())
         }
         #[allow(unreachable_patterns)]
         _ => Ok(Vec::new()),
@@ -240,7 +278,10 @@ mod windows_search {
         ICommandText, IDBCreateCommand, IDBCreateSession, IDBInitialize, IDataInitialize, IRowset,
         ISearchCatalogManager, ISearchManager, ISearchQueryHelper, MSDAINITIALIZE,
     };
-    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
+    use windows::Win32::System::Variant::{
+        PSTF_UTC, VARIANT, VT_BSTR, VT_DECIMAL, VariantClear, VariantToFileTime, VariantToUInt32,
+        VariantToUInt64,
+    };
     use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR};
 
     /// `DBGUID_DEFAULT` is not exported by the `windows` crate; the value is
@@ -287,29 +328,130 @@ mod windows_search {
         }
     }
 
-    pub(super) fn query(text: &str, limit: usize) -> Result<Vec<String>, FileSystemError> {
+    pub(super) fn query(
+        text: &str,
+        conditions: &str,
+        limit: usize,
+    ) -> Result<Vec<IndexHit>, FileSystemError> {
         com();
         let helper = query_helper().map_err(step_error("query helper"))?;
         unsafe {
             helper
                 .SetQueryMaxResults(limit as i32)
                 .map_err(step_error("max results"))?;
-            // The helper appends the select columns to its generated SQL; the
-            // display path is the one field the merge needs.
+            // The matches are merged back into the walk's results, which need
+            // the path; size, modification time and attributes ride along so
+            // the merge does not stat every hit again.
             helper
-                .SetQuerySelectColumns(&HSTRING::from("System.ItemUrl"))
+                .SetQuerySelectColumns(&HSTRING::from(
+                    "System.ItemUrl,System.Size,System.DateModified,System.FileAttributes",
+                ))
                 .map_err(step_error("select columns"))?;
+            // AQS is the helper's input language, so the structured predicates
+            // (extension, size, date) go into the user query itself and the
+            // catalog applies them before returning rows.
+            let aqs = if conditions.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{text} {conditions}")
+            };
             let sql = helper
-                .GenerateSQLFromUserQuery(&HSTRING::from(text))
+                .GenerateSQLFromUserQuery(&HSTRING::from(aqs))
                 .map_err(step_error("generate sql"))?;
             let sql = take_pwstr(sql);
-            execute_sql(&sql, limit)
+            let layout = Layout::of(&sql);
+            execute_sql(&sql, limit, &layout)
         }
     }
 
-    /// Runs the generated SELECT through the provider and reads column 1 as a
-    /// string until the rowset ends.
-    unsafe fn execute_sql(sql: &str, limit: usize) -> Result<Vec<String>, FileSystemError> {
+    /// One bound rowset column.
+    #[derive(Clone, Copy)]
+    enum Field {
+        Url,
+        Size,
+        Modified,
+        Attributes,
+    }
+
+    /// The VARIANT binding cell: status half and value half, as the provider
+    /// writes them.
+    #[repr(C)]
+    struct Cell {
+        status: u32,
+        padding: u32,
+        value: VARIANT,
+    }
+
+    const MAX_COLUMNS: usize = 4;
+
+    /// Where each wanted column sits in the rowset the helper generated.
+    ///
+    /// The helper owns the SELECT list and always contributes `System.ItemUrl`
+    /// — in whatever position it chooses — so ordinals cannot be assumed from
+    /// the request order. The generated SQL names them in rowset order; this
+    /// reads that order back before binding.
+    struct Layout {
+        url: usize,
+        size: Option<usize>,
+        modified: Option<usize>,
+        attributes: Option<usize>,
+    }
+
+    impl Layout {
+        fn of(sql: &str) -> Self {
+            let mut layout = Self {
+                url: 0,
+                size: None,
+                modified: None,
+                attributes: None,
+            };
+            for (position, column) in select_columns(sql).iter().enumerate() {
+                match column.as_str() {
+                    "system.itemurl" => layout.url = position,
+                    "system.size" => layout.size = Some(position),
+                    "system.datemodified" => layout.modified = Some(position),
+                    "system.fileattributes" => layout.attributes = Some(position),
+                    _ => {}
+                }
+            }
+            layout
+        }
+    }
+
+    /// Column names of the generated `SELECT`, in rowset order.
+    fn select_columns(sql: &str) -> Vec<String> {
+        let Some(start) = sql.to_ascii_uppercase().find("SELECT") else {
+            return Vec::new();
+        };
+        let rest = &sql[start + "SELECT".len()..];
+        let Some(end) = rest.to_ascii_uppercase().find(" FROM ") else {
+            return Vec::new();
+        };
+        rest[..end]
+            .split(',')
+            .filter_map(|column| {
+                // The helper prefixes the list with `TOP <n>`; the identifier
+                // is either quoted or the last word of the chunk.
+                let name = match (column.find('"'), column.rfind('"')) {
+                    (Some(first), Some(last)) if last > first => &column[first + 1..last],
+                    _ => column.split_whitespace().next_back()?,
+                };
+                let name = name.trim().to_ascii_lowercase();
+                let is_column = !name.is_empty()
+                    && name != "top"
+                    && !name.chars().all(|character| character.is_ascii_digit());
+                is_column.then_some(name)
+            })
+            .collect()
+    }
+
+    /// Runs the generated SELECT through the provider, reading each wanted
+    /// column from its rowset ordinal until the rowset ends.
+    unsafe fn execute_sql(
+        sql: &str,
+        limit: usize,
+        layout: &Layout,
+    ) -> Result<Vec<IndexHit>, FileSystemError> {
         unsafe {
             let data_init: IDataInitialize = CoCreateInstance(
                 &MSDAINITIALIZE,
@@ -373,51 +515,71 @@ mod windows_search {
                 .map_err(step_error("cast rowset"))?;
             let accessor: IAccessor = rowset.cast().map_err(step_error("cast accessor"))?;
 
-            // The provider hands this column back as a VARIANT (column type
-            // 0xc), not as a string, so the binding asks for exactly that and
-            // the reader unwraps BSTR/LPWSTR. Binding it as WSTR is rejected
-            // with `DBBINDSTATUS_BADBINDINFO`.
+            // The provider hands every column back as a VARIANT (column type
+            // 0xc), not as its native type, so each binding asks for that and
+            // the reader unwraps the union. Binding as WSTR is rejected with
+            // `DBBINDSTATUS_BADBINDINFO`.
             #[repr(C)]
             struct Row {
-                status: u32,
-                padding: u32,
-                value: VARIANT,
+                cells: [Cell; MAX_COLUMNS],
             }
 
-            let mut binding = DBBINDING::default();
-            binding.iOrdinal = 1;
-            binding.obStatus = 0;
-            binding.obValue = 8;
-            binding.dwPart = (DBPART_VALUE.0 | DBPART_STATUS.0) as u32;
-            binding.dwMemOwner = DBMEMOWNER_CLIENTOWNED.0 as u32;
-            binding.eParamIO = DBPARAMIO_NOTPARAM.0 as u32;
-            binding.cbMaxLen = std::mem::size_of::<VARIANT>();
-            binding.wType = DBTYPE_VARIANT.0 as u16;
+            // Rowset ordinals are 1-based and follow the SELECT list order the
+            // helper chose, so bind each wanted column at the ordinal the
+            // parsed SQL names.
+            let mut fields: Vec<(usize, Field)> = vec![(layout.url, Field::Url)];
+            if let Some(position) = layout.size {
+                fields.push((position, Field::Size));
+            }
+            if let Some(position) = layout.modified {
+                fields.push((position, Field::Modified));
+            }
+            if let Some(position) = layout.attributes {
+                fields.push((position, Field::Attributes));
+            }
+            fields.sort_by_key(|(ordinal, _)| *ordinal);
+
+            let cell_bytes = std::mem::size_of::<Cell>();
+            let mut bindings = Vec::with_capacity(fields.len());
+            for (index, (ordinal, _)) in fields.iter().enumerate() {
+                let mut binding = DBBINDING::default();
+                binding.iOrdinal = ordinal + 1;
+                binding.obStatus = index * cell_bytes;
+                binding.obValue = binding.obStatus + 8;
+                binding.dwPart = (DBPART_VALUE.0 | DBPART_STATUS.0) as u32;
+                binding.dwMemOwner = DBMEMOWNER_CLIENTOWNED.0 as u32;
+                binding.eParamIO = DBPARAMIO_NOTPARAM.0 as u32;
+                binding.cbMaxLen = std::mem::size_of::<VARIANT>();
+                binding.wType = DBTYPE_VARIANT.0 as u16;
+                bindings.push(binding);
+            }
 
             let row_bytes = std::mem::size_of::<Row>();
             let mut accessor_handle = HACCESSOR(0);
-            let mut bind_status = [0u32; 1];
+            let mut bind_status = vec![0u32; fields.len()];
             if let Err(error) = accessor.CreateAccessor(
                 DBACCESSOR_ROWDATA.0 as u32,
-                1,
-                &binding,
+                bindings.len(),
+                bindings.as_ptr(),
                 row_bytes,
                 &mut accessor_handle,
                 Some(bind_status.as_mut_ptr()),
             ) {
                 return Err(FileSystemError::Internal(format!(
-                    "search index create accessor: {error} (binding status {})",
-                    bind_status[0]
+                    "search index create accessor: {error} (binding status {:?})",
+                    bind_status
                 )));
             }
 
-            let mut paths = Vec::new();
+            let mut hits = Vec::new();
             let mut row = Row {
-                status: 0,
-                padding: 0,
-                value: VARIANT::default(),
+                cells: std::array::from_fn(|_| Cell {
+                    status: 0,
+                    padding: 0,
+                    value: VARIANT::default(),
+                }),
             };
-            while paths.len() < limit {
+            while hits.len() < limit {
                 let mut obtained = 0usize;
                 let mut rows: [*mut usize; 1] = [std::ptr::null_mut()];
                 rowset
@@ -447,25 +609,142 @@ mod windows_search {
                     log::debug!(target: "dae::search", "row read failed: {error}");
                     continue;
                 }
-                if row.status != DBSTATUS_S_OK.0 as u32 {
-                    continue;
+                let mut url = String::new();
+                let mut size = None;
+                let mut modified_ms = None;
+                let mut attributes = None;
+                for (index, (_, field)) in fields.iter().enumerate() {
+                    let cell = &mut row.cells[index];
+                    if cell.status == DBSTATUS_S_OK.0 as u32 {
+                        match field {
+                            Field::Url => url = cell_url(cell).unwrap_or_default(),
+                            Field::Size => size = cell_u64(cell),
+                            Field::Modified => modified_ms = cell_filetime_ms(cell),
+                            Field::Attributes => attributes = cell_u32(cell),
+                        }
+                        let _ = VariantClear(&mut cell.value as *mut VARIANT);
+                    }
                 }
-                let variant = &row.value;
-                // The provider publishes this column as a BSTR URL; anything
-                // else is not a path and contributes nothing. `ItemPathDisplay`
-                // is deliberately not used: it localises "Users" and friends,
+
+                // The provider publishes the URL as a BSTR; anything else is
+                // not a path and contributes nothing. `ItemPathDisplay` is
+                // deliberately not used: it localises "Users" and friends,
                 // which no longer names a file on disk.
-                let url = match variant.Anonymous.Anonymous.vt {
-                    VT_BSTR => (*variant.Anonymous.Anonymous.Anonymous.bstrVal).to_string(),
-                    _ => String::new(),
-                };
-                let text = file_url_to_path(&url).unwrap_or_default();
-                let _ = VariantClear(&mut row.value as *mut VARIANT);
-                if !text.is_empty() {
-                    paths.push(text);
+                let path = file_url_to_path(&url).unwrap_or_default();
+                if !path.is_empty() {
+                    hits.push(IndexHit {
+                        path,
+                        size,
+                        modified_ms,
+                        attributes,
+                    });
                 }
             }
-            Ok(paths)
+            Ok(hits)
+        }
+    }
+
+    fn cell_url(cell: &Cell) -> Option<String> {
+        if cell.status != DBSTATUS_S_OK.0 as u32 {
+            return None;
+        }
+        let variant = &cell.value;
+        // SAFETY: the variant's own tag decides which union member is read.
+        unsafe {
+            match variant.Anonymous.Anonymous.vt {
+                VT_BSTR => Some((*variant.Anonymous.Anonymous.Anonymous.bstrVal).to_string()),
+                _ => None,
+            }
+        }
+    }
+
+    /// A numeric column, whatever VARIANT type the provider chose: `System.Size`
+    /// arrives as a DECIMAL in the version this ships against, and other
+    /// catalogs may answer I8 or a string.
+    fn cell_u64(cell: &Cell) -> Option<u64> {
+        if cell.status != DBSTATUS_S_OK.0 as u32 {
+            return None;
+        }
+        // SAFETY: the variant is initialised and is borrowed for the call.
+        let variant = &cell.value;
+        if let Ok(value) = unsafe { VariantToUInt64(variant) } {
+            return Some(value);
+        }
+        // The Search provider answers `System.Size` as a DECIMAL, which
+        // `VariantToUInt64` refuses. The 96-bit value is split into `Lo64` and
+        // `Hi32` with a decimal scale in `signscale`.
+        unsafe {
+            if variant.Anonymous.Anonymous.vt != VT_DECIMAL {
+                return None;
+            }
+            let decimal = &variant.Anonymous.decVal;
+            let signscale = decimal.Anonymous1.signscale;
+            if signscale & 0x8000 != 0 || decimal.Hi32 != 0 {
+                return None;
+            }
+            let mut value = decimal.Anonymous2.Lo64;
+            for _ in 0..(signscale & 0x7f) {
+                value /= 10;
+            }
+            Some(value)
+        }
+    }
+
+    fn cell_u32(cell: &Cell) -> Option<u32> {
+        if cell.status != DBSTATUS_S_OK.0 as u32 {
+            return None;
+        }
+        // SAFETY: the variant is initialised and is borrowed for the call.
+        unsafe { VariantToUInt32(&cell.value).ok() }
+    }
+
+    /// `System.DateModified` arrives as a date-typed VARIANT in the version
+    /// this ships against; `VariantToFileTime` also accepts the FILETIME form
+    /// and converts either to 100 ns ticks.
+    fn cell_filetime_ms(cell: &Cell) -> Option<u64> {
+        if cell.status != DBSTATUS_S_OK.0 as u32 {
+            return None;
+        }
+        // SAFETY: the variant is initialised and is borrowed for the call.
+        let filetime = unsafe { VariantToFileTime(&cell.value, PSTF_UTC) }.ok()?;
+        let ticks = (filetime.dwHighDateTime as u64) << 32 | filetime.dwLowDateTime as u64;
+        Some(filetime_to_unix_ms(ticks))
+    }
+
+    /// 100 ns ticks between 1601-01-01 and 1970-01-01.
+    const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+    fn filetime_to_unix_ms(filetime: u64) -> u64 {
+        filetime
+            .saturating_sub(FILETIME_UNIX_EPOCH)
+            .checked_div(10_000)
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reads_the_helper_select_order_instead_of_assuming_it() {
+            let sql = r#"SELECT TOP 100 "System.ItemUrl", "System.Size", "System.DateModified", "System.FileAttributes" FROM "SystemIndex" WHERE CONTAINS(*, 'x')"#;
+            assert_eq!(
+                select_columns(sql),
+                vec![
+                    "system.itemurl",
+                    "system.size",
+                    "system.datemodified",
+                    "system.fileattributes",
+                ]
+            );
+
+            // The helper always contributes `System.ItemUrl` itself; where it
+            // lands is its choice, so ordinals are read back, never assumed.
+            let appended = r#"SELECT TOP 20 "System.Size", "System.ItemUrl" FROM "SystemIndex""#;
+            assert_eq!(
+                select_columns(appended),
+                vec!["system.size", "system.itemurl"]
+            );
         }
     }
 

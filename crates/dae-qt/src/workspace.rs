@@ -95,6 +95,16 @@ pub mod ffi {
         #[namespace = "dae_qt"]
         fn dae_qt_theme_changed(dark: bool);
 
+        /// Called by the main window's native filter when Windows broadcasts
+        /// a personalization or DWM colourization change.
+        #[namespace = "dae_qt"]
+        fn dae_qt_system_settings_changed();
+
+        /// Called by the main window's native filter after a volume arrival or
+        /// removal, once the C++ debounce has collapsed the burst.
+        #[namespace = "dae_qt"]
+        fn dae_qt_system_volumes_changed();
+
         /// Whether any path has no local file behind it, so the drag must be
         /// built as a virtual file (`FileGroupDescriptorW` + `FileContents`).
         /// Called from the drag bridge before it picks a drag implementation.
@@ -119,6 +129,17 @@ pub mod ffi {
 /// The C++ side of `QStyleHints::colorSchemeChanged`.
 fn dae_qt_theme_changed(dark: bool) {
     crate::system_watch::theme_changed(dark);
+}
+
+/// The native filter's `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED`
+/// hand-off; only Windows calls it, the other platforms define a no-op.
+fn dae_qt_system_settings_changed() {
+    crate::system_watch::settings_changed();
+}
+
+/// The native filter's debounced `WM_DEVICECHANGE` hand-off.
+fn dae_qt_system_volumes_changed() {
+    crate::system_watch::volumes_changed();
 }
 
 #[cfg(windows)]
