@@ -71,6 +71,27 @@ pub fn read_files_from_clipboard() -> Result<Option<SystemClipboardFiles>, FileS
     platform::read_files_from_clipboard()
 }
 
+/// Materializes the virtual files another app put on the clipboard.
+///
+/// Outlook attachments, compressed-archive explorers and the shell's own
+/// "copy as virtual file" providers publish `FileGroupDescriptorW` +
+/// `FileContents` instead of `CF_HDROP`: there is no path to read, only a
+/// promise of bytes. This drains that promise into a private temp directory and
+/// answers with the files that now exist, so the normal paste engine can carry
+/// them. Callers ask for it only when a paste is actually being attempted —
+/// materializing an attachment on clipboard focus would download it for free.
+#[cfg(windows)]
+pub fn read_virtual_files_from_clipboard(
+) -> Result<Option<SystemClipboardFiles>, FileSystemError> {
+    platform::read_virtual_files_from_clipboard()
+}
+
+#[cfg(not(windows))]
+pub fn read_virtual_files_from_clipboard(
+) -> Result<Option<SystemClipboardFiles>, FileSystemError> {
+    Ok(None)
+}
+
 /// The Qt shell is Windows-first; the other platforms still keep their
 /// in-app clipboard, so a missing system integration only narrows paste.
 #[cfg(not(windows))]
@@ -110,8 +131,11 @@ mod platform {
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
         SetClipboardData,
     };
+    use windows::Win32::System::Com::{
+        DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL, TYMED_ISTREAM,
+    };
     use windows::Win32::System::Memory::{
-        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
+        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
     };
     use windows::Win32::System::Ole::CF_HDROP;
     use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
@@ -296,6 +320,249 @@ mod platform {
         Ok(())
     }
 
+    /// Registered names are the only stable identity for these formats.
+    fn registered_format(name: &str) -> u32 {
+        unsafe {
+            RegisterClipboardFormatW(PCWSTR(
+                wide_null_terminated(name).as_ptr(),
+            ))
+        }
+    }
+
+    /// One descriptor out of `FileGroupDescriptorW`, in the subset a paste
+    /// needs.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct VirtualDescriptor {
+        pub(super) name: String,
+        pub(super) directory: bool,
+    }
+
+    /// Parses a `FILEGROUPDESCRIPTORW` block. Split from the clipboard call so
+    /// the packed layout is testable without another application placing the
+    /// format.
+    pub(super) fn parse_virtual_descriptors(bytes: &[u8]) -> Vec<VirtualDescriptor> {
+        use windows::Win32::UI::Shell::FILEDESCRIPTORW;
+
+        let header = std::mem::size_of::<u32>();
+        let stride = std::mem::size_of::<FILEDESCRIPTORW>();
+        if bytes.len() < header {
+            return Vec::new();
+        }
+        // SAFETY: the length check above guarantees the count reads inside the
+        // block; each descriptor is length-checked before it is read.
+        let count = unsafe { bytes.as_ptr().cast::<u32>().read_unaligned() };
+        let mut descriptors = Vec::with_capacity(count.min(4096) as usize);
+        for index in 0..count.min(4096) {
+            let start = header + index as usize * stride;
+            if start + stride > bytes.len() {
+                break;
+            }
+            // SAFETY: the descriptor fits inside `bytes`.
+            let descriptor = unsafe {
+                bytes
+                    .as_ptr()
+                    .add(start)
+                    .cast::<FILEDESCRIPTORW>()
+                    .read_unaligned()
+            };
+            let name_units: [u16; 260] = descriptor.cFileName;
+            let end = name_units
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(name_units.len());
+            let name = String::from_utf16_lossy(&name_units[..end])
+                .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+            if name.trim().is_empty() {
+                continue;
+            }
+            descriptors.push(VirtualDescriptor {
+                name,
+                directory: descriptor.dwFileAttributes
+                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0
+                    != 0,
+            });
+        }
+        descriptors
+    }
+
+    /// `cItems` descriptors the clipboard's file group carries, or `None` when
+    /// that format is absent.
+    fn virtual_descriptors(data: &IDataObject) -> Option<Vec<VirtualDescriptor>> {
+        use windows::Win32::System::Ole::ReleaseStgMedium;
+
+        let format = registered_format("FileGroupDescriptorW");
+        if format == 0 {
+            return None;
+        }
+        let format_etc = FORMATETC {
+            cfFormat: format as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // SAFETY: `format_etc` is a live local; the medium is released below.
+        let mut medium: STGMEDIUM = unsafe { data.GetData(&format_etc) }.ok()?;
+
+        let descriptors = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            // SAFETY: the medium holds an HGLOBAL owned by it, locked only
+            // here and unlocked before the medium is released.
+            unsafe {
+                let base = GlobalLock(medium.u.hGlobal) as *const u8;
+                if base.is_null() {
+                    None
+                } else {
+                    let size = GlobalSize(medium.u.hGlobal);
+                    let bytes = std::slice::from_raw_parts(base, size);
+                    let descriptors = parse_virtual_descriptors(bytes);
+                    let _ = GlobalUnlock(medium.u.hGlobal);
+                    Some(descriptors)
+                }
+            }
+        } else {
+            None
+        };
+        // SAFETY: the medium came from `GetData` and is released once.
+        unsafe { ReleaseStgMedium(&mut medium) };
+        descriptors
+    }
+
+    /// Writes one descriptor's contents from `FileContents` at `index`. A
+    /// provider may answer with a stream; a global block is the fallback the
+    /// shell allows.
+    fn write_virtual_content(
+        data: &IDataObject,
+        index: i64,
+        destination: &std::path::Path,
+    ) -> Result<(), FileSystemError> {
+        use windows::Win32::System::Com::IStream;
+        use windows::Win32::System::Ole::ReleaseStgMedium;
+
+        let format = registered_format("FileContents");
+        if format == 0 {
+            return Err(FileSystemError::Unsupported(
+                "fs.clipboard.virtual_format".into(),
+            ));
+        }
+        let format_etc = FORMATETC {
+            cfFormat: format as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: index as i32,
+            tymed: (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32,
+        };
+        // SAFETY: the format is a live local; the medium is released below.
+        let mut medium = unsafe { data.GetData(&format_etc) }.map_err(|error| {
+            FileSystemError::Internal(format!("fs.clipboard.virtual_contents: {error}"))
+        })?;
+
+        let mut sink = std::fs::File::create(destination).map_err(FileSystemError::from)?;
+        if medium.tymed & TYMED_ISTREAM.0 as u32 != 0 {
+            // SAFETY: the union arm matches `tymed`, and the stream is cloned
+            // so the medium stays releasable below.
+            let stream: IStream = unsafe { medium.u.pstm.as_ref().cloned() }
+                .ok_or_else(|| FileSystemError::Internal("fs.clipboard.virtual_stream".into()))?;
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let mut read = 0u32;
+                // SAFETY: the buffer is 64 KiB and `read` is a valid out-pointer.
+                let status = unsafe {
+                    stream.Read(buffer.as_mut_ptr().cast(), buffer.len() as u32, Some(&mut read))
+                };
+                if status.is_err() || read == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut sink, &buffer[..read as usize])
+                    .map_err(FileSystemError::from)?;
+            }
+        } else if medium.tymed & TYMED_HGLOBAL.0 as u32 != 0 {
+            // SAFETY: the union arm matches `tymed`; the block is locked only
+            // here and unlocked before the medium is released.
+            unsafe {
+                let size = GlobalSize(medium.u.hGlobal);
+                let base = GlobalLock(medium.u.hGlobal) as *const u8;
+                if !base.is_null() && size != 0 {
+                    let bytes = std::slice::from_raw_parts(base, size);
+                    std::io::Write::write_all(&mut sink, bytes)
+                        .map_err(FileSystemError::from)?;
+                    let _ = GlobalUnlock(medium.u.hGlobal);
+                }
+            }
+        }
+
+        // SAFETY: the medium came from `GetData` and is released once.
+        unsafe { ReleaseStgMedium(&mut medium) };
+        Ok(())
+    }
+
+    pub(super) fn read_virtual_files_from_clipboard(
+    ) -> Result<Option<SystemClipboardFiles>, FileSystemError> {
+        use windows::Win32::System::Ole::{OleGetClipboard, OleInitialize, OleUninitialize};
+
+        /// Balances an `OleInitialize` on a blocking-pool thread, which is
+        /// reused: leaving it in an STA would hand the next job a surprise.
+        struct OleScope(bool);
+        impl Drop for OleScope {
+            fn drop(&mut self) {
+                if self.0 {
+                    // SAFETY: balances the successful `OleInitialize` below.
+                    unsafe { OleUninitialize() };
+                }
+            }
+        }
+
+        // `OleGetClipboard` is the only way to reach a data object's formats;
+        // it needs OLE on this thread. Pasting runs off the GUI thread.
+        // `OleInitialize` reports an already-initialized thread as S_FALSE,
+        // which is still a success and still balanced by the scope.
+        let _scope = OleScope(unsafe { OleInitialize(None) }.is_ok());
+        let Ok(data) = (unsafe { OleGetClipboard() }) else {
+            return Ok(None);
+        };
+        let Some(descriptors) = virtual_descriptors(&data) else {
+            return Ok(None);
+        };
+        if descriptors.is_empty() {
+            return Ok(None);
+        }
+
+        let directory = std::env::temp_dir().join("dae-clipboard").join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&directory).map_err(FileSystemError::from)?;
+
+        let mut paths = Vec::with_capacity(descriptors.len());
+        for (index, descriptor) in descriptors.iter().enumerate() {
+            // Two descriptors may name the same file (a provider can offer a
+            // file and a folder of that name). Keep both rather than one
+            // silently overwriting the other.
+            let mut destination = directory.join(&descriptor.name);
+            let mut suffix = 1;
+            while destination.exists() {
+                destination = directory.join(format!("{} ({suffix})", descriptor.name));
+                suffix += 1;
+            }
+            if descriptor.directory {
+                std::fs::create_dir_all(&destination).map_err(FileSystemError::from)?;
+            } else {
+                // SAFETY: the data object outlives the call, and the medium it
+                // returns is released inside the helper.
+                write_virtual_content(&data, index as i64, &destination)?;
+            }
+            paths.push(destination.to_string_lossy().into_owned());
+        }
+
+        Ok(Some(SystemClipboardFiles {
+            paths,
+            effect: ClipboardEffect::Copy,
+        }))
+    }
+
     pub(super) fn read_files_from_clipboard()
     -> Result<Option<SystemClipboardFiles>, FileSystemError> {
         let _session = ClipboardSession::open()?;
@@ -345,6 +612,63 @@ mod tests {
         ] {
             assert_eq!(effect_from_drop_effect(drop_effect_value(effect)), effect);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parses_the_packed_file_group_descriptor() {
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        use windows::Win32::UI::Shell::FILEDESCRIPTORW;
+
+        let mut bytes = vec![0u8; std::mem::size_of::<u32>() + 2 * std::mem::size_of::<FILEDESCRIPTORW>()];
+        bytes[..4].copy_from_slice(&2u32.to_le_bytes());
+        let stride = std::mem::size_of::<FILEDESCRIPTORW>();
+        for (index, (name, directory)) in [("notes.txt", false), ("folder", true)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut descriptor = FILEDESCRIPTORW::default();
+            if directory {
+                descriptor.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY.0;
+            }
+            let units: Vec<u16> = name.encode_utf16().collect();
+            let mut file_name = [0u16; 260];
+            file_name[..units.len()].copy_from_slice(&units);
+            descriptor.cFileName = file_name;
+            // SAFETY: the destination slot is inside `bytes` and the struct is
+            // `packed(1)`, which is what `write_unaligned` is for.
+            unsafe {
+                std::ptr::write_unaligned(
+                    bytes.as_mut_ptr().add(4 + index * stride).cast::<FILEDESCRIPTORW>(),
+                    descriptor,
+                );
+            }
+        }
+
+        let descriptors = platform::parse_virtual_descriptors(&bytes);
+        assert_eq!(
+            descriptors,
+            vec![
+                platform::VirtualDescriptor {
+                    name: "notes.txt".into(),
+                    directory: false,
+                },
+                platform::VirtualDescriptor {
+                    name: "folder".into(),
+                    directory: true,
+                },
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_a_block_that_is_too_short() {
+        assert!(platform::parse_virtual_descriptors(&[]).is_empty());
+        let mut bytes = vec![0u8; 4 + 8];
+        bytes[..4].copy_from_slice(&1u32.to_le_bytes());
+        // A truncated descriptor is dropped rather than read past the block.
+        assert!(platform::parse_virtual_descriptors(&bytes).is_empty());
     }
 
     #[test]

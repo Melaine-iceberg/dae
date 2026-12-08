@@ -178,6 +178,16 @@ pub(super) async fn warm() -> Result<(), FileSystemError> {
     Ok(())
 }
 
+/// A freedesktop `.desktop` has no "folder background" surface: KDE's
+/// service menus attach to a MIME type, and a folder's own area is not a
+/// selectable item with one. Explorer's `Directory\Background` has no
+/// counterpart here, so this stays empty.
+pub(super) async fn list_background(
+    _primary: String,
+) -> Result<Vec<ShellCommand>, FileSystemError> {
+    Ok(Vec::new())
+}
+
 pub(super) async fn list(
     paths: Vec<String>,
     primary: String,
@@ -223,6 +233,7 @@ pub(super) async fn list(
                         separator_before: false,
                         disabled: false,
                         specific,
+                        children: Vec::new(),
                     },
                 ));
             }

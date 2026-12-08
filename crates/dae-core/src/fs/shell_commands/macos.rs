@@ -349,6 +349,14 @@ pub(super) async fn warm() -> Result<(), FileSystemError> {
     Ok(())
 }
 
+/// Services attach to a selection, and Finder's own background menu is not
+/// an `NSServices` surface, so there is nothing to host here.
+pub(super) async fn list_background(
+    _primary: String,
+) -> Result<Vec<ShellCommand>, FileSystemError> {
+    Ok(Vec::new())
+}
+
 pub(super) async fn list(
     paths: Vec<String>,
     primary: String,
@@ -383,6 +391,7 @@ pub(super) async fn list(
                         separator_before: false,
                         disabled: false,
                         specific,
+                        children: Vec::new(),
                     },
                 ));
             }

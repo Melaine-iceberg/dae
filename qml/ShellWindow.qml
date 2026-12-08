@@ -155,6 +155,13 @@ Window {
     /// The template a "template" prompt will instantiate into `promptPath`.
     property string promptTemplate: ""
     property string contextPath: ""
+    /// The folder whose empty area the menu belongs to (`contextKind: "empty"`).
+    /// It is both the shell item the extensions run on and the directory the
+    /// rest of the menu creates entries in.
+    property string contextBackgroundPath: ""
+    /// Whether that background folder refuses writes (a remote pane, or a
+    /// read-only archive); the menu is rebuilt in place when extensions land.
+    property bool contextBackgroundReadOnly: false
     /// The block device an unmounted volume menu acts on; empty for menus that
     /// address a mount point instead.
     property string contextDevice: ""
@@ -3265,6 +3272,7 @@ Window {
         root.contextPath = path
         root.contextIsDir = isDir
         root.contextKind = "row"
+        root.contextBackgroundPath = ""
         root.rowMenuMore = false
         // Discovery runs off the Qt thread. The rows already in the model are
         // drawn at once, and `onShellCommandRevisionChanged` swaps in the fresh
@@ -3735,18 +3743,7 @@ Window {
                     && shellCommands.specificAt(index)
                     && !shellCommands.disabledAt(index)) {
                 promotedIndices[index] = true
-                const icon = shellCommands.iconAt(index)
-                promoted.push(icon !== ""
-                    ? {
-                        id: "shell:" + shellCommands.idAt(index),
-                        label: shellCommands.labelAt(index),
-                        icon: icon
-                    }
-                    : {
-                        id: "shell:" + shellCommands.idAt(index),
-                        glyph: "external",
-                        label: shellCommands.labelAt(index)
-                    })
+                promoted.push(root.shellCommandEntry(index))
             }
         }
         const submenu = []
@@ -3760,13 +3757,73 @@ Window {
                 if (group !== "")
                     submenu.push({ header: true, label: group, icon: groupIcons[group] || "" })
             }
-            submenu.push({
-                id: "shell:" + shellCommands.idAt(index),
-                label: shellCommands.labelAt(index),
-                icon: shellCommands.iconAt(index)
-            })
+            root.appendShellCommand(submenu, index)
         }
         return { promoted: promoted, submenu: submenu }
+    }
+
+    /// One installed app's command as a menu entry. The provider's own flyout,
+    /// when it has one, becomes the entry's `submenu`.
+    function shellCommandEntry(index) {
+        const icon = shellCommands.iconAt(index)
+        const entry = {
+            id: "shell:" + shellCommands.idAt(index),
+            label: shellCommands.labelAt(index),
+            enabled: !shellCommands.disabledAt(index)
+        }
+        if (icon !== "")
+            entry.icon = icon
+        else
+            entry.glyph = "external"
+        const children = root.shellFlyout(index)
+        if (children.length > 0)
+            entry.submenu = children
+        return entry
+    }
+
+    /// Appends one command, with Explorer's separator above it when the
+    /// provider asked for one.
+    function appendShellCommand(items, index) {
+        if (shellCommands.separatorBeforeAt(index) && items.length > 0
+                && items[items.length - 1].separator !== true)
+            items.push({ separator: true })
+        items.push(root.shellCommandEntry(index))
+    }
+
+    /// The provider flyout behind one row, as menu entries.
+    ///
+    /// The model hands it over as JSON because a flyout is a tree and the model
+    /// is flat. `Menu.qml` renders one flyout level, so a provider that nests
+    /// deeper is flattened here: the nested parent becomes a header row and its
+    /// commands follow it, keeping every command clickable.
+    function shellFlyout(index) {
+        const encoded = shellCommands.submenuAt(index)
+        if (encoded === "")
+            return []
+        let children = []
+        try {
+            children = JSON.parse(encoded)
+        } catch (error) {
+            return []
+        }
+        return root.flattenShellFlyout(children)
+    }
+
+    function flattenShellFlyout(entries) {
+        const items = []
+        for (let index = 0; index < entries.length; index += 1) {
+            const entry = entries[index]
+            if (entry.submenu !== undefined && Array.isArray(entry.submenu)
+                    && entry.submenu.length > 0) {
+                items.push({ header: true, label: entry.label })
+                const nested = root.flattenShellFlyout(entry.submenu)
+                for (let child = 0; child < nested.length; child += 1)
+                    items.push(nested[child])
+            } else {
+                items.push(entry)
+            }
+        }
+        return items
     }
 
     /// The installed apps' commands as a submenu: unpromoted rows grouped per app.
@@ -4227,8 +4284,23 @@ Window {
             : root.remoteLocation
         const isArchive = /^archive:/i.test(panePath)
         const writableArchive = isArchive && Workspace.isWritableArchive(panePath)
-        const readOnlyPane = (remote && !isArchive) || (isArchive && !writableArchive)
-        menu.openAt(x, y, root.compactMenuItems([
+        root.contextBackgroundPath = panePath
+        root.contextBackgroundReadOnly = (remote && !isArchive)
+            || (isArchive && !writableArchive)
+        // The installed apps' `Directory\Background` commands belong to this
+        // surface, not to the last row that was right-clicked. They arrive
+        // asynchronously; the revision hook rebuilds this menu in place.
+        if (!root.isRemotePath(panePath) && !isArchive)
+            shellCommands.loadBackground(panePath)
+        else
+            shellCommands.clear()
+        menu.openAt(x, y, root.emptyMenuItems(root.contextBackgroundReadOnly))
+    }
+
+    function emptyMenuItems(readOnlyPane) {
+        const panePath = root.contextBackgroundPath
+        const remote = root.contextBackgroundReadOnly || root.isRemotePath(panePath)
+        const items = [
             { id: "newFolder", glyph: "folder", label: qsTr("新建文件夹"),
               enabled: !readOnlyPane, shortcut: root.chord("Mod+Shift+N") },
             { id: "newFile", glyph: "file", label: qsTr("新建文件"),
@@ -4259,7 +4331,16 @@ Window {
             { separator: true },
             { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
               enabled: !remote }
-        ]))
+        ]
+        // The applications' own background verbs, grouped per app. Absent when
+        // nothing is registered, rather than an empty flyout.
+        const extensions = root.shellCommandSubmenu()
+        if (extensions.length > 0) {
+            items.push({ separator: true })
+            items.push({ id: "shellExtensions", label: qsTr("应用扩展"),
+                         submenu: extensions })
+        }
+        return root.compactMenuItems(items)
     }
 
     /// What the drive menu may offer, read once from the shell. Eject and
@@ -4274,6 +4355,7 @@ Window {
     }
 
     function showSidebarMenu(kind, path, device, mounted, removable, x, y) {
+        root.contextBackgroundPath = ""
         if (kind === "volume") {
             const caps = root.driveCapabilities
             const items = []
@@ -4476,6 +4558,7 @@ Window {
         root.contextIsDir = model !== null && model !== undefined
             && index >= 0 && model.isDirectoryAt(index)
         root.contextKind = "row"
+        root.contextBackgroundPath = ""
         root.rowMenuMore = false
         if (kind === "tags") {
             menu.openAt(x, y, root.tagSubmenu())
@@ -4510,8 +4593,11 @@ Window {
         // The installed apps' commands carry their own id after the prefix;
         // the selection captured by the menu is what they run on.
         if (id.indexOf("shell:") === 0) {
-            Workspace.invokeShellCommand(id.substring("shell:".length),
-                                         root.currentSelection())
+            // A background command's item is the folder itself: the menu's
+            // target row does not exist there.
+            const selection = root.contextKind === "empty"
+                ? [root.contextBackgroundPath] : root.currentSelection()
+            Workspace.invokeShellCommand(id.substring("shell:".length), selection)
             root.clearContext()
             return
         }
@@ -4613,7 +4699,9 @@ Window {
                 ? "archive:" + path + "!" : path)
             break
         case "reveal":
-            Workspace.reveal(path)
+            // A row menu reveals the whole selection; other menus address the
+            // one row they name.
+            Workspace.revealPaths(root.contextKind === "row" ? root.currentSelection() : [path])
             break
         case "openWith":
             if (Workspace.openWithPickerSupported) {
@@ -6467,8 +6555,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: "close"
-                                    size: 12
-                                    tone: Theme.inkSecondary
+                                    width: 12
+                                    height: 12
+                                    tint: Theme.inkSecondary
                                 }
 
                                 MouseArea {
@@ -7080,8 +7169,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: root.splitFocused ? "arrowLeft" : "arrowRight"
-                                    size: 13
-                                    tone: Theme.ink
+                                    width: 13
+                                    height: 13
+                                    tint: Theme.ink
                                 }
 
                                 MouseArea {
@@ -7109,8 +7199,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: "cut"
-                                    size: 13
-                                    tone: Theme.ink
+                                    width: 13
+                                    height: 13
+                                    tint: Theme.ink
                                 }
 
                                 MouseArea {
@@ -7137,8 +7228,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: "refresh"
-                                    size: 13
-                                    tone: Theme.ink
+                                    width: 13
+                                    height: 13
+                                    tint: Theme.ink
                                 }
 
                                 MouseArea {
@@ -7168,8 +7260,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: "link"
-                                    size: 13
-                                    tone: ExplorerPrefs.syncBrowsing ? Theme.accent : Theme.ink
+                                    width: 13
+                                    height: 13
+                                    tint: ExplorerPrefs.syncBrowsing ? Theme.accent : Theme.ink
                                 }
 
                                 MouseArea {
@@ -7203,8 +7296,9 @@ Window {
                                 Glyph {
                                     anchors.centerIn: parent
                                     kind: "check"
-                                    size: 13
-                                    tone: CompareBridge.active ? Theme.accent : Theme.ink
+                                    width: 13
+                                    height: 13
+                                    tint: CompareBridge.active ? Theme.accent : Theme.ink
                                 }
 
                                 MouseArea {
@@ -8395,9 +8489,13 @@ Window {
     readonly property int shellCommandRevision: shellCommands.revision
 
     onShellCommandRevisionChanged: {
-        if (menu.shown && root.contextKind === "row" && root.contextPath !== "")
+        if (!menu.shown)
+            return
+        if (root.contextKind === "row" && root.contextPath !== "")
             menu.replaceActions(root.rowMenuMore
                 ? root.rowMoreMenuItems() : root.rowMenuItems())
+        else if (root.contextKind === "empty")
+            menu.replaceActions(root.emptyMenuItems(root.contextBackgroundReadOnly))
     }
 
     /// The open-with handlers land the same way: the submenu already shows

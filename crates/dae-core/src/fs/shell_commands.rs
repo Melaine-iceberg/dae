@@ -7,7 +7,7 @@
 //!
 //! | Platform | Declared in | Hosted by |
 //! |---|---|---|
-//! | Windows | each package's `AppxManifest.xml` (`desktop5:Verb`) | `CoCreateInstance` → `IExplorerCommand` |
+//! | Windows | each package's `AppxManifest.xml` (`desktop5:Verb`), legacy `shellex` handlers, static `shell` verbs | `CoCreateInstance` → `IExplorerCommand` / `IContextMenu` |
 //! | macOS | each bundle's `Info.plist` (`NSServices`) | `NSPerformService` |
 //! | Linux | each service menu's `.desktop` (`Actions`, `MimeType`) | the `Exec` line, run directly |
 //!
@@ -21,9 +21,11 @@
 //! The three mechanisms are not equally capable, and the section is honest about
 //! it rather than uniform in appearance:
 //!
-//! - **Windows** hosts the packaged `IExplorerCommand` verbs, out of process.
-//!   Legacy `HKCR\*\shellex` handlers (7-Zip, TortoiseSVN) are *not* hosted —
-//!   different contract, different risk profile. See `windows.rs`.
+//! - **Windows** hosts the packaged `IExplorerCommand` verbs (out of process),
+//!   the legacy `HKCR\*\shellex` handlers (7-Zip, WinRAR, TortoiseSVN; loaded
+//!   in process, the same contract Explorer accepts) and the static registry
+//!   verbs, including their `SubCommands` flyouts and the folder background.
+//!   See `windows.rs`.
 //! - **macOS** hosts Services only. A Finder Sync extension — what Dropbox,
 //!   Figma and GitHub Desktop ship — is loaded by Finder and by Finder alone, so
 //!   no third-party host can enumerate or run one. The section is therefore
@@ -104,6 +106,15 @@ pub struct ShellCommand {
     /// `AllFilesystemObjects`, `Directory`).
     #[serde(default)]
     pub specific: bool,
+    /// The provider's own flyout under this row.
+    ///
+    /// Windows is the only platform whose declarations nest (`IExplorerCommand
+    /// ::EnumSubCommands`, `IContextMenu` submenus and `SubCommands` verbs);
+    /// the other two always answer empty. A child's `id` is what
+    /// [`invoke_shell_command`] is called back with, exactly like a top-level
+    /// row, and it is opaque to the frontend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ShellCommand>,
 }
 
 /// What was right-clicked, reduced to what the platform's matching needs.
@@ -118,6 +129,11 @@ struct Selection {
 enum SelectionKind {
     File,
     Directory,
+    /// The folder's own empty area: Explorer's `Directory\Background` surface.
+    /// The folder itself is the shell item a handler runs on, but the menu is
+    /// the one for "no entry was clicked", not the folder's item menu.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Background,
 }
 
 impl Selection {
@@ -142,6 +158,23 @@ impl Selection {
                 kind: SelectionKind::File,
                 extension: extension_of(primary),
             }
+        })
+    }
+
+    /// The menu of a folder's empty area. `primary` is the folder the listing
+    /// shows, and it is also the shell item the commands run on — the same
+    /// pairing Explorer gives a `Directory\Background` handler.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn background(primary: &str) -> Result<Self, FileSystemError> {
+        let metadata = std::fs::metadata(primary).map_err(FileSystemError::from)?;
+        if !metadata.is_dir() {
+            return Err(FileSystemError::InvalidInput(
+                "fs.shell_command_background_needs_directory".into(),
+            ));
+        }
+        Ok(Self {
+            kind: SelectionKind::Background,
+            extension: String::new(),
         })
     }
 }
@@ -217,6 +250,21 @@ pub async fn list_shell_commands(
     backend::list(paths, primary).await
 }
 
+/// Lists the installed apps' commands for a folder's empty area.
+///
+/// Explorer calls this surface `Directory\Background`: the folder itself is
+/// the shell item the command receives, but only the verbs registered for the
+/// background appear. Only Windows declares such commands; the other platforms
+/// answer empty.
+pub async fn list_shell_background_commands(
+    primary: String,
+) -> Result<Vec<ShellCommand>, FileSystemError> {
+    if !crate::fs::vfs::is_local_path(&primary) {
+        return Ok(Vec::new());
+    }
+    backend::list_background(primary).await
+}
+
 /// Runs one command against the same paths it was listed for.
 ///
 /// `host` is only there for the platforms whose mechanism has to be entered on
@@ -254,6 +302,12 @@ mod backend {
         Ok(Vec::new())
     }
 
+    pub(super) async fn list_background(
+        _primary: String,
+    ) -> Result<Vec<ShellCommand>, FileSystemError> {
+        Ok(Vec::new())
+    }
+
     pub(super) async fn invoke(
         _host: std::sync::Arc<dyn crate::host::Host>,
         id: String,
@@ -282,6 +336,7 @@ mod tests {
             separator_before: false,
             disabled: false,
             specific: false,
+            children: Vec::new(),
         }
     }
 

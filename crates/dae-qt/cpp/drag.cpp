@@ -28,6 +28,7 @@
 #include <string>
 
 #include "dae-qt/src/icons.rs.h"
+#include "dae-qt/src/workspace.rs.h"
 #include "icon_image.h"
 #include "lookup.h"
 
@@ -150,6 +151,22 @@ QPixmap framed_preview(const QPixmap& icon, int padding, qreal ratio,
     return pixmap;
 }
 
+#if defined(Q_OS_WIN)
+/// The C++ side of a cxx `&[String]`: the bridge takes UTF-8 strings, not
+/// `QString`. Only the virtual drag uses it.
+rust::Vec<rust::String> rust_paths(const QStringList& paths)
+{
+    rust::Vec<rust::String> out;
+    out.reserve(static_cast<size_t>(paths.size()));
+    for (const QString& path : paths) {
+        const QByteArray utf8 = path.toUtf8();
+        out.push_back(rust::String(utf8.constData(),
+                                   static_cast<size_t>(utf8.size())));
+    }
+    return out;
+}
+#endif
+
 /// The drag's owner. The focused window is the one the gesture started in;
 /// falling back to the first visible window keeps the call working while focus
 /// is transiently elsewhere (a popup closing, for example).
@@ -210,14 +227,78 @@ bool dae_qt_start_file_drag(const QStringList& paths, int actions,
     if (paths.isEmpty() || s_drag_in_progress)
         return false;
 
+    QWindow* source = drag_source_window();
+    if (!source)
+        return false;
+
+    // Render at the window's device-pixel ratio so the preview is crisp on a
+    // scaled display, and tag the pixmap with the same ratio so Qt draws it at
+    // the intended 48 logical pixels. The frame adds `kFramePadding` logical
+    // pixels of air on every side, so the preview reads as a carried tile
+    // rather than an icon stuck to the cursor. Both drag implementations share
+    // it.
+    constexpr int kPreviewLogicalEdge = 48;
+    constexpr int kFramePadding = 6;
+    const qreal ratio = qMax<qreal>(1.0, source->devicePixelRatio());
+    const int edge = qMax(16, qRound(kPreviewLogicalEdge * ratio));
+    QPixmap icon = drag_preview(paths, edge);
+    QPixmap preview;
+    QPoint hotspot;
+    if (!icon.isNull()) {
+        icon.setDevicePixelRatio(ratio);
+        preview = framed_preview(icon, kFramePadding, ratio,
+                                 QColor::fromString(signal), count, verdict,
+                                 QColor::fromString(ink),
+                                 QColor::fromString(canvas));
+        // QDrag's hot spot is in device-independent pixels; the OLE drag
+        // image wants the offset in the bitmap's pixels.
+        const QSizeF logical = preview.deviceIndependentSize();
+        const QSizeF iconEdge = icon.deviceIndependentSize();
+        hotspot = QPoint(qRound(logical.width() / 2.0),
+                         qRound(kFramePadding + iconEdge.height() / 2.0));
+    }
+
+#if defined(Q_OS_WIN)
+    // An entry browsed inside an archive, or over SFTP/WebDAV/SMB, has no path
+    // a drop target could open. Windows' answer is the virtual-file contract:
+    // the target asks for the bytes when the user drops, and the engine unpacks
+    // or streams them then. The same data object also serves a mixed selection.
+    rust::Vec<rust::String> nativePaths = rust_paths(paths);
+    const rust::Slice<const rust::String> selection(nativePaths.data(),
+                                                    nativePaths.size());
+    if (dae_qt_virtual_drag_needed(selection)) {
+        // Only copy and link can be honoured: a move would have to delete a
+        // source that lives inside an archive or on a server, which the drop
+        // target's move is not allowed to do behind the pane's back.
+        int virtualActions = actions & (Qt::CopyAction | Qt::LinkAction);
+        if (virtualActions == 0)
+            virtualActions = Qt::CopyAction;
+
+        QImage raw = preview.isNull()
+            ? QImage(1, 1, QImage::Format_ARGB32_Premultiplied)
+            : preview.toImage().convertToFormat(QImage::Format_ARGB32);
+        if (raw.isNull())
+            raw = QImage(1, 1, QImage::Format_ARGB32);
+        raw.setDevicePixelRatio(1.0);
+        HBITMAP bitmap = raw.toHBITMAP();
+
+        s_drag_in_progress = true;
+        (void)dae_qt_start_virtual_drag_rs(
+            selection, virtualActions,
+            static_cast<uint64_t>(reinterpret_cast<quintptr>(bitmap)),
+            qRound(hotspot.x() * ratio), qRound(hotspot.y() * ratio),
+            raw.width(), raw.height());
+        if (bitmap != nullptr)
+            DeleteObject(bitmap);
+        s_drag_in_progress = false;
+        return true;
+    }
+#endif
+
     QList<QUrl> urls;
     for (const QString& path : paths)
         urls.append(QUrl::fromLocalFile(path));
     if (urls.isEmpty())
-        return false;
-
-    QWindow* source = drag_source_window();
-    if (!source)
         return false;
 
     auto* mime = new QMimeData;
@@ -229,29 +310,11 @@ bool dae_qt_start_file_drag(const QStringList& paths, int actions,
     auto* drag = new QDrag(source);
     drag->setMimeData(mime);
 
-    // Render at the window's device-pixel ratio so the preview is crisp on a
-    // scaled display, and tag the pixmap with the same ratio so Qt draws it at
-    // the intended 48 logical pixels. The frame adds `kFramePadding` logical
-    // pixels of air on every side, so the preview reads as a carried tile
-    // rather than an icon stuck to the cursor.
-    constexpr int kPreviewLogicalEdge = 48;
-    constexpr int kFramePadding = 6;
-    const qreal ratio = qMax<qreal>(1.0, source->devicePixelRatio());
-    const int edge = qMax(16, qRound(kPreviewLogicalEdge * ratio));
-    QPixmap icon = drag_preview(paths, edge);
-    if (!icon.isNull()) {
-        icon.setDevicePixelRatio(ratio);
-        const QPixmap preview = framed_preview(
-            icon, kFramePadding, ratio, QColor::fromString(signal), count,
-            verdict, QColor::fromString(ink), QColor::fromString(canvas));
+    if (!preview.isNull()) {
         drag->setPixmap(preview);
-        // QDrag's hot spot is in device-independent pixels; Qt scales it for
-        // the platform's drag image (OLE multiplies by the screen factor).
-        // The icon stays the anchor: the verdict line hangs below it.
-        const QSizeF logical = preview.deviceIndependentSize();
-        const QSizeF iconEdge = icon.deviceIndependentSize();
-        drag->setHotSpot(QPoint(qRound(logical.width() / 2.0),
-                                qRound((kFramePadding + iconEdge.height() / 2.0))));
+        // Qt scales the hot spot for the platform's drag image (OLE
+        // multiplies by the screen factor).
+        drag->setHotSpot(hotspot);
     }
 
     s_drag_in_progress = true;

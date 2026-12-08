@@ -34,15 +34,28 @@
 //! crashes takes down its own surrogate, not dae. The only foreign code that
 //! ever runs inside dae's process is the marshalling proxy COM installs.
 //!
+//! # Legacy handlers, subcommands and the background
+//!
+//! Three more surfaces Explorer ships are hosted alongside the packaged verbs:
+//!
+//! - **Legacy `IContextMenu` handlers** (`HKCR\*\shellex\ContextMenuHandlers`,
+//!   where 7-Zip, WinRAR, TortoiseSVN and OneDrive register). These are
+//!   in-process DLLs: the handler is activated in this process, initialized
+//!   with an `SHCreateDataObject` of the selection, and asked to fill a
+//!   temporary `HMENU`; the menu items become rows, and the click re-runs
+//!   `QueryContextMenu` before `InvokeCommand` so the command id is the one the
+//!   handler itself just reported. A handler that hangs takes this thread with
+//!   it — the same contract Explorer accepts for the same DLLs.
+//! - **Subcommands.** `ECF_HASSUBCOMMANDS`/`ECF_ISDROPDOWN` verbs expand
+//!   through `IExplorerCommand::EnumSubCommands()`, and static verbs through
+//!   `SubCommands`/`ExtendedSubCommandsKey`. A child's id is
+//!   `"<clsid>#<index>"`, which is all `invoke` needs to find it again.
+//! - **The folder background** (`Directory\Background`), driven by
+//!   [`super::list_shell_background_commands`]. The folder itself is the shell
+//!   item handed to the provider, exactly as in Explorer.
+//!
 //! # What this module does not do
 //!
-//! - **Legacy handlers.** `HKCR\*\shellex\ContextMenuHandlers` (7-Zip, WinRAR,
-//!   TortoiseSVN) are in-process DLLs driven through `IContextMenu`, a different
-//!   contract with a different risk profile. They are not hosted here.
-//! - **Subcommands.** A verb flagged `ECF_HASSUBCOMMANDS`/`ECF_ISDROPDOWN` is
-//!   skipped rather than rendered as a dead parent; no provider on the reference
-//!   machine used one. Adding `EnumSubCommands` is additive: the cache key is
-//!   already a string, so a child can be cached as `"<clsid>#<index>"`.
 //! - **Non-file-system selections.** `Invoke` receives an `IShellItemArray`,
 //!   which can only be built from real Win32 paths. Remote entries (SFTP, SMB,
 //!   cloud) therefore get no commands — the same rule dae already applies to its
@@ -51,6 +64,9 @@
 //!   reports a hidden state, is dropped for that selection. OneDrive and QQ
 //!   Extension do exactly this on the reference machine; they must not take the
 //!   rest of the menu down with them.
+//! - **Owner-drawn menu items.** A legacy handler can paint its items itself
+//!   (compression progress, thumbnails). Their text lives in the handler, not in
+//!   the menu, so they are skipped rather than shown blank.
 //!
 //! # Threading
 //!
@@ -78,7 +94,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, HANDLE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, IDataObject,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -88,16 +105,20 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ASSOCF_NONE, ASSOCSTR_PROGID, AssocQueryStringW, ECF_HASSUBCOMMANDS, ECF_ISDROPDOWN,
-    ECF_SEPARATORBEFORE, ECS_DISABLED, ECS_HIDDEN, IExplorerCommand, IPersistIDList, IShellItem,
-    IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
-    SHDefExtractIconW, SHLoadIndirectString,
+    ASSOCF_NONE, ASSOCSTR_PROGID, AssocQueryStringW, CMF_EXPLORE, CMINVOKECOMMANDINFO,
+    CMINVOKECOMMANDINFOEX, ECF_HASSUBCOMMANDS, ECF_ISDROPDOWN, ECF_SEPARATORBEFORE, ECS_DISABLED,
+    ECS_HIDDEN, IContextMenu, IExplorerCommand, IPersistIDList, IShellExtInit,
+    IShellFolder, IShellItem, IShellItemArray, SHBindToParent, SHCreateDataObject,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDefExtractIconW,
+    SHGetIDListFromObject, SHLoadIndirectString,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, DispatchMessageW, GetIconInfo, HICON, ICONINFO, MSG, MsgWaitForMultipleObjects,
-    PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
+    CreatePopupMenu, DestroyIcon, DestroyMenu, DispatchMessageW, GetForegroundWindow,
+    GetIconInfo, GetMenuState, GetMenuStringW, GetMenuItemCount, GetMenuItemID, GetSubMenu, HICON,
+    HMENU, ICONINFO, MF_BYPOSITION, MF_GRAYED, MF_OWNERDRAW, MF_POPUP, MF_SEPARATOR, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL, TranslateMessage,
 };
-use windows::core::{GUID, HSTRING, Interface as _, PCWSTR, PWSTR};
+use windows::core::{GUID, HSTRING, Interface as _, PCSTR, PCWSTR, PWSTR};
 
 /// Side of the extracted command icon in pixels. The menu renders it at
 /// 16px; extracting at 2x keeps it sharp on scaled displays at a cost of a
@@ -299,22 +320,25 @@ fn read_value(subkey: &str, value: &str) -> Option<String> {
 /// Directories that can hold an installed package. `%ProgramFiles%` covers
 /// the system volume; a package installed to any other volume lands in a
 /// `WindowsApps` folder at its root.
-fn install_roots() -> &'static [PathBuf] {
-    static ROOTS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
-        let mut roots = Vec::new();
-        for variable in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-            if let Ok(value) = std::env::var(variable) {
-                roots.push(PathBuf::from(value).join("WindowsApps"));
-            }
+///
+/// Re-read rather than cached for the process: a volume mounted, a USB drive
+/// plugged in or a package installed while dae runs must show up without a
+/// restart, and the answer is one registry-free `sysinfo` refresh. The scan
+/// itself is cached separately in [`registrations`], so a right-click does not
+/// pay for this either.
+fn install_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for variable in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Ok(value) = std::env::var(variable) {
+            roots.push(PathBuf::from(value).join("WindowsApps"));
         }
-        for disk in sysinfo::Disks::new_with_refreshed_list().list() {
-            roots.push(disk.mount_point().join("WindowsApps"));
-        }
-        roots.sort();
-        roots.dedup();
-        roots
-    });
-    &ROOTS
+    }
+    for disk in sysinfo::Disks::new_with_refreshed_list().list() {
+        roots.push(disk.mount_point().join("WindowsApps"));
+    }
+    roots.sort();
+    roots.dedup();
+    roots
 }
 
 /// The install directory and manifest text of one package.
@@ -327,9 +351,41 @@ fn read_manifest(full_name: &str) -> Option<(PathBuf, String)> {
         .map(|root| root.join(full_name))
         .find(|directory| directory.join("AppxManifest.xml").is_file())
         .and_then(|directory| {
-            let xml = std::fs::read_to_string(directory.join("AppxManifest.xml")).ok()?;
+            let bytes = std::fs::read(directory.join("AppxManifest.xml")).ok()?;
+            let xml = decode_manifest(&bytes)?;
             Some((directory, xml))
         })
+}
+
+/// Decodes a manifest the way the packaging tools write it.
+///
+/// The AppX schema requires UTF-8, but packages produced by some third-party
+/// toolchains (and unpacked/repacked manifests) are UTF-16LE with a BOM. The
+/// shell's own readers accept both, and a manifest refused here would silently
+/// drop every verb its package declares, so both are decoded.
+fn decode_manifest(bytes: &[u8]) -> Option<String> {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => {
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        [0xFE, 0xFF, rest @ ..] => {
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
+                .collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        [0xEF, 0xBB, 0xBF, rest @ ..] => Some(String::from_utf8_lossy(rest).into_owned()),
+        bytes => Some(String::from_utf8_lossy(bytes).into_owned()),
+    }
 }
 
 /// The scan, cached. A right-click must not re-read every manifest, and a
@@ -360,6 +416,11 @@ fn registrations() -> Vec<Registration> {
 #[derive(Default)]
 struct CommandCache {
     commands: HashMap<String, IExplorerCommand>,
+    /// Legacy `IContextMenu` handlers, keyed by CLSID. In-process DLLs, cached
+    /// for the same reason as the packaged ones: a handler keeps per-selection
+    /// state between `QueryContextMenu` and `InvokeCommand`, and re-activating
+    /// it per right-click would re-read its own configuration.
+    legacy: HashMap<String, IContextMenu>,
     /// Insertion order, for eviction.
     order: VecDeque<String>,
     /// CLSIDs that refused to activate, with the failure for the log. Kept
@@ -416,6 +477,42 @@ impl CommandCache {
         let resolved = resolve_icon(spec);
         self.icons.insert(spec.to_string(), resolved.clone());
         resolved
+    }
+
+    /// Activates a legacy `shellex` handler, without evicting anything: these
+    /// are loaded DLLs, and one object is a few kilobytes of vtable next to the
+    /// module image already mapped in.
+    fn legacy(&mut self, clsid: &str) -> Option<IContextMenu> {
+        if let Some(handler) = self.legacy.get(clsid) {
+            return Some(handler.clone());
+        }
+        if let Some(failure) = self.broken.get(&format!("legacy:{clsid}")) {
+            let _ = failure;
+            return None;
+        }
+        let Some(id) = parse_guid(clsid) else {
+            self.broken
+                .insert(format!("legacy:{clsid}"), "malformed CLSID".into());
+            return None;
+        };
+
+        // SAFETY: `id` is an initialized GUID. `CLSCTX_ALL` so a handler
+        // registered behind a surrogate still activates; the shell's own
+        // menu also activates these in process, which is the normal case.
+        let activated: windows::core::Result<IContextMenu> =
+            unsafe { CoCreateInstance(&id, None, CLSCTX_ALL) };
+
+        match activated {
+            Ok(handler) => {
+                self.legacy.insert(clsid.to_string(), handler.clone());
+                Some(handler)
+            }
+            Err(error) => {
+                self.broken
+                    .insert(format!("legacy:{clsid}"), error.to_string());
+                None
+            }
+        }
     }
 }
 
@@ -747,6 +844,16 @@ impl TargetContext {
             perceived_type,
         })
     }
+
+    /// The folder's own empty area: the folder item is what a handler runs on,
+    /// but only background verbs apply.
+    fn resolve_background(primary: &str) -> Result<Self, FileSystemError> {
+        Ok(Self {
+            selection: Selection::background(primary)?,
+            prog_id: String::new(),
+            perceived_type: String::new(),
+        })
+    }
 }
 
 fn resolve_prog_id(extension: &str) -> String {
@@ -898,17 +1005,22 @@ fn load_indirect_string(raw: &str) -> String {
 /// `SystemFileAssociations\...`, or `ProgID`; `false` for wildcards).
 fn item_type_matches(item_type: &str, target: &TargetContext) -> Option<bool> {
     let selection = &target.selection;
+    let background = selection.kind == SelectionKind::Background;
     match item_type {
         // Files only: Explorer's `*` is every file, including extensionless ones.
         "*" => (selection.kind == SelectionKind::File).then_some(false),
-        "AllFilesystemObjects" => Some(false),
-        "Directory" => (selection.kind == SelectionKind::Directory).then_some(false),
-        // A folder's own background is a surface dae's per-entry menu lacks.
-        "Directory\\Background" | "DesktopBackground" => None,
-        value if value.starts_with('.') => {
-            (selection.kind == SelectionKind::File && selection.extension == value.to_lowercase())
-                .then_some(true)
+        // A folder's own background is a different surface; files and folders
+        // both get this one, but the background does not.
+        "AllFilesystemObjects" => {
+            (selection.kind != SelectionKind::Background).then_some(false)
         }
+        "Directory" => (selection.kind == SelectionKind::Directory).then_some(false),
+        "Directory\\Background" => background.then_some(false),
+        // The desktop is not one of dae's surfaces.
+        "DesktopBackground" => None,
+        value if value.starts_with('.') => (selection.kind == SelectionKind::File
+            && selection.extension == value.to_lowercase())
+        .then_some(true),
         value if value.len() > "SystemFileAssociations\\".len()
             && value[.."SystemFileAssociations\\".len()]
                 .eq_ignore_ascii_case("SystemFileAssociations\\") =>
@@ -1033,15 +1145,27 @@ struct StaticVerb {
     icon_spec: Option<String>,
     specific: bool,
     separator_before: bool,
+    /// The verb's own `SubCommands` / `ExtendedSubCommandsKey` flyout. A verb
+    /// with children has no command of its own.
+    children: Vec<StaticVerb>,
 }
 
 fn static_shell_roots(target: &TargetContext) -> Vec<(String, bool)> {
     let mut roots = Vec::new();
-    if target.selection.kind == SelectionKind::Directory {
-        roots.push((r"Directory\shell".to_owned(), false));
-        roots.push((r"Folder\shell".to_owned(), false));
-        roots.push((r"AllFilesystemObjects\shell".to_owned(), false));
-        return roots;
+    match target.selection.kind {
+        SelectionKind::Background => {
+            // Explorer's empty-area menu is a surface of its own: the folder
+            // item is passed to the handler, but only these verbs apply.
+            roots.push((r"Directory\Background\shell".to_owned(), false));
+            return roots;
+        }
+        SelectionKind::Directory => {
+            roots.push((r"Directory\shell".to_owned(), false));
+            roots.push((r"Folder\shell".to_owned(), false));
+            roots.push((r"AllFilesystemObjects\shell".to_owned(), false));
+            return roots;
+        }
+        SelectionKind::File => {}
     }
 
     if !target.prog_id.is_empty() {
@@ -1155,12 +1279,20 @@ fn collect_static_verbs(target: &TargetContext, multi_select: bool) -> Vec<Stati
 }
 
 fn read_static_verb(subkey: &str, specific: bool, multi_select: bool) -> Option<StaticVerb> {
+    read_static_verb_at(subkey, specific, multi_select, 0)
+}
+
+fn read_static_verb_at(
+    subkey: &str,
+    specific: bool,
+    multi_select: bool,
+    depth: u32,
+) -> Option<StaticVerb> {
     for flag in [
         "LegacyDisable",
         "ProgrammaticAccessOnly",
         "Extended",
         "OnlyInBrowserWindow",
-        "SubCommands",
         "CommandStateHandler",
         "ExplorerCommandHandler",
     ] {
@@ -1170,6 +1302,63 @@ fn read_static_verb(subkey: &str, specific: bool, multi_select: bool) -> Option<
     }
     if read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("AppliesTo")).is_some() {
         return None;
+    }
+
+    let raw_title = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("MUIVerb"))
+        .or_else(|| read_registry_string(HKEY_CLASSES_ROOT, subkey, None))?;
+    let label = strip_label_markup(&load_indirect_string(&raw_title));
+    if label.trim().is_empty() {
+        return None;
+    }
+    let separator_before = has_hkcr_value(subkey, "SeparatorBefore");
+    let icon_spec = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("Icon"));
+
+    // A parent verb is declared by its child list, not by a command: `SubCommands`
+    // names them inline, `ExtendedSubCommandsKey` points at a key whose `shell`
+    // subkey holds them. Both are how the pre-Win11 menus spell a flyout.
+    let children = if let Some(names) =
+        read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("SubCommands"))
+    {
+        read_static_children(
+            subkey,
+            names.split(';').map(str::trim).filter(|name| !name.is_empty()),
+            specific,
+            multi_select,
+            depth,
+        )
+    } else if let Some(extended) =
+        read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("ExtendedSubCommandsKey"))
+    {
+        let shell_root = format!(r"{}\shell", extended.trim_matches('\\'));
+        let names: Vec<String> = open_key_in(HKEY_CLASSES_ROOT, &shell_root)
+            .map(|key| {
+                let mut names = Vec::new();
+                let mut index = 0;
+                while let Some(name) = enum_key(key, index) {
+                    index += 1;
+                    names.push(name);
+                }
+                // SAFETY: the handle came from `open_key_in` and is closed once.
+                unsafe {
+                    let _ = RegCloseKey(key);
+                }
+                names
+            })
+            .unwrap_or_default();
+        read_static_children(&shell_root, names.iter().map(String::as_str), specific, multi_select, depth)
+    } else {
+        Vec::new()
+    };
+
+    if !children.is_empty() {
+        return Some(StaticVerb {
+            subkey: subkey.to_owned(),
+            label,
+            icon_spec,
+            specific,
+            separator_before,
+            children,
+        });
     }
 
     if multi_select {
@@ -1186,14 +1375,7 @@ fn read_static_verb(subkey: &str, specific: bool, multi_select: bool) -> Option<
     }
     let command = read_registry_string(HKEY_CLASSES_ROOT, &command_key, None)?;
 
-    let raw_title = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("MUIVerb"))
-        .or_else(|| read_registry_string(HKEY_CLASSES_ROOT, subkey, None))?;
-    let label = strip_label_markup(&load_indirect_string(&raw_title));
-    if label.trim().is_empty() {
-        return None;
-    }
-
-    let icon_spec = read_registry_string(HKEY_CLASSES_ROOT, subkey, Some("Icon")).or_else(|| {
+    let icon_spec = icon_spec.or_else(|| {
         let argv = split_command(&command);
         let program = argv.first()?;
         if is_generic_command_host(program) {
@@ -1203,15 +1385,327 @@ fn read_static_verb(subkey: &str, specific: bool, multi_select: bool) -> Option<
         }
     });
 
-    let separator_before = has_hkcr_value(subkey, "SeparatorBefore");
-
     Some(StaticVerb {
         subkey: subkey.to_owned(),
         label,
         icon_spec,
         specific,
         separator_before,
+        children: Vec::new(),
     })
+}
+
+/// Resolves the verbs a parent's child names refer to.
+///
+/// The shell accepts the children under the parent's own `shell` subkey
+/// (`...\shell\<parent>\shell\<child>`) and, for `ExtendedSubCommandsKey`
+/// targets, directly under the named key's `shell`. Both layouts are tried, so
+/// a menu written either way renders.
+fn read_static_children<'a>(
+    parent: &str,
+    names: impl Iterator<Item = &'a str>,
+    specific: bool,
+    multi_select: bool,
+    depth: u32,
+) -> Vec<StaticVerb> {
+    if depth >= COMMAND_DEPTH {
+        return Vec::new();
+    }
+    let parent_shell = parent.strip_suffix(r"\shell").unwrap_or(parent);
+    let mut verbs = Vec::new();
+    for name in names {
+        let candidates = [
+            format!(r"{parent}\shell\{name}"),
+            format!(r"{parent}\{name}"),
+            format!(r"{parent_shell}\shell\{name}"),
+        ];
+        for candidate in candidates {
+            if let Some(verb) = read_static_verb_at(&candidate, specific, multi_select, depth + 1) {
+                verbs.push(verb);
+                break;
+            }
+        }
+    }
+    verbs
+}
+
+const LEGACY_ID_PREFIX: &str = "legacy:";
+
+/// A legacy `shellex` handler: an in-process DLL behind `IContextMenu`.
+#[derive(Debug, Clone)]
+struct LegacyHandler {
+    clsid: String,
+    specific: bool,
+}
+
+/// The `shellex\ContextMenuHandlers` roots for this selection.
+///
+/// Windows looks these up exactly where it looks up static verbs, with one
+/// addition: a folder's background has handlers of its own even though it has
+/// no matching file type.
+fn legacy_shell_roots(target: &TargetContext) -> Vec<(String, bool)> {
+    let mut roots = Vec::new();
+    match target.selection.kind {
+        SelectionKind::Background => {
+            roots.push((r"Directory\Background".to_owned(), false));
+            return roots;
+        }
+        SelectionKind::Directory => {
+            roots.push((r"Directory".to_owned(), false));
+            roots.push((r"Folder".to_owned(), false));
+            roots.push((r"AllFilesystemObjects".to_owned(), false));
+            return roots;
+        }
+        SelectionKind::File => {}
+    }
+    if !target.prog_id.is_empty() {
+        roots.push((target.prog_id.clone(), true));
+    }
+    if !target.selection.extension.is_empty() {
+        roots.push((target.selection.extension.clone(), true));
+        roots.push((
+            format!(r"SystemFileAssociations\{}", target.selection.extension),
+            true,
+        ));
+    }
+    if !target.perceived_type.is_empty() {
+        roots.push((
+            format!(r"SystemFileAssociations\{}", target.perceived_type),
+            true,
+        ));
+    }
+    roots.push(("*".to_owned(), false));
+    roots.push((r"AllFilesystemObjects".to_owned(), false));
+    roots
+}
+
+/// The CLSIDs of every legacy handler registered for this selection, one entry
+/// per CLSID, with `specific` set when any registration was type-specific.
+fn collect_legacy_handlers(target: &TargetContext) -> Vec<LegacyHandler> {
+    let mut handlers: Vec<LegacyHandler> = Vec::new();
+    for (root, specific) in legacy_shell_roots(target) {
+        let key_path = format!(r"{root}\shellex\ContextMenuHandlers");
+        let Some(key) = open_key_in(HKEY_CLASSES_ROOT, &key_path) else {
+            continue;
+        };
+        let mut index = 0;
+        while let Some(name) = enum_key(key, index) {
+            index += 1;
+            let subkey = format!(r"{key_path}\{name}");
+            let Some(clsid) = read_registry_string(HKEY_CLASSES_ROOT, &subkey, None) else {
+                continue;
+            };
+            let clsid = clsid.trim().to_uppercase();
+            if parse_guid(&clsid).is_none() {
+                continue;
+            }
+            match handlers.iter_mut().find(|handler| handler.clsid == clsid) {
+                Some(handler) => handler.specific |= specific,
+                None => handlers.push(LegacyHandler { clsid, specific }),
+            }
+        }
+        // SAFETY: `key` came from `open_key_in` and is closed once.
+        unsafe {
+            let _ = RegCloseKey(key);
+        };
+    }
+    handlers
+}
+
+/// The data object a legacy handler is initialized with: the selection as
+/// shell items, which is where `CF_HDROP`, the ID list array and the other
+/// formats the handler may ask for come from.
+///
+/// The handlers receive one folder and children relative to it, exactly like
+/// Explorer. A selection spanning several folders is rejected: `IContextMenu`
+/// has no representation for it, and Explorer does not build one either.
+fn selection_data_object(paths: &[String]) -> Option<IDataObject> {
+    let first = Path::new(paths.first()?);
+    let folder = first.parent()?.to_path_buf();
+    if !paths
+        .iter()
+        .all(|path| Path::new(path).parent().is_some_and(|parent| parent == folder))
+    {
+        return None;
+    }
+
+    // SAFETY: every pointer below is freed with the allocator that produced
+    // it, after `SHCreateDataObject` has copied what it keeps.
+    unsafe {
+        let folder_item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(folder.to_string_lossy().as_ref()), None)
+                .ok()?;
+        let folder_pidl = SHGetIDListFromObject(&folder_item).ok()?;
+
+        let mut absolute: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
+        let mut children: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+        let mut failure = false;
+        for path in paths {
+            let item: IPersistIDList = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                &HSTRING::from(path.as_str()),
+                None,
+            )
+            .and_then(|item| item.cast())
+            .ok()?;
+            let Ok(id) = item.GetIDList() else {
+                failure = true;
+                break;
+            };
+            absolute.push(id);
+            let mut last = std::ptr::null_mut();
+            // SAFETY: `id` is a live absolute ID list.
+            let bound = SHBindToParent::<IShellFolder>(id, Some(&mut last));
+            if bound.is_err() || last.is_null() {
+                failure = true;
+                break;
+            }
+            children.push(last as *const ITEMIDLIST);
+        }
+
+        let created = if failure || children.len() != paths.len() {
+            None
+        } else {
+            SHCreateDataObject::<_, IDataObject>(
+                Some(folder_pidl),
+                Some(&children),
+                None::<&IDataObject>,
+            )
+                .ok()
+        };
+
+        // SAFETY: one free per allocation above.
+        CoTaskMemFree(Some(folder_pidl as *const c_void));
+        for id in absolute {
+            CoTaskMemFree(Some(id as *const c_void));
+        }
+        created
+    }
+}
+
+/// Shows a legacy handler's menu in a temporary `HMENU` and converts it into
+/// rows. Runs on the apartment thread, like every other provider call.
+fn build_legacy_menu(
+    cache: &mut CommandCache,
+    handler: &LegacyHandler,
+    data: &IDataObject,
+    specific: bool,
+) -> Vec<ShellCommand> {
+    let Some(menu_handler) = cache.legacy(&handler.clsid) else {
+        return Vec::new();
+    };
+
+    // SAFETY: the handler was activated in this apartment; `data` outlives the
+    // call; the menu is created and destroyed on the same thread.
+    unsafe {
+        if let Ok(extension) = menu_handler.cast::<IShellExtInit>() {
+            let _ = extension.Initialize(None, data, None);
+        }
+        let Ok(menu) = CreatePopupMenu() else {
+            return Vec::new();
+        };
+        let queried = menu_handler.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_EXPLORE);
+        let rows = if queried.is_err() {
+            Vec::new()
+        } else {
+            legacy_menu_rows(menu, &handler.clsid, specific, 0)
+        };
+        let _ = DestroyMenu(menu);
+        rows
+    }
+}
+
+/// The maximum nesting depth converted out of an `HMENU`. Menus in the wild are
+/// one or two levels; a provider that recurses further is cut off rather than
+/// allowed to build an unbounded tree.
+const LEGACY_MENU_DEPTH: u32 = 3;
+
+fn legacy_menu_rows(
+    menu: HMENU,
+    clsid: &str,
+    specific: bool,
+    depth: u32,
+) -> Vec<ShellCommand> {
+    let mut rows = Vec::new();
+    let mut separator_before = false;
+    // SAFETY: `menu` is a live menu handle owned by the caller.
+    let count = unsafe { GetMenuItemCount(Some(menu)) };
+    for position in 0..count.max(0) as u32 {
+        // SAFETY: `position` is inside the menu's item range.
+        let state = unsafe { GetMenuState(menu, position, MF_BYPOSITION) };
+        if state == u32::MAX {
+            continue;
+        }
+        let flags = windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS(state);
+        if flags & MF_SEPARATOR != windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS(0) {
+            separator_before = true;
+            continue;
+        }
+        // An owner-drawn item carries its text in the application, not in the
+        // menu; nothing here can read it, and a blank row is worse than none.
+        if flags & MF_OWNERDRAW != windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS(0) {
+            continue;
+        }
+
+        let label = menu_label(menu, position);
+        if label.trim().is_empty() {
+            continue;
+        }
+        let disabled = flags & MF_GRAYED != windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS(0);
+
+        if flags & MF_POPUP != windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS(0) {
+            let children = if depth + 1 < LEGACY_MENU_DEPTH {
+                // SAFETY: `position` names a submenu of `menu`.
+                let submenu = unsafe { GetSubMenu(menu, position as i32) };
+                if submenu.is_invalid() {
+                    Vec::new()
+                } else {
+                    legacy_menu_rows(submenu, clsid, specific, depth + 1)
+                }
+            } else {
+                Vec::new()
+            };
+            if children.is_empty() {
+                continue;
+            }
+            rows.push(ShellCommand {
+                id: format!("{LEGACY_ID_PREFIX}{clsid}#menu:{position}"),
+                label,
+                icon_data_url: None,
+                group: None,
+                separator_before: std::mem::take(&mut separator_before),
+                disabled,
+                specific,
+                children,
+            });
+            continue;
+        }
+
+        // SAFETY: `position` names a command item of `menu`.
+        let command = unsafe { GetMenuItemID(menu, position as i32) };
+        rows.push(ShellCommand {
+            id: format!("{LEGACY_ID_PREFIX}{clsid}#{command}"),
+            label,
+            icon_data_url: None,
+            group: None,
+            separator_before: std::mem::take(&mut separator_before),
+            disabled,
+            specific,
+            children: Vec::new(),
+        });
+    }
+    rows
+}
+
+/// Reads a menu item's visible text.
+fn menu_label(menu: HMENU, position: u32) -> String {
+    let mut buffer = [0u16; 512];
+    // SAFETY: `buffer` is a valid out-slice; `position` is inside the menu.
+    let copied = unsafe { GetMenuStringW(menu, position, Some(&mut buffer), MF_BYPOSITION) };
+    if copied <= 0 {
+        return String::new();
+    }
+    let units = (copied as usize).min(buffer.len());
+    strip_label_markup(&String::from_utf16_lossy(&buffer[..units]))
 }
 
 fn is_valid_static_subkey(subkey: &str) -> bool {
@@ -1385,42 +1879,75 @@ fn split_command(command: &str) -> Vec<String> {
     argv
 }
 
+/// Everything the blocking half of a menu request resolves.
+struct Gathered {
+    candidates: Vec<(String, String, Option<String>, bool)>,
+    static_verbs: Vec<StaticVerb>,
+    legacy_handlers: Vec<LegacyHandler>,
+}
+
+/// The registry/manifest half of a request. Real I/O, kept off the COM
+/// apartment like every other scan.
+fn gather(target: &TargetContext, paths: &[String]) -> Result<Gathered, FileSystemError> {
+    let mut by_clsid: HashMap<String, (String, Option<String>, bool)> = HashMap::new();
+    for registration in registrations() {
+        let Some(specific) = item_type_matches(&registration.item_type, target) else {
+            continue;
+        };
+        by_clsid
+            .entry(registration.clsid)
+            .and_modify(|entry| entry.2 |= specific)
+            .or_insert((registration.app, registration.app_icon, specific));
+    }
+    Ok(Gathered {
+        candidates: by_clsid
+            .into_iter()
+            .map(|(clsid, (app, app_icon, specific))| (clsid, app, app_icon, specific))
+            .collect(),
+        static_verbs: collect_static_verbs(target, paths.len() > 1),
+        legacy_handlers: collect_legacy_handlers(target),
+    })
+}
+
+async fn answered(gathered: Gathered, paths: Vec<String>) -> Result<Vec<ShellCommand>, FileSystemError> {
+    if gathered.candidates.is_empty()
+        && gathered.static_verbs.is_empty()
+        && gathered.legacy_handlers.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    host()?
+        .run(move |cache| build_menu(cache, &gathered, &paths))
+        .await
+}
+
 pub(super) async fn list(
     paths: Vec<String>,
     primary: String,
 ) -> Result<Vec<ShellCommand>, FileSystemError> {
     let selection_paths = paths.clone();
-    let (candidates, static_verbs) = tokio::task::spawn_blocking(move || {
+    let gathered = tokio::task::spawn_blocking(move || {
         let target = TargetContext::resolve(&primary, &selection_paths)?;
-        // The scan reads the registry and a dozen manifests: real I/O, kept
-        // off both the webview's command thread and the COM apartment.
-        let mut by_clsid: HashMap<String, (String, Option<String>, bool)> = HashMap::new();
-        for registration in registrations() {
-            let Some(specific) = item_type_matches(&registration.item_type, &target) else {
-                continue;
-            };
-            by_clsid
-                .entry(registration.clsid)
-                .and_modify(|entry| entry.2 |= specific)
-                .or_insert((registration.app, registration.app_icon, specific));
-        }
-        let candidates: Vec<(String, String, Option<String>, bool)> = by_clsid
-            .into_iter()
-            .map(|(clsid, (app, app_icon, specific))| (clsid, app, app_icon, specific))
-            .collect();
-        let static_verbs = collect_static_verbs(&target, selection_paths.len() > 1);
-        Ok::<_, FileSystemError>((candidates, static_verbs))
+        gather(&target, &selection_paths)
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))??;
 
-    if candidates.is_empty() && static_verbs.is_empty() {
-        return Ok(Vec::new());
-    }
+    answered(gathered, paths).await
+}
 
-    host()?
-        .run(move |cache| build_menu(cache, &candidates, &static_verbs, &paths))
-        .await
+/// The folder's empty area (`Directory\Background`). The folder itself is the
+/// shell item every handler receives, exactly as in Explorer.
+pub(super) async fn list_background(primary: String) -> Result<Vec<ShellCommand>, FileSystemError> {
+    let folder = primary.clone();
+    let gathered = tokio::task::spawn_blocking(move || {
+        let target = TargetContext::resolve_background(&primary)?;
+        gather(&target, std::slice::from_ref(&primary))
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))??;
+
+    answered(gathered, vec![folder]).await
 }
 
 pub(super) async fn invoke(
@@ -1434,93 +1961,267 @@ pub(super) async fn invoke(
             .await
             .map_err(|error| FileSystemError::Internal(error.to_string()))?;
     }
+    if let Some(rest) = id.strip_prefix(LEGACY_ID_PREFIX) {
+        let rest = rest.to_owned();
+        return host()?
+            .run(move |cache| invoke_legacy(cache, &rest, &paths))
+            .await
+            .and_then(|result| result);
+    }
 
-    let clsid = id;
     host()?
-        .run(move |cache| {
-            let Some(command) = cache.command(&clsid) else {
-                return Err(FileSystemError::InvalidInput(format!(
-                    "fs.shell_command_unknown: {clsid}"
-                )));
-            };
-            let array = shell_item_array(&paths)?;
-            // SAFETY: both arguments are valid, and `Invoke` is the
-            // provider's own entry point — it may run for as long as its app
-            // takes to start.
-            unsafe { command.Invoke(&array, None) }
-                .map_err(|error| FileSystemError::Internal(error.to_string()))
-        })
-        .await?
+        .run(move |cache| invoke_explorer(cache, &id, &paths))
+        .await
+        .and_then(|result| result)
+}
+
+/// `CMIC_MASK_UNICODE`: `lpVerbW` carries the verb instead of `lpVerb`. The
+/// `windows` crate does not export the flag, so it is spelled here.
+const CMIC_MASK_UNICODE_VALUE: u32 = 0x0000_4000;
+
+/// Runs a legacy handler's command. The handler is initialized again, exactly
+/// as it was when the menu was built, because the command id it reported is
+/// only meaningful for the selection it saw then.
+fn invoke_legacy(
+    cache: &mut CommandCache,
+    rest: &str,
+    paths: &[String],
+) -> Result<(), FileSystemError> {
+    let (clsid, command) = rest.split_once('#').ok_or_else(|| {
+        FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {rest}"))
+    })?;
+    let command: u32 = command.trim().parse().map_err(|_| {
+        // `menu:<position>` names a flyout parent, which has no action.
+        FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {rest}"))
+    })?;
+
+    let handler = cache.legacy(clsid).ok_or_else(|| {
+        FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {clsid}"))
+    })?;
+    let data = selection_data_object(paths).ok_or_else(|| {
+        FileSystemError::Unsupported("fs.shell_command_legacy_selection".into())
+    })?;
+
+    // SAFETY: the handler lives in this apartment, the data object outlives
+    // the call, and the menu exists only to re-establish the item ids.
+    unsafe {
+        if let Ok(extension) = handler.cast::<IShellExtInit>() {
+            let _ = extension.Initialize(None, &data, None);
+        }
+        let menu = CreatePopupMenu()
+            .map_err(|error| FileSystemError::Internal(error.to_string()))?;
+        let queried = handler.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_EXPLORE);
+        let _ = DestroyMenu(menu);
+        queried.ok().map_err(|error| {
+            FileSystemError::Internal(format!("fs.shell_command_legacy: {error}"))
+        })?;
+
+        let offset = command.saturating_sub(1);
+        let info = CMINVOKECOMMANDINFOEX {
+            cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+            fMask: CMIC_MASK_UNICODE_VALUE,
+            hwnd: GetForegroundWindow(),
+            lpVerb: PCSTR(offset as usize as *const u8),
+            lpVerbW: PCWSTR(offset as usize as *const u16),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        handler
+            .InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO)
+            .map_err(|error| FileSystemError::Internal(error.to_string()))
+    }
+}
+
+/// Runs a packaged verb, descending `EnumSubCommands` as far as the id names.
+fn invoke_explorer(
+    cache: &mut CommandCache,
+    id: &str,
+    paths: &[String],
+) -> Result<(), FileSystemError> {
+    let mut parts = id.split('#');
+    let clsid = parts.next().unwrap_or_default();
+    let Some(mut command) = cache.command(clsid) else {
+        return Err(FileSystemError::InvalidInput(format!(
+            "fs.shell_command_unknown: {id}"
+        )));
+    };
+
+    for part in parts {
+        let index: u32 = part.parse().map_err(|_| {
+            FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {id}"))
+        })?;
+        // SAFETY: the enumerator and the command live in this apartment.
+        let child = unsafe {
+            command.EnumSubCommands().ok().and_then(|enumerator| {
+                enumerator.Skip(index).ok()?;
+                let mut slot = [None];
+                if enumerator.Next(&mut slot, None).is_err() {
+                    return None;
+                }
+                slot[0].take()
+            })
+        };
+        command = child.ok_or_else(|| {
+            FileSystemError::InvalidInput(format!("fs.shell_command_unknown: {id}"))
+        })?;
+    }
+
+    let array = shell_item_array(paths)?;
+    // SAFETY: both arguments are valid, and `Invoke` is the provider's own
+    // entry point — it may run for as long as its app takes to start.
+    unsafe { command.Invoke(&array, None) }
+        .map_err(|error| FileSystemError::Internal(error.to_string()))
+}
+
+/// How deep a provider's flyout is expanded. Menus in the wild are one level
+/// deep; the cap keeps a provider that recurses forever from stalling a
+/// right-click, and deeper levels still open from the provider itself.
+const COMMAND_DEPTH: u32 = 3;
+
+/// Interrogates one packaged command into a row, or nothing when the selection
+/// cannot see it.
+fn explorer_row(
+    cache: &mut CommandCache,
+    command: &IExplorerCommand,
+    array: &IShellItemArray,
+    id: String,
+    specific: bool,
+    app: &str,
+    app_icon: &Option<String>,
+    depth: u32,
+) -> Option<(String, ShellCommand)> {
+    // SAFETY: `command` and `array` live in this apartment.
+    let flags = unsafe { command.GetFlags() }.unwrap_or(0);
+
+    // `false` asks for the fast answer, which is what Explorer does while
+    // assembling a menu.
+    let state = unsafe { command.GetState(array, false) }.ok()?;
+    if state & ECS_HIDDEN.0 as u32 != 0 {
+        return None;
+    }
+
+    let raw_label = take_pwstr(unsafe { command.GetTitle(array) }.ok())?;
+    let label = strip_label_markup(&raw_label);
+    if label.trim().is_empty() {
+        return None;
+    }
+
+    let icon_data_url = take_pwstr(unsafe { command.GetIcon(array) }.ok())
+        .and_then(|spec| cache.icon(&spec))
+        // A verb may declare no icon at all. The app's own logo is a better
+        // answer than an anonymous row, and it is what Explorer shows for a
+        // packaged command that has none.
+        .or_else(|| app_icon.clone());
+
+    let is_dropdown = flags & (ECF_HASSUBCOMMANDS.0 as u32 | ECF_ISDROPDOWN.0 as u32) != 0;
+    let children = if is_dropdown && depth < COMMAND_DEPTH {
+        explorer_children(cache, command, array, &id, specific, app, app_icon, depth)
+    } else {
+        Vec::new()
+    };
+
+    Some((
+        app.to_owned(),
+        ShellCommand {
+            id,
+            label,
+            icon_data_url,
+            group: None,
+            separator_before: flags & ECF_SEPARATORBEFORE.0 as u32 != 0,
+            disabled: state & ECS_DISABLED.0 as u32 != 0,
+            specific,
+            children,
+        },
+    ))
+}
+
+/// Expands `EnumSubCommands()` into child rows. Child ids append their index,
+/// which is how [`invoke_explorer`] finds them again.
+fn explorer_children(
+    cache: &mut CommandCache,
+    command: &IExplorerCommand,
+    array: &IShellItemArray,
+    parent_id: &str,
+    specific: bool,
+    app: &str,
+    app_icon: &Option<String>,
+    depth: u32,
+) -> Vec<ShellCommand> {
+    // SAFETY: the enumerator lives in this apartment and is walked here.
+    let Ok(enumerator) = (unsafe { command.EnumSubCommands() }) else {
+        return Vec::new();
+    };
+    let mut children = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let mut slot = [None];
+        // SAFETY: `slot` is a one-element out-slice.
+        if unsafe { enumerator.Next(&mut slot, None) }.is_err() {
+            break;
+        }
+        let Some(child) = slot[0].take() else {
+            break;
+        };
+        let id = format!("{parent_id}#{index}");
+        index += 1;
+        if let Some((_, row)) =
+            explorer_row(cache, &child, array, id, specific, app, app_icon, depth + 1)
+        {
+            children.push(row);
+        }
+    }
+    children
+}
+
+/// Converts a static verb and its `SubCommands` flyout into rows.
+fn static_command(cache: &mut CommandCache, verb: &StaticVerb) -> ShellCommand {
+    let icon_data_url = verb
+        .icon_spec
+        .as_deref()
+        .and_then(|spec| cache.icon(spec));
+    ShellCommand {
+        id: format!("{STATIC_ID_PREFIX}{}", verb.subkey),
+        label: verb.label.clone(),
+        icon_data_url,
+        group: None,
+        separator_before: verb.separator_before,
+        disabled: false,
+        specific: verb.specific,
+        children: verb
+            .children
+            .iter()
+            .map(|child| static_command(cache, child))
+            .collect(),
+    }
 }
 
 /// Activates and interrogates every candidate, dropping the ones this
 /// selection cannot show. Runs on the apartment thread.
-fn build_menu(
-    cache: &mut CommandCache,
-    candidates: &[(String, String, Option<String>, bool)],
-    static_verbs: &[StaticVerb],
-    paths: &[String],
-) -> Vec<ShellCommand> {
+fn build_menu(cache: &mut CommandCache, gathered: &Gathered, paths: &[String]) -> Vec<ShellCommand> {
     let mut rows = Vec::new();
     let mut seen_labels = std::collections::HashSet::new();
 
-    if !candidates.is_empty() {
+    if !gathered.candidates.is_empty() {
         match shell_item_array(paths) {
             Ok(array) => {
-                for (clsid, app, app_icon, specific) in candidates {
+                for (clsid, app, app_icon, specific) in &gathered.candidates {
                     let Some(command) = cache.command(clsid) else {
                         continue;
                     };
-
-                    let flags = unsafe { command.GetFlags() }.unwrap_or(0);
-                    if flags & ECF_HASSUBCOMMANDS.0 as u32 != 0
-                        || flags & ECF_ISDROPDOWN.0 as u32 != 0
-                    {
-                        // A flyout parent has no action of its own; rendering it as a
-                        // command would be a lie, and `EnumSubCommands` is not wired up
-                        // yet (see the module docs).
-                        continue;
-                    }
-
-                    // `false` asks for the fast answer, which is what Explorer does while
-                    // assembling a menu.
-                    let state = match unsafe { command.GetState(&array, false) } {
-                        Ok(state) => state,
-                        Err(_) => continue,
-                    };
-                    if state & ECS_HIDDEN.0 as u32 != 0 {
-                        continue;
-                    }
-
-                    let Some(raw_label) = take_pwstr(unsafe { command.GetTitle(&array) }.ok())
-                    else {
+                    let Some((app_name, row)) = explorer_row(
+                        cache,
+                        &command,
+                        &array,
+                        clsid.clone(),
+                        *specific,
+                        app,
+                        app_icon,
+                        0,
+                    ) else {
                         continue;
                     };
-                    let label = strip_label_markup(&raw_label);
-                    if label.trim().is_empty() {
-                        continue;
-                    }
-
-                    let icon_data_url = take_pwstr(unsafe { command.GetIcon(&array) }.ok())
-                        .and_then(|spec| cache.icon(&spec))
-                        // A verb may declare no icon at all. The app's own logo is a
-                        // better answer than an anonymous row, and it is what Explorer
-                        // shows for a packaged command that has none.
-                        .or_else(|| app_icon.clone());
-
-                    seen_labels.insert(label.to_lowercase());
-                    rows.push((
-                        app.clone(),
-                        ShellCommand {
-                            id: clsid.clone(),
-                            label,
-                            icon_data_url,
-                            group: None,
-                            separator_before: flags & ECF_SEPARATORBEFORE.0 as u32 != 0,
-                            disabled: state & ECS_DISABLED.0 as u32 != 0,
-                            specific: *specific,
-                        },
-                    ));
+                    seen_labels.insert(row.label.to_lowercase());
+                    rows.push((app_name, row));
                 }
             }
             Err(error) => {
@@ -1529,26 +2230,30 @@ fn build_menu(
         }
     }
 
-    for verb in static_verbs {
+    if !gathered.legacy_handlers.is_empty() {
+        match selection_data_object(paths) {
+            Some(data) => {
+                for handler in &gathered.legacy_handlers {
+                    for row in build_legacy_menu(cache, handler, &data, handler.specific) {
+                        // A legacy handler's menu can repeat a packaged row's
+                        // text; Explorer shows both, so both stay.
+                        rows.push((row.label.clone(), row));
+                    }
+                }
+            }
+            None => {
+                // A selection IContextMenu cannot represent (items from
+                // several folders). Packaged verbs still work.
+            }
+        }
+    }
+
+    for verb in &gathered.static_verbs {
         if !seen_labels.insert(verb.label.to_lowercase()) {
             continue;
         }
-        let icon_data_url = verb
-            .icon_spec
-            .as_deref()
-            .and_then(|spec| cache.icon(spec));
-        rows.push((
-            verb.label.clone(),
-            ShellCommand {
-                id: format!("{STATIC_ID_PREFIX}{}", verb.subkey),
-                label: verb.label.clone(),
-                icon_data_url,
-                group: None,
-                separator_before: verb.separator_before,
-                disabled: false,
-                specific: verb.specific,
-            },
-        ));
+        let row = static_command(cache, verb);
+        rows.push((row.label.clone(), row));
     }
 
     report_broken_once(cache);
@@ -1774,6 +2479,44 @@ mod tests {
             item_type_matches("systemfileassociations\\image", &img),
             Some(true)
         );
+    }
+
+    #[test]
+    fn the_background_is_its_own_surface() {
+        let background = target(SelectionKind::Background, "", "", "");
+        assert_eq!(
+            item_type_matches("Directory\\Background", &background),
+            Some(false)
+        );
+        assert_eq!(item_type_matches("Directory", &background), None);
+        assert_eq!(item_type_matches("*", &background), None);
+        assert_eq!(
+            item_type_matches("AllFilesystemObjects", &background),
+            None
+        );
+        // The other surfaces keep their meaning.
+        let directory = target(SelectionKind::Directory, "", "", "");
+        assert_eq!(
+            item_type_matches("Directory\\Background", &directory),
+            None
+        );
+    }
+
+    #[test]
+    fn decodes_manifests_in_both_encodings() {
+        let xml = r#"<Package><Applications/></Package>"#;
+        assert_eq!(decode_manifest(xml.as_bytes()).as_deref(), Some(xml));
+
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(xml.as_bytes());
+        assert_eq!(decode_manifest(&utf8_bom).as_deref(), Some(xml));
+
+        // UTF-16LE with the BOM the AppX tooling sometimes writes.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in xml.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_manifest(&utf16).as_deref(), Some(xml));
     }
 
     #[test]
@@ -2003,19 +2746,35 @@ mod tests {
             .to_string_lossy()
             .into_owned();
 
-        for (what, primary) in [("file", file), ("directory", directory)] {
+        for (what, primary) in [("file", file), ("directory", directory.clone())] {
             let paths = vec![primary.clone()];
             let items = block_on(list(paths, primary)).expect("listing shell commands");
             println!("\n{what}: {} commands", items.len());
-            for item in items {
-                println!(
-                    "  {:<28} group={:<22} icon={:<5} disabled={} {}",
-                    item.label,
-                    item.group.unwrap_or_else(|| "-".into()),
-                    item.icon_data_url.is_some(),
-                    item.disabled,
-                    item.id
-                );
+            print_rows(&items, 0);
+        }
+
+        // The folder's empty area is a menu of its own: only
+        // `Directory\Background` verbs may answer it.
+        let items =
+            block_on(list_background(directory.clone())).expect("listing background commands");
+        println!("\nbackground: {} commands", items.len());
+        print_rows(&items, 0);
+    }
+
+    fn print_rows(items: &[ShellCommand], depth: usize) {
+        for item in items {
+            println!(
+                "  {:indent$}{:<28} group={:<22} icon={:<5} disabled={} {}",
+                "",
+                item.label,
+                item.group.clone().unwrap_or_else(|| "-".into()),
+                item.icon_data_url.is_some(),
+                item.disabled,
+                item.id,
+                indent = depth * 2
+            );
+            if !item.children.is_empty() {
+                print_rows(&item.children, depth + 1);
             }
         }
     }

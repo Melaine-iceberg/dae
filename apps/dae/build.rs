@@ -88,6 +88,14 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/DialogHeader.qml", "qml/DialogHeader.qml"),
     ("../../qml/PropertiesDialog.qml", "qml/PropertiesDialog.qml"),
     ("../../qml/BulkRenameDialog.qml", "qml/BulkRenameDialog.qml"),
+    ("../../qml/ChecksumDialog.qml", "qml/ChecksumDialog.qml"),
+    (
+        "../../qml/DuplicateFinderDialog.qml",
+        "qml/DuplicateFinderDialog.qml",
+    ),
+    ("../../qml/ShelfPanel.qml", "qml/ShelfPanel.qml"),
+    // `Shimmer.qml` loads this baked shader by relative URL.
+    ("../../qml/shaders/shimmer.frag.qsb", "qml/shaders/shimmer.frag.qsb"),
     ("../../qml/MoveToDialog.qml", "qml/MoveToDialog.qml"),
     ("../../qml/LocksmithDialog.qml", "qml/LocksmithDialog.qml"),
     ("../../qml/OpenWithDialog.qml", "qml/OpenWithDialog.qml"),

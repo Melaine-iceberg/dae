@@ -1464,8 +1464,9 @@ Item {
         root.dragStarted = false
         root.dragPaths = []
 
-        if (root.model === null || root.searchModel !== null
-                || root.remote || index < 0)
+        // Remote and archive entries are draggable too: the engine turns them
+        // into Windows virtual files and extracts the bytes on drop.
+        if (root.model === null || root.searchModel !== null || index < 0)
             return
 
         const path = root.pathAtIndex(index)
@@ -1519,6 +1520,10 @@ Item {
     function startDrag(paths: list<string>, mode: string): void {
         if (paths.length === 0)
             return
+        // A virtual drag can only copy or link; saying "move" over an archive
+        // member or a server file would promise a delete that never happens.
+        if (root.remote && mode === "any")
+            mode = "copy"
         Workspace.startDragOut(paths, mode, String(Theme.accent), paths.length,
                               root.dragVerdictText(mode, paths.length),
                               String(Theme.ink), String(Theme.canvas))
@@ -2562,8 +2567,9 @@ Item {
                     Glyph {
                         anchors.centerIn: parent
                         kind: row.treeLoading ? "refresh" : "chevronRight"
-                        size: 11
-                        tone: row.treeLoading
+                        width: 11
+                        height: 11
+                        tint: row.treeLoading
                             ? Theme.accent
                             : (treeDisclosureArea.containsMouse ? Theme.ink : Theme.inkTertiary)
                         rotation: !row.treeLoading && row.treeExpanded ? 90 : 0

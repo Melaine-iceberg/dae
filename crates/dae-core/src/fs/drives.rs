@@ -283,10 +283,34 @@ fn encryption_native(mount_point: &str) -> Result<String, FileSystemError> {
 
 #[cfg(windows)]
 fn previous_versions_native(mount_point: &str) -> Result<(), FileSystemError> {
-    // The Properties sheet's Previous Versions tab is owned by the shell.
-    run("rundll32", &["shell32.dll,Control_RunDLL", mount_point])
-        .map(|_| ())
-        .map_err(|error| tool_error("rundll32", error))
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR};
+
+    // The Previous Versions page is a tab of the shell's Properties sheet, and
+    // the sheet is a shell COM object dispatched through the context handler:
+    // both need an STA on the calling thread. Qt may not have initialized one
+    // yet on the worker this runs on.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+
+    let verb = HSTRING::from("properties");
+    let volume = HSTRING::from(mount_point);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(volume.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is fully initialized, the strings outlive the call, and
+    // the shell copies what it keeps.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| {
+        FileSystemError::Internal(format!("Could not open the volume's properties: {error}"))
+    })
 }
 
 #[cfg(windows)]

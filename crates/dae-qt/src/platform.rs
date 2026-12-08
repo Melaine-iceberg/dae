@@ -146,24 +146,173 @@ fn open_with_desktop_handler(path: &str) -> Result<(), String> {
 
 /// Shows `path` selected in the platform file manager.
 pub fn reveal_path(path: &str) -> Result<(), String> {
-    let target = Path::new(path);
-    if !target.exists() {
-        return Err("Item not found".to_owned());
+    reveal_paths(std::slice::from_ref(&path.to_owned()))
+}
+
+/// Shows every path selected in the platform file manager.
+///
+/// Windows goes through `SHOpenFolderAndSelectItems`, which is what Explorer's
+/// own "Show in folder" uses: it reuses the window already showing that folder
+/// instead of starting a new `explorer.exe` per click, and it highlights the
+/// whole selection in one visit. The call takes items of one folder (an
+/// Explorer window can only select within one), so a selection spanning
+/// several folders is revealed folder by folder.
+pub fn reveal_paths(paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("Nothing to reveal".to_owned());
     }
 
     #[cfg(windows)]
     {
-        // A file is selected in its parent; a directory is opened directly.
-        let mut command = std::process::Command::new("explorer.exe");
-        if target.is_dir() {
-            command.arg(path);
-        } else {
-            command.arg("/select,").arg(path);
+        return reveal_paths_windows(paths);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut outcome = Ok(());
+        for path in paths {
+            if let Err(error) = reveal_one(path) {
+                outcome = Err(error);
+            }
         }
-        command
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        outcome
+    }
+}
+
+#[cfg(windows)]
+fn reveal_paths_windows(paths: &[String]) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, IShellFolder, SHBindToParent, SHGetIDListFromObject,
+        SHOpenFolderAndSelectItems,
+    };
+    use windows::core::HSTRING;
+
+    // A single folder is opened, not highlighted in its parent: that is what
+    // "show in folder" means for one folder, and it keeps a drive root from
+    // resolving to the desktop. Several entries are one selection, which can
+    // only be shown inside one window.
+    if paths.len() == 1 && Path::new(&paths[0]).is_dir() {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, PCWSTR};
+
+        let operation = HSTRING::from("open");
+        let file = HSTRING::from(paths[0].as_str());
+        // SAFETY: both HSTRINGs outlive the call.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                &operation,
+                &file,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW reports success as a value greater than 32.
+        return if result.0 as isize > 32 {
+            Ok(())
+        } else {
+            Err("The system could not open the folder".to_owned())
+        };
+    }
+
+    // One entry per parent folder, which is the unit `SHOpenFolderAndSelectItems`
+    // works in. Insertion order keeps the user's selection order.
+    let mut groups: Vec<(String, Vec<*mut ITEMIDLIST>)> = Vec::new();
+
+    for path in paths {
+        let wide = HSTRING::from(path.as_str());
+        // SAFETY: `wide` is a null-terminated wide string for the call.
+        let id = unsafe { ILCreateFromPathW(&wide) };
+        if id.is_null() {
+            // A path that vanished between the click and this call; the rest
+            // of the selection is still worth showing.
+            continue;
+        }
+        let parent = Path::new(path)
+            .parent()
+            .map(|parent| parent.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match groups.iter_mut().find(|(key, _)| *key == parent) {
+            Some((_, ids)) => ids.push(id),
+            None => groups.push((parent, vec![id])),
+        }
+    }
+
+    if groups.is_empty() {
+        return Err("Item not found".to_owned());
+    }
+
+    let mut failure = None;
+    for (_, ids) in groups {
+        let mut children: Vec<*const ITEMIDLIST> = Vec::with_capacity(ids.len());
+        let mut folder_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut bound_folder: Option<IShellFolder> = None;
+
+        for (index, id) in ids.iter().enumerate() {
+            let mut child = std::ptr::null_mut();
+            // SAFETY: `*id` is a live absolute ID list from `ILCreateFromPathW`.
+            match unsafe { SHBindToParent::<IShellFolder>(*id, Some(&mut child)) } {
+                Ok(folder) if !child.is_null() => {
+                    children.push(child as *const ITEMIDLIST);
+                    if index == 0 {
+                        bound_folder = Some(folder);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // With one item the shell derives the folder itself; with several the
+        // parent's ID list says which window to reuse.
+        if children.len() > 1
+            && let Some(folder) = bound_folder.as_ref()
+            && let Ok(pidl) = unsafe { SHGetIDListFromObject(folder) }
+        {
+            folder_pidl = pidl;
+        }
+
+        if !children.is_empty() {
+            // SAFETY: every pointer is live for the duration of the call; the
+            // shell copies what it keeps. `folder_pidl` is null or the parent
+            // of exactly these children.
+            let opened = unsafe {
+                SHOpenFolderAndSelectItems(folder_pidl, Some(&children), 0)
+            };
+            if let Err(error) = opened
+                && failure.is_none()
+            {
+                failure = Some(error.to_string());
+            }
+        }
+
+        if !folder_pidl.is_null() {
+            // SAFETY: from `SHGetIDListFromObject`, freed once.
+            unsafe { CoTaskMemFree(Some(folder_pidl as *const c_void)) };
+        }
+        for id in ids {
+            // SAFETY: from `ILCreateFromPathW`, freed once.
+            unsafe { CoTaskMemFree(Some(id as *const c_void)) };
+        }
+    }
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn reveal_one(path: &str) -> Result<(), String> {
+    let target = Path::new(path);
+    if !target.exists() {
+        return Err("Item not found".to_owned());
     }
 
     #[cfg(target_os = "macos")]
@@ -191,7 +340,7 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
         open_with_desktop_handler(&directory.to_string_lossy())
     }
 
-    #[cfg(not(any(windows, unix)))]
+    #[cfg(not(any(unix)))]
     {
         let _ = target;
         Err("this platform has no file manager".to_owned())

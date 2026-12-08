@@ -128,6 +128,18 @@ mod rows {
         /// at all, because none of the three mechanisms can address one.
         #[qslot]
         fn load(&mut self, paths: Vec<String>, primary: String) {
+            self.request(primary, paths, false);
+        }
+
+        /// Asks for the menu of a folder's empty area — Explorer's
+        /// `Directory\Background` surface. Only Windows declares such commands;
+        /// the other platforms answer with no rows.
+        #[qslot]
+        fn load_background(&mut self, directory: String) {
+            self.request(directory.clone(), vec![directory], true);
+        }
+
+        fn request(&mut self, primary: String, paths: Vec<String>, background: bool) {
             let generation = self.generation.wrapping_add(1);
             self.generation = generation;
 
@@ -143,7 +155,11 @@ mod rows {
 
             let handle = self.get_thread_handle();
             runtime::spawn(async move {
-                let result = shell_commands::list_shell_commands(paths, primary).await;
+                let result = if background {
+                    shell_commands::list_shell_background_commands(primary).await
+                } else {
+                    shell_commands::list_shell_commands(paths, primary).await
+                };
                 handle.invoke_mut(move |model| model.apply(generation, result));
             });
         }
@@ -247,6 +263,22 @@ mod rows {
                 .unwrap_or_default()
         }
 
+        /// The row's provider flyout, as a JSON array of menu entries, or an
+        /// empty string when the row has none.
+        ///
+        /// The menu is one flyout deep by construction; a provider that nests
+        /// further is flattened into that same flyout (the consumer prefixes a
+        /// header), so no command becomes unreachable. Entries already carry
+        /// the `shell:` prefix and the menu's own field names, and icon data
+        /// URLs are embedded rather than fetched through the model.
+        #[qslot]
+        fn submenu_at(&self, row: i32) -> String {
+            let Some(command) = self.rows.get(row as usize) else {
+                return String::new();
+            };
+            submenu_json(&command.children)
+        }
+
         #[qslot]
         fn disabled_at(&self, row: i32) -> bool {
             self.rows
@@ -265,6 +297,54 @@ mod rows {
     }
 }
 
+/// Encodes a provider flyout into the menu entries `Menu.qml` takes.
+///
+/// Recursive, because `Menu.qml` renders one flyout level; a nested flyout is
+/// emitted as a header row followed by its children, which keeps every command
+/// clickable without a second popup level.
+fn submenu_json(children: &[ShellCommand]) -> String {
+    if children.is_empty() {
+        return String::new();
+    }
+    let mut entries: Vec<serde_json::Value> = Vec::with_capacity(children.len());
+    for child in children {
+        if child.separator_before
+            && !entries
+                .last()
+                .is_some_and(|entry| entry.get("separator").is_some())
+        {
+            entries.push(serde_json::json!({ "separator": true }));
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert(
+            "id".into(),
+            serde_json::Value::String(format!("shell:{}", child.id)),
+        );
+        entry.insert(
+            "label".into(),
+            serde_json::Value::String(child.label.clone()),
+        );
+        entry.insert("enabled".into(), serde_json::Value::Bool(!child.disabled));
+        match child.icon_data_url.as_ref() {
+            Some(icon) => {
+                entry.insert("icon".into(), serde_json::Value::String(icon.clone()));
+            }
+            None => {
+                entry.insert("glyph".into(), serde_json::Value::String("external".into()));
+            }
+        }
+        if !child.children.is_empty() {
+            if let Ok(nested) =
+                serde_json::from_str::<serde_json::Value>(&submenu_json(&child.children))
+            {
+                entry.insert("submenu".into(), nested);
+            }
+        }
+        entries.push(serde_json::Value::Object(entry));
+    }
+    serde_json::Value::Array(entries).to_string()
+}
+
 pub use rows::ShellCommandModel;
 
 impl QmlElement for ShellCommandModel {
@@ -273,4 +353,47 @@ impl QmlElement for ShellCommandModel {
     const MINOR_VERSION: u8 = 0;
     const MAJOR_VERSION: u8 = 1;
     const IS_SINGLETON: bool = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(label: &str) -> ShellCommand {
+        ShellCommand {
+            id: label.to_lowercase(),
+            label: label.to_owned(),
+            icon_data_url: None,
+            group: None,
+            separator_before: false,
+            disabled: false,
+            specific: false,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_flyout_becomes_the_menu_entry_shape_qml_parses() {
+        let mut parent = command("Archive");
+        let mut second = command("Extract here");
+        second.separator_before = true;
+        second.disabled = true;
+        second.children.push(command("Extract to…"));
+        parent.children = vec![command("Open"), second];
+
+        let encoded = submenu_json(&parent.children);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&encoded).expect("json");
+        let entries = parsed.as_array().expect("array");
+        assert_eq!(entries[0]["id"], "shell:open");
+        assert_eq!(entries[0]["label"], "Open");
+        assert_eq!(entries[0]["enabled"], true);
+        // The separator is its own entry, before the row that asked for it.
+        assert_eq!(entries[1]["separator"], true);
+        assert_eq!(entries[2]["label"], "Extract here");
+        assert_eq!(entries[2]["enabled"], false);
+        assert_eq!(entries[2]["submenu"][0]["label"], "Extract to…");
+        // A provider without a flyout contributes no JSON at all.
+        assert_eq!(submenu_json(&[]), "");
+    }
 }

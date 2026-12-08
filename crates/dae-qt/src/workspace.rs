@@ -94,12 +94,69 @@ pub mod ffi {
         /// Called by the Qt style-hint watcher on the GUI thread.
         #[namespace = "dae_qt"]
         fn dae_qt_theme_changed(dark: bool);
+
+        /// Whether any path has no local file behind it, so the drag must be
+        /// built as a virtual file (`FileGroupDescriptorW` + `FileContents`).
+        /// Called from the drag bridge before it picks a drag implementation.
+        #[namespace = "dae_qt"]
+        fn dae_qt_virtual_drag_needed(paths: &[String]) -> bool;
+
+        /// Runs the OLE drag loop for virtual entries and returns the effect
+        /// the target performed. `bitmap` is an `HBITMAP` the C++ side owns.
+        #[namespace = "dae_qt"]
+        fn dae_qt_start_virtual_drag_rs(
+            paths: &[String],
+            actions: i32,
+            bitmap: u64,
+            offset_x: i32,
+            offset_y: i32,
+            width: i32,
+            height: i32,
+        ) -> i32;
     }
 }
 
 /// The C++ side of `QStyleHints::colorSchemeChanged`.
 fn dae_qt_theme_changed(dark: bool) {
     crate::system_watch::theme_changed(dark);
+}
+
+#[cfg(windows)]
+fn dae_qt_virtual_drag_needed(paths: &[String]) -> bool {
+    crate::virtual_file::needs_virtual_data_object(paths)
+}
+
+#[cfg(not(windows))]
+fn dae_qt_virtual_drag_needed(_paths: &[String]) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn dae_qt_start_virtual_drag_rs(
+    paths: &[String],
+    actions: i32,
+    bitmap: u64,
+    offset_x: i32,
+    offset_y: i32,
+    width: i32,
+    height: i32,
+) -> i32 {
+    crate::virtual_file::start_drag(paths, actions, bitmap, offset_x, offset_y, width, height)
+}
+
+/// Only Windows has a virtual-file drag; the other platforms never ask for
+/// one, because `dae_qt_virtual_drag_needed` answers false there.
+#[cfg(not(windows))]
+fn dae_qt_start_virtual_drag_rs(
+    _paths: &[String],
+    _actions: i32,
+    _bitmap: u64,
+    _offset_x: i32,
+    _offset_y: i32,
+    _width: i32,
+    _height: i32,
+) -> i32 {
+    0
 }
 
 macro_rules! notifying_setters {
@@ -3490,7 +3547,20 @@ mod workspace_impl {
         #[qslot]
 
         fn reveal(&mut self, path: String) {
-            if !vfs::is_local_path(&path) {
+            self.reveal_paths(vec![path]);
+        }
+
+        /// Reveals a whole selection in one visit: Windows reuses the open
+        /// Explorer window and highlights every item, instead of one process
+        /// and one window per row.
+        #[qslot]
+
+        fn reveal_paths(&mut self, paths: Vec<String>) {
+            let paths: Vec<String> = paths
+                .into_iter()
+                .filter(|path| vfs::is_local_path(path))
+                .collect();
+            if paths.is_empty() {
                 self.finish_operation(
                     "reveal",
                     "",
@@ -3500,7 +3570,8 @@ mod workspace_impl {
             }
             let thread = self.get_thread_handle();
             runtime::spawn(async move {
-                let outcome = tokio::task::spawn_blocking(move || platform::reveal_path(&path)).await;
+                let outcome =
+                    tokio::task::spawn_blocking(move || platform::reveal_paths(&paths)).await;
                 let error = match outcome {
                     Ok(Ok(())) => return,
                     Ok(Err(message)) => message,
@@ -4456,7 +4527,13 @@ fn system_clipboard_snapshot() -> (Option<SystemClipboardFiles>, u32) {
 
 #[cfg(not(target_os = "linux"))]
 async fn system_clipboard_snapshot() -> (Option<SystemClipboardFiles>, u32) {
-    let files = service::read_files_from_clipboard().await.ok().flatten();
+    let mut files = service::read_files_from_clipboard().await.ok().flatten();
+    if files.is_none() {
+        // No `CF_HDROP`: an app may still be offering virtual files (Outlook
+        // attachments, archive explorers). Snapshot is only taken when a paste
+        // is about to run, which is the point where the bytes are wanted.
+        files = service::read_virtual_files_from_clipboard().await.ok().flatten();
+    }
     (files, system_clipboard_sequence())
 }
 

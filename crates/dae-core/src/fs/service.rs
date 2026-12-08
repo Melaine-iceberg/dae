@@ -905,6 +905,17 @@ pub async fn read_files_from_clipboard()
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+/// Drains the clipboard's virtual files (`FileGroupDescriptorW` +
+/// `FileContents`) into a private temp directory and answers with those paths.
+/// Only a paste calls this: materializing on focus would download attachments
+/// the user never asked for.
+pub async fn read_virtual_files_from_clipboard()
+-> Result<Option<super::clipboard::SystemClipboardFiles>, FileSystemError> {
+    tokio::task::spawn_blocking(super::clipboard::read_virtual_files_from_clipboard)
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
 /// See `commands::get_file_properties` for the contract; this half is engine-free.
 pub async fn get_file_properties(path: String) -> Result<FileProperties, FileSystemError> {
     tokio::task::spawn_blocking(move || vfs::resolve(&path)?.properties(&path))

@@ -95,6 +95,8 @@ pub mod space_analyzer_bridge;
 pub mod startup;
 mod system_watch;
 pub mod tags;
+#[cfg(windows)]
+mod virtual_file;
 pub mod terminal;
 pub mod trash_model;
 pub mod updater;
