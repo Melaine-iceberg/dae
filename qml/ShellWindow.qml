@@ -3502,6 +3502,8 @@ Window {
             { id: "open", glyph: isDir ? "folder" : (browsableArchive ? "archive" : "external"),
               label: isDir ? qsTr("打开")
                   : (browsableArchive ? qsTr("打开压缩包") : qsTr("用默认应用打开")),
+              icon: isDir || browsableArchive || !hasPath || remote
+                  ? "" : Workspace.defaultOpenIcon(path),
               enabled: hasPath && (!remote || isDir), shortcut: root.chord("Enter") },
             { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开"),
               enabled: hasPath && (isDir || browsableArchive) },

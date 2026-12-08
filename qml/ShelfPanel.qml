@@ -232,18 +232,26 @@ Item {
                 color: shelfRowMouse.containsMouse ? Theme.hover : "transparent"
             }
 
-            Glyph {
-                x: 16
+            FileIcon {
+                id: shelfIcon
+                anchors.left: parent.left
+                anchors.leftMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14
                 height: 14
-                kind: shelfRow.modelData.isDir ? "folder" : (shelfRow.modelData.category || "file")
+                edge: 14
                 dpr: shelf.dpr
-                tint: shelfRow.modelData.exists ? Theme.inkSecondary : Theme.danger
+                category: shelfRow.modelData.isDir
+                    ? "folder" : (shelfRow.modelData.category || "file")
+                path: shelfRow.modelData.path
+                tint: shelfRow.modelData.exists
+                    ? Theme.fileColor(shelfIcon.category) : Theme.danger
+                outline: shelfRow.modelData.exists ? Theme.inkTertiary : Theme.danger
             }
 
             Text {
-                x: 36
+                anchors.left: shelfIcon.right
+                anchors.leftMargin: 8
                 anchors.right: removeShelfRow.left
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter

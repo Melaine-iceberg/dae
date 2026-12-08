@@ -278,6 +278,24 @@ pub async fn invoke_shell_command(
     backend::invoke(host, id, paths).await
 }
 
+/// The icon of the app the desktop would run for `path`, as a `data:` URL.
+///
+/// Explorer's "Open" row carries this mark, so the menu can show which app a
+/// file opens in without spending a row on its name. Only Windows has the
+/// affordance: Finder and the Linux file managers label the row and leave the
+/// icon out, so there is nothing to mirror there.
+#[cfg(windows)]
+pub fn default_action_icon(path: &str) -> Option<String> {
+    windows::default_action_icon(path)
+}
+
+/// See the Windows definition: the other desktops do not put the default app's
+/// icon on their menu row, so the answer is "nothing to draw".
+#[cfg(not(windows))]
+pub fn default_action_icon(_path: &str) -> Option<String> {
+    None
+}
+
 /// Primes the shell-command path before the user's first right-click.
 ///
 /// Called once from the frontend once the UI is on screen. The costs worth

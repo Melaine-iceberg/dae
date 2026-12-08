@@ -105,7 +105,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ASSOCF_NONE, ASSOCSTR_PROGID, AssocQueryStringW, CMF_EXPLORE, CMINVOKECOMMANDINFO,
+    ASSOCF_NONE, ASSOCSTR_DEFAULTICON, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW,
+    CMF_EXPLORE, CMINVOKECOMMANDINFO,
     CMINVOKECOMMANDINFOEX, ECF_HASSUBCOMMANDS, ECF_ISDROPDOWN, ECF_SEPARATORBEFORE, ECS_DISABLED,
     ECS_HIDDEN, IContextMenu, IExplorerCommand, IPersistIDList, IShellExtInit,
     IShellFolder, IShellItem, IShellItemArray, SHBindToParent, SHCreateDataObject,
@@ -2341,17 +2342,78 @@ fn take_pwstr(value: Option<PWSTR>) -> Option<String> {
 // Icons
 // ---------------------------------------------------------------------------
 
+/// The icon of the app the desktop would run for `path`, as a `data:` URL.
+///
+/// Explorer's own "Open" row carries it, so a menu can show *which* app the
+/// file opens in without spending a row on its name. Two sources, in the order
+/// Explorer consults them: the class's `DefaultIcon`, which is the mark a
+/// native handler (WinRAR, 7-Zip, Acrobat) puts on its verbs, then the
+/// executable the association names, whose own icon is the app's.
+///
+/// A packaged (UWP) handler resolves to a `WindowsApps` path this process may
+/// not read, and an extension nothing claims resolves to nothing at all; both
+/// answer `None`, and the caller keeps its own glyph.
+pub(super) fn default_action_icon(path: &str) -> Option<String> {
+    let extension = super::extension_of(path);
+    if extension.is_empty() {
+        return None;
+    }
+    assoc_query(ASSOCSTR_DEFAULTICON, &extension)
+        .and_then(|spec| resolve_icon(&spec))
+        .or_else(|| {
+            assoc_query(ASSOCSTR_EXECUTABLE, &extension).and_then(|exe| resolve_icon(&exe))
+        })
+}
+
 fn resolve_icon(spec: &str) -> Option<String> {
+    if spec.starts_with("@{") {
+        return packaged_icon(spec).map(icon_data_url);
+    }
     let (path, index) = split_icon_spec(spec);
     let bytes = if index == 0 {
         crate::fs::icons::extract(path, ICON_SIZE, false).map(|icon| icon.bytes)
     } else {
         icon_from_resource(path, index)
     }?;
-    Some(format!(
-        "data:image/png;base64,{}",
+    Some(icon_data_url(bytes))
+}
+
+/// A packaged (UWP) handler names its mark as an MSIX indirect resource,
+/// `@{<PackageFullName>?ms-resource://<Family>/Files/Assets/<logo>.png}`, not as
+/// a path. The file behind that name is inside `WindowsApps`, which a desktop
+/// process cannot open, so the mark is asked of the shell instead: the package
+/// family's `shell:AppsFolder` entry carries exactly the logo Explorer paints,
+/// and `IShellItemImageFactory` resolves it through the package graph rather
+/// than the file system.
+fn packaged_icon(spec: &str) -> Option<Vec<u8>> {
+    let inner = spec.strip_prefix("@{")?.strip_suffix('}')?;
+    let (package, _) = inner.split_once('?')?;
+    let app = format!("shell:AppsFolder\\{}!App", package_family(package)?);
+    crate::fs::icons::extract(&app, ICON_SIZE, false).map(|icon| icon.bytes)
+}
+
+/// The family name inside a package full name:
+/// `<Name>_<Version>_<Arch>[_<ResourceId>]_<PublisherId>` keeps the name and the
+/// publisher id and drops the rest, which is the form `AppsFolder` addresses.
+fn package_family(full_name: &str) -> Option<String> {
+    let mut parts = full_name.split('_');
+    let name = parts.next().filter(|name| !name.is_empty())?;
+    let publisher = parts.next_back().filter(|id| !id.is_empty())?;
+    (name != publisher).then(|| format!("{name}_{publisher}"))
+}
+
+/// The `data:` URL form the shell's menus paint. The bytes decide the mime
+/// type, because an MSIX logo may be a PNG or a JPEG.
+fn icon_data_url(bytes: Vec<u8>) -> String {
+    let mime = if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    format!(
+        "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    )
 }
 
 /// An icon that names a resource id (`"shell32.dll,-101"`) has to go through

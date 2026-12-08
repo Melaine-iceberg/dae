@@ -3425,6 +3425,16 @@ mod workspace_impl {
             dae_core::fs::archive_view::is_browsable_archive_path(&path.to_string())
         }
 
+        /// The default app's own icon for `path`, as a `data:` URL the menu row
+        /// paints in place of its glyph — the mark Explorer puts on its "Open"
+        /// row. Empty when this desktop does not offer the affordance or the
+        /// type has no icon, and the row falls back to its glyph.
+        #[qslot]
+
+        fn default_open_icon(&self, path: String) -> String {
+            dae_core::fs::shell_commands::default_action_icon(&path.to_string()).unwrap_or_default()
+        }
+
         #[qslot]
 
         fn subdirectories(&self, directory: String) -> Vec<String> {
