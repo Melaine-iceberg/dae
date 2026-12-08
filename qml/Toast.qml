@@ -2,18 +2,18 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
 
-// The outcome line: one M3 snackbar per finished operation, stacked at the
-// bottom centre of the content area.
+// The outcome line: one snackbar per finished operation, stacked at the bottom
+// centre of the content area.
 //
-// The snackbar uses inverse dark acrylic (`inverseSurface` with
-// `inverseOnSurface` text), rounded corners, and a pill undo action in
-// `inversePrimary`. Hosted in non-activating OS BackdropWindows where positioned
-// overlays are supported (Windows/macOS/X11) so blur matches menus and dialogs,
-// with a matching inverse fallback on Wayland.
+// The snackbar matches the active theme's floating plate (`Theme.raised` /
+// `Theme.glassTint` with `Theme.ink` text and `Theme.accent` undo action).
+// Hosted in non-activating OS BackdropWindows where positioned overlays are
+// supported (Windows/macOS/X11) so blur matches menus and dialogs, with a
+// matching inline fallback on Wayland.
 Item {
     id: root
 
-    property bool dark: true
+    property bool dark: Theme.dark
     /// §7.5: 4.5 s, and 8 s for an undo offer — that one asks for a decision,
     /// so it gets long enough to read and act.
     readonly property int dwell: 4500
@@ -83,9 +83,27 @@ Item {
 
                 property real pillX: 0
                 property real pillY: 0
-                readonly property int pillWidth: Math.min(440,
-                    Math.ceil(pillMeasure.implicitWidth + 24))
+                readonly property int maxPillWidth: 440
                 readonly property int pillHeight: 40
+                readonly property int horizontalPadding: 12
+                readonly property int itemSpacing: 8
+                readonly property int iconSize: 14
+                readonly property int closeSize: Theme.controlXs
+                readonly property int undoHorizontalPadding: 16
+                readonly property int undoWidth: slot.undoable
+                    ? Math.ceil(undoMeasure.implicitWidth) + slot.undoHorizontalPadding
+                    : 0
+                readonly property int fixedRowWidth: slot.iconSize
+                    + slot.itemSpacing
+                    + (slot.undoable ? slot.undoWidth + slot.itemSpacing : 0)
+                    + slot.itemSpacing
+                    + slot.closeSize
+                readonly property int maxLabelWidth: Math.min(320,
+                    slot.maxPillWidth - slot.horizontalPadding * 2 - slot.fixedRowWidth)
+                readonly property int labelWidth: Math.min(slot.maxLabelWidth,
+                    Math.ceil(messageMeasure.implicitWidth))
+                readonly property int pillWidth: Math.min(slot.maxPillWidth,
+                    slot.horizontalPadding * 2 + slot.fixedRowWidth + slot.labelWidth)
 
                 x: Math.round((column.width - width) / 2)
                 width: slot.pillWidth
@@ -134,26 +152,26 @@ Item {
                     onTriggered: root.dismiss(slot.uid)
                 }
 
-                // Offscreen row width mirror so `slot.implicitWidth` settles
-                // synchronously before the OS window mounts.
-                Row {
-                    id: pillMeasure
+                // Offscreen text probes so `slot.pillWidth` settles synchronously
+                // before the OS window mounts. Never bind against a child's
+                // `visible` inside a hidden parent, because QML inherits `false`.
+                Text {
+                    id: messageMeasure
                     visible: false
-                    spacing: 8
-                    Item { width: 14; height: 14 }
-                    Text {
-                        width: Math.min(320, implicitWidth)
-                        text: slot.message
-                        font.pixelSize: Theme.typeCaption
-                    }
-                    Text {
-                        visible: slot.undoable
-                        text: qsTr("撤销")
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Theme.weightStrong
-                        width: visible ? implicitWidth + 20 : 0
-                    }
-                    Item { width: 20; height: Theme.controlXs }
+                    text: slot.message
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeCaption
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    id: undoMeasure
+                    visible: false
+                    text: qsTr("撤销")
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeCaption
+                    font.weight: Theme.weightStrong
+                    textFormat: Text.PlainText
                 }
 
                 Component {
@@ -161,25 +179,29 @@ Item {
 
                     Row {
                         id: row
-                        spacing: 8
+                        height: Theme.controlSm
+                        spacing: slot.itemSpacing
 
                         Glyph {
                             id: icon
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 14
-                            height: 14
+                            width: slot.iconSize
+                            height: slot.iconSize
                             kind: slot.isError ? "close" : "check"
-                            tint: slot.isError ? Theme.errorContainer
-                                               : Theme.inversePrimary
+                            tint: slot.isError ? Theme.danger : Theme.success
                         }
 
                         Text {
                             id: label
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(320, implicitWidth)
+                            width: slot.labelWidth
+                            height: Theme.controlSm
+                            verticalAlignment: Text.AlignVCenter
                             text: slot.message
-                            color: Theme.inverseOnSurface
+                            color: Theme.ink
+                            font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             Accessible.role: Accessible.StaticText
                             Accessible.name: text
@@ -187,14 +209,11 @@ Item {
 
                         Rectangle {
                             visible: slot.undoable
-                            width: visible ? undoLabel.implicitWidth + 20 : 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: slot.undoWidth
                             height: Theme.controlSm
                             radius: Theme.radiusSm
-                            color: undoMouse.containsMouse
-                                ? Qt.rgba(Theme.inverseOnSurface.r,
-                                          Theme.inverseOnSurface.g,
-                                          Theme.inverseOnSurface.b, 0.10)
-                                : "transparent"
+                            color: undoMouse.containsMouse ? Theme.hover : "transparent"
 
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("撤销")
@@ -205,11 +224,15 @@ Item {
 
                             Text {
                                 id: undoLabel
-                                anchors.centerIn: parent
+                                anchors.fill: parent
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
                                 text: qsTr("撤销")
-                                color: Theme.inversePrimary
+                                color: Theme.accent
+                                font.family: Theme.uiFamily
                                 font.pixelSize: Theme.typeCaption
                                 font.weight: Theme.weightStrong
+                                textFormat: Text.PlainText
                             }
 
                             MouseArea {
@@ -227,7 +250,7 @@ Item {
                         }
 
                         Item {
-                            width: 20
+                            width: slot.closeSize
                             height: Theme.controlXs
                             anchors.verticalCenter: parent.verticalCenter
 
@@ -238,11 +261,7 @@ Item {
                             Rectangle {
                                 anchors.fill: parent
                                 radius: Theme.radiusFull
-                                color: closeMouse.containsMouse
-                                    ? Qt.rgba(Theme.inverseOnSurface.r,
-                                              Theme.inverseOnSurface.g,
-                                              Theme.inverseOnSurface.b, 0.10)
-                                    : "transparent"
+                                color: closeMouse.containsMouse ? Theme.hover : "transparent"
                             }
 
                             Glyph {
@@ -251,10 +270,7 @@ Item {
                                 height: 10
                                 kind: "close"
                                 tint: closeMouse.containsMouse
-                                    ? Theme.inverseOnSurface
-                                    : Qt.rgba(Theme.inverseOnSurface.r,
-                                              Theme.inverseOnSurface.g,
-                                              Theme.inverseOnSurface.b, 0.7)
+                                    ? Theme.inkSecondary : Theme.inkTertiary
                             }
 
                             MouseArea {
@@ -273,7 +289,6 @@ Item {
 
                     hostWindow: root.hostWindow
                     darkTheme: root.dark
-                    tone: 1
                     cornerRadius: Theme.radiusMd
                     nonActivating: true
                     dismissOnHostInput: false
@@ -300,7 +315,9 @@ Item {
                         Loader {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
-                            anchors.leftMargin: 12
+                            anchors.leftMargin: slot.horizontalPadding
+                            anchors.right: parent.right
+                            anchors.rightMargin: slot.horizontalPadding
                             active: toastWindow.visible
                             sourceComponent: pillContentComponent
                         }
@@ -315,14 +332,16 @@ Item {
                     width: slot.pillWidth
                     height: slot.pillHeight
                     radius: Theme.radiusMd
-                    color: Theme.inverseSurface
+                    color: Theme.raised
                     border.width: 1
-                    border.color: root.dark ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.12)
+                    border.color: Theme.overlayLine
 
                     Loader {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
-                        anchors.leftMargin: 12
+                        anchors.leftMargin: slot.horizontalPadding
+                        anchors.right: parent.right
+                        anchors.rightMargin: slot.horizontalPadding
                         active: !root.useWindowOverlay
                         sourceComponent: pillContentComponent
                     }

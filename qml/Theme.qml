@@ -400,7 +400,9 @@ QtObject {
     }
 
     // ── Terminal ────────────────────────────────────────────────────────────
-    readonly property color terminalCanvas: canvas
+    // Tracks `crates/dae-core/src/pty.rs::palette` and `terminalBackground`
+    // in `terminal_item.cpp` so the panel's padding meets the grid seamlessly.
+    readonly property color terminalCanvas: dark ? "#101216" : "#fdfdfd"
     readonly property color terminalHeader: chrome
     readonly property color terminalInk: inkSecondary
     readonly property color terminalInkStrong: ink
