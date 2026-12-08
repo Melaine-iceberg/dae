@@ -166,9 +166,17 @@ mod session_impl {
             let directory = PathBuf::from(cwd);
             let cwd = directory.is_dir().then_some(directory);
             let configured = shell.trim().to_owned();
-            self.set_shell(configured.to_owned());
-            let program = (!configured.is_empty()).then_some(configured);
             let profile = (!profile.trim().is_empty()).then(|| profile.trim().to_owned());
+            // The header names the program the spawn will actually run: a
+            // `\\wsl.localhost\<distro>\…` folder launches `wsl`, not the
+            // Windows default shell.
+            let display = dae_core::pty::resolved_shell_program(
+                cwd.as_deref(),
+                Some(configured.as_str()),
+                profile.as_deref(),
+            );
+            self.set_shell(display);
+            let program = (!configured.is_empty()).then_some(configured);
             match CoreSession::spawn(cwd, cols, rows, notify, program, profile) {
                 Ok(session) => {
                     // Publish the session before `running` flips: the painter

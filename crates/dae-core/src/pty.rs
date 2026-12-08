@@ -319,7 +319,7 @@ impl TerminalSession {
         let cols = cols.max(1);
         let rows = rows.max(1);
 
-        let mut command = shell_command(shell, profile.as_deref());
+        let mut command = shell_command(shell, profile.as_deref(), cwd.as_deref());
         if let Some(directory) = cwd.filter(|path| path.is_dir()) {
             command.cwd(directory);
         } else if let Some(home) = home_directory() {
@@ -1182,7 +1182,11 @@ fn command_for(profile: &ShellProfile) -> CommandBuilder {
 ///
 /// `profile` names one of [`shell_profiles`]; it falls through when that id is
 /// no longer installed, so a stale profile id never blocks the terminal.
-fn shell_command(shell: Option<String>, profile: Option<&str>) -> CommandBuilder {
+fn shell_command(
+    shell: Option<String>,
+    profile: Option<&str>,
+    cwd: Option<&Path>,
+) -> CommandBuilder {
     if let Some(command) = profile
         .filter(|id| !id.trim().is_empty())
         .and_then(profile_command)
@@ -1192,7 +1196,72 @@ fn shell_command(shell: Option<String>, profile: Option<&str>) -> CommandBuilder
     if let Some(program) = shell.filter(|program| !program.trim().is_empty()) {
         return CommandBuilder::new(program);
     }
+    // A folder under `\\wsl.localhost\<distro>` is a Linux home, not a
+    // Windows one: the terminal there is `wsl.exe` itself, which starts the
+    // distribution's own login shell (fish, bash, whatever /etc/passwd says)
+    // rather than whatever this machine's Windows default is.
+    if let Some(command) = wsl_command_for(cwd) {
+        return command;
+    }
     default_shell_command()
+}
+
+/// The distribution a `\\wsl.localhost\<distro>\…` (or legacy
+/// `\\wsl$\…`) path names. `None` for every other path.
+#[cfg(target_os = "windows")]
+fn wsl_distro_from_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let lower = text.to_ascii_lowercase();
+    let rest = if lower.starts_with(r"\\wsl.localhost\") {
+        text.get(16..)?
+    } else if lower.starts_with(r"\\wsl$\") {
+        text.get(7..)?
+    } else {
+        return None;
+    };
+    let end = rest.find(['\\', '/']).unwrap_or(rest.len());
+    let distro = rest.get(..end)?.trim();
+    (!distro.is_empty()).then(|| distro.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn wsl_command_for(cwd: Option<&Path>) -> Option<CommandBuilder> {
+    let distro = wsl_distro_from_path(cwd?)?;
+    // Prefer the probed profile so the id's casing and any future arguments
+    // stay in one place; a distribution installed after the probe still runs
+    // because `wsl.exe -d` resolves it by name.
+    if let Some(profile) = shell_profiles().iter().find(|profile| {
+        profile
+            .id
+            .strip_prefix("wsl:")
+            .is_some_and(|name| name.eq_ignore_ascii_case(&distro))
+    }) {
+        return Some(command_for(profile));
+    }
+    let mut command = CommandBuilder::new("wsl.exe".to_owned());
+    command.args(["-d", distro.as_str()]);
+    Some(command)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wsl_command_for(_cwd: Option<&Path>) -> Option<CommandBuilder> {
+    None
+}
+
+/// The program a spawn would run for these settings, for the panel header.
+/// The spawn and the header share [`shell_command`], so a WSL folder shows
+/// `wsl` instead of claiming PowerShell.
+pub fn resolved_shell_program(
+    cwd: Option<&Path>,
+    shell: Option<&str>,
+    profile: Option<&str>,
+) -> String {
+    let command = shell_command(shell.map(str::to_owned), profile, cwd);
+    command
+        .get_argv()
+        .first()
+        .map(|program| program.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]
@@ -1721,6 +1790,28 @@ mod tests {
         vt.write(b"\x1b[?2026l");
         assert!(!held.load(Ordering::Acquire));
     }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_wsl_folder_selects_the_distribution_shell() {
+        assert_eq!(
+            wsl_distro_from_path(Path::new(r"\\wsl.localhost\Ubuntu\home\u")),
+            Some("Ubuntu".to_owned())
+        );
+        assert_eq!(
+            wsl_distro_from_path(Path::new(r"\\wsl$\Ubuntu\home\u")),
+            Some("Ubuntu".to_owned())
+        );
+        assert_eq!(wsl_distro_from_path(Path::new(r"C:\Users")), None);
+        assert_eq!(wsl_distro_from_path(Path::new(r"\\wsl.localhost\")), None);
+
+        let command = wsl_command_for(Some(Path::new(r"\\wsl.localhost\Ubuntu\home")))
+            .expect("a WSL path selects wsl.exe");
+        let argv = command.get_argv();
+        assert_eq!(argv[0].to_string_lossy(), "wsl.exe");
+        assert_eq!(argv[1].to_string_lossy(), "-d");
+        assert!(argv[2].to_string_lossy().eq_ignore_ascii_case("Ubuntu"));
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn the_profile_install_is_idempotent_and_keeps_the_rest() {
