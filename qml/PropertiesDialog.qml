@@ -63,6 +63,15 @@ FocusScope {
         return ""
     }
     readonly property bool expectedMatches: root.expectedMatch !== ""
+    /// Parsed once per controller update; the filesystem tab's snapshot
+    /// rows are built from it.
+    readonly property var fsSnapshots: {
+        try {
+            return JSON.parse(controller.fsSnapshotsJson || "[]")
+        } catch (error) {
+            return []
+        }
+    }
 
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
@@ -70,6 +79,7 @@ FocusScope {
     readonly property color hairline: Theme.hairline
     readonly property color dangerColor: Theme.danger
     readonly property bool canSave: !controller.saving && controller.error === ""
+                                     && !controller.fsReadOnly && !controller.fsInSnapshot
                                      && (root.tab === "security"
                                          ? controller.aclEditable : controller.editable)
 
@@ -77,6 +87,9 @@ FocusScope {
     /// The write went through. The window reloads the listing so an attribute
     /// change (a hidden file, a new mode) is reflected in the row.
     signal changed()
+    /// A snapshot on the filesystem tab asks the shell to open it. The
+    /// dialog itself never navigates: browsing is the window's job.
+    signal browseRequested(string path)
 
     visible: false
     z: 1005
@@ -117,6 +130,28 @@ FocusScope {
         case "invalid": return qsTr("无效")
         }
         return controller.signatureStatus
+    }
+
+    function fmtBytes(bytes: real): string {
+        if (!(bytes > 0))
+            return "—"
+        const units = ["B", "KiB", "MiB", "GiB", "TiB"]
+        let value = bytes
+        let unit = 0
+        while (value >= 1024 && unit < units.length - 1) {
+            value /= 1024
+            unit += 1
+        }
+        return (unit === 0 ? String(Math.round(value))
+            : value.toFixed(2).replace(/\.?0+$/, "")) + " " + units[unit]
+    }
+
+    function reflinkText(): string {
+        switch (controller.fsReflink) {
+        case "supported": return qsTr("支持（已实际克隆验证）")
+        case "unsupported": return qsTr("不支持（已实际尝试失败）")
+        }
+        return qsTr("未知（尚未在此挂载上尝试过）")
     }
 
     /// Re-syncs the ACL draft from the latest snapshot. The JSON lands after
@@ -323,6 +358,8 @@ FocusScope {
                             tabs.push({ key: "signature", label: qsTr("签名") })
                         if (!controller.isDirectory && !controller.remote)
                             tabs.push({ key: "checksum", label: qsTr("校验和") })
+                        if (controller.fsAvailable)
+                            tabs.push({ key: "filesystem", label: qsTr("文件系统") })
                         return tabs
                     }
 
@@ -836,6 +873,92 @@ FocusScope {
                             ? root.mutedColor : root.dangerColor
                         font.pixelSize: Theme.typeMicro
                         wrapMode: Text.WordWrap
+                    }
+                }
+
+                // ---- Filesystem ----------------------------------------------
+                // Linux mount facts (round 3 step 3): read from mountinfo +
+                // statvfs by the controller. Nothing here writes; snapshots
+                // are browsed, never created or restored.
+                Column {
+                    width: parent.width
+                    visible: root.tab === "filesystem"
+                    spacing: 0
+
+                    InfoRow { label: qsTr("挂载点"); value: controller.fsMountPoint }
+                    InfoRow {
+                        label: qsTr("文件系统")
+                        value: controller.fsSubvolume !== ""
+                            ? controller.fsType + " · subvolume " + controller.fsSubvolume
+                            : controller.fsType
+                    }
+                    InfoRow {
+                        label: qsTr("来源")
+                        visible: controller.fsSource !== ""
+                        value: controller.fsSource
+                    }
+                    InfoRow {
+                        label: qsTr("状态")
+                        value: (controller.fsReadOnly ? qsTr("只读") : qsTr("读写"))
+                            + (controller.fsInSnapshot ? qsTr(" · 快照浏览") : "")
+                    }
+                    InfoRow {
+                        label: qsTr("可用空间")
+                        numeric: true
+                        visible: controller.fsTotalBytes > 0
+                        value: root.fmtBytes(controller.fsAvailableBytes)
+                            + " / " + root.fmtBytes(controller.fsTotalBytes)
+                    }
+                    InfoRow {
+                        label: qsTr("inode")
+                        numeric: true
+                        visible: controller.fsHasInodes
+                        value: String(Math.round(controller.fsFilesFree))
+                            + " / " + String(Math.round(controller.fsFilesTotal))
+                    }
+                    InfoRow { label: qsTr("reflink"); value: root.reflinkText() }
+
+                    Item { width: 1; height: 12; visible: root.fsSnapshots.length > 0 }
+
+                    Text {
+                        width: parent.width
+                        visible: root.fsSnapshots.length > 0
+                        text: qsTr("只读快照")
+                        color: root.textColor
+                        font.pixelSize: Theme.typeBody
+                        font.weight: Font.Medium
+                    }
+
+                    Repeater {
+                        model: root.fsSnapshots
+
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: parent.width
+                            height: Theme.controlSm
+                            radius: Theme.radiusSm
+                            color: snapshotMouse.containsMouse ? Theme.hover : "transparent"
+                            border.width: 1
+                            border.color: Theme.outlineVariant
+
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("浏览快照 #%1").arg(modelData.number)
+                            Accessible.onPressAction: root.browseRequested(modelData.path)
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("浏览快照 #%1").arg(modelData.number)
+                                color: root.textColor
+                                font.pixelSize: Theme.typeCaption
+                            }
+
+                            MouseArea {
+                                id: snapshotMouse
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.browseRequested(modelData.path)
+                            }
+                        }
                     }
                 }
 

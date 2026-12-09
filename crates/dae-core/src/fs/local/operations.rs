@@ -69,6 +69,43 @@ fn clone_cache() -> &'static std::sync::Mutex<HashSet<(u64, u64)>> {
     &CACHE
 }
 
+/// File-system pairs where `FICLONE` already succeeded. The success twin of
+/// [`clone_cache`]: together they let mount-capability display answer from
+/// an actual probe on the pair instead of guessing from the fstype name.
+#[cfg(target_os = "linux")]
+fn clone_success_cache() -> &'static std::sync::Mutex<HashSet<(u64, u64)>> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashSet<(u64, u64)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+    &CACHE
+}
+
+/// What real `FICLONE` attempts have shown about a device pair: success
+/// registries win over failure ones (a pair that cloned once can clone),
+/// and a pair never attempted is `Unknown`, not unsupported.
+#[cfg(target_os = "linux")]
+pub(crate) fn reflink_capability_for_pair(
+    source_dev: u64,
+    destination_dev: u64,
+) -> crate::fs::mount_info::Capability {
+    use crate::fs::mount_info::Capability;
+    let key = (source_dev, destination_dev);
+    if clone_success_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&key)
+    {
+        return Capability::Supported;
+    }
+    if clone_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&key)
+    {
+        return Capability::Unsupported;
+    }
+    Capability::Unknown
+}
+
 /// One `FICLONE` on two already-open descriptors.
 #[cfg(target_os = "linux")]
 fn clone_fds(source: &fs::File, destination: &fs::File) -> std::io::Result<()> {
@@ -712,6 +749,12 @@ fn copy_file_fast_with_source(
     if clone_supported(metadata.dev(), &destination_file) {
         match clone_fds(&source_file, &destination_file) {
             Ok(()) => {
+                if let Ok(destination_meta) = destination_file.metadata() {
+                    clone_success_cache()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert((metadata.dev(), destination_meta.dev()));
+                }
                 if apply_mode {
                     destination_file.set_permissions(metadata.permissions())?;
                 }
@@ -4198,6 +4241,54 @@ mod tests {
         assert!(is_not_older(source - Duration::from_millis(900), source));
         // Edited since: the copy is stale and has to be written again.
         assert!(!is_not_older(source - Duration::from_secs(30), source));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reflink_capability_answers_from_actual_clone_attempts_only() {
+        use crate::fs::mount_info::Capability;
+
+        const UNSUPPORTED_DEV: u64 = u64::MAX - 1;
+        const SUPPORTED_DEV: u64 = u64::MAX - 2;
+        const BOTH_DEV: u64 = u64::MAX - 3;
+
+        assert_eq!(
+            reflink_capability_for_pair(UNSUPPORTED_DEV, UNSUPPORTED_DEV),
+            Capability::Unknown,
+            "never probed is unknown, not unsupported"
+        );
+        clone_cache()
+            .lock()
+            .unwrap()
+            .insert((UNSUPPORTED_DEV, UNSUPPORTED_DEV));
+        assert_eq!(
+            reflink_capability_for_pair(UNSUPPORTED_DEV, UNSUPPORTED_DEV),
+            Capability::Unsupported
+        );
+
+        clone_success_cache()
+            .lock()
+            .unwrap()
+            .insert((SUPPORTED_DEV, SUPPORTED_DEV));
+        clone_cache().lock().unwrap().insert((BOTH_DEV, BOTH_DEV));
+        clone_success_cache()
+            .lock()
+            .unwrap()
+            .insert((BOTH_DEV, BOTH_DEV));
+        assert_eq!(
+            reflink_capability_for_pair(SUPPORTED_DEV, SUPPORTED_DEV),
+            Capability::Supported
+        );
+        assert_eq!(
+            reflink_capability_for_pair(BOTH_DEV, BOTH_DEV),
+            Capability::Supported,
+            "a pair that cloned once can clone; success wins"
+        );
+        assert_eq!(
+            reflink_capability_for_pair(SUPPORTED_DEV, UNSUPPORTED_DEV),
+            Capability::Unknown,
+            "capability is per device pair, not per device"
+        );
     }
 
     #[cfg(target_os = "linux")]

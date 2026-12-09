@@ -34,6 +34,8 @@ pub(crate) use directory::{
     create_directory_watcher, created_at_millis, entry_state_flags, modified_at_millis, row_from,
 };
 pub(crate) use ignores::ALWAYS_IGNORED;
+#[cfg(target_os = "linux")]
+pub(crate) use operations::reflink_capability_for_pair;
 pub(crate) use operations::{
     copy_entries_with_metadata, copy_entry_unreported, move_entries_with_metadata,
     validate_entry_name,

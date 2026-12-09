@@ -537,6 +537,8 @@ Item {
             required property string device
             /// False for a device that is present but has no mount point yet.
             required property bool mounted
+            /// A volume whose mount refuses writes; the row says so.
+            required property bool readOnly
             /// NTFS, APFS, ext4… Empty for everything that is not a volume.
             required property string fileSystem
             /// 0..1 for a volume, 0 for everything else.
@@ -595,7 +597,8 @@ Item {
             Accessible.description: row.isVolume
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
                   + (row.mounted
-                     ? qsTr("%1 可用").arg(row.detail) : root.stateLabel(row.state))
+                     ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
+                     : root.stateLabel(row.state))
                 : row.detail
             Accessible.selectable: !row.isAction
             Accessible.selected: row.focused
@@ -758,7 +761,8 @@ Item {
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
-                    text: row.mounted ? qsTr("%1 可用").arg(row.detail)
+                    text: row.mounted
+                        ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
                         : root.stateLabel(row.state)
                     color: row.focused && !row.armed ? Theme.selectionInk
                         : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary

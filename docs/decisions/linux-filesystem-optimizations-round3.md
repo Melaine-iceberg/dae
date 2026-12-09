@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制、硬链接已实施并验证；元数据与最终矩阵进行中，第 3、4 步仍为方案**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制、硬链接、元数据保留已实施并验证；第 3 步（挂载与 filesystem 能力展示）已实施并验证（见 §6.5）；第 4 步仍为方案**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -593,6 +593,77 @@ inode 数量和实际块占用下降 75%，不宣称复制提速。普通文件�
 - 能力查询不阻塞目录列举和首帧；
 - 只读目录中的复制、删除、改权限入口有明确限制；
 - 没有快照写入代码路径，也没有提权默认行为。
+
+### 6.5 实施与修改前后结果（2026-12-09）
+
+**结论：第 3 步已实施。** 新增 core 模块
+[mount_info.rs](../../crates/dae-core/src/fs/mount_info.rs)，只读展示挂载与
+filesystem 能力；不自动修改任何系统状态，不创建、删除或恢复快照。
+
+实现要点：
+
+- 挂载表优先读 `/proc/self/mountinfo`（八进制转义、绑定挂载的 root 字段、
+  可选字段、`-` 分隔后的 fstype/source/super options 全部解码），读不到才回退
+  `/proc/self/mounts`；按路径组件最长前缀匹配，同一挂载点叠加挂载取最后一条
+  （顶层）；相对路径不匹配任何挂载；
+- 容量与 inode 余量来自一次 `statvfs`（`f_frsize` 为零时回退 `f_bsize`）；
+  `f_files == 0`（Btrfs）报为 inode 未知而不是 0；
+- Btrfs subvolume 取 super options（回退 mount options）的 `subvol=`；
+- reflink 能力是三态：只回答同一设备对上真实 `FICLONE` 的成败记录
+  （[operations.rs](../../crates/dae-core/src/fs/local/operations.rs) 的成功/失败
+  注册表，成功优先），未尝试过显示「未知」，不按 fstype 硬编码；
+- Snapper 只读入口：先以 `stat` 确认 PATH 中存在可执行的 `snapper`，再直接枚举
+  `<mount>/.snapshots/<n>/snapshot` 目录（纯文件系统遍历，不执行命令、不拼 shell
+  字符串）；目录不可读（常态：root 所有）时返回空列表而不是报错。浏览即在应用内
+  打开该目录；位于快照树内（mountinfo 的 `ro` 或 `.snapshots/<n>/snapshot` 路径
+  形态）时按只读处理；
+- 展示面：属性对话框新增「文件系统」标签页（挂载点、fstype/subvolume、来源、
+  只读状态、可用/总容量、inode、reflink 三态、快照浏览按钮），查询与签名/ACL
+  并行走 blocking pool，不阻塞对话框首帧与目录列举；侧栏卷行在只读挂载上追加
+  「· 只读」；上下文菜单在只读挂载/快照内隐藏剪切、重命名、删除，空目录菜单
+  禁用新建/粘贴/粘贴快捷方式，属性保存被只读状态拒绝（复制（读）不受影响）；
+- 常规路径派生进程数为 0：新代码无 `Command`（grep 核对），`findmnt`/`btrfs`/
+  `snapper` 仅用于本机抽样核对。
+
+#### 与系统工具抽样核对（修改后）
+
+环境：Linux 7.3.8 x86_64、rustc 1.100.1、debug 测试二进制；基线先存
+`/tmp/dae-step3/baseline.log`（`findmnt`/`df`），修改后运行
+`cargo test --offline -p dae-core --lib -- a_mount_info_matches_system_tools --ignored --nocapture`，
+原始输出 `/tmp/dae-step3/after-crosscheck.log`。该测试只打印、不断言硬编码数值，
+任何 Linux 主机可复现并与 `findmnt -T`、`df -B1/-i` 人工比对。
+
+| 路径 | 本实现 | 系统工具 | 一致 |
+|---|---|---|---|
+| `/` | btrfs、subvol `/@`、rw、总量 1019895664640 | `findmnt` 同上；`df` 总量同值 | 是（可用量随时漂移） |
+| `/home` | btrfs、subvol `/@home`、rw、inode 未知 | `findmnt` 同上；`df -i` 为 0（未报告） | 是 |
+| `/tmp` | tmpfs、总 inode 5044031 | `df -i` 同值 | 是 |
+| reflink | `unknown`（本进程尚未尝试克隆） | — | 语义正确，非结论 |
+| Snapper | 二进制存在、无快照（`/.snapshots` root 所有不可读） | `which snapper` 存在；`snapper list` 无权限 | 是（降级为空，不报错） |
+
+#### 正确性与构建检查
+
+| 命令 / 用例 | 结果 |
+|---|---|
+| `cargo test --offline -p dae-core --lib -- mount_info reflink_capability` | 11 passed / 1 ignored；覆盖 mountinfo 转义解码、最长前缀与组件边界、叠加挂载取顶层、`ro` 精确 token、subvol 提取、statvfs 字段换算与 inode 未知规则、快照目录枚举（仅数字目录且含 `snapshot`）、PATH 可执行文件确认、reflink 三态注册表 |
+| `cargo test --offline -p dae-core --lib` | 624 passed / 3 failed / 32 ignored；3 个失败仍为第 0 步记录的既有 Windows 路径断言 |
+| `cargo test --offline -p dae-core --lib -- fs::local::operations::tests` | 43 passed / 7 ignored |
+| `DAE_REFLINK_BENCH_DIR=/home/melaine cargo test --offline -p dae-core --lib -- reflink_clone` | 2 passed（Btrfs 实文件 reflink 内容保持） |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo test --offline -p dae-qt --lib` | 283 passed / 5 ignored |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo build --offline -p dae-app` | 通过 |
+| `qmllint qml/Sidebar.qml qml/PropertiesDialog.qml qml/ShellWindow.qml` | 退出 0；仅既有类警告（裸 qmllint 解析不到 `dae` 模块，与第 1 步记录相同） |
+| `bun scripts/a11y-audit.mjs --baseline` | 通过：0 个无 accessible name 的新控件 |
+| `git diff --check` | 通过 |
+| `rustfmt --check`（改动文件） | 新模块与本步改动已格式化；`properties.rs`/`workspace.rs` 仍有仓库既有格式差异，未批量格式化 |
+
+§6.3 矩阵覆盖情况：ext4 只读与转义、绑定挂载 root/最长前缀、tmpfs 容量与 inode
+由夹具与实机 `/tmp` 覆盖；Btrfs 普通目录与嵌套 subvolume（`/` 与 `/home` 双挂载）、
+reflink 由实机覆盖；XFS 本机无挂载，解析按 fstype 无关实现（能力仍以真实克隆记录
+为准）；网络/FUSE 路径走 `None`/未知三态（单元测试：相对路径无挂载、statvfs 失败
+返回 `None`），不阻塞 UI；无 Snapper 时 PATH 无可执行文件 → 不显示快照
+（单元测试）；有 Snapper 时只枚举浏览、零写路径（代码无 `Command`、无快照写 API）。
+未进行真实磁盘 GUI 手动操作；Qt 单测、应用构建与上述自动检查完成。`btrfs subvolume
+show` 在本机需特权（无权限），故 subvolume 核对以 `findmnt` 的 `subvol=` 为准。
 
 ## 7. 第 4 步：目录大小的两种口径
 

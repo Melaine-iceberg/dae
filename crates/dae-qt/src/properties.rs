@@ -122,6 +122,23 @@ mod properties_impl {
         acl_inheritance: bool,
         acl_editable: bool,
         acl_supported: bool,
+        /// Linux mount facts for `path` (round 3 step 3): shown on the
+        /// dialog's filesystem tab. Empty/`false` wherever no mount owns
+        /// the path (remote, non-Linux), which hides the tab.
+        fs_available: bool,
+        fs_mount_point: String,
+        fs_type: String,
+        fs_source: String,
+        fs_read_only: bool,
+        fs_subvolume: String,
+        fs_total_bytes: f64,
+        fs_available_bytes: f64,
+        fs_files_total: f64,
+        fs_files_free: f64,
+        fs_has_inodes: bool,
+        fs_reflink: String,
+        fs_snapshots_json: String,
+        fs_in_snapshot: bool,
         /// The snapshot the edits are compared against, so a field the user did
         /// not touch never reaches `chmod`/`chown`/`SetFileAttributesW`.
         loaded: Option<FileProperties>,
@@ -183,6 +200,20 @@ mod properties_impl {
         qproperty!("aclInheritance", Member = acl_inheritance, Notify = acl_inheritance_changed);
         qproperty!("aclEditable", Member = acl_editable, Notify = acl_editable_changed);
         qproperty!("aclSupported", Member = acl_supported, Notify = acl_supported_changed);
+        qproperty!("fsAvailable", Member = fs_available, Notify = fs_available_changed);
+        qproperty!("fsMountPoint", Member = fs_mount_point, Notify = fs_mount_point_changed);
+        qproperty!("fsType", Member = fs_type, Notify = fs_type_changed);
+        qproperty!("fsSource", Member = fs_source, Notify = fs_source_changed);
+        qproperty!("fsReadOnly", Member = fs_read_only, Notify = fs_read_only_changed);
+        qproperty!("fsSubvolume", Member = fs_subvolume, Notify = fs_subvolume_changed);
+        qproperty!("fsTotalBytes", Member = fs_total_bytes, Notify = fs_total_bytes_changed);
+        qproperty!("fsAvailableBytes", Member = fs_available_bytes, Notify = fs_available_bytes_changed);
+        qproperty!("fsFilesTotal", Member = fs_files_total, Notify = fs_files_total_changed);
+        qproperty!("fsFilesFree", Member = fs_files_free, Notify = fs_files_free_changed);
+        qproperty!("fsHasInodes", Member = fs_has_inodes, Notify = fs_has_inodes_changed);
+        qproperty!("fsReflink", Member = fs_reflink, Notify = fs_reflink_changed);
+        qproperty!("fsSnapshotsJson", Member = fs_snapshots_json, Notify = fs_snapshots_json_changed);
+        qproperty!("fsInSnapshot", Member = fs_in_snapshot, Notify = fs_in_snapshot_changed);
 
         #[qsignal]
         fn path_changed(&mut self);
@@ -280,6 +311,34 @@ mod properties_impl {
         fn acl_editable_changed(&mut self);
         #[qsignal]
         fn acl_supported_changed(&mut self);
+        #[qsignal]
+        fn fs_available_changed(&mut self);
+        #[qsignal]
+        fn fs_mount_point_changed(&mut self);
+        #[qsignal]
+        fn fs_type_changed(&mut self);
+        #[qsignal]
+        fn fs_source_changed(&mut self);
+        #[qsignal]
+        fn fs_read_only_changed(&mut self);
+        #[qsignal]
+        fn fs_subvolume_changed(&mut self);
+        #[qsignal]
+        fn fs_total_bytes_changed(&mut self);
+        #[qsignal]
+        fn fs_available_bytes_changed(&mut self);
+        #[qsignal]
+        fn fs_files_total_changed(&mut self);
+        #[qsignal]
+        fn fs_files_free_changed(&mut self);
+        #[qsignal]
+        fn fs_has_inodes_changed(&mut self);
+        #[qsignal]
+        fn fs_reflink_changed(&mut self);
+        #[qsignal]
+        fn fs_snapshots_json_changed(&mut self);
+        #[qsignal]
+        fn fs_in_snapshot_changed(&mut self);
 
         notifying_setters! {
             set_path(String) => path, path_changed;
@@ -330,6 +389,20 @@ mod properties_impl {
             set_acl_inheritance(bool) => acl_inheritance, acl_inheritance_changed;
             set_acl_editable(bool) => acl_editable, acl_editable_changed;
             set_acl_supported(bool) => acl_supported, acl_supported_changed;
+            set_fs_available(bool) => fs_available, fs_available_changed;
+            set_fs_mount_point(String) => fs_mount_point, fs_mount_point_changed;
+            set_fs_type(String) => fs_type, fs_type_changed;
+            set_fs_source(String) => fs_source, fs_source_changed;
+            set_fs_read_only(bool) => fs_read_only, fs_read_only_changed;
+            set_fs_subvolume(String) => fs_subvolume, fs_subvolume_changed;
+            set_fs_total_bytes(f64) => fs_total_bytes, fs_total_bytes_changed;
+            set_fs_available_bytes(f64) => fs_available_bytes, fs_available_bytes_changed;
+            set_fs_files_total(f64) => fs_files_total, fs_files_total_changed;
+            set_fs_files_free(f64) => fs_files_free, fs_files_free_changed;
+            set_fs_has_inodes(bool) => fs_has_inodes, fs_has_inodes_changed;
+            set_fs_reflink(String) => fs_reflink, fs_reflink_changed;
+            set_fs_snapshots_json(String) => fs_snapshots_json, fs_snapshots_json_changed;
+            set_fs_in_snapshot(bool) => fs_in_snapshot, fs_in_snapshot_changed;
         }
 
         #[qsignal]
@@ -362,9 +435,11 @@ mod properties_impl {
             self.reset_size_scan();
             self.reset_hash();
             self.reset_security();
+            self.reset_filesystem();
 
             let thread = self.get_thread_handle();
             let security_path = path.clone();
+            let filesystem_path = path.clone();
             runtime::spawn(async move {
                 let result = service::get_file_properties(path).await;
                 // Signature and ACL are blocking platform reads; they run beside
@@ -382,9 +457,25 @@ mod properties_impl {
                 } else {
                     None
                 };
+                // Mount facts are a mount-table read plus one `statvfs`, on
+                // the blocking pool beside signature/ACL: they must never
+                // hold the dialog's first paint (§6.4).
+                let filesystem = if vfs::is_local_path(&filesystem_path) {
+                    tokio::task::spawn_blocking(move || {
+                        dae_core::fs::mount_info::for_path(std::path::Path::new(
+                            &filesystem_path,
+                        ))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                };
                 thread.invoke_mut(move |controller| {
                     controller.apply_properties(generation, result);
                     controller.apply_security(generation, security);
+                    controller.apply_filesystem(generation, filesystem);
                 });
             });
         }
@@ -760,6 +851,56 @@ mod properties_impl {
             self.set_acl_entries_json(String::new());
             self.set_acl_inheritance(false);
             self.set_acl_editable(false);
+        }
+
+        fn reset_filesystem(&mut self) {
+            self.set_fs_available(false);
+            self.set_fs_mount_point(String::new());
+            self.set_fs_type(String::new());
+            self.set_fs_source(String::new());
+            self.set_fs_read_only(false);
+            self.set_fs_subvolume(String::new());
+            self.set_fs_total_bytes(0.0);
+            self.set_fs_available_bytes(0.0);
+            self.set_fs_files_total(0.0);
+            self.set_fs_files_free(0.0);
+            self.set_fs_has_inodes(false);
+            self.set_fs_reflink(String::new());
+            self.set_fs_snapshots_json(String::new());
+            self.set_fs_in_snapshot(false);
+        }
+
+        fn apply_filesystem(
+            &mut self,
+            generation: u64,
+            result: Option<dae_core::fs::mount_info::FsInfo>,
+        ) {
+            if self.generation != generation {
+                return;
+            }
+            let Some(info) = result else {
+                return;
+            };
+            self.set_fs_available(true);
+            self.set_fs_mount_point(info.mount_point.to_string_lossy().into_owned());
+            self.set_fs_type(info.file_system);
+            self.set_fs_source(info.source);
+            self.set_fs_read_only(info.read_only);
+            self.set_fs_subvolume(info.subvolume.unwrap_or_default());
+            if let Some(space) = info.space {
+                self.set_fs_total_bytes(space.total_bytes as f64);
+                self.set_fs_available_bytes(space.available_bytes as f64);
+                self.set_fs_files_total(space.files_total.unwrap_or_default() as f64);
+                self.set_fs_files_free(space.files_free.unwrap_or_default() as f64);
+                self.set_fs_has_inodes(space.files_total.is_some());
+            }
+            self.set_fs_reflink(info.reflink.as_str().to_owned());
+            self.set_fs_in_snapshot(info.in_snapshot);
+            // JSON last, like the ACL entries: the tab's snapshot rows are
+            // built from it, so every scalar above must already be final.
+            let json =
+                serde_json::to_string(&info.snapshots).unwrap_or_else(|_| "[]".to_owned());
+            self.set_fs_snapshots_json(json);
         }
 
         fn apply_security(

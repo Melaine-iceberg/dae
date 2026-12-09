@@ -3419,6 +3419,7 @@ Window {
         const isArchiveCtx = /^archive:/i.test(ctxPath)
         const readOnlyCtx = (remote && !isArchiveCtx)
             || (isArchiveCtx && !Workspace.isWritableArchive(ctxPath))
+            || (!remote && !isArchiveCtx && Workspace.isReadOnlyPath(path))
         const hasClipboard = Workspace.clipboardMode !== ""
             || (!remote && Workspace.clipboardPastable)
         const canShare = !isDir && !remote && Workspace.shareSupported
@@ -3454,7 +3455,7 @@ Window {
                 label: qsTr("共享")
             })
         }
-        if (!remote) {
+        if (!remote && !readOnlyCtx) {
             items.push({
                 id: "trash",
                 glyph: "trash",
@@ -4289,6 +4290,7 @@ Window {
         root.contextBackgroundPath = panePath
         root.contextBackgroundReadOnly = (remote && !isArchive)
             || (isArchive && !writableArchive)
+            || (!remote && !isArchive && Workspace.isReadOnlyPath(panePath))
         // The installed apps' `Directory\Background` commands belong to this
         // surface, not to the last row that was right-clicked. They arrive
         // asynchronously; the revision hook rebuilds this menu in place.
@@ -4315,7 +4317,7 @@ Window {
               enabled: (!readOnlyPane && Workspace.clipboardMode !== "")
                   || (!remote && Workspace.clipboardPastable) },
             { id: "pasteShortcut", glyph: "link", label: qsTr("粘贴快捷方式"),
-              enabled: Workspace.clipboardMode !== "" && !remote },
+              enabled: Workspace.clipboardMode !== "" && !remote && !readOnlyPane },
             { id: "selectAll", glyph: "check", label: qsTr("全选"),
               shortcut: root.shortcutDisplay("explorer.selectAll") },
             { id: "refresh", glyph: "refresh", label: qsTr("刷新"),
@@ -8562,6 +8564,10 @@ Window {
 
                 onChanged: root.reloadAfterOperation("properties", "")
                 onClosed: root.modalClosed()
+                onBrowseRequested: function (path) {
+                    propertiesDialog.close()
+                    root.navigate(path)
+                }
             }
         }
         function open(path: string): void {

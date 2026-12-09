@@ -4259,6 +4259,14 @@ mod workspace_impl {
             dae_core::fs::archive_view::is_writable_archive_path(&path)
         }
 
+        /// Whether the mount owning `path` refuses writes (read-only mount
+        /// or a Snapper snapshot tree). Gates the context menus' mutating
+        /// verbs; the mount-table read is per menu open, never per listing.
+        #[qslot]
+        fn is_read_only_path(&self, path: String) -> bool {
+            dae_core::fs::mount_info::path_is_read_only(Path::new(path.trim()))
+        }
+
         #[qslot]
         fn archive_target_path(&self, path: String) -> String {
             dae_core::fs::archive_view::archive_target_from_url(&path).unwrap_or_default()

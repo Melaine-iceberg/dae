@@ -49,6 +49,9 @@ const ROLE_FILL: i32 = 0x0106;
 const ROLE_REMOVABLE: i32 = 0x0107;
 /// Why an unmounted volume cannot be opened; empty for every other row.
 const ROLE_STATE: i32 = 0x0108;
+/// A volume on a read-only mount (or inside a snapshot tree): the row
+/// says so instead of looking like any other writable volume.
+const ROLE_READ_ONLY: i32 = 0x0109;
 
 #[derive(Clone)]
 struct SidebarRow {
@@ -73,6 +76,8 @@ struct SidebarRow {
     /// Why an unmounted volume cannot be opened: `"disconnected"` or
     /// `"locked"`. Empty for every other row and for ordinary mounts.
     state: String,
+    /// Only meaningful on volume rows; `false` everywhere else.
+    read_only: bool,
 }
 
 #[qobject(Base = QAbstractItemModel, NoQmlElement, ConvertToCamelCase)]
@@ -131,6 +136,7 @@ mod rows {
                 ROLE_FILL => QVariant::from(&row.fill),
                 ROLE_REMOVABLE => QVariant::from(&row.removable),
                 ROLE_STATE => QVariant::from(&QString::from(row.state.as_str())),
+                ROLE_READ_ONLY => QVariant::from(&row.read_only),
                 _ => QVariant::default(),
             }
         }
@@ -150,6 +156,7 @@ mod rows {
             roles.insert(ROLE_FILL, QByteArray::from("fill"));
             roles.insert(ROLE_REMOVABLE, QByteArray::from("removable"));
             roles.insert(ROLE_STATE, QByteArray::from("state"));
+            roles.insert(ROLE_READ_ONLY, QByteArray::from("readOnly"));
             roles
         }
 
@@ -219,6 +226,9 @@ mod rows {
                     // fill the old used/total pair was drawn from, but the text
                     // no longer competes with the name for the line.
                     let used_bytes = volume.total_bytes.saturating_sub(volume.available_bytes);
+                    let read_only = volume.is_mounted
+                        && dae_core::fs::mount_info::for_path(Path::new(&volume.mount_point))
+                            .is_some_and(|info| info.read_only || info.in_snapshot);
                     rows.push(SidebarRow {
                         section: SECTION_VOLUMES.to_owned(),
                         name,
@@ -241,6 +251,7 @@ mod rows {
                         file_system: volume.file_system,
                         removable: volume.is_removable,
                         state: volume.state,
+                        read_only,
                     });
                 }
                 for distro in distros {
@@ -320,6 +331,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             file_system: String::new(),
             removable: false,
             state: String::new(),
+            read_only: false,
         });
     }
     let favorites = sidebar::load_favorites().unwrap_or_default();
@@ -341,6 +353,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             file_system: String::new(),
             removable: false,
             state: String::new(),
+            read_only: false,
         });
     } else {
         for favorite in favorites {
@@ -358,6 +371,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
                 file_system: String::new(),
                 removable: false,
                 state: String::new(),
+                read_only: false,
             });
         }
     }
@@ -423,6 +437,7 @@ fn place_row(kind: PlaceKind, path: &str) -> SidebarRow {
         file_system: String::new(),
         removable: false,
         state: String::new(),
+        read_only: false,
     }
 }
 
@@ -459,6 +474,7 @@ fn distro_row(distro: WslDistro) -> SidebarRow {
         file_system: String::new(),
         removable: false,
         state: String::new(),
+        read_only: false,
     }
 }
 
@@ -482,6 +498,7 @@ fn connection_row(connection: StoredConnection) -> SidebarRow {
         file_system: String::new(),
         removable: false,
         state: String::new(),
+        read_only: false,
     }
 }
 
@@ -500,6 +517,7 @@ fn cloud_row(account: StoredCloudAccount) -> SidebarRow {
         file_system: String::new(),
         removable: false,
         state: String::new(),
+        read_only: false,
     }
 }
 
@@ -518,6 +536,7 @@ fn action_row(section: &str, name: &str, kind: &str) -> SidebarRow {
         file_system: String::new(),
         removable: false,
         state: String::new(),
+        read_only: false,
     }
 }
 
