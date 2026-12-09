@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步已实施并完成修改前后验证，第 2–4 步仍为方案**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制已实施并验证；第 2 步其余子步骤和第 3、4 步仍为方案**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -377,6 +377,88 @@ cargo test --offline --release -p dae-core --lib \
 
 测试：全洞文件、头部 / 中部 / 尾部洞、`SEEK_HOLE` 返回 `ENXIO`、不支持的系统调用、
 普通文件强制回退。比较内容、长度、`stat -c '%b %B'` 和 `du -B1`。
+
+### 5.2.1 实施结果（2026-12-09）
+
+**结论：稀疏复制已实施，普通文件开销在噪声内。** 本子步骤只修改稀疏复制；硬链接和
+元数据保留策略没有捆入本次改动。实现位于
+[operations.rs](../../crates/dae-core/src/fs/local/operations.rs)：
+
+- `FICLONE` 仍优先并原样保留共享 extent；失败后，已分配块数覆盖逻辑长度的普通文件
+  直接走原有 `copy_file_range` / 读写回退，不增加 extent 探测；
+- 分配量小于逻辑长度时用 `SEEK_DATA` / `SEEK_HOLE` 枚举真实数据 extent，`ENXIO` 表示
+  其余部分为洞；`EINVAL` / `ENOTSUP` / `ENOSYS` 回退原有复制路径；
+- 只复制数据 extent，成功后用目标长度表示头、中、尾洞；不读取零内容来猜测洞，真实
+  零数据 extent 仍会被复制；
+- 限速路径使用同一 extent 枚举，按数据 chunk 暂停、取消和计费；取消保留较短的部分目标，
+  续传从已落地的数据 offset 继续，成功后补齐尾部长度；
+- 复制结束仍复核源 inode、大小、mtime 和 ctime；提前 EOF 返回 `fs.copy_incomplete`，
+  源变化返回 `fs.copy_source_changed`，失败目标仍沿用现有 journal 撤销路径；
+- 非 Linux 平台未改动。
+
+#### 修改前失败证据
+
+命令：
+
+```bash
+cargo test --offline -p dae-core --lib a_fully_sparse_copy -- --nocapture
+cargo test --offline -p dae-core --lib a_sparse_copy_preserves -- --nocapture
+```
+
+| 用例 | 修改前 |
+|---|---|
+| 8 GiB 全洞文件 | FAILED：目标分配 8,589,934,592 字节，源为 0 |
+| 头 / 中 / 尾洞及真实零数据 | FAILED：源分配 12,288 字节，目标分配 266,240 字节 |
+
+原始日志：`/tmp/dae-step2/before-tests.log`。
+
+#### Release A/B
+
+基线为 `d51a711`，release，rustc 1.100.1，Linux 7.3.8 x86_64，16 核、38 GiB 内存。
+fixture 位于 `/tmp`（tmpfs，`noatime`），进程内交替执行旧、新测试二进制 `A B B A` 7 轮，
+每组 14 个样本，测量前各 warmup 一次。旧、新二进制保存为 `/tmp/dae-step2/baseline-tests`
+和 `/tmp/dae-step2/after-tests`；原始样本：`/tmp/dae-step2/ab-samples.jsonl`。
+
+| 指标 | 修改前 | 修改后 | 变化 | 是否通过 |
+|---|---:|---:|---:|---|
+| 10,000 × 4 KiB 普通文件中位耗时 | 81.984 ms | 80.862 ms | **-1.37%** | 是，噪声内 |
+| 普通文件 P95 | 84.032 ms | 84.963 ms | +1.11% | 是，小幅波动 |
+| 8 GiB 稀疏镜像（16 × 1 MiB 数据）中位耗时 | 1675 ms | 5 ms | **-99.70%** | 是 |
+| 稀疏镜像 P95 | 1716 ms | 7 ms | -99.59% | 是 |
+| 源 `stat` 块数 / 块大小 | 32768 / 512 | 32768 / 512 | — | — |
+| 目标 `stat` 块数 / 块大小 | 16777216 / 512 | 32768 / 512 | 8 GiB → 16 MiB | 是 |
+| 目标 `du -B1` 等价占用 | 8,589,934,592 | 16,777,216 | -99.80% | 是 |
+| 目标逻辑长度 | 8 GiB | 8 GiB | 一致 | 是 |
+
+首次实现给普通小文件增加了两次 `lseek` 和一个 extent vector，A/B 中位开销 **+16.8%**，
+因此没有交付该版本。最终版本保留普通文件原循环，并将稀疏路径拆出；同时移除了普通
+文件不需要的额外 `ftruncate`。上表是最终版本的测量结果。块数来自同一 benchmark 的
+`st_blocks`，`st_blocks × 512` 与 `stat -c '%b %B'` 的乘积及 `du -B1` 一致。
+
+复现：
+
+```bash
+cargo test --offline --release -p dae-core --lib \
+  reports_small_copy_source_verification_cost -- --ignored --nocapture --test-threads=1
+cargo test --offline --release -p dae-core --lib \
+  reports_sparse_copy_costs -- --ignored --nocapture --test-threads=1
+```
+
+#### 正确性与构建检查
+
+| 命令 / 环境 | 结果 |
+|---|---|
+| `cargo test --offline -p dae-core --lib fs::local::operations::tests -- --nocapture` | 25 passed / 4 ignored |
+| `cargo test --offline -p dae-core --lib` | 587 passed / 3 failed / 28 ignored；失败仍为既有 Windows 路径断言 |
+| `DAE_REFLINK_BENCH_DIR=/home/melaine cargo test --offline -p dae-core --lib reflink_clone -- --nocapture` | Btrfs 普通与稀疏 reflink 均通过，内容、长度和块数一致 |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo test -p dae-qt --lib` | 283 passed / 5 ignored |
+| `cargo fmt --all -- --check` | 仍为仓库既有格式差异；本次只格式化改动文件，未批量修改无关模块 |
+| `git diff --check` | 通过 |
+
+新增覆盖：全洞、头 / 中 / 尾洞、真实零数据 extent、`SEEK_DATA` 的 `ENXIO`、不支持
+seek 的回退、强制读写回退、限速稀疏复制、取消后续传、稀疏源复制中截断，以及 Btrfs
+稀疏 reflink。内容测试逐字节比较，块占用测试比较 `st_blocks`。没有进行 GUI 手动操作；
+本步未修改 Qt 模型或 UI。
 
 ### 5.3 硬链接
 

@@ -113,6 +113,83 @@ fn try_clone_file(source: &Path, destination: &Path) -> bool {
 #[cfg(all(target_os = "linux", test))]
 thread_local! {
     static FORCE_COPY_RANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_UNSUPPORTED_SEEK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_READ_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_HOLE_ENXIO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Allocated source ranges, or `None` when the filesystem cannot report holes.
+/// `SEEK_DATA` returning ENXIO means the rest of the file is one hole; zero-filled
+/// data remains a data extent because no content-based guess is involved.
+#[cfg(target_os = "linux")]
+fn data_ranges(file: &fs::File, len: u64) -> io::Result<Option<Vec<(u64, u64)>>> {
+    use std::os::fd::AsRawFd;
+
+    #[cfg(test)]
+    if FORCE_UNSUPPORTED_SEEK.with(|force| force.get()) {
+        return Ok(None);
+    }
+
+    let seek = |offset: u64, whence: libc::c_int| -> io::Result<u64> {
+        #[cfg(test)]
+        if whence == libc::SEEK_HOLE && FORCE_HOLE_ENXIO.with(|force| force.get()) {
+            return Err(io::Error::from_raw_os_error(libc::ENXIO));
+        }
+        loop {
+            // SAFETY: `file` owns a live descriptor and `offset` is a bounded
+            // file position requested through lseek's 64-bit libc entry point.
+            let result = unsafe { libc::lseek64(file.as_raw_fd(), offset as i64, whence) };
+            if result >= 0 {
+                return Ok(result as u64);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    };
+
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    while offset < len {
+        let data = match seek(offset, libc::SEEK_DATA) {
+            Ok(data) => data.min(len),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => break,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if data >= len {
+            break;
+        }
+        let hole = match seek(data, libc::SEEK_HOLE) {
+            Ok(hole) => hole.min(len),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => len,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if hole <= data {
+            // A broken extent report must not spin forever. Treat it as
+            // unsupported rather than silently omitting source bytes.
+            return Ok(None);
+        }
+        ranges.push((data, hole));
+        offset = hole;
+    }
+    Ok(Some(ranges))
 }
 
 /// `source` and `destination` hold copies on the same file system and the
@@ -208,6 +285,156 @@ fn ensure_source_unchanged(source: &Path, expected: SourceIdentity) -> Result<()
     )))
 }
 
+/// Copies one data range, returning false only when the source ends early.
+#[cfg(target_os = "linux")]
+fn copy_file_range(
+    source: &fs::File,
+    destination: &fs::File,
+    start: u64,
+    end: u64,
+    source_path: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<bool, FileSystemError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+
+    let mut offset_in = start as CopyOffset;
+    let mut offset_out = start as CopyOffset;
+    let mut reported = start;
+    let mut fallback = false;
+    while reported < end {
+        let chunk = usize::try_from((end - reported).min(COPY_RANGE_CHUNK_BYTES as u64))
+            .unwrap_or(COPY_RANGE_CHUNK_BYTES);
+        #[cfg(test)]
+        if FORCE_READ_WRITE.with(|force| force.get()) {
+            fallback = true;
+            break;
+        }
+        // SAFETY: both descriptors are live, the offsets are live out-params,
+        // and the length is bounded by the requested source range.
+        let copied = unsafe {
+            libc::copy_file_range(
+                source.as_raw_fd(),
+                &mut offset_in,
+                destination.as_raw_fd(),
+                &mut offset_out,
+                chunk,
+                0,
+            )
+        };
+        if copied > 0 {
+            reported += copied as u64;
+            progress.advance_by(copied as u64, source_path);
+            continue;
+        }
+        if copied == 0 {
+            return Ok(false);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
+        ) {
+            // Some file systems implement the syscall but reject the copy
+            // (cross-device, sendfile-less FUSE, seccomp). Read/write through
+            // the same descriptors, from the offsets already reached.
+            fallback = true;
+            break;
+        }
+        return Err(error.into());
+    }
+
+    if fallback {
+        let mut buffer = vec![0u8; THROTTLED_CHUNK_BYTES];
+        while reported < end {
+            let want =
+                usize::try_from((end - reported).min(buffer.len() as u64)).unwrap_or(buffer.len());
+            let read = source.read_at(&mut buffer[..want], offset_in as u64)?;
+            if read == 0 {
+                return Ok(false);
+            }
+            let mut written = 0;
+            while written < read {
+                let count = destination
+                    .write_at(&buffer[written..read], offset_out as u64 + written as u64)?;
+                if count == 0 {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+                }
+                written += count;
+            }
+            offset_in += read as CopyOffset;
+            offset_out += read as CopyOffset;
+            reported += read as u64;
+            progress.advance_by(read as u64, source_path);
+        }
+    }
+    Ok(true)
+}
+
+/// Copies a file whose allocation is smaller than its logical length. Keeping
+/// extent walking out of `copy_file_fast` preserves the ordinary dense path's
+/// code layout as well as avoiding its probes.
+#[cfg(target_os = "linux")]
+fn copy_file_sparse(
+    source: &Path,
+    destination: &fs::File,
+    source_file: &fs::File,
+    metadata: &fs::Metadata,
+    source_identity: SourceIdentity,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    let expected = metadata.len();
+    let target = expected.max(1);
+    let large = expected >= PROGRESS_POLL_MIN_BYTES;
+    let mut reported = 0;
+    let ranges = match data_ranges(source_file, expected)? {
+        Some(ranges) => ranges,
+        None => {
+            if !copy_file_range(source_file, destination, 0, target, source, progress)? {
+                ensure_source_unchanged(source, source_identity)?;
+                if expected > 0 {
+                    return Err(FileSystemError::Io(format!(
+                        "fs.copy_incomplete: {}",
+                        path_to_string(source)
+                    )));
+                }
+            }
+            reported = target;
+            Vec::new()
+        }
+    };
+    for (start, end) in ranges {
+        if !copy_file_range(source_file, destination, start, end, source, progress)? {
+            ensure_source_unchanged(source, source_identity)?;
+            return Err(FileSystemError::Io(format!(
+                "fs.copy_incomplete: {}",
+                path_to_string(source)
+            )));
+        }
+        if start > reported {
+            progress.advance_by(start - reported, source);
+        }
+        reported = end;
+    }
+
+    // Any remaining bytes are holes represented by the final length, including
+    // a fully sparse file where SEEK_DATA returned ENXIO immediately.
+    ensure_source_unchanged(source, source_identity)?;
+    destination.set_len(expected)?;
+    if reported < target {
+        progress.advance_by(target - reported, source);
+    }
+    destination.set_permissions(metadata.permissions())?;
+    if large {
+        advise_cache(source_file, libc::POSIX_FADV_DONTNEED);
+        advise_cache(destination, libc::POSIX_FADV_DONTNEED);
+    }
+    Ok(())
+}
+
 /// Copies one regular file through one source and one destination descriptor.
 ///
 /// Every size tries `FICLONE` first — a small file is exactly where a
@@ -217,14 +444,14 @@ fn ensure_source_unchanged(source: &Path, expected: SourceIdentity) -> Result<()
 /// chunk, so there is no 50 ms poller thread and no reopen of either file for
 /// the final page-cache advice.
 #[cfg(target_os = "linux")]
+#[inline]
 fn copy_file_fast(
     source: &Path,
     destination: &Path,
     metadata: &fs::Metadata,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::os::unix::fs::MetadataExt;
 
     let source_identity = SourceIdentity::from_metadata(metadata);
     let source_file = fs::File::open(source)?;
@@ -271,86 +498,100 @@ fn copy_file_fast(
         advise_cache(&source_file, libc::POSIX_FADV_SEQUENTIAL);
     }
 
-    let mut reported = 0u64;
-    let mut offset_in: CopyOffset = 0;
-    let mut offset_out: CopyOffset = 0;
-    let mut fallback = false;
-    while reported < target {
-        let chunk = usize::try_from((target - reported).min(COPY_RANGE_CHUNK_BYTES as u64))
-            .unwrap_or(COPY_RANGE_CHUNK_BYTES);
-        // SAFETY: both descriptors are live, the offsets are live out-params,
-        // and the length is bounded by the remaining bytes of the source.
-        let copied = unsafe {
-            libc::copy_file_range(
-                source_file.as_raw_fd(),
-                &mut offset_in,
-                destination_file.as_raw_fd(),
-                &mut offset_out,
-                chunk,
-                0,
-            )
-        };
-        if copied > 0 {
-            reported += copied as u64;
-            progress.advance_by(copied as u64, source);
-            continue;
-        }
-        if copied == 0 {
-            // The source ended before its metadata said it would.
-            break;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if matches!(
-            error.raw_os_error(),
-            Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
-        ) {
-            // Some file systems implement the syscall but reject the copy
-            // (cross-device, sendfile-less FUSE, seccomp). Read/write through
-            // the same descriptors, from the offsets already reached.
-            fallback = true;
-            break;
-        }
-        return Err(error.into());
+    // A fully allocated file cannot contain a hole, regardless of its bytes.
+    // Avoid extent probing for the common dense case; compressed/inline files
+    // whose allocation is below their length still use the filesystem report.
+    if expected > 0 && metadata.blocks().saturating_mul(512) < expected {
+        return copy_file_sparse(
+            source,
+            &destination_file,
+            &source_file,
+            metadata,
+            source_identity,
+            progress,
+        );
     }
 
-    if fallback {
-        let mut buffer = vec![0u8; THROTTLED_CHUNK_BYTES];
-        loop {
-            let remaining = target - reported;
-            if remaining == 0 {
+    let mut reported = 0;
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileExt;
+
+        let mut offset_in: CopyOffset = 0;
+        let mut offset_out: CopyOffset = 0;
+        let mut fallback = false;
+        while reported < target {
+            let chunk = usize::try_from((target - reported).min(COPY_RANGE_CHUNK_BYTES as u64))
+                .unwrap_or(COPY_RANGE_CHUNK_BYTES);
+            // SAFETY: both descriptors are live, the offsets are live out-params,
+            // and the length is bounded by the remaining bytes of the source.
+            let copied = unsafe {
+                libc::copy_file_range(
+                    source_file.as_raw_fd(),
+                    &mut offset_in,
+                    destination_file.as_raw_fd(),
+                    &mut offset_out,
+                    chunk,
+                    0,
+                )
+            };
+            if copied > 0 {
+                reported += copied as u64;
+                progress.advance_by(copied as u64, source);
+                continue;
+            }
+            if copied == 0 {
+                // The source ended before its metadata said it would.
                 break;
             }
-            let want = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
-            let read = source_file.read_at(&mut buffer[..want], offset_in as u64)?;
-            if read == 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
+            ) {
+                fallback = true;
                 break;
             }
-            let mut written = 0;
-            while written < read {
-                let count = destination_file
-                    .write_at(&buffer[written..read], offset_out as u64 + written as u64)?;
-                if count == 0 {
-                    return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+            return Err(error.into());
+        }
+
+        if fallback {
+            let mut buffer = vec![0u8; THROTTLED_CHUNK_BYTES];
+            while reported < target {
+                let want = usize::try_from((target - reported).min(buffer.len() as u64))
+                    .unwrap_or(buffer.len());
+                let read = source_file.read_at(&mut buffer[..want], offset_in as u64)?;
+                if read == 0 {
+                    break;
                 }
-                written += count;
+                let mut written = 0;
+                while written < read {
+                    let count = destination_file
+                        .write_at(&buffer[written..read], offset_out as u64 + written as u64)?;
+                    if count == 0 {
+                        return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+                    }
+                    written += count;
+                }
+                offset_in += read as CopyOffset;
+                offset_out += read as CopyOffset;
+                reported += read as u64;
+                progress.advance_by(read as u64, source);
             }
-            offset_in += read as CopyOffset;
-            offset_out += read as CopyOffset;
-            reported += read as u64;
-            progress.advance_by(read as u64, source);
+        }
+        if expected > 0 && reported < expected {
+            ensure_source_unchanged(source, source_identity)?;
+            return Err(FileSystemError::Io(format!(
+                "fs.copy_incomplete: {}",
+                path_to_string(source)
+            )));
         }
     }
 
     ensure_source_unchanged(source, source_identity)?;
-    if expected > 0 && reported < expected {
-        return Err(FileSystemError::Io(format!(
-            "fs.copy_incomplete: {}",
-            path_to_string(source)
-        )));
-    }
     if reported < target {
         progress.advance_by(target - reported, source);
     }
@@ -1655,6 +1896,59 @@ fn copy_file_throttled(
     let mut buffer = vec![0_u8; THROTTLED_CHUNK_BYTES];
 
     let outcome = (|| -> Result<(), FileSystemError> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            let metadata = reader.metadata()?;
+            let expected = metadata.len();
+            let probed = if expected > 0 && metadata.blocks().saturating_mul(512) < expected {
+                data_ranges(&reader, expected)?
+            } else {
+                None
+            };
+            let dense = [(0, expected)];
+            let mut completed = resumed_at;
+            for &(start, end) in probed.as_deref().unwrap_or(&dense) {
+                let start = start.max(resumed_at);
+                if end <= start {
+                    continue;
+                }
+                reader.seek(SeekFrom::Start(start))?;
+                writer.seek(SeekFrom::Start(start))?;
+                let previous = completed;
+                completed = start;
+                while completed < end {
+                    control.gate()?;
+                    let want = usize::try_from((end - completed).min(buffer.len() as u64))
+                        .unwrap_or(buffer.len());
+                    let read = reader.read(&mut buffer[..want])?;
+                    if read == 0 {
+                        ensure_source_unchanged(source, source_identity)?;
+                        return Err(FileSystemError::Io(format!(
+                            "fs.copy_incomplete: {}",
+                            path_to_string(source)
+                        )));
+                    }
+                    // Pay before writing: otherwise every parallel worker gets one
+                    // chunk through before its first sleep, and a 256 KiB/s copy
+                    // starts with an N-chunk burst.
+                    control.advance(read as u64)?;
+                    writer.write_all(&buffer[..read])?;
+                    progress.advance_by(read as u64, source);
+                    completed += read as u64;
+                }
+                if start > previous {
+                    progress.advance_by(start - previous, source);
+                }
+            }
+            ensure_source_unchanged(source, source_identity)?;
+            writer.set_len(expected)?;
+            progress.advance_by(expected.saturating_sub(completed), source);
+            Ok(())
+        }
+
+        #[cfg(not(target_os = "linux"))]
         loop {
             control.gate()?;
 
@@ -1675,8 +1969,6 @@ fn copy_file_throttled(
     match outcome {
         Ok(()) => {
             writer.flush()?;
-            #[cfg(target_os = "linux")]
-            ensure_source_unchanged(source, source_identity)?;
             #[cfg(target_os = "linux")]
             if large {
                 // The bytes passed through this process, so both files hold
@@ -2611,6 +2903,48 @@ mod tests {
         assert_eq!(mode, 0o640, "the clone keeps the source mode");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reflink_clone_preserves_sparse_extents_when_supported() {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-reflink-sparse-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let source = directory.path().join("source.img");
+        let probe = directory.path().join("probe.img");
+        let destination = directory.path().join("destination.img");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        file.seek(std::io::SeekFrom::Start(1024 * 1024))
+            .expect("seek past head hole");
+        file.write_all(&vec![0x6d; 4096]).expect("write data");
+        file.set_len(8 * 1024 * 1024).expect("tail hole");
+        drop(file);
+        if !try_clone_file(&source, &probe) {
+            eprintln!("filesystem does not support FICLONE; skipping");
+            return;
+        }
+        let metadata = fs::metadata(&source).expect("source metadata");
+        copy_file_fast(&source, &destination, &metadata, &TestProgress::new())
+            .expect("reflink sparse copy");
+        assert_eq!(
+            fs::read(&destination).expect("read clone"),
+            fs::read(&source).expect("read source")
+        );
+        let copied = fs::metadata(&destination).expect("clone metadata");
+        assert_eq!(copied.len(), metadata.len());
+        assert_eq!(copied.blocks(), metadata.blocks());
+    }
+
     /// A host whose `/tmp` supports reflinks never reaches the fallback in
     /// the other copy tests, so force it once and prove the byte-for-byte
     /// result and the progress accounting of `copy_file_range`.
@@ -2651,6 +2985,298 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).expect("remove the fixture");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fully_sparse_copy_keeps_its_length_without_allocating_blocks() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let size = 8 * 1024 * 1024 * 1024;
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source")
+            .set_len(size)
+            .expect("extend sparse source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+        progress.start(size);
+
+        copy_file_fast(&source, &destination, &metadata, &progress).expect("sparse copy");
+
+        let copied = fs::metadata(&destination).expect("copy metadata");
+        assert_eq!(copied.len(), size);
+        assert_eq!(
+            copied.blocks() * 512,
+            0,
+            "a fully sparse copy allocates blocks"
+        );
+        assert_eq!(progress.completed.load(AtomicOrdering::Relaxed), size);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sparse_copy_preserves_real_zero_extents_and_all_hole_positions() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let block = 4096;
+        let size = (block * 64 + 123) as u64;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        use std::io::Seek;
+
+        // Real zero-filled data at the start, then head/middle/tail holes.
+        file.write_all(&vec![0; block]).expect("write real zeros");
+        file.seek(std::io::SeekFrom::Start(block as u64 * 8))
+            .expect("seek to middle extent");
+        file.write_all(&vec![0x5a; block])
+            .expect("write middle extent");
+        file.seek(std::io::SeekFrom::Start(block as u64 * 32))
+            .expect("seek to later extent");
+        file.write_all(&vec![0xa5; block])
+            .expect("write later extent");
+        file.set_len(size).expect("extend with a tail hole");
+        drop(file);
+        let expected = fs::read(&source).expect("read sparse source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+        progress.start(size);
+
+        copy_file_fast(&source, &destination, &metadata, &progress).expect("sparse copy");
+
+        assert_eq!(fs::read(&destination).expect("read copy"), expected);
+        let copied = fs::metadata(&destination).expect("copy metadata");
+        assert_eq!(copied.len(), size);
+        assert!(
+            copied.blocks() * 512 <= metadata.blocks() * 512 + 3 * block as u64,
+            "copy allocated {} bytes for {} source bytes",
+            copied.blocks() * 512,
+            metadata.blocks() * 512
+        );
+        assert_eq!(progress.completed.load(AtomicOrdering::Relaxed), size);
+    }
+
+    #[cfg(target_os = "linux")]
+    struct ResetSparseHooks;
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ResetSparseHooks {
+        fn drop(&mut self) {
+            super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            super::FORCE_UNSUPPORTED_SEEK.with(|force| force.set(false));
+            super::FORCE_READ_WRITE.with(|force| force.set(false));
+            super::FORCE_HOLE_ENXIO.with(|force| force.set(false));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sparse_extent_probing_handles_end_of_data_and_unsupported_filesystems() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source")
+            .set_len(1024 * 1024)
+            .expect("extend sparse source");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&source)
+            .expect("open source");
+
+        match super::data_ranges(&file, 1024 * 1024).expect("probe extents") {
+            Some(ranges) => assert!(ranges.is_empty(), "all-hole file has no data ranges"),
+            None => eprintln!("filesystem does not support sparse seeking; skipping ENXIO check"),
+        }
+
+        let _reset = ResetSparseHooks;
+        super::FORCE_UNSUPPORTED_SEEK.with(|force| force.set(true));
+        assert!(
+            super::data_ranges(&file, 1024 * 1024)
+                .expect("probe with test hook")
+                .is_none()
+        );
+
+        super::FORCE_UNSUPPORTED_SEEK.with(|force| force.set(false));
+        super::FORCE_HOLE_ENXIO.with(|force| force.set(true));
+        use std::os::unix::fs::FileExt;
+        file.write_at(&[0x4b; 4096], 0).expect("write real data");
+        assert_eq!(
+            super::data_ranges(&file, 1024 * 1024).expect("probe with hole ENXIO"),
+            Some(vec![(0, 1024 * 1024)]),
+            "SEEK_HOLE ENXIO treats the remainder as data"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unsupported_sparse_probe_and_read_write_fallback_preserve_content() {
+        let _reset = ResetSparseHooks;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+        super::FORCE_UNSUPPORTED_SEEK.with(|force| force.set(true));
+        super::FORCE_READ_WRITE.with(|force| force.set(true));
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes: Vec<u8> = (0..1024 * 1024 + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        file.write_all(&bytes).expect("write data extent");
+        file.set_len(2 * 1024 * 1024).expect("tail hole");
+        drop(file);
+        let mut expected = bytes;
+        expected.resize(2 * 1024 * 1024, 0);
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+        progress.start(expected.len() as u64);
+
+        copy_file_fast(&source, &destination, &metadata, &progress).expect("read/write fallback");
+
+        assert_eq!(fs::read(&destination).expect("read copy"), expected);
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            expected.len() as u64
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_throttled_sparse_copy_preserves_holes_length_and_progress() {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let block = 4096;
+        let size = (block * 64 + 123) as u64;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        file.seek(std::io::SeekFrom::Start(block as u64 * 4))
+            .expect("seek past head hole");
+        file.write_all(&vec![0x7b; block]).expect("write data");
+        file.set_len(size).expect("extend with tail hole");
+        drop(file);
+        let expected = fs::read(&source).expect("read sparse source");
+        let source_metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+        progress.start(size);
+
+        copy_file_throttled(
+            &source,
+            &destination,
+            &TransferControl::new(None),
+            &progress,
+            0,
+        )
+        .expect("throttled sparse copy");
+
+        assert_eq!(fs::read(&destination).expect("read copy"), expected);
+        let copied = fs::metadata(&destination).expect("copy metadata");
+        assert_eq!(copied.len(), size);
+        assert!(
+            copied.blocks() * 512 <= source_metadata.blocks() * 512 + block as u64,
+            "copy allocated {} bytes for {} source bytes",
+            copied.blocks() * 512,
+            source_metadata.blocks() * 512
+        );
+        assert_eq!(progress.completed.load(AtomicOrdering::Relaxed), size);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cancelled_sparse_copy_can_resume_without_filling_holes() {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+
+        struct CancellingProgress {
+            inner: TestProgress,
+            control: std::sync::Arc<TransferControl>,
+        }
+        impl FileOperationProgressReporterTrait for CancellingProgress {
+            fn start(&self, total: u64) {
+                self.inner.start(total);
+            }
+            fn begin_entry(&self, path: &Path) {
+                self.inner.begin_entry(path);
+            }
+            fn advance_by(&self, units: u64, path: &Path) {
+                self.inner.advance_by(units, path);
+                if units == THROTTLED_CHUNK_BYTES as u64 {
+                    self.control.cancel();
+                }
+            }
+            fn finish(&self) {
+                self.inner.finish();
+            }
+            fn control(&self) -> Option<&TransferControl> {
+                Some(&self.control)
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        file.seek(std::io::SeekFrom::Start(1024 * 1024))
+            .expect("seek past head hole");
+        file.write_all(&vec![0x3c; 1024 * 1024])
+            .expect("write data");
+        file.set_len(4 * 1024 * 1024 + 17).expect("tail hole");
+        drop(file);
+        let expected = fs::read(&source).expect("read source");
+        let control = std::sync::Arc::new(TransferControl::new(None));
+        let progress = CancellingProgress {
+            inner: TestProgress::new(),
+            control: control.clone(),
+        };
+        let error = copy_file_throttled(&source, &destination, &control, &progress, 0)
+            .expect_err("first chunk cancels the copy");
+        assert!(matches!(error, FileSystemError::Cancelled(_)));
+        let resumed_at = fs::metadata(&destination).expect("partial metadata").len();
+        assert!(resumed_at > 0 && resumed_at < expected.len() as u64);
+
+        let progress = TestProgress::new();
+        copy_file_throttled(
+            &source,
+            &destination,
+            &TransferControl::new(None),
+            &progress,
+            resumed_at,
+        )
+        .expect("resume sparse copy");
+
+        assert_eq!(fs::read(&destination).expect("read resumed copy"), expected);
+        let copied = fs::metadata(&destination).expect("copy metadata");
+        let source_metadata = fs::metadata(&source).expect("source metadata");
+        assert!(copied.blocks() * 512 <= source_metadata.blocks() * 512 + 4096);
     }
 
     #[cfg(target_os = "linux")]
@@ -2846,6 +3472,40 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_sparse_source_truncated_during_copy_is_not_reported_as_complete() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        use std::io::Seek;
+        file.seek(std::io::SeekFrom::Start(1024 * 1024))
+            .expect("seek past head hole");
+        file.write_all(&vec![0x19; 2 * 1024 * 1024])
+            .expect("write data");
+        file.set_len(8 * 1024 * 1024).expect("tail hole");
+        drop(file);
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&mutation_source)
+                .expect("open sparse source")
+                .set_len(0)
+                .expect("truncate sparse source");
+        });
+
+        let error = copy_file_fast(&source, &destination, &metadata, &progress)
+            .expect_err("a truncated sparse source must fail");
+        assert_source_changed(error);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_source_appended_during_throttled_copy_is_not_reported_as_complete() {
         let directory = tempfile::tempdir().expect("temp dir");
         let source = directory.path().join("source.bin");
@@ -3014,6 +3674,51 @@ mod tests {
         }
         println!("copy_file_fast 10,000 x 4 KiB: {:?}", started.elapsed());
         assert_eq!(fs::read(&destination).expect("read copy"), bytes);
+    }
+
+    /// Same sparse fixture for the saved before/after release binaries: 8 GiB
+    /// logical, sixteen 1 MiB data extents, and a final hole.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "copies an 8 GiB sparse image and prints timing and allocation"]
+    fn reports_sparse_copy_costs() {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+        use std::time::Instant;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.img");
+        let destination = directory.path().join("destination.img");
+        let size = 8 * 1024 * 1024 * 1024_u64;
+        let extent = vec![0xa5; 1024 * 1024];
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&source)
+            .expect("create sparse source");
+        for index in 0..16 {
+            file.seek(std::io::SeekFrom::Start(index * 512 * 1024 * 1024))
+                .expect("seek to extent");
+            file.write_all(&extent).expect("write extent");
+        }
+        file.set_len(size).expect("tail hole");
+        drop(file);
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+        progress.start(size);
+
+        let started = Instant::now();
+        copy_file_fast(&source, &destination, &metadata, &progress).expect("sparse copy");
+        let elapsed = started.elapsed();
+        let copied = fs::metadata(&destination).expect("copy metadata");
+        assert_eq!(copied.len(), size);
+        assert_eq!(progress.completed.load(AtomicOrdering::Relaxed), size);
+        println!(
+            "sparse_copy elapsed_ms={} source_blocks={} destination_blocks={} size={size}",
+            elapsed.as_millis(),
+            metadata.blocks(),
+            copied.blocks()
+        );
     }
 
     /// A reporter that carries a control the copy can pause on but which the
