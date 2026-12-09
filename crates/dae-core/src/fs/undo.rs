@@ -58,6 +58,9 @@ pub enum Operation {
         sources: Vec<String>,
         destination: String,
         created: Vec<String>,
+        /// Keep redo consistent with the metadata policy used for the copy,
+        /// even if the user changes the setting before pressing Ctrl+Shift+Z.
+        preserve_metadata: bool,
     },
     /// Batch move-to-trash; the records restore the original locations.
     Trash { records: Vec<TrashRecord> },
@@ -285,6 +288,7 @@ pub fn execute_undo(
             sources,
             destination,
             created,
+            preserve_metadata,
         } => {
             let removed = trash_or_delete(&created, progress)?;
             let count = removed.len() as u64;
@@ -292,6 +296,7 @@ pub fn execute_undo(
                 sources,
                 destination,
                 created: removed,
+                preserve_metadata,
             });
             Ok((count, redo))
         }
@@ -362,14 +367,16 @@ pub fn execute_redo(
         Operation::Copy {
             sources,
             destination,
+            preserve_metadata,
             ..
         } => {
-            let created = redo_copy(&sources, &destination, progress)?;
+            let created = redo_copy(&sources, &destination, progress, preserve_metadata)?;
             let count = created.len() as u64;
             let undo = (!created.is_empty()).then_some(Operation::Copy {
                 sources,
                 destination,
                 created,
+                preserve_metadata,
             });
             Ok((count, undo))
         }
@@ -736,6 +743,7 @@ fn redo_copy(
     sources: &[String],
     destination: &str,
     progress: &dyn FileOperationProgressReporterTrait,
+    preserve_metadata: bool,
 ) -> Result<Vec<String>, FileSystemError> {
     let mut journal = Vec::new();
 
@@ -746,11 +754,12 @@ fn redo_copy(
             .iter()
             .map(|path| (PathBuf::from(path), ConflictAction::KeepBoth))
             .collect();
-        super::local::copy_entries_with_progress(
+        super::local::copy_entries_with_metadata(
             items,
             PathBuf::from(destination),
             progress,
             &mut journal,
+            preserve_metadata,
         )?;
     } else {
         let items = resolve_sources(sources, ConflictAction::KeepBoth)?;
@@ -1112,6 +1121,7 @@ mod tests {
                 sources: Vec::new(),
                 destination: "dst".to_owned(),
                 created: Vec::new(),
+                preserve_metadata: true,
             },
         );
         assert!(recorder.take().is_empty(), "an empty batch changed nothing");

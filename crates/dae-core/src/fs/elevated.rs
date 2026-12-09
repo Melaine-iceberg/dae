@@ -71,6 +71,14 @@ pub struct ElevatedJob {
     /// its own — which a separate process never does.
     #[serde(default)]
     pub rate_limit: Option<u64>,
+    /// The parent's local-copy metadata policy. The elevated process has its
+    /// own config directory, so it cannot reliably re-read the user's setting.
+    #[serde(default = "default_preserve_metadata")]
+    pub preserve_metadata: bool,
+}
+
+fn default_preserve_metadata() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +100,8 @@ struct JobResult {
     /// dies with it.
     #[serde(default)]
     journal: Vec<TransferPair>,
+    #[serde(default = "default_preserve_metadata")]
+    preserve_metadata: bool,
 }
 
 /// What the child reports back: the operation's outcome, the listing a
@@ -102,6 +112,7 @@ pub struct JobReport {
     pub outcome: Result<(), FileSystemError>,
     pub view: Option<DirectoryView>,
     pub journal: Vec<TransferPair>,
+    pub preserve_metadata: bool,
 }
 
 /// Runs the transfer in the elevated child, reporting progress and answering
@@ -171,6 +182,7 @@ pub fn run_list(path: &Path) -> Result<DirectoryView, FileSystemError> {
         }],
         destination: None,
         rate_limit: None,
+        preserve_metadata: true,
     };
 
     match run_job(job)?.view {
@@ -197,6 +209,7 @@ pub fn run_install_fonts(paths: Vec<String>) -> Result<(), FileSystemError> {
         sources,
         destination: None,
         rate_limit: None,
+        preserve_metadata: true,
     };
     run_job(job)?.outcome
 }
@@ -293,6 +306,7 @@ pub fn run_from_args() -> Option<i32> {
         outcome: Err(error),
         view: None,
         journal: Vec::new(),
+        preserve_metadata: true,
     });
 
     let payload = JobResult {
@@ -301,6 +315,7 @@ pub fn run_from_args() -> Option<i32> {
         error: report.outcome.err().map(|error| error.to_string()),
         view: report.view,
         journal: report.journal,
+        preserve_metadata: report.preserve_metadata,
     };
 
     if let Ok(contents) = serde_json::to_vec_pretty(&payload) {
@@ -337,11 +352,13 @@ fn execute_job_file(
                     outcome: Ok(()),
                     view: Some(view),
                     journal: Vec::new(),
+                    preserve_metadata: true,
                 },
                 Err(error) => JobReport {
                     outcome: Err(error),
                     view: None,
                     journal: Vec::new(),
+                    preserve_metadata: true,
                 },
             },
         );
@@ -354,6 +371,7 @@ fn execute_job_file(
             outcome: super::context_actions::install_fonts_system_elevated(&paths),
             view: None,
             journal: Vec::new(),
+            preserve_metadata: true,
         });
     }
 
@@ -362,6 +380,7 @@ fn execute_job_file(
         outcome,
         view: None,
         journal,
+        preserve_metadata: job.preserve_metadata,
     })
 }
 
@@ -406,8 +425,7 @@ fn allowed_job_directories() -> Vec<PathBuf> {
     if unsafe { libc::geteuid() } == 0
         && let Some(uid) = pkexec_uid()
         && let Some(home) = passwd_home_dir(uid)
-        && let Some(config_root) =
-            crate::paths::resolve_config_root(None, Some(home.as_os_str()))
+        && let Some(config_root) = crate::paths::resolve_config_root(None, Some(home.as_os_str()))
     {
         let directory = config_root
             .join(crate::paths::APP_IDENTIFIER)
@@ -568,9 +586,19 @@ fn execute(
                 );
             };
             if job.kind == "move" {
-                super::service::execute_move(job.sources.clone(), &destination, &progress)
+                super::service::execute_move_with_metadata(
+                    job.sources.clone(),
+                    &destination,
+                    &progress,
+                    job.preserve_metadata,
+                )
             } else {
-                super::service::execute_copy(job.sources.clone(), &destination, &progress)
+                super::service::execute_copy_with_metadata(
+                    job.sources.clone(),
+                    &destination,
+                    &progress,
+                    job.preserve_metadata,
+                )
             }
         }
         other => (
@@ -793,6 +821,7 @@ fn read_result(path: &Path) -> Result<JobReport, FileSystemError> {
         outcome,
         view: result.view,
         journal: result.journal,
+        preserve_metadata: result.preserve_metadata,
     })
 }
 
@@ -1498,6 +1527,7 @@ mod tests {
             }],
             destination: Some(r"C:\temp".to_owned()),
             rate_limit: Some(4 * 1024 * 1024),
+            preserve_metadata: true,
         };
 
         let encoded = serde_json::to_string(&job).expect("encode the job");
@@ -1508,6 +1538,7 @@ mod tests {
         assert_eq!(decoded.sources[0].on_conflict, ConflictAction::Replace);
         assert_eq!(decoded.destination.as_deref(), Some(r"C:\temp"));
         assert_eq!(decoded.rate_limit, Some(4 * 1024 * 1024));
+        assert!(decoded.preserve_metadata);
     }
 
     /// The pipe is the child's half of the same seam: progress goes up,
@@ -1556,6 +1587,7 @@ mod tests {
             }],
             destination: None,
             rate_limit: None,
+            preserve_metadata: true,
         };
 
         let (outcome, journal) = execute(
@@ -1628,6 +1660,7 @@ mod tests {
                 .collect(),
             destination: Some(scratch.path("dst")),
             rate_limit: None,
+            preserve_metadata: true,
         }
     }
 
@@ -1747,6 +1780,7 @@ mod tests {
                 source: scratch.path("a.txt"),
                 destination: scratch.path("dst/a.txt"),
             }],
+            preserve_metadata: true,
         };
         let path = scratch.0.join("result.json");
         fs::write(&path, serde_json::to_vec(&result).expect("encode")).expect("write");

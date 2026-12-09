@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use super::linux_metadata::{MetadataFallback, MetadataSnapshot};
 use crate::fs::error::FileSystemError;
 use crate::fs::progress::FileOperationProgressReporterTrait;
 use crate::fs::transfer::{duplicate_name, path_contains};
@@ -14,9 +16,11 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
@@ -245,7 +249,6 @@ fn advise_cache(file: &fs::File, advice: libc::c_int) {
 /// Completed destinations are published only after their bytes and source
 /// identity have been verified; each inode has its own lock so unrelated files
 /// still copy in parallel.
-#[derive(Default)]
 struct CopyContext {
     #[cfg(target_os = "linux")]
     completed: Mutex<std::collections::HashMap<(u64, u64), Arc<Mutex<Option<CompletedCopy>>>>>,
@@ -253,6 +256,10 @@ struct CopyContext {
     preserve_hardlinks: bool,
     #[cfg(target_os = "linux")]
     hardlink_fallbacks: std::sync::atomic::AtomicU64,
+    #[cfg(target_os = "linux")]
+    metadata_fallbacks: super::linux_metadata::MetadataFallback,
+    #[cfg(target_os = "linux")]
+    preserve_metadata: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -273,6 +280,10 @@ impl CopyContext {
             preserve_hardlinks: true,
             #[cfg(target_os = "linux")]
             hardlink_fallbacks: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(target_os = "linux")]
+            metadata_fallbacks: super::linux_metadata::MetadataFallback::default(),
+            #[cfg(target_os = "linux")]
+            preserve_metadata: true,
         }
     }
 
@@ -316,7 +327,9 @@ struct SourceIdentity {
     device: u64,
     inode: u64,
     len: u64,
+    modified_sec: i64,
     modified_ns: i64,
+    changed_sec: i64,
     changed_ns: i64,
 }
 
@@ -329,13 +342,15 @@ impl SourceIdentity {
             device: metadata.dev(),
             inode: metadata.ino(),
             len: metadata.len(),
+            modified_sec: metadata.mtime(),
             modified_ns: metadata.mtime_nsec(),
+            changed_sec: metadata.ctime(),
             changed_ns: metadata.ctime_nsec(),
         }
     }
 
     fn from_path(path: &Path) -> std::io::Result<Self> {
-        fs::metadata(path).map(|metadata| Self::from_metadata(&metadata))
+        fs::symlink_metadata(path).map(|metadata| Self::from_metadata(&metadata))
     }
 }
 
@@ -349,6 +364,152 @@ fn ensure_source_unchanged(source: &Path, expected: SourceIdentity) -> Result<()
         "fs.copy_source_changed: {}",
         path_to_string(source)
     )))
+}
+
+#[cfg(target_os = "linux")]
+fn open_source_file(source: &Path, fallback: &MetadataFallback) -> Option<fs::File> {
+    fallback.record_attempt();
+    match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(source)
+    {
+        Ok(file) => Some(file),
+        Err(error) => {
+            fallback.record_failure("open source", &error);
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_source_metadata(source: &Path, fallback: &MetadataFallback) -> Option<MetadataSnapshot> {
+    let file = open_source_file(source, fallback)?;
+    match MetadataSnapshot::capture_counted(&file, fallback) {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            log::warn!(
+                "Linux metadata capture failed for {}: {error}",
+                path_to_string(source)
+            );
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_destination_metadata(
+    destination: &Path,
+    is_directory: bool,
+    fallback: &MetadataFallback,
+) -> Option<fs::File> {
+    fallback.record_attempt();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    if !is_directory {
+        options.write(true);
+    }
+    let flags = libc::O_NOFOLLOW | if is_directory { libc::O_DIRECTORY } else { 0 };
+    match options.custom_flags(flags).open(destination) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            fallback.record_failure("open destination metadata", &error);
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_metadata_copy(
+    source: &Path,
+    target: &fs::File,
+    identity: SourceIdentity,
+    snapshot: Option<&MetadataSnapshot>,
+    context: &CopyContext,
+) -> Result<(), FileSystemError> {
+    ensure_source_unchanged(source, identity)?;
+    if let Some(snapshot) = snapshot {
+        snapshot.apply_counted(target, false, &context.metadata_fallbacks);
+    }
+    ensure_source_unchanged(source, identity)
+}
+
+#[cfg(target_os = "linux")]
+fn copy_file_independently_with_metadata(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+    progress: &dyn FileOperationProgressReporterTrait,
+    context: &CopyContext,
+    resumed_at: u64,
+) -> Result<(), FileSystemError> {
+    if !context.preserve_metadata {
+        return copy_file_fast(source, destination, metadata, progress);
+    }
+    let identity = SourceIdentity::from_metadata(metadata);
+    let Some(source_file) = open_source_file(source, &context.metadata_fallbacks) else {
+        return copy_file_fast(source, destination, metadata, progress);
+    };
+    let opened_metadata = match source_file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            context
+                .metadata_fallbacks
+                .record_failure("fstat source", &error);
+            return copy_file_fast(source, destination, metadata, progress);
+        }
+    };
+    if SourceIdentity::from_metadata(&opened_metadata) != identity {
+        return Err(FileSystemError::Io(format!(
+            "fs.copy_source_changed: {}",
+            path_to_string(source)
+        )));
+    }
+    let snapshot = MetadataSnapshot::capture_counted_with_metadata(
+        &source_file,
+        &opened_metadata,
+        &context.metadata_fallbacks,
+    );
+    let control = progress
+        .control()
+        .filter(|control| control.rate_limit().is_some());
+    let target = if let Some(control) = control {
+        copy_file_throttled(source, destination, control, progress, resumed_at)?;
+        // Throttling owns its writer internally, so only this path needs to
+        // reopen the target for metadata application.
+        None
+    } else {
+        Some(copy_file_fast_with_source(
+            source,
+            destination,
+            source_file,
+            metadata,
+            progress,
+            false,
+        )?)
+    };
+    let target = match target {
+        Some(target) => target,
+        None => match open_destination_metadata(destination, false, &context.metadata_fallbacks) {
+            Some(target) => target,
+            None => return Ok(()),
+        },
+    };
+    finish_metadata_copy(source, &target, identity, Some(&snapshot), context)
+}
+
+#[cfg(target_os = "linux")]
+fn make_new_directory_writable(destination: &Path, context: &CopyContext) -> Option<fs::File> {
+    let file = open_destination_metadata(destination, true, &context.metadata_fallbacks)?;
+    context.metadata_fallbacks.record_attempt();
+    // SAFETY: the descriptor belongs to `file` and remains live for the call.
+    if unsafe { libc::fchmod(file.as_raw_fd(), 0o700 as libc::mode_t) } != 0 {
+        let error = io::Error::last_os_error();
+        context
+            .metadata_fallbacks
+            .record_failure("fchmod temporary directory mode", &error);
+    }
+    Some(file)
 }
 
 /// Copies one data range, returning false only when the source ends early.
@@ -451,6 +612,7 @@ fn copy_file_sparse(
     metadata: &fs::Metadata,
     source_identity: SourceIdentity,
     progress: &dyn FileOperationProgressReporterTrait,
+    apply_mode: bool,
 ) -> Result<(), FileSystemError> {
     let expected = metadata.len();
     let target = expected.max(1);
@@ -493,7 +655,9 @@ fn copy_file_sparse(
     if reported < target {
         progress.advance_by(target - reported, source);
     }
-    destination.set_permissions(metadata.permissions())?;
+    if apply_mode {
+        destination.set_permissions(metadata.permissions())?;
+    }
     if large {
         advise_cache(source_file, libc::POSIX_FADV_DONTNEED);
         advise_cache(destination, libc::POSIX_FADV_DONTNEED);
@@ -517,10 +681,26 @@ fn copy_file_fast(
     metadata: &fs::Metadata,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
+    let source_file = fs::File::open(source)?;
+    copy_file_fast_with_source(source, destination, source_file, metadata, progress, true)
+        .map(|_| ())
+}
+
+/// Copies through caller-owned descriptors. The metadata path opens the source
+/// once for capture and content, then returns the still-open destination so
+/// final metadata application does not reopen or stat either object again.
+#[cfg(target_os = "linux")]
+fn copy_file_fast_with_source(
+    source: &Path,
+    destination: &Path,
+    source_file: fs::File,
+    metadata: &fs::Metadata,
+    progress: &dyn FileOperationProgressReporterTrait,
+    apply_mode: bool,
+) -> Result<fs::File, FileSystemError> {
     use std::os::unix::fs::MetadataExt;
 
     let source_identity = SourceIdentity::from_metadata(metadata);
-    let source_file = fs::File::open(source)?;
     let expected = metadata.len();
     let target = expected.max(1);
     let destination_file = fs::OpenOptions::new()
@@ -532,10 +712,12 @@ fn copy_file_fast(
     if clone_supported(metadata.dev(), &destination_file) {
         match clone_fds(&source_file, &destination_file) {
             Ok(()) => {
-                destination_file.set_permissions(metadata.permissions())?;
+                if apply_mode {
+                    destination_file.set_permissions(metadata.permissions())?;
+                }
                 ensure_source_unchanged(source, source_identity)?;
                 progress.advance_by(target, source);
-                return Ok(());
+                return Ok(destination_file);
             }
             Err(error) => {
                 // A transient failure (ENOSPC, EIO) must not poison the pair;
@@ -568,14 +750,16 @@ fn copy_file_fast(
     // Avoid extent probing for the common dense case; compressed/inline files
     // whose allocation is below their length still use the filesystem report.
     if expected > 0 && metadata.blocks().saturating_mul(512) < expected {
-        return copy_file_sparse(
+        copy_file_sparse(
             source,
             &destination_file,
             &source_file,
             metadata,
             source_identity,
             progress,
-        );
+            apply_mode,
+        )?;
+        return Ok(destination_file);
     }
 
     let mut reported = 0;
@@ -661,13 +845,15 @@ fn copy_file_fast(
     if reported < target {
         progress.advance_by(target - reported, source);
     }
-    destination_file.set_permissions(metadata.permissions())?;
+    if apply_mode {
+        destination_file.set_permissions(metadata.permissions())?;
+    }
 
     if large {
         advise_cache(&source_file, libc::POSIX_FADV_DONTNEED);
         advise_cache(&destination_file, libc::POSIX_FADV_DONTNEED);
     }
-    Ok(())
+    Ok(destination_file)
 }
 
 /// Copies the first name of an inode and links later names onto it. Merge and
@@ -684,14 +870,7 @@ fn copy_file_with_hardlinks(
     use std::os::unix::fs::MetadataExt;
 
     let copy_independently = || -> Result<(), FileSystemError> {
-        if let Some(control) = progress.control()
-            && control.rate_limit().is_some()
-        {
-            copy_file_throttled(source, destination, control, progress, 0)?;
-            Ok(())
-        } else {
-            copy_file_fast(source, destination, metadata, progress)
-        }
+        copy_file_independently_with_metadata(source, destination, metadata, progress, context, 0)
     };
     if !context.preserve_hardlinks || metadata.nlink() <= 1 {
         return copy_independently();
@@ -1264,9 +1443,35 @@ pub fn copy_entries_with_progress(
     progress: &dyn FileOperationProgressReporterTrait,
     journal: &mut Vec<TransferPair>,
 ) -> Result<(), FileSystemError> {
+    copy_entries_with_metadata(sources, destination, progress, journal, true)
+}
+
+pub(crate) fn copy_entries_with_metadata(
+    sources: Vec<(PathBuf, ConflictAction)>,
+    destination: PathBuf,
+    progress: &dyn FileOperationProgressReporterTrait,
+    journal: &mut Vec<TransferPair>,
+    preserve_metadata: bool,
+) -> Result<(), FileSystemError> {
+    let mut context = CopyContext::new();
+    #[cfg(target_os = "linux")]
+    {
+        context.preserve_metadata = preserve_metadata;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = preserve_metadata;
+    copy_entries_with_context(sources, destination, progress, journal, context)
+}
+
+fn copy_entries_with_context(
+    sources: Vec<(PathBuf, ConflictAction)>,
+    destination: PathBuf,
+    progress: &dyn FileOperationProgressReporterTrait,
+    journal: &mut Vec<TransferPair>,
+    context: CopyContext,
+) -> Result<(), FileSystemError> {
     transfer_pool().install(|| {
         let plan = build_transfer_plan(sources, destination)?;
-        let context = CopyContext::new();
         progress.start(
             plan.iter()
                 .map(|entry| entry.source_units + entry.replacement_units)
@@ -1316,9 +1521,25 @@ pub fn move_entries_with_progress(
     progress: &dyn FileOperationProgressReporterTrait,
     journal: &mut Vec<TransferPair>,
 ) -> Result<(), FileSystemError> {
+    move_entries_with_metadata(sources, destination, progress, journal, true)
+}
+
+pub(crate) fn move_entries_with_metadata(
+    sources: Vec<(PathBuf, ConflictAction)>,
+    destination: PathBuf,
+    progress: &dyn FileOperationProgressReporterTrait,
+    journal: &mut Vec<TransferPair>,
+    preserve_metadata: bool,
+) -> Result<(), FileSystemError> {
     transfer_pool().install(|| {
         let plan = build_transfer_plan(sources, destination)?;
         let mut context = CopyContext::new();
+        #[cfg(target_os = "linux")]
+        {
+            context.preserve_metadata = preserve_metadata;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = preserve_metadata;
         // A cross-device move deletes source names right after copying. That
         // changes their ctime and would invalidate other aliases mid-tree.
         context.independent();
@@ -1786,18 +2007,37 @@ fn copy_entry(
         // loop.
         let copied: Result<(), FileSystemError> = (|| match progress.control() {
             Some(control) if merge && control.rate_limit().is_some() => {
+                #[cfg(target_os = "linux")]
+                {
+                    copy_file_independently_with_metadata(
+                        source,
+                        destination,
+                        &metadata,
+                        progress,
+                        context,
+                        resumed_at,
+                    )?;
+                }
+                #[cfg(not(target_os = "linux"))]
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
                 Ok(())
             }
             _ => {
                 #[cfg(target_os = "linux")]
                 {
-                    // One fd pair for the clone, the fallback copy, progress
-                    // and the cache advice. Rate-limited copies took the
-                    // branch above; they need the bytes through this process.
                     if merge {
-                        copy_file_fast(source, destination, &metadata, progress)?;
+                        copy_file_independently_with_metadata(
+                            source,
+                            destination,
+                            &metadata,
+                            progress,
+                            context,
+                            resumed_at,
+                        )?;
                     } else {
+                        // One fd pair for the clone, the fallback copy, progress
+                        // and the cache advice. The hardlink-aware wrapper also
+                        // finalizes metadata for the first name only.
                         copy_file_with_hardlinks(
                             source,
                             destination,
@@ -2196,11 +2436,31 @@ fn copy_directory(
     merge: bool,
     context: &CopyContext,
 ) -> Result<(), FileSystemError> {
-    match fs::create_dir(destination) {
-        Ok(()) => {}
+    #[cfg(target_os = "linux")]
+    let source_identity = SourceIdentity::from_path(source)?;
+
+    let created = match fs::create_dir(destination) {
+        Ok(()) => true,
         // A merge descends into the directory the interrupted run created.
-        Err(error) if merge && error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) if merge && error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(annotate_path_lock(destination, error.into())),
+    };
+    #[cfg(target_os = "linux")]
+    let snapshot = if created && context.preserve_metadata {
+        capture_source_metadata(source, &context.metadata_fallbacks)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let mut directory_file = None;
+    #[cfg(target_os = "linux")]
+    let mut original_permissions = None;
+    #[cfg(target_os = "linux")]
+    if created && context.preserve_metadata {
+        original_permissions = fs::metadata(destination)
+            .ok()
+            .map(|metadata| metadata.permissions());
+        directory_file = make_new_directory_writable(destination, context);
     }
     progress.advance(source);
 
@@ -2208,7 +2468,35 @@ fn copy_directory(
     children
         .par_iter()
         .map(|(child, name)| copy_entry(child, &destination.join(name), progress, merge, context))
-        .collect::<Result<(), _>>()
+        .collect::<Result<(), _>>()?;
+
+    #[cfg(target_os = "linux")]
+    if created {
+        ensure_source_unchanged(source, source_identity)?;
+        if !context.preserve_metadata {
+            return Ok(());
+        }
+        if let Some(snapshot) = snapshot.as_ref() {
+            if let Some(target) = directory_file.as_ref() {
+                snapshot.apply_counted(target, true, &context.metadata_fallbacks);
+            } else if let Some(target) =
+                open_destination_metadata(destination, true, &context.metadata_fallbacks)
+            {
+                snapshot.apply_counted(&target, true, &context.metadata_fallbacks);
+            }
+        } else if let (Some(target), Some(permissions)) =
+            (directory_file.as_ref(), original_permissions.clone())
+        {
+            context.metadata_fallbacks.record_attempt();
+            if let Err(error) = target.set_permissions(permissions) {
+                context
+                    .metadata_fallbacks
+                    .record_failure("fchmod restore directory mode", &error);
+            }
+        }
+        ensure_source_unchanged(source, source_identity)?;
+    }
+    Ok(())
 }
 
 /// True when `destination` already holds the same file as `source`.
@@ -2219,6 +2507,26 @@ fn copy_directory(
 /// is what distinguishes a completed copy from one the source has since
 /// outgrown. See `transfer::destination_matches` for why this is only reachable
 /// from an explicit "continue".
+#[cfg(target_os = "linux")]
+fn destination_holds_copy(source: &Path, destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let (Ok(source), Ok(destination)) = (
+        fs::symlink_metadata(source),
+        fs::symlink_metadata(destination),
+    ) else {
+        return false;
+    };
+    source.is_file()
+        && destination.is_file()
+        && source.len() == destination.len()
+        && (source.dev(), source.ino()) != (destination.dev(), destination.ino())
+        && source.mtime() == destination.mtime()
+        && source.mtime_nsec() == destination.mtime_nsec()
+        && (destination.ctime(), destination.ctime_nsec()) >= (source.ctime(), source.ctime_nsec())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn destination_holds_copy(source: &Path, destination: &Path) -> bool {
     let (Ok(source), Ok(destination)) = (fs::metadata(source), fs::metadata(destination)) else {
         return false;
@@ -2510,6 +2818,8 @@ fn delete_directory_at(
 mod tests {
     use super::*;
     use crate::fs::test_support::TestProgress;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::Ordering as AtomicOrdering;
     #[cfg(target_os = "linux")]
     use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -3004,6 +3314,15 @@ mod tests {
             .expect("write the landed file");
 
         let landed = destination.join("source/done.txt");
+        let source_modified = fs::metadata(source.join("done.txt"))
+            .and_then(|metadata| metadata.modified())
+            .expect("read the source file's time");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&landed)
+            .expect("open the landed file")
+            .set_times(fs::FileTimes::new().set_modified(source_modified))
+            .expect("match the completed file's mtime");
         let landed_before = fs::metadata(&landed)
             .and_then(|metadata| metadata.modified())
             .expect("read the landed file's time");
@@ -3030,6 +3349,551 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_merge_rewrites_same_length_unrelated_files_with_a_newer_mtime() {
+        let directory = metadata_fixture("merge-rewrite");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&destination).expect("create destination");
+        fs::write(&source, b"source").expect("write source");
+        let copied = destination.join("source.bin");
+        fs::write(&copied, b"target!").expect("write unrelated target");
+        metadata_set_times(
+            &source,
+            (1_600_001_000, 111_222_333),
+            (1_600_001_100, 444_555_666),
+        );
+        metadata_set_times(
+            &copied,
+            (1_600_001_000, 111_222_333),
+            (1_600_001_105, 444_555_666),
+        );
+
+        assert!(!destination_holds_copy(&source, &copied));
+        copy_entries_with_progress(
+            vec![(source.clone(), ConflictAction::Merge)],
+            destination,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("merge unrelated file");
+
+        assert_eq!(fs::read(&copied).expect("read rewritten file"), b"source");
+        let metadata = fs::metadata(&copied).expect("stat rewritten file");
+        assert_eq!(metadata.mtime(), 1_600_001_100);
+        assert_eq!(metadata.mtime_nsec(), 444_555_666);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn source_identity_distinguishes_seconds_with_the_same_nanoseconds() {
+        let directory = metadata_fixture("identity-seconds");
+        let source = directory.path().join("source.bin");
+        fs::write(&source, b"identity").expect("write source");
+        metadata_set_times(
+            &source,
+            (1_600_002_000, 123_456_789),
+            (1_600_002_100, 987_654_321),
+        );
+        let first = SourceIdentity::from_path(&source).expect("first identity");
+        metadata_set_times(
+            &source,
+            (1_600_002_000, 123_456_789),
+            (1_600_002_101, 987_654_321),
+        );
+        let second = SourceIdentity::from_path(&source).expect("second identity");
+
+        assert_eq!(first.modified_ns, second.modified_ns);
+        assert_ne!(first.modified_sec, second.modified_sec);
+        assert_ne!(first, second);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn source_identity_from_path_does_not_follow_symlinks() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = metadata_fixture("identity-symlink");
+        let target = directory.path().join("target");
+        let link = directory.path().join("link");
+        fs::write(&target, b"target").expect("write target");
+        std::os::unix::fs::symlink("target", &link).expect("create symlink");
+
+        let identity = SourceIdentity::from_path(&link).expect("symlink identity");
+        let link_metadata = fs::symlink_metadata(&link).expect("stat symlink");
+        let target_metadata = fs::symlink_metadata(&target).expect("stat target");
+        assert_eq!(identity.inode, link_metadata.ino());
+        assert_eq!(identity.device, link_metadata.dev());
+        assert_ne!(identity.inode, target_metadata.ino());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_preserves_file_xattrs_acl_mode_and_nanosecond_times() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = metadata_fixture("file");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&destination).expect("create destination");
+        let bytes: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
+        fs::write(&source, &bytes).expect("write source");
+        let binary = vec![0_u8, 1, 2, 0, 255, 0, 128];
+        let large: Vec<u8> = (0..(3 * 1024 + 137))
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect();
+        let acl = metadata_acl(3);
+        metadata_set_xattr(&source, "user.dae.tags", b"alpha\0beta");
+        metadata_set_xattr(&source, "user.binary", &binary);
+        metadata_set_xattr(&source, "user.large", &large);
+        metadata_set_xattr(&source, "system.posix_acl_access", &acl);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o6751)).expect("source mode");
+        let acl = metadata_get_xattr(&source, "system.posix_acl_access").expect("source ACL");
+        let atime = (1_600_003_000, 123_456_789);
+        let mtime = (1_600_003_100, 987_654_321);
+        metadata_set_times(&source, atime, mtime);
+
+        copy_entries_with_progress(
+            vec![(source, ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy file with metadata");
+
+        let copied = destination.join("source.bin");
+        let metadata = fs::symlink_metadata(&copied).expect("stat copy");
+        assert_eq!(metadata.mode() & 0o7777, 0o6751);
+        assert_eq!((metadata.atime(), metadata.atime_nsec()), atime);
+        assert_eq!((metadata.mtime(), metadata.mtime_nsec()), mtime);
+        assert_eq!(
+            metadata_get_xattr(&copied, "user.dae.tags").as_deref(),
+            Some(b"alpha\0beta".as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "user.binary").as_deref(),
+            Some(binary.as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "user.large").as_deref(),
+            Some(large.as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "system.posix_acl_access"),
+            Some(acl)
+        );
+        assert_eq!(fs::read(&copied).expect("read copy"), bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn metadata_policy_can_trade_extended_metadata_for_the_basic_copy() {
+        use crate::fs::undo::{Operation, execute_redo, execute_undo};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = metadata_fixture("metadata-policy");
+        let source = directory.path().join("source.bin");
+        let fast_destination = directory.path().join("fast");
+        let full_destination = directory.path().join("full");
+        fs::create_dir(&fast_destination).expect("create fast destination");
+        fs::create_dir(&full_destination).expect("create full destination");
+        fs::write(&source, b"policy").expect("write source");
+        metadata_set_xattr(&source, "user.dae.tags", b"policy-tags");
+        metadata_set_xattr(&source, "system.posix_acl_access", &metadata_acl(3));
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).expect("source mode");
+        let acl = metadata_get_xattr(&source, "system.posix_acl_access").expect("source ACL");
+        let atime = (1_600_012_000, 123_123_123);
+        let mtime = (1_600_012_100, 456_456_456);
+        metadata_set_times(&source, atime, mtime);
+
+        for (destination, preserve) in [(&fast_destination, false), (&full_destination, true)] {
+            copy_entries_with_metadata(
+                vec![(source.clone(), ConflictAction::Fail)],
+                destination.clone(),
+                &TestProgress::new(),
+                &mut Vec::new(),
+                preserve,
+            )
+            .expect("copy with metadata policy");
+            let copied = destination.join("source.bin");
+            let metadata = fs::symlink_metadata(&copied).expect("stat copy");
+            assert_eq!(
+                metadata.mode() & 0o7777,
+                0o640,
+                "basic mode is always copied"
+            );
+            assert_eq!(fs::read(&copied).expect("read copy"), b"policy");
+            if preserve {
+                assert_eq!((metadata.atime(), metadata.atime_nsec()), atime);
+                assert_eq!((metadata.mtime(), metadata.mtime_nsec()), mtime);
+                assert_eq!(
+                    metadata_get_xattr(&copied, "user.dae.tags").as_deref(),
+                    Some(b"policy-tags".as_slice())
+                );
+                assert_eq!(
+                    metadata_get_xattr(&copied, "system.posix_acl_access"),
+                    Some(acl.clone())
+                );
+            } else {
+                assert!(metadata_get_xattr(&copied, "user.dae.tags").is_none());
+                assert!(metadata_get_xattr(&copied, "system.posix_acl_access").is_none());
+                assert_ne!((metadata.atime(), metadata.atime_nsec()), atime);
+                assert_ne!((metadata.mtime(), metadata.mtime_nsec()), mtime);
+            }
+        }
+
+        let operation = Operation::Copy {
+            sources: vec![path_to_string(&source)],
+            destination: path_to_string(&fast_destination),
+            created: vec![path_to_string(&fast_destination.join("source.bin"))],
+            preserve_metadata: false,
+        };
+        let (_, redo) = execute_undo(operation, &TestProgress::new()).expect("undo fast copy");
+        execute_redo(redo.expect("fast copy redo"), &TestProgress::new()).expect("redo fast copy");
+        let redone = fast_destination.join("source.bin");
+        assert_eq!(
+            fs::metadata(&redone).expect("stat redo").mode() & 0o7777,
+            0o640
+        );
+        assert!(metadata_get_xattr(&redone, "user.dae.tags").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_source_file_keeps_xattrs_acl_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = metadata_fixture("read-only");
+        let source = directory.path().join("readonly.bin");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&destination).expect("create destination");
+        fs::write(&source, b"read only").expect("write source");
+        let acl = metadata_acl(2);
+        metadata_set_xattr(&source, "user.dae.tags", b"readonly-tags");
+        metadata_set_xattr(&source, "system.posix_acl_access", &acl);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).expect("read-only mode");
+        let acl = metadata_get_xattr(&source, "system.posix_acl_access").expect("normalized ACL");
+        metadata_set_times(
+            &source,
+            (1_600_004_000, 222_333_444),
+            (1_600_004_100, 555_666_777),
+        );
+
+        copy_entries_with_progress(
+            vec![(source, ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy read-only file");
+
+        let copied = destination.join("readonly.bin");
+        let metadata = fs::symlink_metadata(&copied).expect("stat copy");
+        assert_eq!(metadata.mode() & 0o7777, 0o444);
+        assert_eq!(metadata.atime(), 1_600_004_000);
+        assert_eq!(metadata.atime_nsec(), 222_333_444);
+        assert_eq!(metadata.mtime(), 1_600_004_100);
+        assert_eq!(metadata.mtime_nsec(), 555_666_777);
+        assert_eq!(
+            metadata_get_xattr(&copied, "user.dae.tags").as_deref(),
+            Some(b"readonly-tags".as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "system.posix_acl_access"),
+            Some(acl)
+        );
+        assert_eq!(fs::read(&copied).expect("read copy"), b"read only");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_preserves_directory_default_acl_and_timestamps() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = metadata_fixture("directory");
+        let source = directory.path().join("source");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&source).expect("create source");
+        fs::create_dir(&destination).expect("create destination");
+        fs::write(source.join("child"), b"child").expect("write child");
+        let access = metadata_acl(4);
+        let default_acl = metadata_acl(6);
+        metadata_set_xattr(&source, "system.posix_acl_access", &access);
+        metadata_set_xattr(&source, "system.posix_acl_default", &default_acl);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).expect("directory mode");
+        let access = metadata_get_xattr(&source, "system.posix_acl_access").expect("access ACL");
+        let default_acl =
+            metadata_get_xattr(&source, "system.posix_acl_default").expect("default ACL");
+        let atime = (1_600_005_000, 333_444_555);
+        let mtime = (1_600_005_100, 666_777_888);
+        metadata_set_times(&source, atime, mtime);
+
+        copy_entries_with_progress(
+            vec![(source, ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy directory with metadata");
+
+        let copied = destination.join("source");
+        let metadata = fs::symlink_metadata(&copied).expect("stat copied directory");
+        assert_eq!(metadata.mode() & 0o7777, 0o750);
+        assert_eq!((metadata.atime(), metadata.atime_nsec()), atime);
+        assert_eq!((metadata.mtime(), metadata.mtime_nsec()), mtime);
+        assert_eq!(
+            metadata_get_xattr(&copied, "system.posix_acl_access"),
+            Some(access)
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "system.posix_acl_default"),
+            Some(default_acl)
+        );
+        assert_eq!(
+            fs::read(copied.join("child")).expect("read child"),
+            b"child"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_clears_acls_inherited_from_a_parent_when_the_source_has_none() {
+        let directory = metadata_fixture("inherited");
+        let source_directory = directory.path().join("source-directory");
+        let source_file = directory.path().join("source.bin");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&source_directory).expect("create source directory");
+        fs::create_dir(&destination).expect("create destination");
+        fs::write(&source_file, b"plain").expect("write source file");
+        let inherited = metadata_acl(7);
+        metadata_set_xattr(&destination, "system.posix_acl_default", &inherited);
+
+        copy_entries_with_progress(
+            vec![
+                (source_directory, ConflictAction::Fail),
+                (source_file, ConflictAction::Fail),
+            ],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy into inherited ACL directory");
+
+        assert_eq!(
+            metadata_get_xattr(
+                &destination.join("source-directory"),
+                "system.posix_acl_access"
+            ),
+            None
+        );
+        assert_eq!(
+            metadata_get_xattr(
+                &destination.join("source-directory"),
+                "system.posix_acl_default"
+            ),
+            None
+        );
+        assert_eq!(
+            metadata_get_xattr(&destination.join("source.bin"), "system.posix_acl_access"),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn undo_and_redo_preserve_file_metadata() {
+        use crate::fs::undo::{Operation, execute_redo, execute_undo};
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = metadata_fixture("undo-redo");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination");
+        fs::create_dir(&destination).expect("create destination");
+        fs::write(&source, b"undo redo").expect("write source");
+        let acl = metadata_acl(3);
+        metadata_set_xattr(&source, "user.dae.tags", b"history");
+        metadata_set_xattr(&source, "system.posix_acl_access", &acl);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).expect("source mode");
+        let acl = metadata_get_xattr(&source, "system.posix_acl_access").expect("normalized ACL");
+        let atime = (1_600_006_000, 444_555_666);
+        let mtime = (1_600_006_100, 777_888_999);
+        metadata_set_times(&source, atime, mtime);
+        let mut journal = Vec::new();
+        copy_entries_with_progress(
+            vec![(source.clone(), ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut journal,
+        )
+        .expect("copy file");
+        let operation = Operation::Copy {
+            sources: vec![path_to_string(&source)],
+            destination: path_to_string(&destination),
+            created: journal.into_iter().map(|pair| pair.destination).collect(),
+            preserve_metadata: true,
+        };
+        let (_, redo) = execute_undo(operation, &TestProgress::new()).expect("undo copy");
+        execute_redo(redo.expect("copy on redo stack"), &TestProgress::new()).expect("redo copy");
+
+        let copied = destination.join("source.bin");
+        let metadata = fs::symlink_metadata(&copied).expect("stat redone copy");
+        assert_eq!(metadata.mode() & 0o7777, 0o640);
+        assert_eq!((metadata.atime(), metadata.atime_nsec()), atime);
+        assert_eq!((metadata.mtime(), metadata.mtime_nsec()), mtime);
+        assert_eq!(
+            metadata_get_xattr(&copied, "user.dae.tags").as_deref(),
+            Some(b"history".as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&copied, "system.posix_acl_access"),
+            Some(acl)
+        );
+        assert_eq!(fs::read(&copied).expect("read redone copy"), b"undo redo");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardlink_aliases_share_metadata_without_reapplying_it() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = metadata_fixture("hardlink-metadata");
+        let source = directory.path().join("source.bin");
+        let alias = directory.path().join("alias.bin");
+        let first = directory.path().join("first.bin");
+        let second = directory.path().join("second.bin");
+        fs::write(&source, b"linked").expect("write source");
+        fs::hard_link(&source, &alias).expect("link source");
+        let acl = metadata_acl(4);
+        metadata_set_xattr(&source, "user.dae.tags", b"linked-tags");
+        metadata_set_xattr(&source, "system.posix_acl_access", &acl);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o650)).expect("source mode");
+        let acl = metadata_get_xattr(&source, "system.posix_acl_access").expect("normalized ACL");
+        let atime = (1_600_007_000, 555_666_777);
+        let mtime = (1_600_007_100, 888_999_000);
+        metadata_set_times(&source, atime, mtime);
+        let metadata = fs::symlink_metadata(&source).expect("stat source");
+        let context = CopyContext::new();
+
+        copy_file_with_hardlinks(&source, &first, &metadata, &TestProgress::new(), &context)
+            .expect("copy primary");
+        let attempted = context.metadata_fallbacks.attempted();
+        copy_file_with_hardlinks(&alias, &second, &metadata, &TestProgress::new(), &context)
+            .expect("link alias");
+
+        assert_eq!(context.metadata_fallbacks.attempted(), attempted);
+        assert_eq!(inode(&first), inode(&second));
+        let copied = fs::symlink_metadata(&second).expect("stat alias copy");
+        assert_eq!(copied.mode() & 0o7777, 0o650);
+        assert_eq!((copied.atime(), copied.atime_nsec()), atime);
+        assert_eq!((copied.mtime(), copied.mtime_nsec()), mtime);
+        assert_eq!(
+            metadata_get_xattr(&second, "user.dae.tags").as_deref(),
+            Some(b"linked-tags".as_slice())
+        );
+        assert_eq!(
+            metadata_get_xattr(&second, "system.posix_acl_access"),
+            Some(acl)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata_fixture(label: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("dae-metadata-{label}-"))
+            .tempdir()
+            .expect("create metadata fixture")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata_set_xattr(path: &Path, name: &str, value: &[u8]) {
+        let file = fs::File::open(path).expect("open xattr fixture");
+        let name = CString::new(name).expect("xattr name");
+        // SAFETY: the name is NUL-terminated and the value is live for the call.
+        assert_eq!(
+            unsafe {
+                libc::fsetxattr(
+                    file.as_raw_fd(),
+                    name.as_ptr(),
+                    value.as_ptr().cast(),
+                    value.len(),
+                    0,
+                )
+            },
+            0,
+            "setxattr {name:?}: {}",
+            io::Error::last_os_error()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata_get_xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
+        let file = fs::File::open(path).expect("open xattr fixture");
+        let name = CString::new(name).expect("xattr name");
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        // SAFETY: the name is NUL-terminated and the buffer is live and writable.
+        let read = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENODATA) {
+                return None;
+            }
+            panic!("getxattr {name:?}: {error}");
+        }
+        Some(buffer[..read as usize].to_vec())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata_set_times(path: &Path, atime: (i64, i64), mtime: (i64, i64)) {
+        let file = fs::File::open(path).expect("open timestamp fixture");
+        let times = [
+            libc::timespec {
+                tv_sec: atime.0 as libc::time_t,
+                tv_nsec: atime.1 as libc::c_long,
+            },
+            libc::timespec {
+                tv_sec: mtime.0 as libc::time_t,
+                tv_nsec: mtime.1 as libc::c_long,
+            },
+        ];
+        // SAFETY: both timestamps are initialized and live for the call.
+        assert_eq!(
+            unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) },
+            0,
+            "futimens: {}",
+            io::Error::last_os_error()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata_acl(named_user_permission: u16) -> Vec<u8> {
+        // Use an ID mapped into this user namespace so the fixture is valid in
+        // containers as well as on a normal host.
+        let current_uid = u32::try_from(unsafe { libc::getuid() }).expect("uid fits in u32");
+        let entries = [
+            (0x01_u16, 7_u16, 0xFFFF_FFFF_u32),
+            (0x02, named_user_permission, current_uid),
+            (0x04, 5, 0xFFFF_FFFF),
+            (0x10, 5, 0xFFFF_FFFF),
+            (0x20, 1, 0xFFFF_FFFF),
+        ];
+        let mut blob = Vec::with_capacity(4 + entries.len() * 8);
+        blob.extend_from_slice(&2_u32.to_le_bytes());
+        for (tag, permission, id) in entries {
+            blob.extend_from_slice(&tag.to_le_bytes());
+            blob.extend_from_slice(&permission.to_le_bytes());
+            blob.extend_from_slice(&id.to_le_bytes());
+        }
+        blob
     }
 
     #[cfg(target_os = "linux")]
@@ -3268,6 +4132,7 @@ mod tests {
                 .iter()
                 .map(|pair| pair.destination.clone())
                 .collect(),
+            preserve_metadata: true,
         };
         let (_, redo) = execute_undo(operation.clone(), &TestProgress::new()).expect("undo copy");
         assert!(!destination.join("source").exists());
@@ -3939,6 +4804,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_sparse_source_truncated_during_copy_is_not_reported_as_complete() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+        // A reflink can finish before the first progress callback; force the
+        // chunked path so the mutation is guaranteed to happen mid-copy.
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
         let directory = tempfile::tempdir().expect("temp dir");
         let source = directory.path().join("source.bin");
         let destination = directory.path().join("destination.bin");
@@ -4113,6 +4989,467 @@ mod tests {
         )
         .expect("throttled copy");
         println!("copy_file_throttled 256 MiB: {:?}", started.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "copies metadata fixtures and prints timings and field-match counts"]
+    fn reports_metadata_copy_costs() {
+        use std::io::Write;
+        use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+        use std::time::Instant;
+
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-metadata-bench-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let set_xattr = |path: &Path, name: &str, value: &[u8]| {
+            let file = fs::File::open(path).expect("open benchmark xattr");
+            let name = CString::new(name).expect("benchmark xattr name");
+            assert_eq!(
+                unsafe {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        name.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    )
+                },
+                0,
+                "set benchmark xattr: {}",
+                io::Error::last_os_error()
+            );
+        };
+        let get_xattr = |path: &Path, name: &str| -> Option<Vec<u8>> {
+            let file = fs::File::open(path).expect("open benchmark xattr");
+            let name = CString::new(name).expect("benchmark xattr name");
+            let mut buffer = vec![0_u8; 1024 * 1024];
+            let read = unsafe {
+                libc::fgetxattr(
+                    file.as_raw_fd(),
+                    name.as_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if read < 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ENODATA) {
+                    return None;
+                }
+                panic!("read benchmark xattr: {error}");
+            }
+            Some(buffer[..read as usize].to_vec())
+        };
+        let set_times = |path: &Path, atime: (i64, i64), mtime: (i64, i64)| {
+            let file = fs::File::open(path).expect("open benchmark timestamp");
+            let times = [
+                libc::timespec {
+                    tv_sec: atime.0 as libc::time_t,
+                    tv_nsec: atime.1 as libc::c_long,
+                },
+                libc::timespec {
+                    tv_sec: mtime.0 as libc::time_t,
+                    tv_nsec: mtime.1 as libc::c_long,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) },
+                0,
+                "set benchmark timestamp: {}",
+                io::Error::last_os_error()
+            );
+        };
+        let source_root = directory.path().join("sources");
+        let destination_root = directory.path().join("destination");
+        fs::create_dir(&source_root).expect("create source root");
+        fs::create_dir(&destination_root).expect("create destination root");
+        let small_source = source_root.join("small-source");
+        fs::create_dir(&small_source).expect("create small source");
+        let small_atime = (1_600_010_000_i64, 111_222_333_i64);
+        let small_mtime = (1_600_010_100, 444_555_666);
+        for index in 0..10_000 {
+            let path = small_source.join(format!("f{index:05}.bin"));
+            fs::write(&path, vec![0x5a_u8; 4096]).expect("write small source");
+            set_xattr(&path, "user.dae.tags", b"benchmark");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("small mode");
+            set_times(&path, small_atime, small_mtime);
+        }
+        let started = Instant::now();
+        copy_entries_with_progress(
+            vec![(small_source.clone(), ConflictAction::Fail)],
+            destination_root.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy 10,000 small files");
+        let small_elapsed = started.elapsed();
+        let small_copy = destination_root.join("small-source");
+        let mut small_matches = 0;
+        let mut small_fields = 0;
+        for index in 0..10_000 {
+            let path = small_copy.join(format!("f{index:05}.bin"));
+            let metadata = fs::symlink_metadata(&path).expect("stat small copy");
+            small_fields += 4;
+            small_matches += u64::from(metadata.mode() & 0o7777 == 0o640);
+            small_matches += u64::from((metadata.atime(), metadata.atime_nsec()) == small_atime);
+            small_matches += u64::from((metadata.mtime(), metadata.mtime_nsec()) == small_mtime);
+            small_matches += u64::from(
+                get_xattr(&path, "user.dae.tags").as_deref() == Some(b"benchmark".as_slice()),
+            );
+        }
+        assert_eq!(
+            small_matches, small_fields,
+            "small-file metadata must all match"
+        );
+        assert_eq!(
+            fs::read(small_copy.join("f00000.bin")).expect("read small copy"),
+            vec![0x5a_u8; 4096]
+        );
+        println!(
+            "metadata_copy elapsed_ms={:.3} case=small_10k files=10000 metadata_matches={small_matches}/{small_fields} data_ok=true",
+            small_elapsed.as_secs_f64() * 1000.0
+        );
+
+        let dense_source = source_root.join("dense.bin");
+        let dense_size = 1024_u64 * 1024 * 1024;
+        let mut dense = fs::File::create(&dense_source).expect("create dense source");
+        let block = vec![0xa5_u8; 1024 * 1024];
+        for _ in 0..1024 {
+            dense.write_all(&block).expect("write dense source");
+        }
+        dense.flush().expect("flush dense source");
+        drop(dense);
+        let started = Instant::now();
+        copy_entries_with_progress(
+            vec![(dense_source.clone(), ConflictAction::Fail)],
+            destination_root.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy 1 GiB dense file");
+        let dense_elapsed = started.elapsed();
+        let dense_copy = destination_root.join("dense.bin");
+        assert_eq!(
+            fs::metadata(&dense_copy).expect("stat dense copy").len(),
+            dense_size
+        );
+        let dense_file = fs::File::open(&dense_copy).expect("open dense copy");
+        let mut sample = [0_u8; 4096];
+        dense_file.read_at(&mut sample, 0).expect("read dense head");
+        assert_eq!(sample, [0xa5; 4096]);
+        let tail_offset = dense_size - sample.len() as u64;
+        dense_file
+            .read_at(&mut sample, tail_offset)
+            .expect("read dense tail");
+        assert_eq!(sample, [0xa5; 4096]);
+        println!(
+            "metadata_copy elapsed_ms={:.3} case=dense_1g size={dense_size} data_ok=true",
+            dense_elapsed.as_secs_f64() * 1000.0
+        );
+
+        let metadata_source = source_root.join("metadata.bin");
+        fs::write(&metadata_source, vec![0x3c_u8; 4096]).expect("write metadata source");
+        let binary = vec![0_u8, 1, 2, 0, 255, 0, 128];
+        let large: Vec<u8> = (0..(3 * 1024 + 137))
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect();
+        set_xattr(&metadata_source, "user.dae.tags", b"metadata-bench");
+        set_xattr(&metadata_source, "user.binary", &binary);
+        set_xattr(&metadata_source, "user.large", &large);
+        set_xattr(
+            &metadata_source,
+            "system.posix_acl_access",
+            &metadata_acl(5),
+        );
+        fs::set_permissions(&metadata_source, fs::Permissions::from_mode(0o6750))
+            .expect("metadata mode");
+        // chmod normalizes the ACL's user/group/mask entries; compare the
+        // bytes the kernel actually stored, not the pre-chmod fixture.
+        let acl = get_xattr(&metadata_source, "system.posix_acl_access").expect("source ACL");
+        let metadata_atime = (1_600_011_000_i64, 222_333_444_i64);
+        let metadata_mtime = (1_600_011_100, 555_666_777);
+        set_times(&metadata_source, metadata_atime, metadata_mtime);
+        let started = Instant::now();
+        copy_entries_with_progress(
+            vec![(metadata_source.clone(), ConflictAction::Fail)],
+            destination_root.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy metadata file");
+        let metadata_elapsed = started.elapsed();
+        let metadata_copy = destination_root.join("metadata.bin");
+        let copied = fs::symlink_metadata(&metadata_copy).expect("stat metadata copy");
+        let checks = [
+            copied.mode() & 0o7777 == 0o6750,
+            (copied.atime(), copied.atime_nsec()) == metadata_atime,
+            (copied.mtime(), copied.mtime_nsec()) == metadata_mtime,
+            get_xattr(&metadata_copy, "user.dae.tags").as_deref()
+                == Some(b"metadata-bench".as_slice()),
+            get_xattr(&metadata_copy, "user.binary").as_deref() == Some(binary.as_slice()),
+            get_xattr(&metadata_copy, "user.large").as_deref() == Some(large.as_slice()),
+            get_xattr(&metadata_copy, "system.posix_acl_access").as_deref() == Some(acl.as_slice()),
+        ];
+        let metadata_matches = checks.iter().filter(|matched| **matched).count();
+        assert_eq!(
+            metadata_matches,
+            checks.len(),
+            "metadata fields must all match"
+        );
+        assert_eq!(
+            fs::read(&metadata_copy).expect("read metadata copy"),
+            vec![0x3c_u8; 4096]
+        );
+        println!(
+            "metadata_copy elapsed_ms={:.3} case=xattr_acl metadata_matches={metadata_matches}/{} data_ok=true",
+            metadata_elapsed.as_secs_f64() * 1000.0,
+            checks.len()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs same-binary metadata on/off A/B rounds and reports median/p95"]
+    fn reports_metadata_copy_ab_costs() {
+        use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+        use std::time::Instant;
+
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-metadata-ab-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let rounds = std::env::var("DAE_METADATA_AB_ROUNDS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value >= 5)
+            .unwrap_or(11);
+        let source_root = directory.path().join("sources");
+        let destination_root = directory.path().join("destination");
+        fs::create_dir(&source_root).expect("create source root");
+        fs::create_dir(&destination_root).expect("create destination root");
+        let percentile = |values: &[f64], percent: f64| -> f64 {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            let index = ((sorted.len() as f64 * percent).ceil() as usize).saturating_sub(1);
+            sorted[index.min(sorted.len() - 1)]
+        };
+        let median = |values: &[f64]| {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            if sorted.len().is_multiple_of(2) {
+                (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
+            } else {
+                sorted[sorted.len() / 2]
+            }
+        };
+        let copy = |source: &Path, preserve_metadata: bool| -> f64 {
+            let mut context = CopyContext::new();
+            context.preserve_metadata = preserve_metadata;
+            let started = Instant::now();
+            copy_entries_with_context(
+                vec![(source.to_path_buf(), ConflictAction::Fail)],
+                destination_root.clone(),
+                &TestProgress::new(),
+                &mut Vec::new(),
+                context,
+            )
+            .expect("A/B copy");
+            started.elapsed().as_secs_f64() * 1000.0
+        };
+        let report = |case: &str, off: &[f64], on: &[f64], details: &str| {
+            let off_median = median(off);
+            let on_median = median(on);
+            let off_p95 = percentile(off, 0.95);
+            let on_p95 = percentile(on, 0.95);
+            println!(
+                "metadata_ab case={case} rounds={} off_median_ms={off_median:.3} off_p95_ms={off_p95:.3} on_median_ms={on_median:.3} on_p95_ms={on_p95:.3} median_change_pct={:.1} p95_change_pct={:.1} {details}",
+                off.len(),
+                (on_median - off_median) / off_median * 100.0,
+                (on_p95 - off_p95) / off_p95 * 100.0,
+            );
+        };
+
+        let small_source = source_root.join("small-source");
+        fs::create_dir(&small_source).expect("create small source");
+        let small_atime = (1_600_010_000_i64, 111_222_333_i64);
+        let small_mtime = (1_600_010_100, 444_555_666);
+        for index in 0..10_000 {
+            let path = small_source.join(format!("f{index:05}.bin"));
+            fs::write(&path, vec![0x5a_u8; 4096]).expect("write small source");
+            metadata_set_xattr(&path, "user.dae.tags", b"benchmark");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("small mode");
+            metadata_set_times(&path, small_atime, small_mtime);
+        }
+        let mut small_off = Vec::new();
+        let mut small_on = Vec::new();
+        for round in 0..rounds {
+            let mut order = [false, true];
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for preserve_metadata in order {
+                let copied = destination_root.join("small-source");
+                if copied.exists() {
+                    fs::remove_dir_all(&copied).expect("remove previous small copy");
+                }
+                let elapsed = copy(&small_source, preserve_metadata);
+                assert_eq!(
+                    fs::read(copied.join("f00000.bin")).expect("read small copy"),
+                    vec![0x5a_u8; 4096]
+                );
+                if preserve_metadata {
+                    small_on.push(elapsed);
+                } else {
+                    small_off.push(elapsed);
+                }
+            }
+        }
+        let small_copy = destination_root.join("small-source");
+        let mut small_matches = 0;
+        for index in 0..10_000 {
+            let path = small_copy.join(format!("f{index:05}.bin"));
+            let metadata = fs::symlink_metadata(&path).expect("stat small copy");
+            small_matches += u64::from(metadata.mode() & 0o7777 == 0o640);
+            small_matches += u64::from((metadata.atime(), metadata.atime_nsec()) == small_atime);
+            small_matches += u64::from((metadata.mtime(), metadata.mtime_nsec()) == small_mtime);
+            small_matches += u64::from(
+                metadata_get_xattr(&path, "user.dae.tags").as_deref()
+                    == Some(b"benchmark".as_slice()),
+            );
+        }
+        assert_eq!(small_matches, 40_000, "small-file metadata must all match");
+        report(
+            "small_10k",
+            &small_off,
+            &small_on,
+            "files=10000 on_metadata_matches=40000/40000 data_ok=true",
+        );
+        fs::remove_dir_all(&small_copy).expect("remove small copy");
+
+        let dense_source = source_root.join("dense.bin");
+        let dense_size = 1024_u64 * 1024 * 1024;
+        let mut dense = fs::File::create(&dense_source).expect("create dense source");
+        let block = vec![0xa5_u8; 1024 * 1024];
+        for _ in 0..1024 {
+            std::io::Write::write_all(&mut dense, &block).expect("write dense source");
+        }
+        dense.flush().expect("flush dense source");
+        drop(dense);
+        let mut dense_off = Vec::new();
+        let mut dense_on = Vec::new();
+        for round in 0..rounds {
+            let mut order = [false, true];
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for preserve_metadata in order {
+                let copied = destination_root.join("dense.bin");
+                if copied.exists() {
+                    fs::remove_file(&copied).expect("remove previous dense copy");
+                }
+                let elapsed = copy(&dense_source, preserve_metadata);
+                assert_eq!(
+                    fs::metadata(&copied).expect("stat dense copy").len(),
+                    dense_size
+                );
+                if preserve_metadata {
+                    dense_on.push(elapsed);
+                } else {
+                    dense_off.push(elapsed);
+                }
+            }
+        }
+        let dense_copy = destination_root.join("dense.bin");
+        let dense_file = fs::File::open(&dense_copy).expect("open dense copy");
+        let mut sample = [0_u8; 4096];
+        dense_file.read_at(&mut sample, 0).expect("read dense head");
+        assert_eq!(sample, [0xa5; 4096]);
+        let tail_offset = dense_size - sample.len() as u64;
+        dense_file
+            .read_at(&mut sample, tail_offset)
+            .expect("read dense tail");
+        assert_eq!(sample, [0xa5; 4096]);
+        report(
+            "dense_1g",
+            &dense_off,
+            &dense_on,
+            "size=1073741824 data_ok=true",
+        );
+        fs::remove_file(&dense_copy).expect("remove dense copy");
+
+        let metadata_source = source_root.join("metadata.bin");
+        fs::write(&metadata_source, vec![0x3c_u8; 4096]).expect("write metadata source");
+        let binary = vec![0_u8, 1, 2, 0, 255, 0, 128];
+        let large: Vec<u8> = (0..(3 * 1024 + 137))
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect();
+        metadata_set_xattr(&metadata_source, "user.dae.tags", b"metadata-bench");
+        metadata_set_xattr(&metadata_source, "user.binary", &binary);
+        metadata_set_xattr(&metadata_source, "user.large", &large);
+        metadata_set_xattr(
+            &metadata_source,
+            "system.posix_acl_access",
+            &metadata_acl(5),
+        );
+        fs::set_permissions(&metadata_source, fs::Permissions::from_mode(0o6750))
+            .expect("metadata mode");
+        let acl = metadata_get_xattr(&metadata_source, "system.posix_acl_access").expect("ACL");
+        let metadata_atime = (1_600_011_000_i64, 222_333_444_i64);
+        let metadata_mtime = (1_600_011_100, 555_666_777);
+        metadata_set_times(&metadata_source, metadata_atime, metadata_mtime);
+        let mut metadata_off = Vec::new();
+        let mut metadata_on = Vec::new();
+        for round in 0..rounds {
+            let mut order = [false, true];
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for preserve_metadata in order {
+                let copied = destination_root.join("metadata.bin");
+                if copied.exists() {
+                    fs::remove_file(&copied).expect("remove previous metadata copy");
+                }
+                let elapsed = copy(&metadata_source, preserve_metadata);
+                assert_eq!(
+                    fs::read(&copied).expect("read metadata copy"),
+                    vec![0x3c_u8; 4096]
+                );
+                if preserve_metadata {
+                    let stat = fs::symlink_metadata(&copied).expect("stat metadata copy");
+                    let checks = [
+                        stat.mode() & 0o7777 == 0o6750,
+                        (stat.atime(), stat.atime_nsec()) == metadata_atime,
+                        (stat.mtime(), stat.mtime_nsec()) == metadata_mtime,
+                        metadata_get_xattr(&copied, "user.dae.tags").as_deref()
+                            == Some(b"metadata-bench".as_slice()),
+                        metadata_get_xattr(&copied, "user.binary").as_deref()
+                            == Some(binary.as_slice()),
+                        metadata_get_xattr(&copied, "user.large").as_deref()
+                            == Some(large.as_slice()),
+                        metadata_get_xattr(&copied, "system.posix_acl_access").as_deref()
+                            == Some(acl.as_slice()),
+                    ];
+                    assert!(checks.iter().all(|matched| *matched), "metadata must match");
+                    metadata_on.push(elapsed);
+                } else {
+                    metadata_off.push(elapsed);
+                }
+            }
+        }
+        report(
+            "xattr_acl",
+            &metadata_off,
+            &metadata_on,
+            "on_metadata_matches=7/7 data_ok=true",
+        );
     }
 
     #[cfg(target_os = "linux")]

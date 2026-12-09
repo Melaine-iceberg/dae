@@ -15,6 +15,8 @@ pub(crate) mod linux_dir;
 #[cfg(target_os = "linux")]
 mod linux_directory;
 #[cfg(target_os = "linux")]
+mod linux_metadata;
+#[cfg(target_os = "linux")]
 pub(crate) mod linux_watch;
 #[cfg(windows)]
 mod windows_directory;
@@ -32,11 +34,14 @@ pub(crate) use directory::{
     create_directory_watcher, created_at_millis, entry_state_flags, modified_at_millis, row_from,
 };
 pub(crate) use ignores::ALWAYS_IGNORED;
+pub(crate) use operations::{
+    copy_entries_with_metadata, copy_entry_unreported, move_entries_with_metadata,
+    validate_entry_name,
+};
 pub use operations::{
     copy_entries_with_progress, delete_entries_with_progress, move_entries_with_progress,
     rename_entry_sync,
 };
-pub(crate) use operations::{copy_entry_unreported, validate_entry_name};
 
 use crate::fs::error::FileSystemError;
 use crate::fs::progress::FileOperationProgressReporterTrait;

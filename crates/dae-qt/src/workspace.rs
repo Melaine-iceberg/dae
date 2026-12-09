@@ -229,6 +229,9 @@ mod workspace_impl {
         transfer_done_bytes: f64,
         transfer_total_bytes: f64,
         transfer_speed_limit: i32,
+        /// Linux local copies/cross-device moves preserve ACLs, xattrs and
+        /// nanosecond timestamps; disabling trades those for faster small files.
+        preserve_copy_metadata: bool,
         transfer_speed: String,
         /// One row per accepted transfer — checking, answering conflicts or
         /// running. The scheduler addresses them by job id; an elevated retry
@@ -338,6 +341,7 @@ mod workspace_impl {
                 transfer_done_bytes: 0.0,
                 transfer_total_bytes: 0.0,
                 transfer_speed_limit,
+                preserve_copy_metadata: settings.transfer.preserve_metadata,
                 transfer_speed: String::new(),
                 transfer_rows: Vec::new(),
                 next_local_job: 1_000_000_000,
@@ -418,6 +422,7 @@ mod workspace_impl {
         qproperty!("transferDoneBytes", Member = transfer_done_bytes, Notify = transfer_done_bytes_changed);
         qproperty!("transferTotalBytes", Member = transfer_total_bytes, Notify = transfer_total_bytes_changed);
         qproperty!("transferSpeedLimit", Member = transfer_speed_limit, Notify = transfer_speed_limit_changed);
+        qproperty!("preserveCopyMetadata", Member = preserve_copy_metadata, Notify = preserve_copy_metadata_changed);
         qproperty!("transferSpeed", Member = transfer_speed, Notify = transfer_speed_changed);
         qproperty!("clipboardMode", Member = clipboard_mode, Notify = clipboard_mode_changed);
         qproperty!("clipboardPaths", Member = clipboard_paths, Notify = clipboard_paths_changed);
@@ -510,6 +515,8 @@ mod workspace_impl {
         #[qsignal]
         fn transfer_speed_limit_changed(&mut self);
         #[qsignal]
+        fn preserve_copy_metadata_changed(&mut self);
+        #[qsignal]
         fn transfer_speed_changed(&mut self);
         #[qsignal]
         fn clipboard_mode_changed(&mut self);
@@ -586,6 +593,7 @@ mod workspace_impl {
             set_transfer_done_bytes(f64) => transfer_done_bytes, transfer_done_bytes_changed;
             set_transfer_total_bytes(f64) => transfer_total_bytes, transfer_total_bytes_changed;
             set_transfer_speed_limit(i32) => transfer_speed_limit, transfer_speed_limit_changed;
+            set_preserve_copy_metadata(bool) => preserve_copy_metadata, preserve_copy_metadata_changed;
             set_transfer_speed(String) => transfer_speed, transfer_speed_changed;
             set_clipboard_mode(String) => clipboard_mode, clipboard_mode_changed;
             set_clipboard_paths(Vec<String>) => clipboard_paths, clipboard_paths_changed;
@@ -2337,6 +2345,22 @@ mod workspace_impl {
             }
         }
 
+        #[qslot]
+        fn apply_preserve_copy_metadata(&mut self, preserve: bool) {
+            self.set_preserve_copy_metadata(preserve);
+            if let Ok(mut settings) = dae_core::settings::load_settings()
+                && settings.transfer.preserve_metadata != preserve
+            {
+                settings.transfer.preserve_metadata = preserve;
+                if let Err(error) = dae_core::settings::save_settings(settings) {
+                    log::warn!(
+                        target: "dae::workspace",
+                        "could not persist the copy metadata policy: {error}"
+                    );
+                }
+            }
+        }
+
         /// Retries a failed copy or move in an elevated copy of this binary.
         ///
         /// The record's own retry payload is the job: the same sources, the same
@@ -2395,6 +2419,7 @@ mod workspace_impl {
                     .collect(),
                 destination: Some(destination),
                 rate_limit: service::transfer_speed_limit(),
+                preserve_metadata: self.preserve_copy_metadata,
             };
 
             // The elevated child reports progress and answers pause/cancel under

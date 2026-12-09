@@ -311,6 +311,9 @@ pub async fn copy_entries(
     host: Arc<dyn Host>,
 ) -> Result<(), FileSystemError> {
     emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Copy);
+    let preserve_metadata = crate::settings::load_settings()
+        .map(|settings| settings.transfer.preserve_metadata)
+        .unwrap_or(true);
 
     tokio::task::spawn_blocking(move || {
         // Registered before any byte moves: the shell's pause button can only
@@ -329,7 +332,8 @@ pub async fn copy_entries(
             .map(|item| item.path.clone())
             .chain(std::iter::once(destination.clone()))
             .collect();
-        let (result, journal) = execute_copy(items, &destination, &progress);
+        let (result, journal) =
+            execute_copy_with_metadata(items, &destination, &progress, preserve_metadata);
 
         // The journal records every entry that actually landed on disk, so a
         // partially failed copy still gets an undo record for its successes.
@@ -343,6 +347,7 @@ pub async fn copy_entries(
                 sources: recorded_sources,
                 destination,
                 created,
+                preserve_metadata,
             },
         );
 
@@ -364,6 +369,18 @@ pub fn execute_copy(
     destination: &str,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
+    let preserve_metadata = crate::settings::load_settings()
+        .map(|settings| settings.transfer.preserve_metadata)
+        .unwrap_or(true);
+    execute_copy_with_metadata(items, destination, progress, preserve_metadata)
+}
+
+pub fn execute_copy_with_metadata(
+    items: Vec<TransferItem>,
+    destination: &str,
+    progress: &dyn FileOperationProgressReporterTrait,
+    preserve_metadata: bool,
+) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
     let mut journal: Vec<TransferPair> = Vec::new();
     let result = resolve_transfer_items(items).and_then(|sources| {
         let destination_backend = vfs::resolve(destination)?;
@@ -372,11 +389,12 @@ pub fn execute_copy(
                 .iter()
                 .map(|source| (PathBuf::from(&source.path), source.on_conflict))
                 .collect::<Vec<_>>();
-            local::copy_entries_with_progress(
+            local::copy_entries_with_metadata(
                 paths,
                 PathBuf::from(destination),
                 progress,
                 &mut journal,
+                preserve_metadata,
             )
         } else {
             transfer::copy_entries(
@@ -432,6 +450,18 @@ pub fn execute_move(
     destination: &str,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
+    let preserve_metadata = crate::settings::load_settings()
+        .map(|settings| settings.transfer.preserve_metadata)
+        .unwrap_or(true);
+    execute_move_with_metadata(items, destination, progress, preserve_metadata)
+}
+
+pub fn execute_move_with_metadata(
+    items: Vec<TransferItem>,
+    destination: &str,
+    progress: &dyn FileOperationProgressReporterTrait,
+    preserve_metadata: bool,
+) -> (Result<(), FileSystemError>, Vec<TransferPair>) {
     let mut journal: Vec<TransferPair> = Vec::new();
     let result = resolve_transfer_items(items).and_then(|sources| {
         let destination_backend = vfs::resolve(destination)?;
@@ -440,11 +470,12 @@ pub fn execute_move(
                 .iter()
                 .map(|source| (PathBuf::from(&source.path), source.on_conflict))
                 .collect::<Vec<_>>();
-            local::move_entries_with_progress(
+            local::move_entries_with_metadata(
                 paths,
                 PathBuf::from(destination),
                 progress,
                 &mut journal,
+                preserve_metadata,
             )
         } else {
             transfer::move_entries(
@@ -631,6 +662,7 @@ pub async fn run_elevated(
                     sources,
                     destination: destination.unwrap_or_default(),
                     created,
+                    preserve_metadata: report.preserve_metadata,
                 }
             }
             _ => {

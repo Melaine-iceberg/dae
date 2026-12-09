@@ -1077,6 +1077,39 @@ FocusScope {
                     Text {
                         height: 34
                         verticalAlignment: Text.AlignBottom
+                        text: qsTr("复制与移动")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                        visible: Qt.platform.os === "linux"
+                    }
+
+                    SettingsRow {
+                        visible: Qt.platform.os === "linux"
+                        label: qsTr("保留完整元数据")
+                        description: qsTr("本地复制和跨磁盘移动时保留权限、ACL、扩展属性及纳秒时间戳。关闭可加快大量小文件的复制，但目标文件只获得基本权限。")
+                        onReset: Workspace.applyPreserveCopyMetadata(true)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("完整保留")
+                                selected: Workspace.preserveCopyMetadata
+                                onClicked: Workspace.applyPreserveCopyMetadata(true)
+                            }
+                            ChoiceChip {
+                                label: qsTr("仅基本权限")
+                                selected: !Workspace.preserveCopyMetadata
+                                onClicked: Workspace.applyPreserveCopyMetadata(false)
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 14 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
                         text: qsTr("删除与安全确认")
                         color: Theme.inkSecondary
                         font.pixelSize: Theme.typeCaption

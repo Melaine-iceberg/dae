@@ -115,7 +115,7 @@ pub struct TemplateSettings {
 }
 
 /// How the transfer engine behaves by default.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TransferSettings {
     /// KiB per second, applied to every transfer in the process; `0` is
@@ -123,6 +123,19 @@ pub struct TransferSettings {
     /// and KiB rather than bits so it names bytes on the wire — the opposite
     /// convention ("50 Mbps") is a link speed, not a file throughput.
     pub speed_limit_kib: u64,
+    /// Preserve Linux permissions, user xattrs, POSIX ACLs and nanosecond
+    /// timestamps on local copies and cross-device moves. Off keeps the basic
+    /// mode copy but skips the extra metadata syscalls for faster small files.
+    pub preserve_metadata: bool,
+}
+
+impl Default for TransferSettings {
+    fn default() -> Self {
+        Self {
+            speed_limit_kib: 0,
+            preserve_metadata: true,
+        }
+    }
 }
 
 /// Integrated-terminal appearance. `None` fields fall back to the frontend's
@@ -745,6 +758,7 @@ mod tests {
         settings.shell_first = false;
         settings.fonts.ui_family = Some("Google Sans Flex".to_string());
         settings.fonts.mono_family = Some("Google Sans Code".to_string());
+        settings.transfer.preserve_metadata = false;
 
         let saved = save_settings(settings.clone()).expect("save");
         assert_eq!(saved.terminal.font_size, 16);
@@ -754,11 +768,9 @@ mod tests {
         assert!(!saved.blur);
         assert_eq!(saved.window_material, "acrylic");
         assert!(!saved.shell_first);
-        assert_eq!(
-            saved.fonts.ui_family.as_deref(),
-            Some("Google Sans Flex")
-        );
+        assert_eq!(saved.fonts.ui_family.as_deref(), Some("Google Sans Flex"));
         assert_eq!(saved.fonts.mono_family.as_deref(), Some("Google Sans Code"));
+        assert!(!saved.transfer.preserve_metadata);
         assert!(settings_path(&dir).exists(), "settings.toml written");
 
         use_config_dir_for_tests(dir.clone()).expect("reload");
@@ -792,6 +804,10 @@ mod tests {
         assert_eq!(loaded.terminal.font_size, 15);
         assert_eq!(loaded.terminal.line_height, 1.2);
         assert_eq!(loaded.terminal.font_family, None);
+        assert!(
+            loaded.transfer.preserve_metadata,
+            "older files keep full metadata"
+        );
         assert_eq!(loaded.fonts.ui_family, None);
         assert_eq!(loaded.fonts.mono_family, None);
         assert_eq!(loaded.theme, "system");

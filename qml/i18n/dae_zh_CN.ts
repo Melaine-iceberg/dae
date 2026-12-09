@@ -5228,6 +5228,31 @@
 <context>
     <name>SettingsPanel</name>
     <message>
+        <location filename="../SettingsPanel.qml" line="1080"/>
+        <source>复制与移动</source>
+        <translation>复制与移动</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1089"/>
+        <source>保留完整元数据</source>
+        <translation>保留完整元数据</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1090"/>
+        <source>本地复制和跨磁盘移动时保留权限、ACL、扩展属性及纳秒时间戳。关闭可加快大量小文件的复制，但目标文件只获得基本权限。</source>
+        <translation>本地复制和跨磁盘移动时保留权限、ACL、扩展属性及纳秒时间戳。关闭可加快大量小文件的复制，但目标文件只获得基本权限。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1096"/>
+        <source>完整保留</source>
+        <translation>完整保留</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1101"/>
+        <source>仅基本权限</source>
+        <translation>仅基本权限</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="155"/>
         <source>当前平台不支持默认文件管理器注册</source>
         <translation>当前平台不支持默认文件管理器注册</translation>
