@@ -1321,11 +1321,17 @@ inline WaylandBackgroundEffect& wayland_background_effect()
 struct WaylandBlurSurface
 {
     ext_background_effect_surface_v1* effect = nullptr;
-    // The wl_surface `effect` was created for. Qt destroys and recreates
-    // the platform surface across hide/show cycles (pooled menu windows),
-    // which makes the old effect object inert server-side; comparing this
-    // pointer is how a later update spots the swap.
+    // The wl_surface `effect` was created for. Qt may destroy and recreate
+    // the platform surface across hide/show cycles (pooled menu windows);
+    // the old effect is then inert server-side, and set_blur_region on it
+    // is a surface_destroyed protocol error (fatal with niri).
     wl_surface* surface = nullptr;
+    // Set when the window hides: the surface may be gone, or may have been
+    // recreated (possibly reusing the same client pointer). The effect
+    // must be destroyed and rebound before any further region update —
+    // and rebound only after that destroy, because creating a second
+    // effect on a still-attached surface is background_effect_exists.
+    bool stale = false;
 };
 
 inline QHash<quintptr, WaylandBlurSurface>& wayland_blur_surfaces()
@@ -1352,18 +1358,19 @@ inline void update_blur_region(QQuickWindow* window)
     if (!effect.compositor || !effect.manager)
         return;
 
-    // A hide/show cycle destroys and recreates the wl_surface under a
-    // still-living QWindow. The old effect object is inert in the
-    // compositor, and set_blur_region on it is a surface_destroyed
-    // protocol error (fatal with niri). Drop it without sending a request
-    // and bind a fresh one to the current surface instead.
+    // A hide/show cycle may have destroyed and recreated the wl_surface
+    // under a still-living QWindow (see `stale`). Destroying an inert
+    // effect object is the one safe request on it; set_blur_region is
+    // not. Destroy first, then bind fresh to the current surface.
     wl_surface* surface = wayland_surface_for(window);
     if (!surface)
         return;
-    if (surface != it->surface) {
+    if (it->stale || surface != it->surface) {
+        ext_background_effect_surface_v1_destroy(it->effect);
         it->effect = ext_background_effect_manager_v1_get_background_effect(effect.manager,
                                                                              surface);
         it->surface = surface;
+        it->stale = false;
         if (!it->effect)
             return;
     }
@@ -1399,6 +1406,7 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
             }
             it->effect = nullptr;
             it->surface = nullptr;
+            it->stale = false;
         }
         return true;
     }
@@ -1432,20 +1440,19 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
                 // proxy leaks, once per destroyed window.
                 surfaces.erase(it);
             });
-            // Hiding destroys the platform surface under a pooled window
-            // (menus, toasts); invalidate the entry without a request so
-            // the next show/enable rebinds instead of reusing a dead
-            // object. This also covers a recycled wl_surface pointer.
+            // Hiding may destroy the platform surface under a pooled
+            // window (menus, toasts). Mark the entry stale (keeping the
+            // pointers) so the next update destroys the possibly-inert
+            // object before rebinding — never create a second effect
+            // while the first may still be attached.
             QObject::connect(window, &QWindow::visibleChanged, window,
                              [key](bool visible) {
                                  if (visible)
                                      return;
                                  auto& surfaces = wayland_blur_surfaces();
                                  auto it = surfaces.find(key);
-                                 if (it != surfaces.end()) {
-                                     it->effect = nullptr;
-                                     it->surface = nullptr;
-                                 }
+                                 if (it != surfaces.end())
+                                     it->stale = true;
                              });
             QObject::connect(window, &QWindow::widthChanged, window,
                              [window](int) { update_blur_region(window); });
@@ -1454,6 +1461,7 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
         } else {
             it->effect = proxy;
             it->surface = surface;
+            it->stale = false;
         }
     }
 
