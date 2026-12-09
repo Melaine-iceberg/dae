@@ -546,6 +546,10 @@ fn run_snapper_binary(
     use crate::error::FileSystemError;
     let output = std::process::Command::new(binary)
         .args(args)
+        // snapper localizes its messages (e.g. zh_CN prints 无权限。 for
+        // "No permissions."); pinning C keeps the permission-denied
+        // detection in `execute_snapper` deterministic across locales.
+        .env("LC_ALL", "C")
         .output()
         .map_err(|error| {
             FileSystemError::Io(format!("Failed to run {}: {error}", binary.display()))
@@ -570,7 +574,9 @@ fn run_snapper_binary(
 /// through `pkexec --no-dbus` safe: a denied first attempt created,
 /// deleted and rolled back nothing.
 fn snapper_permission_denied(error: &crate::error::FileSystemError) -> bool {
-    matches!(error, crate::error::FileSystemError::Io(message) if message.contains("No permissions"))
+    // `LC_ALL=C` on the child makes this the English text, but match the
+    // zh_CN wording too in case a snapper build ignores the locale pin.
+    matches!(error, crate::error::FileSystemError::Io(message) if message.contains("No permissions") || message.contains("无权限"))
 }
 
 /// The argv `pkexec` runs: the absolute snapper path first (pkexec
@@ -1274,6 +1280,9 @@ mod tests {
         let denied =
             FileSystemError::Io("snapper exited with exit status: 1: No permissions.".into());
         assert!(snapper_permission_denied(&denied));
+        // zh_CN locale wording (snapper before the LC_ALL=C pin existed).
+        let denied_zh = FileSystemError::Io("snapper exited with exit status: 1: 无权限。".into());
+        assert!(snapper_permission_denied(&denied_zh));
         let other = FileSystemError::Io("snapper exited with exit status: 1: boom".into());
         assert!(!snapper_permission_denied(&other));
         assert!(
