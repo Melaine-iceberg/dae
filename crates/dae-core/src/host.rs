@@ -84,6 +84,11 @@ pub enum Event {
         operation_id: String,
         path: String,
         size: u64,
+        /// Allocated-block total (`stx_blocks * 512` sum) on the final
+        /// reading where the platform reports it; `None` while streaming
+        /// and on platforms without block counts. `size` above stays the
+        /// logical total on every platform.
+        allocated_size: Option<u64>,
         /// True on the final reading for that directory.
         completed: bool,
     },

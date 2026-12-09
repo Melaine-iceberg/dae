@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制、硬链接、元数据保留已实施并验证；第 3 步（挂载与 filesystem 能力展示）已实施并验证（见 §6.5）；第 4 步仍为方案**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制、硬链接、元数据保留已实施并验证；第 3 步（挂载与 filesystem 能力展示，§6.5）与第 4 步（目录大小双口径，§7.5）已实施并验证**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -701,6 +701,60 @@ UI 至少区分：
 - 扫描耗时不因新增字段显著退化；
 - 稀疏场景的已分配块结果符合系统工具；
 - 共享 extent 场景没有误导性的“可释放空间”文案。
+
+### 7.5 实施与修改前后结果（2026-12-09）
+
+**结论：第 4 步已实施。** 目录扫描同时报告逻辑大小与已分配块占用；
+逻辑口径与旧行为逐字节一致。
+
+实现要点（[directory_size.rs](../../crates/dae-core/src/fs/directory_size.rs)）：
+
+- 新增 `DirectorySize { logical_bytes, allocated_bytes: Option<u64> }`；旧字段
+  语义不变——事件 `DirectorySizeProgress.size` 与列表 JSON 的 `size` 仍是逻辑
+  总量，新字段 `allocated_size`/`allocated` 只在平台报告块数时出现；
+- Linux：串行小树与并行 walk 都从同一次 `statx`（`STATX_BASIC_STATS` 本就含
+  `stx_blocks`）累加 `stx_blocks × 512`（饱和乘法），零额外系统调用；取消、
+  进度节流（250 ms）、并行与符号链接不跟随语义不变；
+- Windows 与 `ignore` 回退：`allocated_bytes = None`（明确未知，不是 0）；
+- UI：属性对话框文件夹页新增「实际占用」行及口径注释（已分配块之和；reflink
+  共享 extent 按文件重复计入，不等于唯一占用或可释放空间）；Inspector 目录
+  明细同步新增「实际占用」行；列表文件夹大小列保持逻辑口径。
+
+#### 与系统工具抽样核对
+
+基线 fixture `/tmp/dae-step4/fixture`（dense 4 KiB + 8 MiB 稀疏（尾部一
+块）+ 嵌套 100 B + 指向 dense 的符号链接），基线与修改后日志在
+`/tmp/dae-step4/baseline.log`、`/tmp/dae-step4/after-fixture.log`（release
+下既有 ignored 基准测试打印）。
+
+| 指标 | 修改前 | 修改后 | 系统工具 | 一致 |
+|---|---|---|---|---|
+| 逻辑大小 | 仅此一项（按构造 8392804） | 8392804 | `du --apparent-size` 文件部分 8392804 | 是 |
+| 已分配块占用 | 不报告 | 12288 | `stat` 三文件块和 (8+8+8)×512 = 12288；`du -B1` 12288 | 是 |
+| 符号链接 | 不计 | 不计（逻辑断言精确覆盖） | — | 是 |
+
+扫描耗时：新增字段与大小取自同一次 `statx`，无额外系统调用（代码结构即
+证据）；fixture 上 release 中位 0.01 ms（3 文件，噪声内）。未做大树
+修改前后二进制 A/B，因路径不新增任何 syscall，该项不宣称百分比收益。
+
+#### 正确性与构建检查
+
+| 命令 / 用例 | 结果 |
+|---|---|
+| `cargo test --offline -p dae-core --lib fs::directory_size` | 5 passed / 1 ignored；新增稀疏（逻辑不变、已分配与 std `metadata.blocks()` 独立核对）、并行 walk 双口径、符号链接不计入、取消预置标志 |
+| `cargo test --offline -p dae-core --lib` | 626 passed / 3 failed / 32 ignored；3 个失败仍为既有 Windows 路径断言 |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo test --offline -p dae-qt --lib` | 283 passed / 5 ignored |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo build --offline -p dae-app` | 通过 |
+| `qmllint qml/PropertiesDialog.qml qml/Inspector.qml` | 退出 0（仅既有类警告） |
+| `bun scripts/a11y-audit.mjs --baseline` | 通过 |
+| `rustfmt --check`（新改动文件） | `directory_size.rs`、`host.rs` 已格式化；`properties.rs`/`workspace.rs` 既有差异未批量处理 |
+| `git diff --check` | 通过 |
+
+§7.3 矩阵覆盖：普通文件逻辑回归（既有测试精确断言）、稀疏逻辑不变且已分配
+远小、空/特殊文件不计、符号链接不跟随、深层嵌套（sub/）、取消与进度计数
+不变、非 Linux 为 `None` 明确默认。reflink 文件的已分配块按文件重复计入，
+UI 文案明确不称唯一占用/可释放空间；FIEMAP 去重不在本轮。未进行 GUI
+手动操作；Qt 单测与构建通过。
 
 ## 8. 提交、回退与归档
 

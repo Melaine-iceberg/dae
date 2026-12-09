@@ -103,6 +103,8 @@ mod properties_impl {
         size_scanning: bool,
         size_scan_text: String,
         size_scan_bytes: f64,
+        size_scan_allocated_text: String,
+        size_scan_allocated_bytes: f64,
         size_scan_done: bool,
         hashing: bool,
         hash_progress: f64,
@@ -181,6 +183,8 @@ mod properties_impl {
         qproperty!("sizeScanning", Member = size_scanning, Notify = size_scanning_changed);
         qproperty!("sizeScanText", Member = size_scan_text, Notify = size_scan_text_changed);
         qproperty!("sizeScanBytes", Member = size_scan_bytes, Notify = size_scan_bytes_changed);
+        qproperty!("sizeScanAllocatedText", Member = size_scan_allocated_text, Notify = size_scan_allocated_text_changed);
+        qproperty!("sizeScanAllocatedBytes", Member = size_scan_allocated_bytes, Notify = size_scan_allocated_bytes_changed);
         qproperty!("sizeScanDone", Member = size_scan_done, Notify = size_scan_done_changed);
         qproperty!("hashing", Member = hashing, Notify = hashing_changed);
         qproperty!("hashProgress", Member = hash_progress, Notify = hash_progress_changed);
@@ -273,6 +277,10 @@ mod properties_impl {
         fn size_scan_text_changed(&mut self);
         #[qsignal]
         fn size_scan_bytes_changed(&mut self);
+        #[qsignal]
+        fn size_scan_allocated_text_changed(&mut self);
+        #[qsignal]
+        fn size_scan_allocated_bytes_changed(&mut self);
         #[qsignal]
         fn size_scan_done_changed(&mut self);
         #[qsignal]
@@ -370,6 +378,8 @@ mod properties_impl {
             set_size_scanning(bool) => size_scanning, size_scanning_changed;
             set_size_scan_text(String) => size_scan_text, size_scan_text_changed;
             set_size_scan_bytes(f64) => size_scan_bytes, size_scan_bytes_changed;
+            set_size_scan_allocated_text(String) => size_scan_allocated_text, size_scan_allocated_text_changed;
+            set_size_scan_allocated_bytes(f64) => size_scan_allocated_bytes, size_scan_allocated_bytes_changed;
             set_size_scan_done(bool) => size_scan_done, size_scan_done_changed;
             set_hashing(bool) => hashing, hashing_changed;
             set_hash_progress(f64) => hash_progress, hash_progress_changed;
@@ -785,6 +795,8 @@ mod properties_impl {
             self.set_size_scanning(false);
             self.set_size_scan_text(String::new());
             self.set_size_scan_bytes(0.0);
+            self.set_size_scan_allocated_text(String::new());
+            self.set_size_scan_allocated_bytes(0.0);
             self.set_size_scan_done(false);
         }
 
@@ -1069,6 +1081,7 @@ mod properties_impl {
                 Event::DirectorySizeProgress {
                     operation_id,
                     size,
+                    allocated_size,
                     completed,
                     ..
                 } => {
@@ -1077,6 +1090,10 @@ mod properties_impl {
                     }
                     self.set_size_scan_bytes(size as f64);
                     self.set_size_scan_text(format::size(size).to_owned());
+                    if let Some(allocated) = allocated_size {
+                        self.set_size_scan_allocated_bytes(allocated as f64);
+                        self.set_size_scan_allocated_text(format::size(allocated).to_owned());
+                    }
                     if completed {
                         self.size_operation.clear();
                         self.set_size_scanning(false);

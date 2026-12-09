@@ -222,6 +222,9 @@ Item {
     /// The directory total is only measured when asked: a deep tree is a
     /// minute of I/O, so the row starts as an action instead of a number.
     property real directorySizeBytes: -1
+    /// Allocated-block twin of the logical total; -1 until measured (or
+    /// when the platform reports no block counts).
+    property real directoryAllocatedBytes: -1
     property bool measuring: false
 
     implicitWidth: 300
@@ -233,6 +236,7 @@ Item {
     onDarkChanged: controller.setDark(root.dark)
     onDirectoryPathChanged: {
         root.directorySizeBytes = -1
+        root.directoryAllocatedBytes = -1
         root.measuring = false
     }
     /// A new single selection opens the preview and its details — the
@@ -728,6 +732,13 @@ Item {
                         actionLabel: !root.measuring && root.directorySizeBytes < 0
                             && !root.directoryRemote ? qsTr("计算") : ""
                         onActionClicked: root.measureDirectorySize()
+                    }
+
+                    MetaRow {
+                        width: content.width
+                        visible: !root.measuring && root.directoryAllocatedBytes >= 0
+                        key: qsTr("实际占用")
+                        value: root.sizeText(root.directoryAllocatedBytes)
                     }
 
                     /// Only when there is a repository: a key with no value
@@ -2532,6 +2543,9 @@ Item {
             for (let index = 0; index < entries.length; ++index) {
                 if (entries[index].path === root.directoryPath) {
                     root.directorySizeBytes = entries[index].size
+                    root.directoryAllocatedBytes = entries[index].allocated === null
+                        || entries[index].allocated === undefined
+                        ? -1 : entries[index].allocated
                     return
                 }
             }

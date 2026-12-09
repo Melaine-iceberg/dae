@@ -34,6 +34,22 @@ const SIZE_PROGRESS_INTERVAL_MS: u64 = 250;
 /// descriptor, so a single wide directory is no longer a serial bottleneck.
 const SERIAL_ENTRY_LIMIT: u64 = 512;
 
+/// The two sizes a folder scan reports (round 3, step 4).
+///
+/// `logical_bytes` is the historical total — the sum of regular files'
+/// `stx_size` — and keeps that meaning on every platform. `allocated_bytes`
+/// is the sum of allocated blocks (`stx_blocks * 512` on Linux, read from
+/// the same `statx` the size already came from, so it costs no extra
+/// syscall); it is `None` where the platform walk does not report blocks
+/// (Windows, the `ignore` fallback), which callers must show as unknown,
+/// never as zero. Reflink-shared extents are counted once per file, so the
+/// allocated sum is *not* unique disk usage and not freeable space.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectorySize {
+    pub logical_bytes: u64,
+    pub allocated_bytes: Option<u64>,
+}
+
 /// Live scans keyed by operation id, so navigating away can stop a scan.
 #[derive(Default)]
 pub struct DirectorySizeState {
@@ -119,19 +135,35 @@ fn state() -> &'static DirectorySizeState {
 fn scan_directory(host: &dyn Host, operation_id: &str, directory: &Path, cancelled: &AtomicBool) {
     let last_emit_ms = AtomicU64::new(0);
     let total = walk_directory_size(directory, cancelled, &|current| {
-        emit_size(host, operation_id, directory, current, &last_emit_ms, false);
+        emit_size(
+            host,
+            operation_id,
+            directory,
+            current,
+            None,
+            &last_emit_ms,
+            false,
+        );
     });
 
     if !cancelled.load(AtomicOrdering::Relaxed) {
-        emit_size(host, operation_id, directory, total, &last_emit_ms, true);
+        emit_size(
+            host,
+            operation_id,
+            directory,
+            total.logical_bytes,
+            total.allocated_bytes,
+            &last_emit_ms,
+            true,
+        );
     }
 }
 
 /// Sums one directory without streaming progress, for callers that want the
 /// number for a whole selection at once (the listing's "calculate size").
-/// The cancellation flag is checked per entry, so a cancelled walk returns the
-/// partial total it had reached.
-pub fn measure_directory(directory: &Path, cancelled: &AtomicBool) -> u64 {
+/// The cancellation flag is checked per entry, so a cancelled walk returns
+/// the partial total it had reached.
+pub fn measure_directory(directory: &Path, cancelled: &AtomicBool) -> DirectorySize {
     walk_directory_size(directory, cancelled, &|_| {})
 }
 
@@ -149,7 +181,7 @@ pub(super) fn walk_directory_size(
     directory: &Path,
     cancelled: &AtomicBool,
     progress: &(dyn Fn(u64) + Send + Sync),
-) -> u64 {
+) -> DirectorySize {
     #[cfg(target_os = "linux")]
     {
         walk_directory_size_linux(directory, cancelled, progress)
@@ -170,7 +202,10 @@ pub(super) fn walk_directory_size(
             for current in reported {
                 progress(current);
             }
-            return total;
+            return DirectorySize {
+                logical_bytes: total,
+                allocated_bytes: None,
+            };
         }
 
         let total = AtomicU64::new(0);
@@ -196,7 +231,10 @@ pub(super) fn walk_directory_size(
             })
         });
 
-        total.load(AtomicOrdering::Relaxed)
+        DirectorySize {
+            logical_bytes: total.load(AtomicOrdering::Relaxed),
+            allocated_bytes: None,
+        }
     }
 }
 
@@ -210,15 +248,19 @@ fn walk_directory_size_linux(
     directory: &Path,
     cancelled: &AtomicBool,
     progress: &(dyn Fn(u64) + Send + Sync),
-) -> u64 {
-    if let Some((total, reported)) = walk_small_tree_fd(directory, cancelled) {
+) -> DirectorySize {
+    if let Some((total, allocated, reported)) = walk_small_tree_fd(directory, cancelled) {
         for current in reported {
             progress(current);
         }
-        return total;
+        return DirectorySize {
+            logical_bytes: total,
+            allocated_bytes: Some(allocated),
+        };
     }
 
     let total = AtomicU64::new(0);
+    let allocated = AtomicU64::new(0);
     let threads = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
         .min(12);
@@ -227,15 +269,18 @@ fn walk_directory_size_linux(
         .thread_name(|index| format!("dae-dir-size-{index}"))
         .build()
     else {
-        return 0;
+        return DirectorySize::default();
     };
 
     pool.install(|| {
         if let Ok(directory) = crate::fs::local::linux_dir::Dir::open(directory) {
-            sum_tree_at(directory.fd(), cancelled, progress, &total);
+            sum_tree_at(directory.fd(), cancelled, progress, &total, &allocated);
         }
     });
-    total.load(AtomicOrdering::Relaxed)
+    DirectorySize {
+        logical_bytes: total.load(AtomicOrdering::Relaxed),
+        allocated_bytes: Some(allocated.load(AtomicOrdering::Relaxed)),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -244,6 +289,7 @@ fn sum_tree_at(
     cancelled: &AtomicBool,
     progress: &(dyn Fn(u64) + Send + Sync),
     total: &AtomicU64,
+    allocated: &AtomicU64,
 ) {
     use crate::fs::local::linux_dir;
 
@@ -261,12 +307,17 @@ fn sum_tree_at(
         match entry.kind(directory) {
             Ok(linux_dir::Kind::Directory) => {
                 if let Ok(child) = linux_dir::open_dir_at(directory, entry.name()) {
-                    sum_tree_at(child.fd(), cancelled, progress, total);
+                    sum_tree_at(child.fd(), cancelled, progress, total, allocated);
                 }
             }
             Ok(linux_dir::Kind::File) => {
                 if let Ok(stat) = linux_dir::statx_size_at(directory, entry.name()) {
                     let length = stat.stx_size;
+                    // Same statx, no extra syscall: STATX_BASIC_STATS carries
+                    // stx_blocks; sparse/compressed files report fewer blocks
+                    // than their logical length.
+                    let blocks = stat.stx_blocks.saturating_mul(512);
+                    allocated.fetch_add(blocks, AtomicOrdering::Relaxed);
                     let current = total.fetch_add(length, AtomicOrdering::Relaxed) + length;
                     progress(current);
                 }
@@ -278,9 +329,10 @@ fn sum_tree_at(
 }
 
 #[cfg(target_os = "linux")]
-fn walk_small_tree_fd(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, Vec<u64>)> {
+fn walk_small_tree_fd(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, u64, Vec<u64>)> {
     let directory = crate::fs::local::linux_dir::Dir::open(directory).ok()?;
     let mut total = 0u64;
+    let mut allocated = 0u64;
     let mut visited = 0u64;
     let mut reported = Vec::new();
     if sum_small_at(
@@ -288,9 +340,10 @@ fn walk_small_tree_fd(directory: &Path, cancelled: &AtomicBool) -> Option<(u64, 
         cancelled,
         &mut visited,
         &mut total,
+        &mut allocated,
         &mut reported,
     ) {
-        Some((total, reported))
+        Some((total, allocated, reported))
     } else {
         None
     }
@@ -302,6 +355,7 @@ fn sum_small_at(
     cancelled: &AtomicBool,
     visited: &mut u64,
     total: &mut u64,
+    allocated: &mut u64,
     reported: &mut Vec<u64>,
 ) -> bool {
     use crate::fs::local::linux_dir;
@@ -320,7 +374,7 @@ fn sum_small_at(
         match entry.kind(directory) {
             Ok(linux_dir::Kind::Directory) => {
                 if let Ok(child) = linux_dir::open_dir_at(directory, entry.name())
-                    && !sum_small_at(child.fd(), cancelled, visited, total, reported)
+                    && !sum_small_at(child.fd(), cancelled, visited, total, allocated, reported)
                 {
                     return false;
                 }
@@ -328,6 +382,7 @@ fn sum_small_at(
             Ok(linux_dir::Kind::File) => {
                 if let Ok(stat) = linux_dir::statx_size_at(directory, entry.name()) {
                     *total += stat.stx_size;
+                    *allocated += stat.stx_blocks.saturating_mul(512);
                     reported.push(*total);
                 }
             }
@@ -395,14 +450,17 @@ fn walk_directory_size_windows(
     directory: &Path,
     cancelled: &AtomicBool,
     progress: &(dyn Fn(u64) + Send + Sync),
-) -> u64 {
+) -> DirectorySize {
     use crate::fs::local::windows_find::FindEntries;
 
     if let Some((total, reported)) = walk_small_tree_windows(directory, cancelled) {
         for current in reported {
             progress(current);
         }
-        return total;
+        return DirectorySize {
+            logical_bytes: total,
+            allocated_bytes: None,
+        };
     }
 
     let total = AtomicU64::new(0);
@@ -438,7 +496,10 @@ fn walk_directory_size_windows(
         }
     });
 
-    total.load(AtomicOrdering::Relaxed)
+    DirectorySize {
+        logical_bytes: total.load(AtomicOrdering::Relaxed),
+        allocated_bytes: None,
+    }
 }
 
 /// Sums a Windows tree on the calling thread while it stays within
@@ -565,6 +626,7 @@ fn emit_size(
     operation_id: &str,
     path: &Path,
     size: u64,
+    allocated_size: Option<u64>,
     last_emit_ms: &AtomicU64,
     force: bool,
 ) {
@@ -595,6 +657,7 @@ fn emit_size(
         operation_id: operation_id.to_owned(),
         path: path_to_string(path),
         size,
+        allocated_size,
         completed: force,
     });
 }
@@ -625,8 +688,11 @@ mod tests {
 
         // Every file — including the hidden and the nested one — is counted
         // exactly once, so the last progress report carries the final total.
-        assert_eq!(total, 4 + 7 + 12);
-        assert_eq!(last_reported.load(AtomicOrdering::Relaxed), total);
+        assert_eq!(total.logical_bytes, 4 + 7 + 12);
+        assert_eq!(
+            last_reported.load(AtomicOrdering::Relaxed),
+            total.logical_bytes
+        );
         assert_eq!(report_count.load(AtomicOrdering::Relaxed), 3);
 
         fs::remove_dir_all(directory).expect("remove test directory");
@@ -686,11 +752,15 @@ mod tests {
         samples.sort_unstable();
 
         let median_ms = samples[samples.len() / 2] as f64 / 1e6;
-        let mebibytes = expected as f64 / (1024.0 * 1024.0);
+        let mebibytes = expected.logical_bytes as f64 / (1024.0 * 1024.0);
 
         println!("root       {}", root.display());
         println!("files      {files}");
-        println!("bytes      {expected}  ({mebibytes:.1} MiB)");
+        println!(
+            "bytes      {}  ({mebibytes:.1} MiB)",
+            expected.logical_bytes
+        );
+        println!("allocated  {:?}", expected.allocated_bytes);
         println!("median     {median_ms:.2} ms");
         println!(
             "min/max    {:.2} / {:.2} ms",
@@ -793,7 +863,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let total = measure_directory(&directory, &cancelled);
 
-        assert_eq!(total, files as u64);
+        assert_eq!(total.logical_bytes, files as u64);
 
         fs::remove_dir_all(directory).expect("remove test directory");
     }
@@ -811,8 +881,93 @@ mod tests {
             report_count.fetch_add(1, AtomicOrdering::Relaxed);
         });
 
-        assert_eq!(total, 0);
+        assert_eq!(total.logical_bytes, 0);
         assert_eq!(report_count.load(AtomicOrdering::Relaxed), 0);
+
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// The logical total is unchanged by holes; the allocated total follows
+    /// `stx_blocks` from the same statx, cross-checked against std metadata
+    /// (an independent read of the same blocks) rather than a hard-coded
+    /// block count, which varies by filesystem.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sparse_files_count_logical_size_but_few_allocated_blocks() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::unix::fs::MetadataExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-folder-size-sparse-{}", std::process::id()));
+        let nested = directory.join("sub");
+        fs::create_dir_all(&nested).expect("create test directory");
+        // Dense 4 KiB file.
+        fs::write(directory.join("dense.bin"), vec![7u8; 4096]).expect("write dense");
+        // 8 MiB logical, one written block at the tail (a sparse hole, not
+        // zero-content guessing: the extent map is the filesystem's own).
+        let mut sparse = fs::File::create(directory.join("sparse.bin")).expect("create sparse");
+        sparse
+            .seek(SeekFrom::Start(8 * 1024 * 1024 - 4096))
+            .expect("seek");
+        sparse.write_all(&vec![9u8; 4096]).expect("write tail");
+        drop(sparse);
+        // Nested dense file + a symlink (never followed: contributes 0).
+        fs::write(nested.join("small.bin"), vec![1u8; 100]).expect("write small");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dense.bin", directory.join("link.bin")).expect("symlink");
+
+        let oracle_blocks = |path: &Path| -> u64 {
+            fs::metadata(path)
+                .expect("metadata")
+                .blocks()
+                .saturating_mul(512)
+        };
+        let expected_allocated = oracle_blocks(&directory.join("dense.bin"))
+            + oracle_blocks(&directory.join("sparse.bin"))
+            + oracle_blocks(&nested.join("small.bin"));
+
+        let cancelled = AtomicBool::new(false);
+        let total = measure_directory(&directory, &cancelled);
+
+        assert_eq!(total.logical_bytes, 4096 + 8 * 1024 * 1024 + 100);
+        assert_eq!(total.allocated_bytes, Some(expected_allocated));
+        assert!(
+            total.allocated_bytes.unwrap() < total.logical_bytes / 100,
+            "sparse allocated {} must stay far below logical {}",
+            total.allocated_bytes.unwrap(),
+            total.logical_bytes
+        );
+        // Walking again after adding the symlink changed nothing is covered
+        // by the exact logical assertion above (link target counted once).
+
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// Past the serial limit the parallel Linux walker must produce the
+    /// same two totals as the serial arm (restart counts every file once).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parallel_walk_reports_the_same_dual_sizes() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-folder-size-parallel-{}", std::process::id()));
+        let nested = directory.join("sub");
+        fs::create_dir_all(&nested).expect("create test directory");
+        let files = SERIAL_ENTRY_LIMIT as usize + 8;
+        for index in 0..files {
+            fs::write(nested.join(format!("file-{index:04}.bin")), vec![3u8; 64])
+                .expect("write test file");
+        }
+
+        let cancelled = AtomicBool::new(false);
+        let total = measure_directory(&directory, &cancelled);
+
+        assert_eq!(total.logical_bytes, files as u64 * 64);
+        assert!(
+            total
+                .allocated_bytes
+                .is_some_and(|allocated| allocated >= total.logical_bytes),
+            "dense files allocate at least their logical size: {total:?}"
+        );
 
         fs::remove_dir_all(directory).expect("remove test directory");
     }

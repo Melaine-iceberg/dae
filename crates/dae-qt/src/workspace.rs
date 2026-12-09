@@ -1754,13 +1754,15 @@ mod workspace_impl {
             let thread = self.get_thread_handle();
             runtime::spawn(async move {
                 let measured = tokio::task::spawn_blocking(move || {
-                    let mut measured: Vec<(String, u64)> = Vec::with_capacity(directories.len());
+                    let mut measured: Vec<(String, directory_size::DirectorySize)> =
+                        Vec::with_capacity(directories.len());
                     for path in directories {
                         if cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        let bytes = directory_size::measure_directory(Path::new(&path), &cancel);
-                        measured.push((path, bytes));
+                        let total =
+                            directory_size::measure_directory(Path::new(&path), &cancel);
+                        measured.push((path, total));
                     }
                     measured
                 })
@@ -1768,12 +1770,18 @@ mod workspace_impl {
                 .unwrap_or_default();
 
                 let mut payload = String::from("[");
-                for (index, (path, bytes)) in measured.iter().enumerate() {
+                for (index, (path, total)) in measured.iter().enumerate() {
                     if index > 0 {
                         payload.push(',');
                     }
                     let escaped = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_owned());
-                    payload.push_str(&format!("{{\"path\":{escaped},\"size\":{bytes}}}"));
+                    let allocated = total
+                        .allocated_bytes
+                        .map_or_else(|| "null".to_owned(), |bytes| bytes.to_string());
+                    payload.push_str(&format!(
+                        "{{\"path\":{escaped},\"size\":{},\"allocated\":{allocated}}}",
+                        total.logical_bytes
+                    ));
                 }
                 payload.push(']');
 
