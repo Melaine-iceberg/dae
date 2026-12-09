@@ -164,6 +164,21 @@ fn mime_of(path: &str, kind: SelectionKind) -> String {
     )
 }
 
+/// The menu open row paints at 32px on Windows (`ICON_SIZE` there); the same
+/// source size keeps the Linux row's mark at the same weight.
+const DEFAULT_ACTION_ICON_SIZE: u32 = 32;
+
+/// The icon of the app glib would launch for `path`, as a `data:` URL — the
+/// mark the context menu's open row carries in place of its glyph, so the
+/// user sees *which* app opens the file. `None` when no app claims the type,
+/// when the default launcher's `Icon=` is an absolute path rather than a
+/// theme name (same limitation as the Open With picker's rows), or when the
+/// theme has none of its names; the row then keeps its glyph.
+pub(super) fn default_action_icon(path: &str) -> Option<String> {
+    let names = crate::fs::open_with::default_app_icon_names(std::path::Path::new(path))?;
+    named_icon_data_url(&names, DEFAULT_ACTION_ICON_SIZE)
+}
+
 // ---------------------------------------------------------------------------
 // Entry points
 // ---------------------------------------------------------------------------
@@ -333,5 +348,37 @@ mod tests {
         // wildcard KDE menus treat as "any file".
         assert_eq!(mime_of("/tmp/a.png", SelectionKind::File), "image/png");
         assert_eq!(mime_of("/tmp/LICENSE", SelectionKind::File), ANY_FILE);
+    }
+
+    #[test]
+    fn directories_have_no_default_app_icon() {
+        // The open row for a folder is "open", not "open with an app"; the
+        // frontend gates the icon off there too, and this stays `None`.
+        assert_eq!(default_action_icon("/tmp"), None);
+    }
+
+    /// Live check on the test machine: prints the mark the open row would
+    /// paint for common types. Host-dependent (default apps, icon theme),
+    /// so it only reports — run manually with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "prints the host's default-app icons for manual comparison"]
+    fn a_default_app_icon_matches_system_tools() {
+        let root =
+            std::env::temp_dir().join(format!("dae-default-action-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["shot.png", "notes.txt", "doc.pdf", "photo.jpg"] {
+            let path = root.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            match default_action_icon(path.to_str().unwrap()) {
+                Some(url) => eprintln!(
+                    "{name}: {} ({} chars)",
+                    url.split(',').next().unwrap_or_default(),
+                    url.len()
+                ),
+                None => eprintln!("{name}: no default app icon"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -281,17 +281,23 @@ pub async fn invoke_shell_command(
 /// The icon of the app the desktop would run for `path`, as a `data:` URL.
 ///
 /// Explorer's "Open" row carries this mark, so the menu can show which app a
-/// file opens in without spending a row on its name. Only Windows has the
-/// affordance: Finder and the Linux file managers label the row and leave the
-/// icon out, so there is nothing to mirror there.
+/// file opens in without spending a row on its name. Windows and Linux offer
+/// the affordance (the association default's icon, and glib's default
+/// handler's theme icon); Finder labels the row and leaves the icon out, so
+/// there is nothing to mirror there.
 #[cfg(windows)]
 pub fn default_action_icon(path: &str) -> Option<String> {
     windows::default_action_icon(path)
 }
 
+#[cfg(target_os = "linux")]
+pub fn default_action_icon(path: &str) -> Option<String> {
+    linux::default_action_icon(path)
+}
+
 /// See the Windows definition: the other desktops do not put the default app's
 /// icon on their menu row, so the answer is "nothing to draw".
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn default_action_icon(_path: &str) -> Option<String> {
     None
 }

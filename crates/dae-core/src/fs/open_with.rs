@@ -111,6 +111,21 @@ pub fn launch_default(path: &Path) -> Result<(), FileSystemError> {
         .map_err(|error| FileSystemError::Internal(format!("fs.open_default_failed: {error}")))
 }
 
+/// The icon names of the app the desktop would run for `path` (colon-joined,
+/// in theme lookup order), for the context menu's open row. `None` for
+/// directories (the row opens the folder itself, not an app), for a type no
+/// app claims, when the default launcher's `Icon=` is an absolute path
+/// rather than a theme name, and off Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn default_app_icon_names(path: &Path) -> Option<String> {
+    linux::default_icon_names(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn default_app_icon_names(_path: &Path) -> Option<String> {
+    None
+}
+
 fn list_apps(path: &Path) -> Result<OpenWithChoices, FileSystemError> {
     #[cfg(target_os = "macos")]
     return macos::list_apps(path);
@@ -407,6 +422,16 @@ mod linux {
             name: app.display_name().into(),
             icon_name: icon_names(app.icon().as_ref()),
         })
+    }
+
+    /// The theme icon names of the default handler for `path`'s content
+    /// type — the same app `launch_default` would hand the file to.
+    pub(super) fn default_icon_names(path: &Path) -> Option<String> {
+        if path.is_dir() {
+            return None;
+        }
+        let app = gio::AppInfo::default_for_type(&content_type(path), false)?;
+        icon_names(app.icon().as_ref())
     }
 
     /// glib's application list, as rows ordered the way the dialog shows them.
