@@ -662,8 +662,13 @@ reflink 由实机覆盖；XFS 本机无挂载，解析按 fstype 无关实现（
 为准）；网络/FUSE 路径走 `None`/未知三态（单元测试：相对路径无挂载、statvfs 失败
 返回 `None`），不阻塞 UI；无 Snapper 时 PATH 无可执行文件 → 不显示快照
 （单元测试）；有 Snapper 时只枚举浏览、零写路径（代码无 `Command`、无快照写 API）。
-未进行真实磁盘 GUI 手动操作；Qt 单测、应用构建与上述自动检查完成。`btrfs subvolume
-show` 在本机需特权（无权限），故 subvolume 核对以 `findmnt` 的 `subvol=` 为准。
+真机 GUI 验证（2026-12-09，debug 构建实机启动，截图存 `/tmp/dae-step4/screen-*.png`）：
+属性对话框「文件系统」页在 tmpfs 与 Btrfs 均正确显示（挂载点、fstype/subvolume
+`/@home`、来源、读写状态、容量、inode 仅 tmpfs 显示、reflink 未知）；侧栏卷行
+读写挂载无「只读」后缀。本机无用户可浏览的只读挂载（`mountinfo` 仅 systemd
+credentials 为 ro 且 super options 口径），只读菜单门控未做实机点击验证，由
+单元测试覆盖。`btrfs subvolume show` 在本机需特权（无权限），故 subvolume 核对
+以 `findmnt` 的 `subvol=` 为准。
 
 ## 7. 第 4 步：目录大小的两种口径
 
@@ -753,8 +758,10 @@ UI 至少区分：
 §7.3 矩阵覆盖：普通文件逻辑回归（既有测试精确断言）、稀疏逻辑不变且已分配
 远小、空/特殊文件不计、符号链接不跟随、深层嵌套（sub/）、取消与进度计数
 不变、非 Linux 为 `None` 明确默认。reflink 文件的已分配块按文件重复计入，
-UI 文案明确不称唯一占用/可释放空间；FIEMAP 去重不在本轮。未进行 GUI
-手动操作；Qt 单测与构建通过。
+UI 文案明确不称唯一占用/可释放空间；FIEMAP 去重不在本轮。真机 GUI 验证：
+文件夹属性页显示 Size 8.0 MiB 与「实际占用」12.0 KiB 及口径注释，Inspector
+目录pane 同样显示总大小 8.0 MiB / 实际占用 12.0 KiB（截图
+`/tmp/dae-step4/screen-calc4.png`、`screen-props5.png`）。
 
 ## 8. 提交、回退与归档
 
