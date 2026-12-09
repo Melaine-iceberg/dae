@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：仅方案，尚未修改产品代码**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0 步已实施并完成修改前后验证，第 1–4 步仍为方案**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -147,6 +147,83 @@ bun run a11y:audit
 - 普通未变化文件复制内容、权限和进度与旧版一致；
 - reflink 路径也参与源变化验证；
 - 通过后才进入共享监听工作；若无法复现，则记录结果并将源变化检测移到第 2 步。
+
+### 3.6 实施与修改前后结果（2026-12-09）
+
+**结论：缺陷已复现并修复。** 旧实现把截断、原子替换和追加都报告为复制成功；新实现返回
+`fs.copy_source_changed`，实际复制不足也不再补报成功进度。
+
+实现位于 [operations.rs](../../crates/dae-core/src/fs/local/operations.rs)：
+
+- Linux 复制记录 `(st_dev, st_ino, st_size, st_mtime_nsec, st_ctime_nsec)`，复制结束复核；
+- 覆盖 `FICLONE`、`copy_file_range`、读写回退、限速复制和 Merge 跳过路径；
+- 源变化时保留已落地的部分目标，沿用现有失败日志，使其仍可撤销；
+- 非空源提前结束时返回 `fs.copy_incomplete`，不把未复制字节加进进度；
+- Qt 对两个稳定错误码提供明确英文文案，见 [errors.rs](../../crates/dae-qt/src/errors.rs)。
+
+#### 修改前回归测试
+
+命令：
+
+```bash
+cargo test --offline -p dae-core --lib fs::local::operations::tests::a_source_ -- --nocapture
+```
+
+| 用例 | 修改前 |
+|---|---|
+| 复制中截断源文件 | FAILED：返回 `Ok(())` |
+| 复制中原子替换源路径 | FAILED：返回 `Ok(())` |
+| 限速复制中追加源文件 | FAILED：返回 `Ok(())` |
+
+三个用例都在首个真实复制进度回调后同步修改源文件，不依赖线程睡眠碰运气。
+
+#### 修改后正确性验证
+
+| 命令 / 环境 | 结果 |
+|---|---|
+| `cargo test --offline -p dae-core --lib fs::local::operations::tests::a_source_ -- --nocapture` | 4 passed（追加同大小重写场景） |
+| `cargo test --offline -p dae-core --lib fs::local::operations::tests` | 17 passed / 3 ignored |
+| `DAE_REFLINK_BENCH_DIR=/home/melaine cargo test --offline -p dae-core --lib fs::local::operations::tests::a_reflink_clone_preserves_content_and_mode_when_supported -- --nocapture` | Btrfs 实文件 reflink 内容与权限通过 |
+| 部分目标可撤销测试 | 通过：失败后 journal 保留顶层目标 |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo test -p dae-qt --lib` | 283 passed / 5 ignored |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo build -p dae-app` | 通过 |
+| `cargo test --offline -p dae-core --lib` | 570 passed / 3 failed / 25 ignored；3 个失败均为既有 Windows 路径断言 |
+
+既有失败：`parent_of_derives_the_containing_directory`、`coverage_prefix_is_separator_aware`、
+`upsert_then_query_round_trips`，与本次复制改动无关。
+
+#### 小文件复制开销 A/B
+
+环境：Linux x86_64、rustc 1.100.1、release；`/tmp` 为 tmpfs；每个样本连续复制 10,000 个
+4 KiB 文件。修改前、后测试二进制保存在 `/tmp`，使用同一直接执行方式，按 `A B B A`
+交替 7 轮，每组 14 个样本。原始日志：`/tmp/dae-step0-ab.log`。
+
+| 指标 | 修改前 | 修改后 | 变化 |
+|---|---:|---:|---:|
+| 中位耗时 | 931.92 ms | 938.47 ms | **+0.70%** |
+| P95 | 995.31 ms | 949.32 ms | 本组后组更集中，作为噪声记录 |
+| 最小值 / 最大值 | 905.03 / 995.31 ms | 925.00 / 949.32 ms | — |
+
+新增校验的中位成本约 6.55 ms / 10,000 次（每次约 0.66 µs）。本步是正确性修复，不宣称性能提速；
+0.7% 的中位开销可接受，普通复制内容、权限和进度测试均通过。
+
+复现：
+
+```bash
+cargo test --offline --release -p dae-core --lib \
+  fs::local::operations::tests::reports_small_copy_source_verification_cost \
+  -- --ignored --nocapture --test-threads=1
+```
+
+#### 构建与格式检查备注
+
+- 本机最初缺少 vendored `libghostty-vt.a`，已用 `bash scripts/build-ghostty-vt.sh` 生成；
+  产物被 `.gitignore` 忽略，不属于源码改动。
+- 为运行测试，另修复 4 个既有编译阻塞：`elevated.rs` 的 Windows 字体安装分支缺少 `cfg`，
+  `thumbnails/linux.rs` 两个测试调用缺少 `_cache_only` 参数，以及本次测试的原子类型导入。
+- `cargo fmt --all -- --check` 仍报告仓库既有格式差异（包括未修改的 `apps/dae/build.rs` 等），
+  本次没有批量格式化无关文件；`git diff --check` 通过。
+- 未进行真实磁盘耗尽注入；ENOSPC 仍由现有 I/O 错误路径处理。未做 GUI 手动操作，Qt 单测与应用构建通过。
 
 ## 4. 第 1 步：共享目录监听、事件去抖与溢出恢复
 

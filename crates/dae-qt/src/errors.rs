@@ -84,7 +84,11 @@ pub(crate) fn friendly_error(message: &str) -> String {
 /// The stable codes emitted by `dae-core`, independent of the error variant
 /// that wrapped them.
 fn friendly_code(code: &str) -> Option<&'static str> {
-    if code.starts_with("fs.undo_empty") {
+    if code.starts_with("fs.copy_source_changed:") {
+        Some("The source file changed during the copy. Try the operation again.")
+    } else if code.starts_with("fs.copy_incomplete:") {
+        Some("The copy ended before the whole file was written. Try the operation again.")
+    } else if code.starts_with("fs.undo_empty") {
         Some("Nothing to undo")
     } else if code.starts_with("fs.redo_empty") {
         Some("Nothing to redo")
@@ -331,6 +335,16 @@ mod tests {
         assert_eq!(
             friendly_error("The directory operation could not complete: disk full"),
             "Operation failed: disk full"
+        );
+        assert_eq!(
+            friendly_error(
+                "The file system operation failed: fs.copy_source_changed: /tmp/source.bin"
+            ),
+            "The source file changed during the copy. Try the operation again."
+        );
+        assert_eq!(
+            friendly_error("The file system operation failed: fs.copy_incomplete: /tmp/source.bin"),
+            "The copy ended before the whole file was written. Try the operation again."
         );
     }
 }

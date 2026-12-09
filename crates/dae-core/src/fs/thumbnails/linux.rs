@@ -1701,7 +1701,7 @@ mod tests {
             .ok()
             .and_then(|metadata| metadata.modified().ok());
 
-        let first = extract(path, 128, modified).expect("the host produced a frame");
+        let first = extract(path, 128, modified, false).expect("the host produced a frame");
         assert!(
             first.bytes.is_empty(),
             "a published frame travels as a cache path"
@@ -1709,7 +1709,8 @@ mod tests {
         let cached = first.path.expect("a cache path");
         assert!(cached.is_file(), "{cached:?}");
 
-        let second = extract(path, 128, modified).expect("the second request hits the cache");
+        let second =
+            extract(path, 128, modified, false).expect("the second request hits the cache");
         assert_eq!(second.path.as_deref(), Some(cached.as_path()));
         assert!(second.bytes.is_empty());
 

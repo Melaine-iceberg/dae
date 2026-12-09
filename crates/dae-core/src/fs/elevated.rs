@@ -347,6 +347,7 @@ fn execute_job_file(
         );
     }
 
+    #[cfg(windows)]
     if job.kind == "install_fonts" {
         let paths: Vec<String> = job.sources.into_iter().map(|item| item.path).collect();
         return Ok(JobReport {

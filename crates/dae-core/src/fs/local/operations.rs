@@ -164,6 +164,50 @@ fn advise_cache(file: &fs::File, advice: libc::c_int) {
     }
 }
 
+/// The source identity a copy started with. Nanosecond mtime/ctime catch
+/// same-size rewrites on file systems that preserve them; inode/device catch
+/// atomic replacement of the path.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified_ns: i64,
+    changed_ns: i64,
+}
+
+#[cfg(target_os = "linux")]
+impl SourceIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            len: metadata.len(),
+            modified_ns: metadata.mtime_nsec(),
+            changed_ns: metadata.ctime_nsec(),
+        }
+    }
+
+    fn from_path(path: &Path) -> std::io::Result<Self> {
+        fs::metadata(path).map(|metadata| Self::from_metadata(&metadata))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_source_unchanged(source: &Path, expected: SourceIdentity) -> Result<(), FileSystemError> {
+    if SourceIdentity::from_path(source).is_ok_and(|actual| actual == expected) {
+        return Ok(());
+    }
+
+    Err(FileSystemError::Io(format!(
+        "fs.copy_source_changed: {}",
+        path_to_string(source)
+    )))
+}
+
 /// Copies one regular file through one source and one destination descriptor.
 ///
 /// Every size tries `FICLONE` first — a small file is exactly where a
@@ -182,6 +226,7 @@ fn copy_file_fast(
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileExt, MetadataExt};
 
+    let source_identity = SourceIdentity::from_metadata(metadata);
     let source_file = fs::File::open(source)?;
     let expected = metadata.len();
     let target = expected.max(1);
@@ -195,6 +240,7 @@ fn copy_file_fast(
         match clone_fds(&source_file, &destination_file) {
             Ok(()) => {
                 destination_file.set_permissions(metadata.permissions())?;
+                ensure_source_unchanged(source, source_identity)?;
                 progress.advance_by(target, source);
                 return Ok(());
             }
@@ -298,6 +344,13 @@ fn copy_file_fast(
         }
     }
 
+    ensure_source_unchanged(source, source_identity)?;
+    if expected > 0 && reported < expected {
+        return Err(FileSystemError::Io(format!(
+            "fs.copy_incomplete: {}",
+            path_to_string(source)
+        )));
+    }
     if reported < target {
         progress.advance_by(target - reported, source);
     }
@@ -1310,6 +1363,8 @@ fn copy_entry(
         // The resume path counts a file it already wrote as done, so a
         // cancelled 90%-complete tree costs only the rest on the next run.
         if merge && destination_holds_copy(source, destination) {
+            #[cfg(target_os = "linux")]
+            ensure_source_unchanged(source, SourceIdentity::from_metadata(&metadata))?;
             progress.advance_by(metadata.len().max(1), source);
             return Ok(());
         }
@@ -1573,6 +1628,8 @@ fn copy_file_throttled(
     #[cfg(not(windows))]
     let mut reader = fs::File::open(source)?;
     #[cfg(target_os = "linux")]
+    let source_identity = SourceIdentity::from_metadata(&reader.metadata()?);
+    #[cfg(target_os = "linux")]
     let large = reader
         .metadata()
         .is_ok_and(|metadata| metadata.len() >= PROGRESS_POLL_MIN_BYTES);
@@ -1618,6 +1675,8 @@ fn copy_file_throttled(
     match outcome {
         Ok(()) => {
             writer.flush()?;
+            #[cfg(target_os = "linux")]
+            ensure_source_unchanged(source, source_identity)?;
             #[cfg(target_os = "linux")]
             if large {
                 // The bytes passed through this process, so both files hold
@@ -1982,6 +2041,8 @@ mod tests {
     use super::*;
     use crate::fs::test_support::TestProgress;
     use std::sync::atomic::Ordering as AtomicOrdering;
+    #[cfg(target_os = "linux")]
+    use std::sync::atomic::{AtomicBool, AtomicU64};
 
     #[test]
     fn performs_file_operations_and_reports_transfer_progress() {
@@ -2592,6 +2653,225 @@ mod tests {
         fs::remove_dir_all(directory).expect("remove the fixture");
     }
 
+    #[cfg(target_os = "linux")]
+    struct MutatingProgress {
+        completed: AtomicU64,
+        mutated: AtomicBool,
+        mutate: Box<dyn Fn() + Send + Sync>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl MutatingProgress {
+        fn new(mutate: impl Fn() + Send + Sync + 'static) -> Self {
+            Self {
+                completed: AtomicU64::new(0),
+                mutated: AtomicBool::new(false),
+                mutate: Box::new(mutate),
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl FileOperationProgressReporterTrait for MutatingProgress {
+        fn start(&self, _total: u64) {}
+
+        fn begin_entry(&self, _path: &Path) {}
+
+        fn advance_by(&self, units: u64, _path: &Path) {
+            self.completed.fetch_add(units, AtomicOrdering::Relaxed);
+            if !self.mutated.swap(true, AtomicOrdering::Relaxed) {
+                (self.mutate)();
+            }
+        }
+
+        fn finish(&self) {}
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_source_changed(error: FileSystemError) {
+        match error {
+            FileSystemError::Io(message) => assert!(
+                message.starts_with("fs.copy_source_changed:"),
+                "expected a source-changed error, got {message}"
+            ),
+            other => panic!("expected a source-changed error, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_truncated_during_copy_is_not_reported_as_complete() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes = vec![0xa5; 5 * 1024 * 1024 + 17];
+        fs::write(&source, &bytes).expect("write source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&mutation_source)
+                .expect("open source for truncation")
+                .set_len(0)
+                .expect("truncate source after its first copied chunk");
+        });
+
+        let error = copy_file_fast(&source, &destination, &metadata, &progress)
+            .expect_err("a truncated source must not report a complete copy");
+        assert_source_changed(error);
+        assert!(
+            progress.completed.load(AtomicOrdering::Relaxed) < bytes.len() as u64,
+            "the failed copy must not fill in bytes that were never copied"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_replaced_during_copy_is_not_reported_as_complete() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let replacement = directory.path().join("replacement.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes = vec![0x11; 5 * 1024 * 1024 + 17];
+        fs::write(&source, &bytes).expect("write source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            fs::write(&replacement, vec![0x22; 1024]).expect("write replacement");
+            fs::rename(&replacement, &mutation_source).expect("replace source path");
+        });
+
+        let error = copy_file_fast(&source, &destination, &metadata, &progress)
+            .expect_err("a replaced source must not report a complete copy");
+        assert_source_changed(error);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_source_failure_keeps_the_partial_copy_undoable() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination_dir = directory.path().join("destination");
+        fs::create_dir(&destination_dir).expect("create destination directory");
+        fs::write(&source, vec![0x66; 5 * 1024 * 1024 + 17]).expect("write source");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&mutation_source)
+                .expect("open source for truncation")
+                .set_len(0)
+                .expect("truncate source");
+        });
+        let mut journal = Vec::new();
+
+        let error = copy_entries_with_progress(
+            vec![(source.clone(), ConflictAction::Fail)],
+            destination_dir.clone(),
+            &progress,
+            &mut journal,
+        )
+        .expect_err("a changed source must fail the transfer");
+        assert_source_changed(error);
+        assert_eq!(
+            journal.len(),
+            1,
+            "the partial top-level copy stays undoable"
+        );
+        assert_eq!(journal[0].source, path_to_string(&source));
+        assert!(Path::new(&journal[0].destination).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_same_size_source_rewrite_is_not_reported_as_complete() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::FORCE_COPY_RANGE.with(|force| force.set(false));
+            }
+        }
+        let _reset = Reset;
+        super::FORCE_COPY_RANGE.with(|force| force.set(true));
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes = vec![0x44; 5 * 1024 * 1024 + 17];
+        fs::write(&source, &bytes).expect("write source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(&mutation_source)
+                .expect("open source for rewrite");
+            file.write_all(&[0x55])
+                .expect("rewrite one byte without changing the length");
+            file.flush().expect("flush the rewritten byte");
+        });
+
+        let error = copy_file_fast(&source, &destination, &metadata, &progress)
+            .expect_err("a rewritten source must not report a complete copy");
+        assert_source_changed(error);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_appended_during_throttled_copy_is_not_reported_as_complete() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        fs::write(&source, vec![0x33; 1024 * 1024]).expect("write source");
+        let mutation_source = source.clone();
+        let progress = MutatingProgress::new(move || {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&mutation_source)
+                .expect("open source for append")
+                .write_all(b"appended")
+                .expect("append after the first copied chunk");
+        });
+
+        let error = copy_file_throttled(
+            &source,
+            &destination,
+            &TransferControl::new(None),
+            &progress,
+            0,
+        )
+        .expect_err("an appended source must not report a complete copy");
+        assert_source_changed(error);
+    }
+
     /// Measurement entry point for the descriptor-relative delete: a deep,
     /// wide fixture whose count and delete both go through `openat`/
     /// `getdents64`/`unlinkat`. Run the test under
@@ -2707,6 +2987,33 @@ mod tests {
         )
         .expect("throttled copy");
         println!("copy_file_throttled 256 MiB: {:?}", started.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "copies 10,000 small files and prints the elapsed time"]
+    fn reports_small_copy_source_verification_cost() {
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-small-copy-bench-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        eprintln!("benchmark root: {}", directory.path().display());
+        let source = directory.path().join("source.bin");
+        let destination = directory.path().join("destination.bin");
+        let bytes = vec![0x5a; 4096];
+        fs::write(&source, &bytes).expect("write source");
+        let metadata = fs::metadata(&source).expect("source metadata");
+        let progress = TestProgress::new();
+
+        let started = std::time::Instant::now();
+        for _ in 0..10_000 {
+            copy_file_fast(&source, &destination, &metadata, &progress).expect("small copy");
+        }
+        println!("copy_file_fast 10,000 x 4 KiB: {:?}", started.elapsed());
+        assert_eq!(fs::read(&destination).expect("read copy"), bytes);
     }
 
     /// A reporter that carries a control the copy can pause on but which the
