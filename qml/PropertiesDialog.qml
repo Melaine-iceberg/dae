@@ -72,6 +72,16 @@ FocusScope {
             return []
         }
     }
+    /// Snapper write state (filesystem tab): the optional description for
+    /// the next create, and the two-step confirm for delete/rollback — the
+    /// first click arms the button, the second click runs it.
+    property string snapDescription: ""
+    property string snapConfirmAction: ""
+    property int snapConfirmNumber: 0
+    /// Writes are offered only when a Snapper config governs this mount,
+    /// and never from inside a snapshot browse or on a read-only mount.
+    readonly property bool snapWritable: controller.fsSnapperConfig !== ""
+        && !controller.fsInSnapshot && !controller.fsReadOnly
 
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
@@ -104,6 +114,8 @@ FocusScope {
         root.recursive = false
         root.copiedAlgorithm = ""
         root.expectedHash = ""
+        root.snapDescription = ""
+        root.clearSnapConfirm()
         root.aclNewName = ""
         root.aclNewAllow = true
         root.aclNewRights = "read"
@@ -154,6 +166,37 @@ FocusScope {
         return qsTr("未知（尚未在此挂载上尝试过）")
     }
 
+
+    function clearSnapConfirm(): void {
+        root.snapConfirmAction = ""
+        root.snapConfirmNumber = 0
+    }
+
+    /// Two-step confirm for the destructive snapshot actions: first click
+    /// arms this row's button, second click runs it. Browse is unaffected.
+    function requestSnapshotAction(action: string, number: int): void {
+        if (controller.snapshotBusy)
+            return
+        if (root.snapConfirmAction === action && root.snapConfirmNumber === number) {
+            root.clearSnapConfirm()
+            if (action === "delete")
+                controller.deleteSnapshot(number)
+            else
+                controller.rollbackSnapshot(number)
+        } else {
+            root.snapConfirmAction = action
+            root.snapConfirmNumber = number
+        }
+    }
+
+    function createSnapshotNow(): void {
+        if (controller.snapshotBusy)
+            return
+        controller.createSnapshot(root.snapDescription)
+        snapDescInput.text = ""
+        root.snapDescription = ""
+        root.clearSnapConfirm()
+    }
     /// Re-syncs the ACL draft from the latest snapshot. The JSON lands after
     /// `loading` clears, so it gets its own change handler rather than riding
     /// `onLoadingChanged`.
@@ -894,8 +937,9 @@ FocusScope {
 
                 // ---- Filesystem ----------------------------------------------
                 // Linux mount facts (round 3 step 3): read from mountinfo +
-                // statvfs by the controller. Nothing here writes; snapshots
-                // are browsed, never created or restored.
+                // statvfs by the controller. Snapshot writes go through the
+                // controller's Snapper actions; every destructive one is a
+                // two-step confirm and Snapper itself asks for authorization.
                 Column {
                     width: parent.width
                     visible: root.tab === "filesystem"
@@ -933,27 +977,109 @@ FocusScope {
                             + " / " + String(Math.round(controller.fsFilesTotal))
                     }
                     InfoRow { label: qsTr("reflink"); value: root.reflinkText() }
+                    InfoRow {
+                        label: qsTr("Snapper 配置")
+                        visible: controller.fsSnapperConfig !== ""
+                        value: controller.fsSnapperConfig
+                    }
 
-                    Item { width: 1; height: 12; visible: root.fsSnapshots.length > 0 }
+                    Item {
+                        width: 1
+                        height: 12
+                        visible: root.fsSnapshots.length > 0 || root.snapWritable
+                    }
 
                     Text {
                         width: parent.width
-                        visible: root.fsSnapshots.length > 0
-                        text: qsTr("只读快照")
+                        visible: root.fsSnapshots.length > 0 || root.snapWritable
+                        text: qsTr("Snapper 快照")
                         color: root.textColor
                         font.pixelSize: Theme.typeBody
                         font.weight: Font.Medium
+                    }
+
+                    Row {
+                        width: parent.width
+                        height: Theme.controlMd
+                        visible: root.snapWritable
+                        spacing: 8
+
+                        Rectangle {
+                            id: snapDescField
+                            width: parent.width - createSnapBtn.width - 8
+                            height: Theme.controlMd
+                            radius: Theme.radiusSm
+                            color: root.fieldColor
+                            border.width: 1
+                            border.color: Theme.hairline
+
+                            TextInput {
+                                id: snapDescInput
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("快照说明（可选）")
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: root.textColor
+                                selectionColor: root.accent
+                                selectedTextColor: Theme.inkOnAccent
+                                font.pixelSize: Theme.typeCaption
+                                clip: true
+                                enabled: !controller.snapshotBusy
+                                onTextChanged: root.snapDescription = text
+                            }
+                        }
+
+                        Item {
+                            id: createSnapBtn
+                            width: 88
+                            height: Theme.controlMd
+
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("创建快照")
+                            Accessible.onPressAction: root.createSnapshotNow()
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("创建快照")
+                                color: controller.snapshotBusy ? root.mutedColor : root.textColor
+                                font.pixelSize: Theme.typeCaption
+                            }
+
+                            MouseArea {
+                                id: createSnapMouse
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: !controller.snapshotBusy
+                                onClicked: root.createSnapshotNow()
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.snapWritable && root.fsSnapshots.length > 0
+                        text: qsTr("恢复会把该快照设为默认，重启后生效，不会覆盖当前系统。删除不可撤销。")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        wrapMode: Text.WordWrap
                     }
 
                     Repeater {
                         model: root.fsSnapshots
 
                         delegate: Rectangle {
+                            id: snapshotRow
                             required property var modelData
+                            readonly property bool confirmingDelete: root.snapConfirmAction === "delete"
+                                && root.snapConfirmNumber === modelData.number
+                            readonly property bool confirmingRollback: root.snapConfirmAction === "rollback"
+                                && root.snapConfirmNumber === modelData.number
                             width: parent.width
                             height: Theme.controlSm
                             radius: Theme.radiusSm
-                            color: snapshotMouse.containsMouse ? Theme.hover : "transparent"
+                            color: browseMouse.containsMouse ? Theme.hover : "transparent"
                             border.width: 1
                             border.color: Theme.outlineVariant
 
@@ -962,19 +1088,112 @@ FocusScope {
                             Accessible.onPressAction: root.browseRequested(modelData.path)
 
                             Text {
-                                anchors.centerIn: parent
-                                text: qsTr("浏览快照 #%1").arg(modelData.number)
+                                anchors.left: parent.left
+                                anchors.leftMargin: 8
+                                anchors.right: restoreSnapBtn.left
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("浏览快照 #%1").arg(snapshotRow.modelData.number)
                                 color: root.textColor
                                 font.pixelSize: Theme.typeCaption
+                                elide: Text.ElideRight
                             }
 
                             MouseArea {
-                                id: snapshotMouse
-                                anchors.fill: parent
+                                id: browseMouse
+                                anchors.left: parent.left
+                                anchors.right: restoreSnapBtn.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.browseRequested(modelData.path)
+                                onClicked: root.browseRequested(snapshotRow.modelData.path)
+                            }
+
+                            Item {
+                                id: restoreSnapBtn
+                                width: snapshotRow.confirmingRollback ? 112 : 48
+                                height: parent.height
+                                anchors.right: deleteSnapBtn.left
+                                anchors.rightMargin: 8
+                                visible: root.snapWritable
+
+                                Accessible.role: Accessible.Button
+                                Accessible.name: snapshotRow.confirmingRollback
+                                    ? qsTr("确认恢复快照 #%1").arg(snapshotRow.modelData.number)
+                                    : qsTr("恢复快照 #%1").arg(snapshotRow.modelData.number)
+                                Accessible.onPressAction: root.requestSnapshotAction("rollback", snapshotRow.modelData.number)
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: snapshotRow.confirmingRollback ? qsTr("确认恢复？") : qsTr("恢复")
+                                    color: snapshotRow.confirmingRollback ? root.dangerColor : root.textColor
+                                    font.pixelSize: Theme.typeCaption
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !controller.snapshotBusy
+                                    onClicked: root.requestSnapshotAction("rollback", snapshotRow.modelData.number)
+                                }
+                            }
+
+                            Item {
+                                id: deleteSnapBtn
+                                width: snapshotRow.confirmingDelete ? 112 : 48
+                                height: parent.height
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
+                                visible: root.snapWritable
+
+                                Accessible.role: Accessible.Button
+                                Accessible.name: snapshotRow.confirmingDelete
+                                    ? qsTr("确认删除快照 #%1").arg(snapshotRow.modelData.number)
+                                    : qsTr("删除快照 #%1").arg(snapshotRow.modelData.number)
+                                Accessible.onPressAction: root.requestSnapshotAction("delete", snapshotRow.modelData.number)
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: snapshotRow.confirmingDelete ? qsTr("确认删除？") : qsTr("删除")
+                                    color: snapshotRow.confirmingDelete ? root.dangerColor : root.textColor
+                                    font.pixelSize: Theme.typeCaption
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !controller.snapshotBusy
+                                    onClicked: root.requestSnapshotAction("delete", snapshotRow.modelData.number)
+                                }
                             }
                         }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: controller.snapshotBusy
+                        text: qsTr("正在执行快照操作，系统可能会提示授权…")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: controller.snapshotError !== ""
+                        text: controller.snapshotError
+                        color: root.dangerColor
+                        font.pixelSize: Theme.typeMicro
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: controller.snapshotNotice !== "" && controller.snapshotError === ""
+                        text: controller.snapshotNotice
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        wrapMode: Text.WordWrap
                     }
                 }
 

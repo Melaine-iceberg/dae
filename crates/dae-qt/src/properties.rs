@@ -50,6 +50,16 @@ fn parent_of(path: &str) -> String {
     path[..index].to_owned()
 }
 
+/// Snapshot numbers cross from QML as doubles (JSON numbers); only a
+/// positive integral value is a snapshot — 0 is the running system.
+fn snapshot_number(value: f64) -> Option<u64> {
+    if value.is_finite() && value.fract() == 0.0 && (1.0..=(u64::MAX as f64)).contains(&value) {
+        Some(value as u64)
+    } else {
+        None
+    }
+}
+
 fn kind_label(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Directory => "Folder",
@@ -141,6 +151,14 @@ mod properties_impl {
         fs_reflink: String,
         fs_snapshots_json: String,
         fs_in_snapshot: bool,
+        /// Snapper config governing this mount (empty when none does):
+        /// gates the filesystem tab's create/delete/rollback actions.
+        fs_snapper_config: String,
+        /// A Snapper write is running (polkit may be prompting); the tab's
+        /// snapshot actions disable while this is set.
+        snapshot_busy: bool,
+        snapshot_error: String,
+        snapshot_notice: String,
         /// The snapshot the edits are compared against, so a field the user did
         /// not touch never reaches `chmod`/`chown`/`SetFileAttributesW`.
         loaded: Option<FileProperties>,
@@ -218,6 +236,10 @@ mod properties_impl {
         qproperty!("fsReflink", Member = fs_reflink, Notify = fs_reflink_changed);
         qproperty!("fsSnapshotsJson", Member = fs_snapshots_json, Notify = fs_snapshots_json_changed);
         qproperty!("fsInSnapshot", Member = fs_in_snapshot, Notify = fs_in_snapshot_changed);
+        qproperty!("fsSnapperConfig", Member = fs_snapper_config, Notify = fs_snapper_config_changed);
+        qproperty!("snapshotBusy", Member = snapshot_busy, Notify = snapshot_busy_changed);
+        qproperty!("snapshotError", Member = snapshot_error, Notify = snapshot_error_changed);
+        qproperty!("snapshotNotice", Member = snapshot_notice, Notify = snapshot_notice_changed);
 
         #[qsignal]
         fn path_changed(&mut self);
@@ -347,6 +369,14 @@ mod properties_impl {
         fn fs_snapshots_json_changed(&mut self);
         #[qsignal]
         fn fs_in_snapshot_changed(&mut self);
+        #[qsignal]
+        fn fs_snapper_config_changed(&mut self);
+        #[qsignal]
+        fn snapshot_busy_changed(&mut self);
+        #[qsignal]
+        fn snapshot_error_changed(&mut self);
+        #[qsignal]
+        fn snapshot_notice_changed(&mut self);
 
         notifying_setters! {
             set_path(String) => path, path_changed;
@@ -413,6 +443,10 @@ mod properties_impl {
             set_fs_reflink(String) => fs_reflink, fs_reflink_changed;
             set_fs_snapshots_json(String) => fs_snapshots_json, fs_snapshots_json_changed;
             set_fs_in_snapshot(bool) => fs_in_snapshot, fs_in_snapshot_changed;
+            set_fs_snapper_config(String) => fs_snapper_config, fs_snapper_config_changed;
+            set_snapshot_busy(bool) => snapshot_busy, snapshot_busy_changed;
+            set_snapshot_error(String) => snapshot_error, snapshot_error_changed;
+            set_snapshot_notice(String) => snapshot_notice, snapshot_notice_changed;
         }
 
         #[qsignal]
@@ -880,6 +914,10 @@ mod properties_impl {
             self.set_fs_reflink(String::new());
             self.set_fs_snapshots_json(String::new());
             self.set_fs_in_snapshot(false);
+            self.set_fs_snapper_config(String::new());
+            self.set_snapshot_busy(false);
+            self.set_snapshot_error(String::new());
+            self.set_snapshot_notice(String::new());
         }
 
         fn apply_filesystem(
@@ -908,6 +946,7 @@ mod properties_impl {
             }
             self.set_fs_reflink(info.reflink.as_str().to_owned());
             self.set_fs_in_snapshot(info.in_snapshot);
+            self.set_fs_snapper_config(info.snapper_config.unwrap_or_default());
             // JSON last, like the ACL entries: the tab's snapshot rows are
             // built from it, so every scalar above must already be final.
             let json =
@@ -1030,6 +1069,103 @@ mod properties_impl {
                     let message = friendly_error(&error.to_string());
                     self.set_save_error(message.clone());
                     self.save_failed(String::from(message.as_str()));
+                }
+            }
+        }
+
+        /// Create a read-only Snapper snapshot of this path's mount. The
+        /// description is optional; core validation trims and bounds it.
+        #[qslot]
+        fn create_snapshot(&mut self, description: String) {
+            self.run_snapshot_op("create", 0, description);
+        }
+
+        #[qslot]
+        fn delete_snapshot(&mut self, number: f64) {
+            if let Some(number) = snapshot_number(number) {
+                self.run_snapshot_op("delete", number, String::new());
+            }
+        }
+
+        /// Restore `number` as the default snapshot (next-boot semantics,
+        /// see `mount_info::rollback_snapshot`).
+        #[qslot]
+        fn rollback_snapshot(&mut self, number: f64) {
+            if let Some(number) = snapshot_number(number) {
+                self.run_snapshot_op("rollback", number, String::new());
+            }
+        }
+
+        fn run_snapshot_op(&mut self, kind: &'static str, number: u64, description: String) {
+            if self.snapshot_busy {
+                return;
+            }
+            let path = self.path.to_string();
+            if path.is_empty() {
+                return;
+            }
+            self.set_snapshot_busy(true);
+            self.set_snapshot_error(String::new());
+            self.set_snapshot_notice(String::new());
+            let generation = self.generation;
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let write_path = path.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let path = std::path::Path::new(&write_path);
+                    match kind {
+                        "create" => {
+                            dae_core::fs::mount_info::create_snapshot(path, &description)
+                        }
+                        "delete" => {
+                            dae_core::fs::mount_info::delete_snapshot(path, number).map(|()| 0)
+                        }
+                        _ => dae_core::fs::mount_info::rollback_snapshot(path, number),
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(dae_core::error::FileSystemError::Internal(
+                        "The snapshot operation was interrupted".into(),
+                    ))
+                });
+                thread.invoke_mut(move |controller| {
+                    controller.apply_snapshot_result(generation, kind, number, result)
+                });
+            });
+        }
+
+        fn apply_snapshot_result(
+            &mut self,
+            generation: u64,
+            kind: &str,
+            number: u64,
+            result: Result<u64, dae_core::error::FileSystemError>,
+        ) {
+            if self.generation != generation {
+                return;
+            }
+            self.set_snapshot_busy(false);
+            match result {
+                Ok(new_number) => {
+                    let notice = match kind {
+                        "create" => format!("Snapshot #{new_number} created."),
+                        "delete" => format!("Snapshot #{number} deleted."),
+                        _ => format!(
+                            "Snapshot #{number} restored as the default; it takes effect after reboot (new writable snapshot #{new_number})."
+                        ),
+                    };
+                    self.set_snapshot_notice(notice);
+                    // Re-read the mount facts so the rows match what Snapper
+                    // actually did, on this same generation.
+                    let info = dae_core::fs::mount_info::for_path(std::path::Path::new(
+                        &self.path.to_string(),
+                    ));
+                    self.apply_filesystem(generation, info);
+                }
+                Err(error) => {
+                    let message = friendly_error(&error.to_string());
+                    self.set_snapshot_error(message.to_owned());
                 }
             }
         }
@@ -1170,5 +1306,15 @@ mod tests {
         assert_eq!(parent_of("C:\\Users\\me\\file.txt"), "C:\\Users\\me");
         assert_eq!(parent_of("/home/me/file.txt"), "/home/me");
         assert_eq!(parent_of("file.txt"), "file.txt");
+    }
+
+    #[test]
+    fn snapshot_numbers_accept_only_positive_integers() {
+        assert_eq!(snapshot_number(3.0), Some(3));
+        assert_eq!(snapshot_number(0.0), None, "0 is the running system");
+        assert_eq!(snapshot_number(-1.0), None);
+        assert_eq!(snapshot_number(2.5), None);
+        assert_eq!(snapshot_number(f64::NAN), None);
+        assert_eq!(snapshot_number(f64::INFINITY), None);
     }
 }

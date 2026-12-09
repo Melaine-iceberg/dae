@@ -1,16 +1,21 @@
-//! Per-path mount and filesystem-capability facts for display (round 3, step 3).
+//! Per-path mount and filesystem-capability facts for display (round 3, step 3),
+//! plus the Snapper snapshot write operations behind the filesystem tab.
 //!
-//! Everything here is read-only and process-local: the mount table comes from
+//! The facts are read-only and process-local: the mount table comes from
 //! `/proc/self/mountinfo` (the `/proc/self/mounts` fallback only when mountinfo
 //! cannot be read), capacity comes from `statvfs`, and Snapper snapshots are
-//! enumerated by walking `<mount>/.snapshots` — no `findmnt`, `lsblk`,
-//! `btrfs` or `snapper` subprocess is ever forked for these facts. A query
+//! enumerated by walking `<mount>/.snapshots` — no `findmnt`, `lsblk` or
+//! `btrfs` subprocess is ever forked for these facts. A query
 //! that fails reports `None`/`Unknown`, never a fabricated "unsupported":
 //! capability answers are only as strong as an actual probe result already
 //! observed on this mount pair (see `local::operations` reflink registries).
 //!
-//! Non-Linux platforms keep the types and the pure parsers (so callers compile
-//! unchanged) but [`for_path`] is `None` and [`path_is_read_only`] is `false`.
+//! Writes are the one deliberate exception: creating, deleting or rolling
+//! back a snapshot runs the `snapper` CLI (D-Bus mode, so `snapperd` brokered
+//! by polkit; `--no-dbus` only when already root). Everything is argv-built
+//! and validated — config name, snapshot number, description — before any
+//! process is forked, and the config governing a path is resolved here from
+//! `/etc/snapper/configs`, never trusted from the caller.
 
 use std::path::{Path, PathBuf};
 
@@ -81,8 +86,8 @@ pub struct SpaceInfo {
 
 /// One browsable Snapper snapshot: the numeric directory under
 /// `<mount>/.snapshots` and its `snapshot` tree, which the shell opens like
-/// any other directory. Snapshots are never created, deleted or restored
-/// from here.
+/// any other directory. Creating, deleting and rolling back snapshots goes
+/// through the `snapper` write operations at the bottom of this module.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SnapshotInfo {
     pub number: u64,
@@ -109,6 +114,12 @@ pub struct FsInfo {
     pub snapshots: Vec<SnapshotInfo>,
     /// The queried path sits inside `<mount>/.snapshots/<n>/snapshot`.
     pub in_snapshot: bool,
+    /// The Snapper config governing this mount (`root` for `SUBVOLUME="/"`),
+    /// when Snapper is installed and a config in `/etc/snapper/configs`
+    /// matches the mount's subvolume (or mount point). This is what enables
+    /// the filesystem tab's create/delete/rollback actions; `None` on
+    /// non-Linux, without Snapper, or when no config governs the mount.
+    pub snapper_config: Option<String>,
 }
 
 /// Mount-table fields are byte strings (paths may be non-UTF-8); on Unix
@@ -292,25 +303,38 @@ pub fn snapshots_in_dir(snapshots_root: &Path) -> Vec<SnapshotInfo> {
     snapshots
 }
 
+/// The `snapper` executable on `path_var`, if any — a PATH lookup by `stat`,
+/// never an execution. The snapshot entries are only offered when the tool
+/// that owns them is installed, and write operations run this exact binary.
+#[cfg(target_os = "linux")]
+fn snapper_binary_path_in(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path_var).find_map(|dir| {
+        let candidate = dir.join("snapper");
+        std::fs::metadata(&candidate)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .then_some(candidate)
+    })
+}
+
 /// Whether a `snapper` executable is present on `path_var` — a PATH lookup
 /// by `stat`, never an execution. The snapshot entries are only offered
 /// when the tool that owns them is installed.
 fn snapper_binary_in_path(path_var: &std::ffi::OsStr) -> bool {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::env::split_paths(path_var).any(|dir| {
-            let candidate = dir.join("snapper");
-            std::fs::metadata(&candidate)
-                .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        })
+        snapper_binary_path_in(path_var).is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = path_var;
         false
     }
+}
+
+#[cfg(target_os = "linux")]
+fn snapper_binary_path() -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|path| snapper_binary_path_in(&path))
 }
 
 #[cfg(target_os = "linux")]
@@ -329,6 +353,296 @@ pub fn snapshots_for_mount(mount_point: &Path) -> Vec<SnapshotInfo> {
         return Vec::new();
     }
     snapshots_in_dir(&mount_point.join(".snapshots"))
+}
+
+/// One Snapper config: the file name under `/etc/snapper/configs` and the
+/// subvolume it snapshots. World-readable by design, so resolution needs no
+/// privilege and no subprocess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapperConfig {
+    pub name: String,
+    pub subvolume: PathBuf,
+}
+
+/// Config names become a `snapper -c <name>` argument, so they must be a
+/// single path-safe token: no separators, no whitespace, no dot-specials.
+pub fn valid_snapper_config_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn subvolume_from_config_text(text: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let Some(value) = line.trim().strip_prefix("SUBVOLUME=") else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        if !value.is_empty() {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+/// Every config in one `/etc/snapper/configs` directory, sorted by name.
+/// Entries that are not regular files, have an unusable name, or carry no
+/// `SUBVOLUME=` are skipped; an unreadable directory yields an empty list.
+pub fn snapper_configs_in_dir(dir: &Path) -> Vec<SnapperConfig> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut configs: Vec<SnapperConfig> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_snapper_config_name(&name) || !entry.metadata().ok()?.is_file() {
+                return None;
+            }
+            let text = std::fs::read_to_string(entry.path()).ok()?;
+            Some(SnapperConfig {
+                subvolume: subvolume_from_config_text(&text)?,
+                name,
+            })
+        })
+        .collect();
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    configs
+}
+
+/// The config governing `mount`: exact subvolume match first (the usual
+/// `root` → `/@` pairing), then mount-point equality. `None` when no config
+/// snapshots this mount — writes through Snapper are then not offered.
+pub fn snapper_config_for_mount(mount: &MountEntry, configs: &[SnapperConfig]) -> Option<String> {
+    if let Some(subvolume) = mount.subvolume() {
+        if let Some(config) = configs
+            .iter()
+            .find(|config| config.subvolume == Path::new(&subvolume))
+        {
+            return Some(config.name.clone());
+        }
+    }
+    configs
+        .iter()
+        .find(|config| config.subvolume == mount.mount_point)
+        .map(|config| config.name.clone())
+}
+
+#[cfg(target_os = "linux")]
+fn snapper_configs() -> Vec<SnapperConfig> {
+    snapper_configs_in_dir(Path::new("/etc/snapper/configs"))
+}
+
+/// One Snapper write operation. `Create` makes a read-only `single`
+/// snapshot; `Rollback` is Snapper's restore: it records the chosen
+/// snapshot as the default (a new writable snapshot) without touching the
+/// running system, effective from the next boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapperOp {
+    Create { description: String },
+    Delete { number: u64 },
+    Rollback { number: u64 },
+}
+
+const MAX_SNAPSHOT_DESCRIPTION_CHARS: usize = 200;
+
+fn sanitize_snapshot_description(
+    description: &str,
+) -> Result<String, crate::error::FileSystemError> {
+    let description = description.trim();
+    if description.chars().count() > MAX_SNAPSHOT_DESCRIPTION_CHARS
+        || description.chars().any(|c| c.is_control())
+    {
+        return Err(crate::error::FileSystemError::InvalidInput(format!(
+            "Invalid snapshot description (max {MAX_SNAPSHOT_DESCRIPTION_CHARS} characters, no control characters)"
+        )));
+    }
+    Ok(description.to_owned())
+}
+
+/// Snapshot 0 is the running system itself, never a deletable/rollable
+/// snapshot, so every numbered operation refuses it here, before any fork.
+fn validate_snapshot_number(number: u64) -> Result<u64, crate::error::FileSystemError> {
+    if number == 0 {
+        return Err(crate::error::FileSystemError::InvalidInput(
+            "Snapshot number 0 is the running system, not a snapshot".into(),
+        ));
+    }
+    Ok(number)
+}
+
+/// The `snapper` argv for one operation. `-c <config>` (and `--no-dbus` when
+/// already root) are global options, so they precede the subcommand. Pure
+/// and validated — the test surface for everything a write can do.
+pub fn snapper_command_args(
+    config: &str,
+    op: &SnapperOp,
+    no_dbus: bool,
+) -> Result<Vec<String>, crate::error::FileSystemError> {
+    use crate::error::FileSystemError;
+    if !valid_snapper_config_name(config) {
+        return Err(FileSystemError::InvalidInput(format!(
+            "Invalid Snapper config name: {config:?}"
+        )));
+    }
+    let mut args = vec!["-c".to_owned(), config.to_owned()];
+    if no_dbus {
+        args.push("--no-dbus".to_owned());
+    }
+    match op {
+        SnapperOp::Create { description } => {
+            let description = sanitize_snapshot_description(description)?;
+            args.extend([
+                "create".to_owned(),
+                "--type".to_owned(),
+                "single".to_owned(),
+                "--read-only".to_owned(),
+                "--print-number".to_owned(),
+            ]);
+            if !description.is_empty() {
+                args.push("--description".to_owned());
+                args.push(description);
+            }
+        }
+        SnapperOp::Delete { number } => {
+            args.push("delete".to_owned());
+            args.push(validate_snapshot_number(*number)?.to_string());
+        }
+        SnapperOp::Rollback { number } => {
+            args.extend(["rollback".to_owned(), "--print-number".to_owned()]);
+            args.push(validate_snapshot_number(*number)?.to_string());
+        }
+    }
+    Ok(args)
+}
+
+fn run_snapper_binary(
+    binary: &Path,
+    args: &[String],
+) -> Result<String, crate::error::FileSystemError> {
+    use crate::error::FileSystemError;
+    let output = std::process::Command::new(binary)
+        .args(args)
+        .output()
+        .map_err(|error| {
+            FileSystemError::Io(format!("Failed to run {}: {error}", binary.display()))
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        return Err(FileSystemError::Io(if stderr.is_empty() {
+            format!("snapper exited with {}", output.status)
+        } else {
+            format!("snapper exited with {}: {stderr}", output.status)
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The snapshot number `snapper --print-number` reported (last numeric
+/// line); other chatter on stdout must not break the parse.
+fn parse_printed_number(stdout: &str) -> Result<u64, crate::error::FileSystemError> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().parse::<u64>().ok())
+        .filter(|number| *number > 0)
+        .ok_or_else(|| {
+            crate::error::FileSystemError::Io(format!(
+                "snapper did not report a snapshot number: {}",
+                stdout.trim()
+            ))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn snapper_no_dbus() -> bool {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    (unsafe { libc::geteuid() }) == 0
+}
+
+/// Resolve everything a write needs for `path`, refusing the shapes that
+/// must never reach `snapper`: unowned/read-only mounts, paths inside a
+/// snapshot tree, mounts no config governs, and a missing `snapper`.
+#[cfg(target_os = "linux")]
+fn snapper_write_target(path: &Path) -> Result<(String, PathBuf), crate::error::FileSystemError> {
+    use crate::error::FileSystemError;
+    let mounts = mount_table();
+    let mount = mount_for_path(&mounts, path)
+        .ok_or_else(|| FileSystemError::NotFound(format!("No mount owns {}", path.display())))?;
+    if mount.read_only() {
+        return Err(FileSystemError::PermissionDenied(format!(
+            "Mount {} is read-only",
+            mount.mount_point.display()
+        )));
+    }
+    if is_snapshot_browse_path(&mount.mount_point, path) {
+        return Err(FileSystemError::PermissionDenied(
+            "Snapshots are managed from the live system, not from inside a snapshot".into(),
+        ));
+    }
+    let config = snapper_config_for_mount(mount, &snapper_configs()).ok_or_else(|| {
+        FileSystemError::Unsupported(format!(
+            "No Snapper config governs {}",
+            mount.mount_point.display()
+        ))
+    })?;
+    let binary = snapper_binary_path()
+        .ok_or_else(|| FileSystemError::Unsupported("snapper is not installed".into()))?;
+    Ok((config, binary))
+}
+
+#[cfg(target_os = "linux")]
+fn run_snapper_op(path: &Path, op: &SnapperOp) -> Result<String, crate::error::FileSystemError> {
+    let (config, binary) = snapper_write_target(path)?;
+    let args = snapper_command_args(&config, op, snapper_no_dbus())?;
+    run_snapper_binary(&binary, &args)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_snapper_op(path: &Path, op: &SnapperOp) -> Result<String, crate::error::FileSystemError> {
+    let _ = (path, op);
+    Err(crate::error::FileSystemError::Unsupported(
+        "Snapper snapshots are Linux-only".into(),
+    ))
+}
+
+/// Create a read-only snapshot of the filesystem holding `path`; returns
+/// the new snapshot number. Authorization is Snapper's: in D-Bus mode
+/// `snapperd` asks polkit, so the user sees the system prompt, never a
+/// password typed into this app.
+pub fn create_snapshot(
+    path: &Path,
+    description: &str,
+) -> Result<u64, crate::error::FileSystemError> {
+    let description = sanitize_snapshot_description(description)?;
+    let stdout = run_snapper_op(path, &SnapperOp::Create { description })?;
+    parse_printed_number(&stdout)
+}
+
+/// Delete snapshot `number` of the filesystem holding `path`.
+pub fn delete_snapshot(path: &Path, number: u64) -> Result<(), crate::error::FileSystemError> {
+    validate_snapshot_number(number)?;
+    run_snapper_op(path, &SnapperOp::Delete { number })?;
+    Ok(())
+}
+
+/// Restore snapshot `number` as the default snapshot of the filesystem
+/// holding `path` (`snapper rollback`). The running system is not modified;
+/// the restored snapshot becomes the default from the next boot. Returns
+/// the number of the new writable snapshot Snapper creates for that.
+pub fn rollback_snapshot(path: &Path, number: u64) -> Result<u64, crate::error::FileSystemError> {
+    validate_snapshot_number(number)?;
+    let stdout = run_snapper_op(path, &SnapperOp::Rollback { number })?;
+    parse_printed_number(&stdout)
 }
 
 #[cfg(target_os = "linux")]
@@ -394,6 +708,9 @@ pub fn for_path(path: &Path) -> Option<FsInfo> {
             }),
             snapshots: snapshots_for_mount(&mount.mount_point),
             in_snapshot: is_snapshot_browse_path(&mount.mount_point, path),
+            snapper_config: snapper_binary_present()
+                .then(|| snapper_config_for_mount(mount, &snapper_configs()))
+                .flatten(),
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -630,7 +947,7 @@ mod tests {
         for path in ["/", "/home", "/tmp"] {
             match for_path(Path::new(path)) {
                 Some(info) => eprintln!(
-                    "{path}: mount={} fs={} source={} ro={} subvol={:?} reflink={} space={:?} snapshots={} in_snapshot={}",
+                    "{path}: mount={} fs={} source={} ro={} subvol={:?} reflink={} space={:?} snapshots={} in_snapshot={} snapper_config={:?}",
                     info.mount_point.display(),
                     info.file_system,
                     info.source,
@@ -640,6 +957,7 @@ mod tests {
                     info.space,
                     info.snapshots.len(),
                     info.in_snapshot,
+                    info.snapper_config,
                 ),
                 None => eprintln!("{path}: no mount"),
             }
@@ -652,5 +970,189 @@ mod tests {
                 .map(|s| s.number)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn snapper_config_names_are_single_safe_tokens() {
+        for valid in ["root", "home-config", "a.b_c9"] {
+            assert!(valid_snapper_config_name(valid), "{valid}");
+        }
+        for invalid in ["", ".", "..", "a/b", "a\\b", "a b", "-c", "a:b"] {
+            assert!(!valid_snapper_config_name(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn snapper_config_dir_parses_subvolumes_and_skips_the_rest() {
+        let root =
+            std::env::temp_dir().join(format!("dae-mount-info-configs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("root"),
+            "# subvolume to snapshot\nSUBVOLUME=\"/@\"\nFSTYPE=\"btrfs\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("home"), "SUBVOLUME=/@home\n").unwrap();
+        std::fs::write(root.join("broken"), "FSTYPE=\"btrfs\"\n").unwrap();
+        std::fs::write(root.join("bad name"), "SUBVOLUME=\"/@x\"\n").unwrap();
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+
+        let configs = snapper_configs_in_dir(&root);
+        let names: Vec<&str> = configs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["home", "root"]);
+        assert_eq!(configs[1].subvolume, Path::new("/@"));
+        assert!(snapper_configs_in_dir(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapper_config_resolution_prefers_subvolume_then_mount_point() {
+        let mounts = sample();
+        let configs = vec![
+            SnapperConfig {
+                name: "root".into(),
+                subvolume: PathBuf::from("/@"),
+            },
+            SnapperConfig {
+                name: "home".into(),
+                subvolume: PathBuf::from("/home"),
+            },
+            SnapperConfig {
+                name: "at-home".into(),
+                subvolume: PathBuf::from("/@home"),
+            },
+        ];
+        let root_mount = mount_for_path(&mounts, Path::new("/etc")).unwrap();
+        assert_eq!(
+            snapper_config_for_mount(root_mount, &configs).as_deref(),
+            Some("root")
+        );
+        // /@home (subvolume) beats /home (mount point) for the home mount.
+        let home_mount = mount_for_path(&mounts, Path::new("/home/user")).unwrap();
+        assert_eq!(
+            snapper_config_for_mount(home_mount, &configs).as_deref(),
+            Some("at-home")
+        );
+        let tmp_mount = mount_for_path(&mounts, Path::new("/tmp")).unwrap();
+        assert_eq!(snapper_config_for_mount(tmp_mount, &configs), None);
+    }
+
+    #[test]
+    fn snapper_argv_places_global_options_before_the_subcommand() {
+        let create = snapper_command_args(
+            "root",
+            &SnapperOp::Create {
+                description: "before upgrade".into(),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            create,
+            [
+                "-c",
+                "root",
+                "create",
+                "--type",
+                "single",
+                "--read-only",
+                "--print-number",
+                "--description",
+                "before upgrade"
+            ]
+        );
+        // No description: the flag is omitted entirely, never passed empty.
+        let bare = snapper_command_args(
+            "root",
+            &SnapperOp::Create {
+                description: "  ".into(),
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(bare[0..3], ["-c", "root", "--no-dbus"]);
+        assert!(!bare.iter().any(|arg| arg == "--description"));
+        let delete = snapper_command_args("root", &SnapperOp::Delete { number: 7 }, false).unwrap();
+        assert_eq!(delete, ["-c", "root", "delete", "7"]);
+        let rollback =
+            snapper_command_args("root", &SnapperOp::Rollback { number: 7 }, false).unwrap();
+        assert_eq!(rollback, ["-c", "root", "rollback", "--print-number", "7"]);
+    }
+
+    #[test]
+    fn snapper_argv_rejects_unsafe_inputs_before_any_fork() {
+        for config in ["", "../root", "a b", "-c"] {
+            assert!(
+                snapper_command_args(config, &SnapperOp::Delete { number: 1 }, false).is_err(),
+                "config {config:?}"
+            );
+        }
+        // 0 is the running system, never a deletable/rollable snapshot.
+        assert!(snapper_command_args("root", &SnapperOp::Delete { number: 0 }, false).is_err());
+        assert!(snapper_command_args("root", &SnapperOp::Rollback { number: 0 }, false).is_err());
+        assert!(validate_snapshot_number(0).is_err());
+        let newline = SnapperOp::Create {
+            description: "one\ntwo".into(),
+        };
+        assert!(snapper_command_args("root", &newline, false).is_err());
+        let long = SnapperOp::Create {
+            description: "x".repeat(201),
+        };
+        assert!(snapper_command_args("root", &long, false).is_err());
+    }
+
+    #[test]
+    fn printed_number_is_the_last_numeric_line() {
+        assert_eq!(parse_printed_number("42\n").unwrap(), 42);
+        assert_eq!(
+            parse_printed_number("Creating snapshot...\n7\n").unwrap(),
+            7
+        );
+        assert!(parse_printed_number("no number here\n").is_err());
+        assert!(parse_printed_number("0\n").is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn snapper_runner_executes_the_binary_and_surfaces_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("dae-mount-info-runner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let record = root.join("argv.txt");
+        let script = root.join("snapper");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho 42\n",
+                record.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let args = snapper_command_args(
+            "root",
+            &SnapperOp::Create {
+                description: String::new(),
+            },
+            false,
+        )
+        .unwrap();
+        let stdout = run_snapper_binary(&script, &args).unwrap();
+        assert_eq!(parse_printed_number(&stdout).unwrap(), 42);
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        assert_eq!(recorded.lines().collect::<Vec<_>>(), args);
+
+        std::fs::write(&script, "#!/bin/sh\necho 'No permissions.' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = run_snapper_binary(&script, &args).unwrap_err();
+        assert!(
+            error.to_string().contains("No permissions."),
+            "stderr must ride along: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
