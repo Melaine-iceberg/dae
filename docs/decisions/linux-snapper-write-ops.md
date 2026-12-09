@@ -1,6 +1,6 @@
 # Linux Snapper 快照写操作：创建、删除、恢复（第 3 轮第 3 步的后续）
 
-> **日期：2026-12-09 · 状态：已实施（core + Qt/QML + 单测/构建/lint 验证）；真实 polkit 授权路径待桌面会话人工点一次确认**
+> **日期：2026-12-09 · 状态：已实施并实测（core + Qt/QML + 单测/构建/lint；本机经 pkexec + Noctalia polkit 授权，创建/删除/恢复三条链均真实执行成功）**
 >
 > 前置：[第 3 轮](linux-filesystem-optimizations-round3.md)第 3 步已完成挂载/文件系统能力展示与 Snapper 只读浏览，明确把创建/删除/恢复留作后续。本文补上这一块。
 
@@ -45,4 +45,4 @@
 - Qt：`cargo test -p dae-qt --lib` 285 passed（含号码 double→u64 边界测试）；`cargo build -p dae-app` 通过。
 - QML：`qmllint qml/PropertiesDialog.qml` 无新增警告（仅既有 import 类 5 条）；`bun scripts/a11y-audit.mjs --baseline` 通过（新按钮均有 Accessible 名称）。仓库 `lint:qml` 脚本在本机因 `qmllint qml` 目录参数失败，为既有环境问题，与本次无关。
 - 全量 core：636 passed / 3 failed，3 个失败是第 3 轮已记录的既有 Windows 路径断言（`parent_of_derives_the_containing_directory`、`coverage_prefix_is_separator_aware`、`upsert_then_query_round_trips`）。
-- **未实测**：真实 `snapper create/delete/rollback` 的 polkit 弹窗与执行需从图形桌面会话内启动 dae（Noctalia agent），本机首测时我方进程跑在无头会话、且首版误以为 snapperd 做 polkit 授权而只走了 D-Bus，得到 `No permissions.`；已改为 pkexec 回退并用假 binary 覆盖该路径，桌面人工点一次（创建→列表出现→删除）即可补齐证据。
+- **实测通过**（2026-12-09 本机）：图形会话内启动的实例点创建 → D-Bus 拒绝 → pkexec 回退 → Noctalia 弹窗授权 → `Snapshot #N created.`；删除、恢复（rollback）同样走通。首测的两次失败分别是启动环境污染（沙箱 `NoNewPrivs` 让 setuid 失效）与中文 locale 下拒绝信息匹配失败，均已修复（干净会话启动方式、`LC_ALL=C` 固定 + 中文变体匹配）。

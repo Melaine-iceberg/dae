@@ -940,9 +940,19 @@ FocusScope {
                 // statvfs by the controller. Snapshot writes go through the
                 // controller's Snapper actions; every destructive one is a
                 // two-step confirm and Snapper itself asks for authorization.
-                Column {
+                Flickable {
+                    id: fsFlick
                     width: parent.width
+                    height: parent.height
                     visible: root.tab === "filesystem"
+                    contentWidth: width
+                    contentHeight: fsColumn.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: fsColumn
+                    width: fsFlick.width
                     spacing: 0
 
                     InfoRow { label: qsTr("挂载点"); value: controller.fsMountPoint }
@@ -1195,6 +1205,7 @@ FocusScope {
                         font.pixelSize: Theme.typeMicro
                         wrapMode: Text.WordWrap
                     }
+                }
                 }
 
                 // ---- Checksum -------------------------------------------------
