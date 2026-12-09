@@ -1321,6 +1321,11 @@ inline WaylandBackgroundEffect& wayland_background_effect()
 struct WaylandBlurSurface
 {
     ext_background_effect_surface_v1* effect = nullptr;
+    // The wl_surface `effect` was created for. Qt destroys and recreates
+    // the platform surface across hide/show cycles (pooled menu windows),
+    // which makes the old effect object inert server-side; comparing this
+    // pointer is how a later update spots the swap.
+    wl_surface* surface = nullptr;
 };
 
 inline QHash<quintptr, WaylandBlurSurface>& wayland_blur_surfaces()
@@ -1344,8 +1349,24 @@ inline void update_blur_region(QQuickWindow* window)
     if (it == surfaces.end() || !it->effect)
         return;
     auto& effect = wayland_background_effect();
-    if (!effect.compositor)
+    if (!effect.compositor || !effect.manager)
         return;
+
+    // A hide/show cycle destroys and recreates the wl_surface under a
+    // still-living QWindow. The old effect object is inert in the
+    // compositor, and set_blur_region on it is a surface_destroyed
+    // protocol error (fatal with niri). Drop it without sending a request
+    // and bind a fresh one to the current surface instead.
+    wl_surface* surface = wayland_surface_for(window);
+    if (!surface)
+        return;
+    if (surface != it->surface) {
+        it->effect = ext_background_effect_manager_v1_get_background_effect(effect.manager,
+                                                                             surface);
+        it->surface = surface;
+        if (!it->effect)
+            return;
+    }
 
     wl_region* region = wl_compositor_create_region(effect.compositor);
     if (!region)
@@ -1369,12 +1390,15 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
     if (!enabled) {
         if (it != surfaces.end() && it->effect) {
             // Destroying the object removes the effect on the next commit;
-            // there is no need to send a null region first.
-            ext_background_effect_surface_v1_destroy(it->effect);
+            // there is no need to send a null region first. Skip the
+            // request when the platform surface is already gone (object
+            // inert server-side; a request may be a protocol error).
+            if (window->handle()) {
+                ext_background_effect_surface_v1_destroy(it->effect);
+                window->update();
+            }
             it->effect = nullptr;
-            // Both the destroy and a new region are double-buffered, so a
-            // quiet window needs one frame to show either change.
-            window->update();
+            it->surface = nullptr;
         }
         return true;
     }
@@ -1392,7 +1416,7 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
             return false;
 
         if (it == surfaces.end()) {
-            surfaces.insert(key, WaylandBlurSurface{ proxy });
+            surfaces.insert(key, WaylandBlurSurface{ proxy, surface });
             // The key is the window address, which the allocator may reuse. It
             // has to go away with the window so a torn-off one never inherits
             // the previous effect.
@@ -1401,16 +1425,35 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
                 auto it = surfaces.find(key);
                 if (it == surfaces.end())
                     return;
-                if (it->effect)
-                    ext_background_effect_surface_v1_destroy(it->effect);
+                // ~QWindow has already destroyed the platform wl_surface
+                // by the time QObject::destroyed fires, so no request may
+                // be sent on the (inert) effect object here. The
+                // compositor drops it with the surface; only the local
+                // proxy leaks, once per destroyed window.
                 surfaces.erase(it);
             });
+            // Hiding destroys the platform surface under a pooled window
+            // (menus, toasts); invalidate the entry without a request so
+            // the next show/enable rebinds instead of reusing a dead
+            // object. This also covers a recycled wl_surface pointer.
+            QObject::connect(window, &QWindow::visibleChanged, window,
+                             [key](bool visible) {
+                                 if (visible)
+                                     return;
+                                 auto& surfaces = wayland_blur_surfaces();
+                                 auto it = surfaces.find(key);
+                                 if (it != surfaces.end()) {
+                                     it->effect = nullptr;
+                                     it->surface = nullptr;
+                                 }
+                             });
             QObject::connect(window, &QWindow::widthChanged, window,
                              [window](int) { update_blur_region(window); });
             QObject::connect(window, &QWindow::heightChanged, window,
                              [window](int) { update_blur_region(window); });
         } else {
             it->effect = proxy;
+            it->surface = surface;
         }
     }
 
