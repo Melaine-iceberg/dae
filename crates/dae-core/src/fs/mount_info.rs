@@ -11,9 +11,12 @@
 //! observed on this mount pair (see `local::operations` reflink registries).
 //!
 //! Writes are the one deliberate exception: creating, deleting or rolling
-//! back a snapshot runs the `snapper` CLI (D-Bus mode, so `snapperd` brokered
-//! by polkit; `--no-dbus` only when already root). Everything is argv-built
-//! and validated — config name, snapshot number, description — before any
+//! back a snapshot runs the `snapper` CLI. snapperd itself does no polkit
+//! authorization (only a config's `ALLOW_USERS`/`ALLOW_GROUPS`, else
+//! `No permissions.`), so the D-Bus attempt falls back to
+//! `pkexec snapper --no-dbus …` for the system prompt when denied; as
+//! root it goes straight to `--no-dbus`. Everything is argv-built and
+//! validated — config name, snapshot number, description — before any
 //! process is forked, and the config governing a path is resolved here from
 //! `/etc/snapper/configs`, never trusted from the caller.
 
@@ -303,18 +306,30 @@ pub fn snapshots_in_dir(snapshots_root: &Path) -> Vec<SnapshotInfo> {
     snapshots
 }
 
-/// The `snapper` executable on `path_var`, if any — a PATH lookup by `stat`,
-/// never an execution. The snapshot entries are only offered when the tool
-/// that owns them is installed, and write operations run this exact binary.
+/// An executable named `name` on `path_var`, if any — a PATH lookup by
+/// `stat`, never an execution.
 #[cfg(target_os = "linux")]
-fn snapper_binary_path_in(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+fn executable_in_path(path_var: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path_var).find_map(|dir| {
-        let candidate = dir.join("snapper");
+        let candidate = dir.join(name);
         std::fs::metadata(&candidate)
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
             .then_some(candidate)
     })
+}
+
+/// The `snapper` executable on `path_var`, if any. Snapshot entries are
+/// only offered when the tool that owns them is installed, and write
+/// operations run this exact binary.
+#[cfg(target_os = "linux")]
+fn snapper_binary_path_in(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    executable_in_path(path_var, "snapper")
+}
+
+#[cfg(target_os = "linux")]
+fn pkexec_binary_path() -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|path| executable_in_path(&path, "pkexec"))
 }
 
 /// Whether a `snapper` executable is present on `path_var` — a PATH lookup
@@ -547,6 +562,86 @@ fn run_snapper_binary(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// snapperd does no polkit authorization of its own: it only honors a
+/// config's `ALLOW_USERS`/`ALLOW_GROUPS` (plus root) and otherwise makes
+/// the CLI print `No permissions.` — verified against this distro's
+/// snapperd, which contains no polkit action at all. Authorization is
+/// therefore checked before any work happens, which makes one retry
+/// through `pkexec --no-dbus` safe: a denied first attempt created,
+/// deleted and rolled back nothing.
+fn snapper_permission_denied(error: &crate::error::FileSystemError) -> bool {
+    matches!(error, crate::error::FileSystemError::Io(message) if message.contains("No permissions"))
+}
+
+/// The argv `pkexec` runs: the absolute snapper path first (pkexec
+/// requires it), then snapper's own globally-prefixed args in
+/// `--no-dbus` form.
+#[cfg(target_os = "linux")]
+fn pkexec_snapper_argv(
+    snapper: &Path,
+    config: &str,
+    op: &SnapperOp,
+) -> Result<Vec<String>, crate::error::FileSystemError> {
+    let mut args = vec![snapper.to_string_lossy().into_owned()];
+    args.extend(snapper_command_args(config, op, true)?);
+    Ok(args)
+}
+
+/// pkexec exits 126 when authentication fails or no agent answers, 127 on
+/// other exec errors; its stderr says `Not authorized` in the same cases.
+/// Either way the actionable fact is the same, so say it in the error.
+fn with_pkexec_hint(message: String) -> String {
+    if message.contains("Not authorized")
+        || message.contains("exit status: 126")
+        || message.contains("exit status: 127")
+    {
+        format!(
+            "{message} (no polkit authentication agent answered — launch dae from within \
+             your graphical desktop session, or add your user to ALLOW_USERS in the \
+             Snapper config)"
+        )
+    } else {
+        message
+    }
+}
+
+/// Run one Snapper operation: as root directly with `--no-dbus`; otherwise
+/// via snapperd first (passwordless when the config's allow-list covers
+/// this user), falling back to `pkexec` (the system polkit prompt) when
+/// snapperd denies permission.
+#[cfg(target_os = "linux")]
+fn execute_snapper(
+    snapper: &Path,
+    pkexec: Option<&Path>,
+    config: &str,
+    op: &SnapperOp,
+    no_dbus: bool,
+) -> Result<String, crate::error::FileSystemError> {
+    use crate::error::FileSystemError;
+    if no_dbus {
+        let args = snapper_command_args(config, op, true)?;
+        return run_snapper_binary(snapper, &args);
+    }
+    let args = snapper_command_args(config, op, false)?;
+    match run_snapper_binary(snapper, &args) {
+        Ok(stdout) => Ok(stdout),
+        Err(error) if snapper_permission_denied(&error) => match pkexec {
+            Some(pkexec) => {
+                let args = pkexec_snapper_argv(snapper, config, op)?;
+                run_snapper_binary(pkexec, &args).map_err(|error| match error {
+                    FileSystemError::Io(message) => FileSystemError::Io(with_pkexec_hint(message)),
+                    other => other,
+                })
+            }
+            None => Err(FileSystemError::Io(format!(
+                "{error} (pkexec is not installed, so administrator authorization \
+                 cannot be requested)"
+            ))),
+        },
+        Err(error) => Err(error),
+    }
+}
+
 /// The snapshot number `snapper --print-number` reported (last numeric
 /// line); other chatter on stdout must not break the parse.
 fn parse_printed_number(stdout: &str) -> Result<u64, crate::error::FileSystemError> {
@@ -603,8 +698,9 @@ fn snapper_write_target(path: &Path) -> Result<(String, PathBuf), crate::error::
 #[cfg(target_os = "linux")]
 fn run_snapper_op(path: &Path, op: &SnapperOp) -> Result<String, crate::error::FileSystemError> {
     let (config, binary) = snapper_write_target(path)?;
-    let args = snapper_command_args(&config, op, snapper_no_dbus())?;
-    run_snapper_binary(&binary, &args)
+    let no_dbus = snapper_no_dbus();
+    let pkexec = (!no_dbus).then(pkexec_binary_path).flatten();
+    execute_snapper(&binary, pkexec.as_deref(), &config, op, no_dbus)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -616,9 +712,10 @@ fn run_snapper_op(path: &Path, op: &SnapperOp) -> Result<String, crate::error::F
 }
 
 /// Create a read-only snapshot of the filesystem holding `path`; returns
-/// the new snapshot number. Authorization is Snapper's: in D-Bus mode
-/// `snapperd` asks polkit, so the user sees the system prompt, never a
-/// password typed into this app.
+/// the new snapshot number. Authorization: passwordless when the config's
+/// `ALLOW_USERS`/`ALLOW_GROUPS` covers this user (snapperd D-Bus mode),
+/// otherwise one `pkexec` prompt from the desktop's polkit agent — never
+/// a password typed into this app. See `execute_snapper`.
 pub fn create_snapshot(
     path: &Path,
     description: &str,
@@ -1153,6 +1250,96 @@ mod tests {
             error.to_string().contains("No permissions."),
             "stderr must ride along: {error}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn pkexec_argv_puts_the_absolute_snapper_path_first() {
+        let argv = pkexec_snapper_argv(
+            Path::new("/usr/bin/snapper"),
+            "root",
+            &SnapperOp::Delete { number: 3 },
+        )
+        .unwrap();
+        assert_eq!(
+            argv,
+            ["/usr/bin/snapper", "-c", "root", "--no-dbus", "delete", "3"]
+        );
+    }
+
+    #[test]
+    fn permission_denied_and_pkexec_hint_detection() {
+        use crate::error::FileSystemError;
+        let denied =
+            FileSystemError::Io("snapper exited with exit status: 1: No permissions.".into());
+        assert!(snapper_permission_denied(&denied));
+        let other = FileSystemError::Io("snapper exited with exit status: 1: boom".into());
+        assert!(!snapper_permission_denied(&other));
+        assert!(
+            with_pkexec_hint("pkexec exited with exit status: 126".into())
+                .contains("polkit authentication agent")
+        );
+        assert!(
+            with_pkexec_hint("Error executing command as another user: Not authorized".into())
+                .contains("ALLOW_USERS")
+        );
+        assert_eq!(with_pkexec_hint("plain failure".into()), "plain failure");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn execute_snapper_falls_back_to_pkexec_when_snapperd_denies() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("dae-mount-info-pkexec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let record = root.join("pkexec-argv.txt");
+        // Fake snapper: allows --no-dbus (root/pkexec path) or an explicit
+        // allow marker in the environment, denies everything else the way
+        // snapperd does for a user outside ALLOW_USERS.
+        let snapper = root.join("snapper");
+        std::fs::write(
+            &snapper,
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--no-dbus\" ] && { echo 42; exit 0; }; done\n\
+             [ \"$DAE_FAKE_ALLOW\" = \"1\" ] && { echo 42; exit 0; }\n\
+             echo 'No permissions.' >&2; exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&snapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pkexec = root.join("pkexec");
+        std::fs::write(
+            &pkexec,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nDAE_FAKE_ALLOW=1 exec \"$@\"\n",
+                record.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let op = SnapperOp::Create {
+            description: String::new(),
+        };
+        // D-Bus denied -> pkexec retry succeeds and ran snapper absolute.
+        let stdout = execute_snapper(&snapper, Some(&pkexec), "root", &op, false).unwrap();
+        assert_eq!(parse_printed_number(&stdout).unwrap(), 42);
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        let recorded: Vec<&str> = recorded.lines().collect();
+        assert_eq!(recorded[0], snapper.to_string_lossy());
+        assert_eq!(recorded[1], "-c");
+        assert!(recorded.contains(&"--no-dbus") && recorded.contains(&"create"));
+        // No pkexec available -> the denial surfaces with guidance.
+        let error = execute_snapper(&snapper, None, "root", &op, false).unwrap_err();
+        assert!(error.to_string().contains("No permissions"), "{error}");
+        assert!(
+            error.to_string().contains("pkexec is not installed"),
+            "{error}"
+        );
+        // Root path: straight --no-dbus, no pkexec involved.
+        let stdout = execute_snapper(&snapper, None, "root", &op, true).unwrap();
+        assert_eq!(parse_printed_number(&stdout).unwrap(), 42);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

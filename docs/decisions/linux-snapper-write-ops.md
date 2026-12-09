@@ -21,9 +21,9 @@
 
 ## 2. 授权模型
 
-- 默认走 **D-Bus 模式**：`snapper` → `snapperd`（root）→ polkit，用户在桌面上看到的是系统授权提示，应用不接触密码、也**不自己提权**（不用 `pkexec` 包一层 `--no-dbus`）。
-- 仅当进程本身已是 root（`geteuid() == 0`）时加 `--no-dbus` 直连，避免 root 进程绕 snapperd 还要过 D-Bus。
-- 常规读取路径（挂载事实、快照列表、配置解析）仍然零子进程；只有点击写操作才 fork `snapper`。
+- **snapperd 不做 polkit 授权**（本机实证：snapperd 二进制无任何 polkit action/`CheckAuthorization`，`/usr/share/polkit-1/actions` 下也无 snapper 策略文件）。它只认配置里 `ALLOW_USERS`/`ALLOW_GROUPS`（外加 root），不通过就让 CLI 报 `No permissions.`，因此纯 D-Bus 模式在默认配置下必然失败。故执行流是：进程已 root → 直接 `--no-dbus`；否则先试 D-Bus（被 allow-list 覆盖时免密成功），权限拒绝时回退一趟 `pkexec --no-dbus` 拿系统 polkit 提示。授权在 snapperd 的动作执行前判定，被拒的那趟不创建/删除/恢复任何东西，重试安全。
+- pkexec 拿不到 agent 时（126/127 或 `Not authorized`）错误会追加指引：从图形桌面会话内启动 dae，或把用户加进该配置的 `ALLOW_USERS`。注意从无图形会话的进程（如无头 shell 里 `setsid` 拉起的实例）发起的 pkexec 同样找不到对应会话的 agent——这类实例下请用 ALLOW_USERS，或由用户在自己桌面会话里启动 dae。
+- 常规读取路径（挂载事实、快照列表、配置解析）仍然零子进程；只有点击写操作才 fork `snapper`（及可能的 `pkexec`）。
 
 ## 3. 安全门（fork 之前全部在 core 里校验）
 
@@ -40,9 +40,9 @@
 
 ## 4. 验证（2026-12-09，本机 CachyOS/Btrfs）
 
-- core 单测（`fs::mount_info` 17 passed）：配置目录解析与跳过规则、subvolume→挂载点两级匹配、argv 形状（含全局选项位置、`--no-dbus` 仅 root、空描述不传旗）、非法配置名/0 号/坏描述在 fork 前被拒、用假 `snapper` 脚本端到端验证 runner（记录 argv 与解析号码、失败时 stderr 透传）。
+- core 单测（`fs::mount_info` 20 passed）：配置目录解析与跳过规则、subvolume→挂载点两级匹配、argv 形状（含全局选项位置、空描述不传旗）、非法配置名/0 号/坏描述在 fork 前被拒、假 `snapper`+假 `pkexec` 脚本端到端验证回退链（D-Bus 拒绝 → pkexec 重试成功、无 pkexec 时的错误文案、root 直连 `--no-dbus`）。
 - 真实解析抽样（ignored 交叉核对测试）：`/` → `snapper_config=Some("root")`（`/etc/snapper/configs/root` 的 `SUBVOLUME="/@"`）；`/home`、`/tmp` → `None`。与 `snapper list-configs` 一致。
 - Qt：`cargo test -p dae-qt --lib` 285 passed（含号码 double→u64 边界测试）；`cargo build -p dae-app` 通过。
 - QML：`qmllint qml/PropertiesDialog.qml` 无新增警告（仅既有 import 类 5 条）；`bun scripts/a11y-audit.mjs --baseline` 通过（新按钮均有 Accessible 名称）。仓库 `lint:qml` 脚本在本机因 `qmllint qml` 目录参数失败，为既有环境问题，与本次无关。
-- 全量 core：633 passed / 3 failed，3 个失败是第 3 轮已记录的既有 Windows 路径断言（`parent_of_derives_the_containing_directory`、`coverage_prefix_is_separator_aware`、`upsert_then_query_round_trips`）。
-- **未实测**：真实 `snapper create/delete/rollback` 的 polkit 弹窗与执行需桌面授权代理在场，本轮用假 binary 验证了 argv/解析/错误路径；桌面人工点一次（创建→列表出现→删除）即可补齐该证据。
+- 全量 core：636 passed / 3 failed，3 个失败是第 3 轮已记录的既有 Windows 路径断言（`parent_of_derives_the_containing_directory`、`coverage_prefix_is_separator_aware`、`upsert_then_query_round_trips`）。
+- **未实测**：真实 `snapper create/delete/rollback` 的 polkit 弹窗与执行需从图形桌面会话内启动 dae（Noctalia agent），本机首测时我方进程跑在无头会话、且首版误以为 snapperd 做 polkit 授权而只走了 D-Bus，得到 `No permissions.`；已改为 pkexec 回退并用假 binary 覆盖该路径，桌面人工点一次（创建→列表出现→删除）即可补齐证据。
