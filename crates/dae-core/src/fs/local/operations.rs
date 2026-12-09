@@ -24,7 +24,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Buffer used when a rate limit forces the copy through this crate instead of
 /// `fs::copy`. Same 256 KiB the cross-backend stream uses.
@@ -238,6 +238,72 @@ fn advise_cache(file: &fs::File, advice: libc::c_int) {
     // SAFETY: the descriptor belongs to `file` and the advice is advisory.
     unsafe {
         libc::posix_fadvise(file.as_raw_fd(), 0, 0, advice);
+    }
+}
+
+/// State shared by every entry of one paste or template instantiation.
+/// Completed destinations are published only after their bytes and source
+/// identity have been verified; each inode has its own lock so unrelated files
+/// still copy in parallel.
+#[derive(Default)]
+struct CopyContext {
+    #[cfg(target_os = "linux")]
+    completed: Mutex<std::collections::HashMap<(u64, u64), Arc<Mutex<Option<CompletedCopy>>>>>,
+    #[cfg(target_os = "linux")]
+    preserve_hardlinks: bool,
+    #[cfg(target_os = "linux")]
+    hardlink_fallbacks: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct CompletedCopy {
+    path: PathBuf,
+    identity: SourceIdentity,
+    target_device: u64,
+    target_inode: u64,
+}
+
+impl CopyContext {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            completed: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(target_os = "linux")]
+            preserve_hardlinks: true,
+            #[cfg(target_os = "linux")]
+            hardlink_fallbacks: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn independent(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.preserve_hardlinks = false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = self;
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl CopyContext {
+    fn inode_lock(&self, key: (u64, u64)) -> Arc<Mutex<Option<CompletedCopy>>> {
+        self.completed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone()
+    }
+
+    fn record_fallback(&self, reason: &str, source: &Path) {
+        self.hardlink_fallbacks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        log::warn!(
+            "fs.copy_hardlink_fallback: {reason}: {}",
+            path_to_string(source)
+        );
     }
 }
 
@@ -602,6 +668,79 @@ fn copy_file_fast(
         advise_cache(&destination_file, libc::POSIX_FADV_DONTNEED);
     }
     Ok(())
+}
+
+/// Copies the first name of an inode and links later names onto it. Merge and
+/// cross-device move deliberately bypass this path: the former must not touch
+/// user content, and the latter removes the source immediately afterwards.
+#[cfg(target_os = "linux")]
+fn copy_file_with_hardlinks(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+    progress: &dyn FileOperationProgressReporterTrait,
+    context: &CopyContext,
+) -> Result<(), FileSystemError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let copy_independently = || -> Result<(), FileSystemError> {
+        if let Some(control) = progress.control()
+            && control.rate_limit().is_some()
+        {
+            copy_file_throttled(source, destination, control, progress, 0)?;
+            Ok(())
+        } else {
+            copy_file_fast(source, destination, metadata, progress)
+        }
+    };
+    if !context.preserve_hardlinks || metadata.nlink() <= 1 {
+        return copy_independently();
+    }
+
+    let identity = SourceIdentity::from_metadata(metadata);
+    let slot = context.inode_lock((metadata.dev(), metadata.ino()));
+    // Keep the per-inode lock across I/O so another name cannot observe a
+    // half-written destination. Unrelated inodes use independent locks.
+    let mut completed = slot.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(control) = progress.control() {
+        control.gate()?;
+    }
+
+    if let Some(primary) = completed.as_ref() {
+        ensure_source_unchanged(source, identity)?;
+        if completed_target_is_valid(primary) && fs::hard_link(&primary.path, destination).is_ok() {
+            progress.advance_by(metadata.len().max(1), source);
+            return Ok(());
+        }
+        context.record_fallback("primary target unavailable or link failed", source);
+        // A missing/unrelated primary cannot be repaired without rewriting
+        // another name. Keep this name independent instead.
+        return copy_independently();
+    }
+
+    copy_independently()?;
+    ensure_source_unchanged(source, identity)?;
+    let target = fs::symlink_metadata(destination)?;
+    *completed = Some(CompletedCopy {
+        path: destination.to_path_buf(),
+        identity,
+        target_device: target.dev(),
+        target_inode: target.ino(),
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn completed_target_is_valid(primary: &CompletedCopy) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(target) = fs::symlink_metadata(&primary.path) else {
+        return false;
+    };
+    target.is_file()
+        && target.dev() == primary.target_device
+        && target.ino() == primary.target_inode
+        && target.len() == primary.identity.len
 }
 
 /// One probed volume, cached for the process: whether it can share clusters
@@ -1127,6 +1266,7 @@ pub fn copy_entries_with_progress(
 ) -> Result<(), FileSystemError> {
     transfer_pool().install(|| {
         let plan = build_transfer_plan(sources, destination)?;
+        let context = CopyContext::new();
         progress.start(
             plan.iter()
                 .map(|entry| entry.source_units + entry.replacement_units)
@@ -1145,7 +1285,13 @@ pub fn copy_entries_with_progress(
                 if entry.replacement_units > 0 {
                     delete_entry(&entry.destination, progress)?;
                 }
-                copy_entry(&entry.source, &entry.destination, progress, entry.merge)
+                copy_entry(
+                    &entry.source,
+                    &entry.destination,
+                    progress,
+                    entry.merge,
+                    &context,
+                )
             })();
             match &outcome {
                 Ok(()) => journal.push(pair),
@@ -1172,6 +1318,10 @@ pub fn move_entries_with_progress(
 ) -> Result<(), FileSystemError> {
     transfer_pool().install(|| {
         let plan = build_transfer_plan(sources, destination)?;
+        let mut context = CopyContext::new();
+        // A cross-device move deletes source names right after copying. That
+        // changes their ctime and would invalidate other aliases mid-tree.
+        context.independent();
         progress.start(
             plan.iter()
                 .map(|entry| entry.source_units + entry.replacement_units)
@@ -1189,7 +1339,13 @@ pub fn move_entries_with_progress(
             match fs::rename(&entry.source, &entry.destination) {
                 Ok(()) => progress.advance_by(entry.source_units, &entry.source),
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                    copy_entry(&entry.source, &entry.destination, progress, entry.merge)?;
+                    copy_entry(
+                        &entry.source,
+                        &entry.destination,
+                        progress,
+                        entry.merge,
+                        &context,
+                    )?;
                     remove_entry(&entry.source)?;
                 }
                 Err(error) => {
@@ -1592,7 +1748,10 @@ fn copy_entry(
     destination: &Path,
     progress: &dyn FileOperationProgressReporterTrait,
     merge: bool,
+    context: &CopyContext,
 ) -> Result<(), FileSystemError> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = context;
     if let Some(control) = progress.control() {
         control.gate()?;
     }
@@ -1626,7 +1785,7 @@ fn copy_entry(
         // byte to pass through this process, so only that takes the chunked
         // loop.
         let copied: Result<(), FileSystemError> = (|| match progress.control() {
-            Some(control) if control.rate_limit().is_some() => {
+            Some(control) if merge && control.rate_limit().is_some() => {
                 copy_file_throttled(source, destination, control, progress, resumed_at)?;
                 Ok(())
             }
@@ -1636,7 +1795,17 @@ fn copy_entry(
                     // One fd pair for the clone, the fallback copy, progress
                     // and the cache advice. Rate-limited copies took the
                     // branch above; they need the bytes through this process.
-                    copy_file_fast(source, destination, &metadata, progress)?;
+                    if merge {
+                        copy_file_fast(source, destination, &metadata, progress)?;
+                    } else {
+                        copy_file_with_hardlinks(
+                            source,
+                            destination,
+                            &metadata,
+                            progress,
+                            context,
+                        )?;
+                    }
                 }
                 #[cfg(windows)]
                 {
@@ -1670,7 +1839,7 @@ fn copy_entry(
     }
 
     if metadata.is_dir() {
-        return copy_directory(source, destination, progress, merge);
+        return copy_directory(source, destination, progress, merge, context);
     }
 
     if metadata.file_type().is_symlink() {
@@ -1706,7 +1875,15 @@ pub(crate) fn copy_entry_unreported(
     source: &Path,
     destination: &Path,
 ) -> Result<(), FileSystemError> {
-    transfer_pool().install(|| copy_entry(source, destination, &UnreportedCopy, false))
+    transfer_pool().install(|| {
+        copy_entry(
+            source,
+            destination,
+            &UnreportedCopy,
+            false,
+            &CopyContext::new(),
+        )
+    })
 }
 
 /// Windows: the OS copy with native progress and pause/cancel hooks.
@@ -2017,6 +2194,7 @@ fn copy_directory(
     destination: &Path,
     progress: &dyn FileOperationProgressReporterTrait,
     merge: bool,
+    context: &CopyContext,
 ) -> Result<(), FileSystemError> {
     match fs::create_dir(destination) {
         Ok(()) => {}
@@ -2029,7 +2207,7 @@ fn copy_directory(
     let children = read_child_paths(source).map_err(|error| annotate_path_lock(source, error))?;
     children
         .par_iter()
-        .map(|(child, name)| copy_entry(child, &destination.join(name), progress, merge))
+        .map(|(child, name)| copy_entry(child, &destination.join(name), progress, merge, context))
         .collect::<Result<(), _>>()
 }
 
@@ -2852,6 +3030,294 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hardlink_fixture(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "dae-hardlink-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create hardlink fixture");
+        root
+    }
+
+    #[cfg(target_os = "linux")]
+    fn inode(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).expect("stat fixture").ino()
+    }
+
+    #[test]
+    fn a_copy_preserves_hardlinks_across_subdirectories_and_selected_roots() {
+        let root = hardlink_fixture("tree");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("a")).expect("create source");
+        fs::create_dir_all(source.join("b")).expect("create source");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::write(source.join("a/one"), vec![7_u8; 8192]).expect("write source");
+        fs::hard_link(source.join("a/one"), source.join("b/two")).expect("link source");
+        fs::hard_link(source.join("a/one"), source.join("top")).expect("link source");
+        fs::write(source.join("independent"), vec![7_u8; 8192]).expect("write independent");
+
+        let progress = TestProgress::new();
+        let mut journal = Vec::new();
+        copy_entries_with_progress(
+            vec![
+                (source.clone(), ConflictAction::Fail),
+                (source.join("top"), ConflictAction::Fail),
+            ],
+            destination.clone(),
+            &progress,
+            &mut journal,
+        )
+        .expect("copy hardlink tree");
+        assert_eq!(journal.len(), 2);
+        let copied = destination.join("source");
+        assert_eq!(inode(&copied.join("a/one")), inode(&copied.join("b/two")));
+        assert_eq!(inode(&copied.join("a/one")), inode(&copied.join("top")));
+        assert_eq!(
+            inode(&copied.join("a/one")),
+            inode(&destination.join("top"))
+        );
+        assert_ne!(
+            inode(&copied.join("a/one")),
+            inode(&copied.join("independent"))
+        );
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            progress.total.load(AtomicOrdering::Relaxed)
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_waiting_hardlink_copy_observes_cancellation_without_a_partial_target() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct Controlled {
+            inner: TestProgress,
+            control: Arc<TransferControl>,
+        }
+        impl FileOperationProgressReporterTrait for Controlled {
+            fn start(&self, total: u64) {
+                self.inner.start(total);
+            }
+            fn begin_entry(&self, path: &Path) {
+                self.inner.begin_entry(path);
+            }
+            fn advance_by(&self, units: u64, path: &Path) {
+                self.inner.advance_by(units, path);
+            }
+            fn finish(&self) {
+                self.inner.finish();
+            }
+            fn control(&self) -> Option<&TransferControl> {
+                Some(&self.control)
+            }
+        }
+
+        let root = hardlink_fixture("wait");
+        let source = root.join("one");
+        let destination = root.join("two");
+        fs::write(&source, "content").expect("write source");
+        fs::hard_link(&source, root.join("alias")).expect("link source");
+        let metadata = fs::symlink_metadata(&source).expect("stat source");
+        // Hold the real per-inode slot, cancel while the worker is queued on
+        // it, then release. No bytes may be written before the gate.
+        let context = CopyContext::new();
+        let slot = context.inode_lock((metadata.dev(), metadata.ino()));
+        let held = slot.lock().expect("hold inode lock");
+        let control = Arc::new(TransferControl::new(None));
+        let progress = Controlled {
+            inner: TestProgress::new(),
+            control: Arc::clone(&control),
+        };
+        let (started, waiting) = mpsc::channel();
+        let worker = {
+            let source = source.clone();
+            let destination = destination.clone();
+            std::thread::spawn(move || {
+                started.send(()).expect("signal start");
+                copy_file_with_hardlinks(&source, &destination, &metadata, &progress, &context)
+            })
+        };
+        waiting.recv().expect("worker started");
+        std::thread::sleep(Duration::from_millis(30));
+        control.cancel();
+        drop(held);
+        assert!(matches!(
+            worker.join().expect("worker"),
+            Err(FileSystemError::Cancelled(_))
+        ));
+        assert!(!destination.exists());
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_missing_hardlink_primary_falls_back_to_an_independent_copy() {
+        let root = hardlink_fixture("fallback");
+        let source = root.join("one");
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::write(&source, "content").expect("write source");
+        fs::hard_link(&source, root.join("alias")).expect("link source");
+        let metadata = fs::symlink_metadata(&source).expect("stat source");
+        let context = CopyContext::new();
+        copy_file_with_hardlinks(&source, &first, &metadata, &TestProgress::new(), &context)
+            .expect("copy first name");
+        fs::remove_file(&first).expect("remove primary");
+        copy_file_with_hardlinks(&source, &second, &metadata, &TestProgress::new(), &context)
+            .expect("copy fallback name");
+        assert_eq!(
+            context
+                .hardlink_fallbacks
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(&second).expect("read fallback"),
+            "content"
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_template_copy_preserves_hardlinks() {
+        let root = hardlink_fixture("template");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).expect("create source");
+        fs::write(source.join("one"), "content").expect("write source");
+        fs::hard_link(source.join("one"), source.join("two")).expect("link source");
+        copy_entry_unreported(&source, &destination).expect("copy template");
+        assert_eq!(
+            inode(&destination.join("one")),
+            inode(&destination.join("two"))
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_merge_keeps_existing_hardlinks_and_copies_new_names_independently() {
+        let root = hardlink_fixture("merge");
+        let source = root.join("source");
+        let destination = root.join("destination/source");
+        fs::create_dir_all(&source).expect("create source");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::write(source.join("one"), "linked content").expect("write source");
+        fs::hard_link(source.join("one"), source.join("two")).expect("link source");
+        fs::write(destination.join("one"), "user content").expect("write existing");
+        fs::hard_link(destination.join("one"), destination.join("existing-alias"))
+            .expect("link existing");
+        let existing = inode(&destination.join("one"));
+
+        copy_entries_with_progress(
+            vec![(source, ConflictAction::Merge)],
+            root.join("destination"),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("merge hardlink tree");
+
+        assert_eq!(inode(&destination.join("one")), existing);
+        assert_eq!(inode(&destination.join("existing-alias")), existing);
+        assert_ne!(inode(&destination.join("two")), existing);
+        assert_eq!(
+            fs::read_to_string(destination.join("two")).expect("read merged file"),
+            "linked content"
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn undo_and_redo_rebuild_the_hardlink_relationship() {
+        use crate::fs::undo::{Operation, execute_redo, execute_undo};
+
+        let root = hardlink_fixture("undo");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).expect("create source");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::write(source.join("one"), "content").expect("write source");
+        fs::hard_link(source.join("one"), source.join("two")).expect("link source");
+
+        let mut journal = Vec::new();
+        copy_entries_with_progress(
+            vec![(source.clone(), ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut journal,
+        )
+        .expect("copy tree");
+        let operation = Operation::Copy {
+            sources: vec![path_to_string(&source)],
+            destination: path_to_string(&destination),
+            created: journal
+                .iter()
+                .map(|pair| pair.destination.clone())
+                .collect(),
+        };
+        let (_, redo) = execute_undo(operation.clone(), &TestProgress::new()).expect("undo copy");
+        assert!(!destination.join("source").exists());
+        execute_redo(redo.expect("copy on redo stack"), &TestProgress::new()).expect("redo copy");
+        assert_eq!(
+            inode(&destination.join("source/one")),
+            inode(&destination.join("source/two"))
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_cross_device_move_copy_does_not_link_then_delete_the_source() {
+        let root = hardlink_fixture("cross-device");
+        let source = root.join("source");
+        let destination = Path::new("/dev/shm").join(root.file_name().expect("fixture name"));
+        fs::create_dir_all(&source).expect("create source");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::write(source.join("one"), "cross device").expect("write source");
+        fs::hard_link(source.join("one"), source.join("two")).expect("link source");
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(&source).expect("stat source").dev()
+            == fs::metadata(&destination).expect("stat destination").dev()
+        {
+            fs::remove_dir_all(root).expect("remove fixture");
+            fs::remove_dir_all(destination).expect("remove fixture");
+            return;
+        }
+
+        move_entries_with_progress(
+            vec![(source.clone(), ConflictAction::Fail)],
+            destination.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("move tree");
+        let copied = destination.join("source");
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read_to_string(copied.join("one")).expect("read moved file"),
+            "cross device"
+        );
+        assert_eq!(
+            fs::read_to_string(copied.join("two")).expect("read moved alias"),
+            "cross device"
+        );
+
+        fs::remove_dir_all(root).expect("remove fixture");
+        fs::remove_dir_all(destination).expect("remove cross-device fixture");
     }
 
     #[test]
@@ -3721,6 +4187,58 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "copies 100 four-name hardlink trees and reports allocation and time"]
+    fn reports_hardlink_copy_costs() {
+        use std::os::unix::fs::MetadataExt;
+        use std::time::Instant;
+
+        let directory = match std::env::var_os("DAE_REFLINK_BENCH_DIR") {
+            Some(root) => tempfile::Builder::new()
+                .prefix("dae-hardlink-bench-")
+                .tempdir_in(root)
+                .expect("temp dir on the benchmark filesystem"),
+            None => tempfile::tempdir().expect("temp dir"),
+        };
+        let source = directory.path().join("source");
+        let destination = directory.path().join("destination");
+        fs::create_dir_all(&source).expect("create source");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::write(source.join("one"), vec![0x5a; 4096]).expect("write source");
+        for name in ["two", "three", "four"] {
+            fs::hard_link(source.join("one"), source.join(name)).expect("link source");
+        }
+        let mut elapsed = std::time::Duration::ZERO;
+        let mut unique_inodes = 0;
+        let mut blocks = 0;
+        for _ in 0..100 {
+            let copied = destination.join("source");
+            let started = Instant::now();
+            copy_entries_with_progress(
+                vec![(source.clone(), ConflictAction::Fail)],
+                destination.clone(),
+                &TestProgress::new(),
+                &mut Vec::new(),
+            )
+            .expect("copy hardlink tree");
+            elapsed += started.elapsed();
+            let mut unique = std::collections::HashSet::new();
+            for name in ["one", "two", "three", "four"] {
+                let metadata = fs::symlink_metadata(copied.join(name)).expect("stat copied name");
+                if unique.insert(metadata.ino()) {
+                    blocks += metadata.blocks();
+                }
+            }
+            unique_inodes += unique.len();
+            fs::remove_dir_all(copied).expect("remove copied tree");
+        }
+        println!(
+            "hardlink_copy elapsed_ms={} unique_inodes={unique_inodes} logical_files=400 blocks={blocks}",
+            elapsed.as_millis()
+        );
+    }
+
     /// A reporter that carries a control the copy can pause on but which the
     /// test never cancels or throttles.
     #[cfg(windows)]
@@ -4180,11 +4698,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!(
-            "dae-op-lock-test-{}-{}",
-            std::process::id(),
-            stamp
-        ));
+        let root =
+            std::env::temp_dir().join(format!("dae-op-lock-test-{}-{}", std::process::id(), stamp));
         let folder = root.join("locked-folder");
         fs::create_dir_all(&folder).expect("create locked folder");
 
@@ -4210,7 +4725,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(attached, "child process {pid} must attach CWD to {folder_str}");
+        assert!(
+            attached,
+            "child process {pid} must attach CWD to {folder_str}"
+        );
 
         let rename_err = rename_entry_sync(folder.clone(), "renamed-folder".to_owned())
             .expect_err("renaming a folder held by another process CWD must fail");
@@ -4218,7 +4736,10 @@ mod tests {
         let rename_parsed = crate::fs::occupancy::parse_held_by(&rename_msg)
             .expect("rename failure should carry held-by app info");
         assert!(
-            rename_parsed.1.iter().any(|h| h.pid == pid && !h.name.is_empty()),
+            rename_parsed
+                .1
+                .iter()
+                .any(|h| h.pid == pid && !h.name.is_empty()),
             "expected holding pid {pid}, got {rename_parsed:?}"
         );
 
@@ -4229,7 +4750,10 @@ mod tests {
         let delete_parsed = crate::fs::occupancy::parse_held_by(&delete_msg)
             .expect("delete failure should carry held-by app info");
         assert!(
-            delete_parsed.1.iter().any(|h| h.pid == pid && !h.name.is_empty()),
+            delete_parsed
+                .1
+                .iter()
+                .any(|h| h.pid == pid && !h.name.is_empty()),
             "expected holding pid {pid}, got {delete_parsed:?}"
         );
 

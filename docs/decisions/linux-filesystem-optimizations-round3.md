@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制已实施并验证；第 2 步其余子步骤和第 3、4 步仍为方案**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步及第 2 步的稀疏复制、硬链接已实施并验证；元数据与最终矩阵进行中，第 3、4 步仍为方案**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -471,6 +471,34 @@ seek 的回退、强制读写回退、限速稀疏复制、取消后续传、稀
 测试：同目录硬链接、跨子目录硬链接、多入口同一 inode、不同 inode 同内容、
 目标冲突、跨设备、失败回滚。
 
+#### 5.3.1 实施结果（2026-12-09）
+
+用户已确认默认策略：普通粘贴、目录复制和模板实例化保留同一次操作内的硬链接关系；
+Merge 和跨设备 move 的复制回退明确保持独立文件。同步 Duplicate 动作不在本子步骤范围内，
+继续使用既有独立复制行为。
+
+实现位于 [operations.rs](../../crates/dae-core/src/fs/local/operations.rs)：
+
+- 操作级 `CopyContext` 按 `(st_dev, st_ino)` 保存首个已完成目标，仅普通文件且 `nlink > 1`
+  进入链接路径；每个 inode 独立加锁，锁内完成 I/O，不持有全局表锁；
+- 首个目标完成数据复制和源身份复核后才发布；后续入口等待锁、检查取消、复核源身份与
+  目标 inode/长度，再执行 `hard_link`。主目标失效、EXDEV、权限不足、目标冲突或链接数
+  超限时记录 `fs.copy_hardlink_fallback` 并回退独立复制；
+- Merge 不新建、不修复、不拆散用户已有硬链接；跨设备 move 不建立链接，避免删除源名改变
+  inode ctime 后破坏别名校验；
+- 复用顶层 journal。取消通过 RAII 释放锁，部分新建树仍记录 created root；undo 删除目标，
+  redo 使用新 context 重建关系；
+- 模板使用同一 walker 和 context；符号链接不进入链接路径。
+
+修改前测试：`/tmp/dae-step2-hardlink-before.log`，27 passed / 2 failed / 4 ignored。
+跨子目录、多顶层根和 undo/redo 两个关系断言失败，证明旧实现把同 inode 复制成独立文件。
+修改后覆盖同目录、跨子目录、多顶层根、不同 inode 同内容、并发等待与取消、主目标失效回退、
+Merge、跨设备 move、模板、撤销重做和完整进度；复制测试 32 passed / 4 ignored，undo 与
+模板回归通过。Btrfs 实文件运行复制测试 32 passed / 5 ignored（真实 reflink 路径通过）；
+undo 4 passed，模板 6 passed。core 全量 594 passed / 3 failed / 29 ignored，失败仍为
+`parent_of_derives_the_containing_directory`、`coverage_prefix_is_separator_aware`、
+`upsert_then_query_round_trips` 三个既有 Windows 路径断言。A/B 结果见 5.5。
+
 ### 5.4 元数据
 
 - 默认行为不得在没有 UI / 配置说明的情况下改变；
@@ -481,6 +509,28 @@ seek 的回退、强制读写回退、限速稀疏复制、取消后续传、稀
 - 文件标签继续使用现有 `user.dae.tags` 契约，见 [file-tags-storage.md](file-tags-storage.md)。
 
 ### 5.5 修改前后基准
+
+#### 硬链接子步骤 A/B（2026-12-09）
+
+环境：release、rustc 1.100.1、Linux 7.3.8 x86_64、16 核、38 GiB；`/home` 为 Btrfs
+`noatime,compress=zstd:1,ssd`。基线 `2621ff9` 与硬链接版本使用同一 benchmark fixture，按
+`A B B A` 交替 7 轮，各 14 个样本；每个样本复制 100 组 × 4 个同 inode 名字（4 KiB/文件），
+统计每组唯一 inode 和唯一 inode 块占用，不把删除时间计入复制耗时。原始日志：
+`/tmp/dae-step2/hardlink-final-reports_hardlink_copy_costs.log`；普通小文件日志：
+`/tmp/dae-step2/hardlink-final-reports_small_copy_source_verification_cost.log`。
+
+| 指标 | 修改前 | 修改后 | 变化 |
+|---|---:|---:|---|
+| 400 个逻辑文件的唯一 inode 数 | 400 | 100 | -75% |
+| 唯一 inode 块占用（512 字节块） | 3200 | 800 | -75% |
+| 硬链接树中位耗时 | 11 ms | 12 ms | +1 ms（+9.1%） |
+| 硬链接树 P95 | 11 ms | 12 ms | +1 ms |
+| 10,000 × 4 KiB 普通文件中位耗时 | 131.86 ms | 129.55 ms | -0.25% |
+| 10,000 × 4 KiB 普通文件 P95 | 137.97 ms | 136.21 ms | 噪声内 |
+
+硬链接样本总耗时仅 11–13 ms，输出为整数毫秒，+1 ms 不构成精确性能结论；本子步骤的明确收益是
+inode 数量和实际块占用下降 75%，不宣称复制提速。普通文件差异在噪声内。早期 fixture 路径错误
+和跨轮 inode 复用统计错误的日志保留为 `/tmp/dae-step2-hardlink-*-invalid-*.log`，未作为验收数据。
 
 | 场景 | 数据 | 指标 |
 |---|---|---|
