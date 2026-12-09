@@ -1105,6 +1105,37 @@ FocusScope {
                         }
                     }
 
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("图形渲染")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                        visible: Qt.platform.os === "linux"
+                    }
+
+                    SettingsRow {
+                        visible: Qt.platform.os === "linux"
+                        label: qsTr("Vulkan 渲染后端")
+                        description: qsTr("让 Qt Quick 使用 Vulkan 后端（QSG_RHI_BACKEND=vulkan）绘制界面。修改后需要重启应用才生效；若环境中已设置 QSG_RHI_BACKEND，则以环境变量为准。")
+                        onReset: ExplorerPrefs.setBool("vulkanRhi", false)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("开启")
+                                selected: ExplorerPrefs.vulkanRhi
+                                onClicked: ExplorerPrefs.setBool("vulkanRhi", true)
+                            }
+                            ChoiceChip {
+                                label: qsTr("关闭")
+                                selected: !ExplorerPrefs.vulkanRhi
+                                onClicked: ExplorerPrefs.setBool("vulkanRhi", false)
+                            }
+                        }
+                    }
+
                     Item { width: 1; height: 14 }
 
                     Text {

@@ -130,6 +130,10 @@ struct StoredPrefs {
     typing_action: String,
     search_history: Vec<String>,
     saved_searches: Vec<SavedSearch>,
+    /// Linux only: ask Qt Quick to use the Vulkan RHI backend
+    /// (`QSG_RHI_BACKEND=vulkan`, set before `QGuiApplication` exists).
+    /// Off by default; read once at startup, so toggling needs a restart.
+    vulkan_rhi: bool,
 }
 
 impl Default for StoredPrefs {
@@ -190,6 +194,7 @@ impl Default for StoredPrefs {
             typing_action: "jump".to_owned(),
             search_history: Vec::new(),
             saved_searches: Vec::new(),
+            vulkan_rhi: false,
         }
     }
 }
@@ -276,6 +281,7 @@ impl StoredPrefs {
         string("sizeUnits", SIZE_UNITS, &mut self.size_units);
         string("gridThumb", GRID_THUMBS, &mut self.grid_thumb);
         boolean("restoreSession", &mut self.restore_session);
+        boolean("vulkanRhi", &mut self.vulkan_rhi);
         if let Some(value) = fields.get("hiddenHomeSections") {
             self.hidden_home_sections = (*value).to_owned();
         }
@@ -375,6 +381,7 @@ impl StoredPrefs {
         write(&mut out, "sizeUnits", &self.size_units);
         write(&mut out, "gridThumb", &self.grid_thumb);
         write(&mut out, "restoreSession", bool_text(self.restore_session));
+        write(&mut out, "vulkanRhi", bool_text(self.vulkan_rhi));
         write(&mut out, "hiddenHomeSections", &self.hidden_home_sections);
         write(
             &mut out,
@@ -626,6 +633,18 @@ pub fn apply_process_wide_preferences() {
     crate::format::set_size_units(size_units_of(&stored.size_units));
 }
 
+/// Whether the user asked for the Vulkan RHI backend (Linux settings row).
+/// Read straight from the preferences document so `main` can set
+/// `QSG_RHI_BACKEND=vulkan` before `QGuiApplication` exists — at that point
+/// there is no `ExplorerPrefs` singleton yet, and the environment variable
+/// is only honoured on its first read inside Qt.
+#[cfg(target_os = "linux")]
+pub fn vulkan_rhi_enabled() -> bool {
+    preferences_path()
+        .map(|path| StoredPrefs::read(&path).vulkan_rhi)
+        .unwrap_or(false)
+}
+
 fn preferences_path() -> Option<PathBuf> {
     dae_core::paths::config_dir()
         .ok()
@@ -669,6 +688,7 @@ pub struct ExplorerPrefs {
     size_units: String,
     grid_thumb: String,
     restore_session: bool,
+    vulkan_rhi: bool,
     hidden_home_sections: String,
     folded_sidebar_sections: String,
     split_enabled: bool,
@@ -733,6 +753,7 @@ impl ExplorerPrefs {
             size_units: String::from(prefs.size_units.as_str()),
             grid_thumb: String::from(prefs.grid_thumb.as_str()),
             restore_session: prefs.restore_session,
+            vulkan_rhi: prefs.vulkan_rhi,
             hidden_home_sections: String::from(prefs.hidden_home_sections.as_str()),
             folded_sidebar_sections: String::from(
                 prefs.folded_sidebar_sections.as_str(),
@@ -798,6 +819,7 @@ impl ExplorerPrefs {
             size_units: self.size_units.clone(),
             grid_thumb: self.grid_thumb.clone(),
             restore_session: self.restore_session,
+            vulkan_rhi: self.vulkan_rhi,
             hidden_home_sections: self.hidden_home_sections.clone(),
             folded_sidebar_sections: self.folded_sidebar_sections.clone(),
             split_enabled: self.split_enabled,
@@ -966,6 +988,7 @@ impl ExplorerPrefs {
         set_size_units(String) => size_units, size_units_changed;
         set_grid_thumb(String) => grid_thumb, grid_thumb_changed;
         set_restore_session(bool) => restore_session, restore_session_changed;
+        set_vulkan_rhi(bool) => vulkan_rhi, vulkan_rhi_changed;
         set_hidden_home_sections(String) => hidden_home_sections, hidden_home_sections_changed;
         set_folded_sidebar_sections(String) => folded_sidebar_sections, folded_sidebar_sections_changed;
         set_split_enabled(bool) => split_enabled, split_enabled_changed;
@@ -1076,6 +1099,11 @@ impl ExplorerPrefs {
         "restoreSession",
         Member = restore_session,
         Notify = restore_session_changed
+    );
+    qproperty!(
+        "vulkanRhi",
+        Member = vulkan_rhi,
+        Notify = vulkan_rhi_changed
     );
     qproperty!(
         "hiddenHomeSections",
@@ -1250,6 +1278,8 @@ impl ExplorerPrefs {
     fn grid_thumb_changed(&mut self);
     #[qsignal]
     fn restore_session_changed(&mut self);
+    #[qsignal]
+    fn vulkan_rhi_changed(&mut self);
     #[qsignal]
     fn hidden_home_sections_changed(&mut self);
     #[qsignal]
@@ -1797,6 +1827,13 @@ impl ExplorerPrefs {
                 self.set_restore_session(value);
                 true
             }
+            "vulkanRhi" => {
+                if self.vulkan_rhi == value {
+                    return;
+                }
+                self.set_vulkan_rhi(value);
+                true
+            }
             "singleClickOpen" => {
                 if self.single_click_open == value {
                     return;
@@ -1977,6 +2014,25 @@ mod tests {
         assert!(prefs.show_extensions);
         assert!(prefs.sync_layout);
         assert_eq!(prefs.icon_size, 38);
+        assert!(!prefs.vulkan_rhi, "Vulkan RHI is opt-in");
+    }
+
+    #[test]
+    fn vulkan_rhi_round_trips_through_the_document() {
+        let mut prefs = StoredPrefs::default();
+        prefs.apply_document("vulkanRhi=true\n");
+        assert!(prefs.vulkan_rhi);
+        assert!(
+            prefs.document().contains("vulkanRhi=true\n"),
+            "the written document carries the choice"
+        );
+        let mut reparsed = StoredPrefs::default();
+        reparsed.apply_document(&prefs.document());
+        assert!(reparsed.vulkan_rhi);
+        reparsed.apply_document("vulkanRhi=false\n");
+        assert!(!reparsed.vulkan_rhi);
+        reparsed.apply_document("vulkanRhi=yes\n");
+        assert!(!reparsed.vulkan_rhi, "only true/false are accepted");
     }
 
     #[test]

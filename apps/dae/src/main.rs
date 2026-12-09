@@ -82,6 +82,21 @@ fn main() {
         }
     }
 
+    // Linux opt-in (settings, off by default): the Vulkan RHI backend.
+    // An explicit `QSG_RHI_BACKEND` already in the environment wins, same
+    // as the Windows pin above; the preference is read from disk here
+    // because no QObject exists yet and Qt reads the variable when its
+    // RHI is first created.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("QSG_RHI_BACKEND").is_none()
+        && dae_qt::preferences::vulkan_rhi_enabled()
+    {
+        // SAFETY: no other thread exists yet (same setup as the Windows pin).
+        unsafe {
+            std::env::set_var("QSG_RHI_BACKEND", "vulkan");
+        }
+    }
+
     // Registers the precompiled QML units before the engine is created so any
     // component load can resolve cached units immediately. This is also the only
     // reference to `cpp/qml_cache_init.cpp`, keeping the static units linked.
