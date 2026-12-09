@@ -1,6 +1,6 @@
 # Linux 文件系统专项优化（第 3 轮）：方案、分步实施与 A/B 验收
 
-> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0 步已实施并完成修改前后验证，第 1–4 步仍为方案**
+> **日期：2026-12-09 · 基线：`2fa6196` · 状态：第 0、1 步已实施并完成修改前后验证，第 2–4 步仍为方案**
 >
 > 本文记录下一轮 Linux 专属优化的实施顺序、修改前基线采集、正确性测试和收益验收方法。
 > 每一步都必须先测旧实现，再测新实现；没有可复现的正收益或正确性修复，不合并性能改动。
@@ -291,6 +291,70 @@ cargo test --offline --release -p dae-core --lib \
 - P95 事件可见延迟不超过 100 ms（不含用户机器本身 I/O 排队）；
 - 正确性测试全部通过，不能以漏事件换刷新次数下降；
 - CPU / 内存无无法解释的增长。若性能差异在噪声内，记录“仅减少资源占用”，不宣称提速。
+
+### 4.8 实施与修改前后结果（2026-12-09）
+
+**结论：第 1 步已实施。** 决策门确认 `notify 8.2.2` 公开 `inotify::INotifyWatcher`，
+可在同一实例上注册多个目录，因此没有自建第二套事件解码，也没有引入异步运行时。
+实现位于 [linux_watch.rs](../../crates/dae-core/src/fs/local/linux_watch.rs)：
+
+- 进程级 broker 按 canonical path 共享一个 `INotifyWatcher`，每个视图只持有订阅句柄；
+- 最后一个订阅离开时注销该目录 watch；导航、关闭和过期 arm 沿用原有 generation 语义；
+- 原始事件只解码一次，再分发给同目录所有订阅者；固定 75 ms 合并窗口内的名称取并集，
+  不延长静默等待，因此持续写入时也能周期性刷新；
+- `Rescan`、后端错误、无法映射的事件和目录自身删除发送空 names 全量重读信号；
+- 事件线程只合并和分发，不扫描目录；文件索引的忽略规则监听树未改动；
+- 非 Linux 平台继续使用原 `notify::RecommendedWatcher` 路径。
+
+#### 修改前基线与 A/B 环境
+
+基线提交 `573c01d`（第 0 步完成后），release，rustc 1.100.1，Linux 7.3.8 x86_64，
+16 核、38 GiB 内存；fixture 在 `/tmp`（tmpfs，`noatime`），inotify 配额为
+1024 instances / 524288 watches / 16384 queued events。每个样本对同一目录打开
+1、4、8、16 个视图，执行 1,000 轮创建、修改、重命名、删除，然后等待 500 ms 统计
+`/proc/self/fdinfo` watch 数和 core `DirectoryChanged` 事件数。
+
+旧、新测试二进制分别保存为 `/tmp/dae-step1/baseline-tests`、
+`/tmp/dae-step1/after-tests`，按 `A B B A` 交替 7 轮。原始样本：
+`/tmp/dae-step1/ab-samples.jsonl`，汇总：`/tmp/dae-step1/final-ab-summary.txt`。
+
+| 视图数 | watch 数（前 → 后） | 事件数中位数（前 → 后） | 中位耗时（前 → 后） | P95（前 → 后） | 中位变化 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1 → 1 | 7,951 → 1 | 519.46 → 518.01 ms | 520.30 → 519.04 ms | -0.28% |
+| 4 | 4 → 1 | 31,898 → 4 | 531.81 → 518.17 ms | 532.38 → 520.15 ms | -2.57% |
+| 8 | 8 → 1 | 63,934.5 → 8 | 550.78 → 517.84 ms | 557.63 → 519.12 ms | -5.98% |
+| 16 | 16 → 1 | 127,881 → 16 | 604.29 → 518.13 ms | 606.53 → 518.97 ms | **-14.26%** |
+
+事件数是 broker 交付给 shell 的信号数，不是 Qt 最终重读次数；Qt 仍有原有 150 ms
+合并和 64 名称补丁上限。16 视图事件可见延迟另测 100 次：中位 75.280 ms、
+P95 76.164 ms、最大 76.308 ms，低于 100 ms 门槛。日志：
+`/tmp/dae-step1/final-latency.log`。本机未安装 `strace`，因此没有系统调用汇总，
+watch 数直接取自 `/proc/self/fdinfo`；CPU / 内存未单独采样，不宣称这两项收益。
+
+#### 正确性与构建检查
+
+| 命令 / 用例 | 结果 |
+|---|---|
+| `cargo test --offline -p dae-core --lib fs::local::linux_watch::tests -- --test-threads=1` | 8 passed / 1 ignored；覆盖共享订阅、单视图退出、突发名称并集、目录隔离、重命名与符号链接、目录删除、Rescan/后端错误、新子目录订阅、最后订阅释放 |
+| `cargo test --offline -p dae-core --lib fs::watch::tests -- --test-threads=1` | 6 passed / 1 ignored；导航 generation 回归通过 |
+| `cargo test --offline -p dae-core --lib` | 579 passed / 3 failed / 27 ignored；失败仍为第 0 步记录的 3 个既有 Windows 路径断言 |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo test --offline -p dae-qt --lib` | 283 passed / 5 ignored |
+| `QMAKE=/usr/bin/qmake6 PATH=/usr/lib/qt6/bin:$PATH cargo build --offline -p dae-app` | 通过 |
+| 改动文件 `rustfmt --check`、`git diff --check` | 通过 |
+| `cargo fmt --all -- --check` | 仍有既有格式差异（包括未修改的 `apps/dae/build.rs` 等），未批量格式化无关文件 |
+| `bun run lint:qml` | Bun 包装命令退出 127；改用 `/usr/lib/qt6/bin/qmllint qml/*.qml qml/**/*.qml` 退出 0，有既有 QML 警告 |
+| `bun run a11y:audit` | 包装命令退出 127；直接 `bun scripts/a11y-audit.mjs --baseline` 通过：0 个无 accessible name 的新控件 |
+
+未进行真实磁盘 UI 手动操作；Qt 单测、应用构建及上述自动检查完成。复现命令：
+
+```bash
+cargo test --offline --release -p dae-core --lib \
+  fs::watch::tests::a_step1_directory_watch_benchmark \
+  -- --ignored --nocapture --test-threads=1
+cargo test --offline --release -p dae-core --lib \
+  fs::local::linux_watch::tests::a_step1_event_latency_benchmark \
+  -- --ignored --nocapture --test-threads=1
+```
 
 ## 5. 第 2 步：复制语义增强
 

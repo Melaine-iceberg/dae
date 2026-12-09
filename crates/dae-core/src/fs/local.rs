@@ -11,21 +11,25 @@ pub(crate) mod properties;
 pub(crate) mod search;
 
 #[cfg(target_os = "linux")]
+pub(crate) mod linux_dir;
+#[cfg(target_os = "linux")]
 mod linux_directory;
 #[cfg(target_os = "linux")]
-pub(crate) mod linux_dir;
+pub(crate) mod linux_watch;
 #[cfg(windows)]
 mod windows_directory;
 #[cfg(windows)]
 pub(crate) mod windows_find;
 
 pub use content_search::{ContentSearchParams, search_file_contents_sync};
+#[cfg(not(target_os = "linux"))]
+pub use directory::create_directory_watcher;
 pub use directory::{
-    DirectoryListing, DirectoryListingCursor, build_breadcrumbs, create_directory_watcher,
-    open_canonical_listing, read_directory_sync, stat_named_children,
+    DirectoryListing, DirectoryListingCursor, build_breadcrumbs, open_canonical_listing,
+    read_directory_sync, stat_named_children,
 };
 pub(crate) use directory::{
-    created_at_millis, entry_state_flags, modified_at_millis, row_from,
+    create_directory_watcher, created_at_millis, entry_state_flags, modified_at_millis, row_from,
 };
 pub(crate) use ignores::ALWAYS_IGNORED;
 pub use operations::{

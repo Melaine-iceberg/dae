@@ -5,6 +5,9 @@ use crate::fs::local;
 use crate::fs::types::{DirectoryView, entry_kind_rank, path_to_string};
 use crate::fs::vfs::SharedBackend;
 use crate::host::{Event as UiEvent, Host};
+#[cfg(target_os = "linux")]
+use local::linux_watch::LocalWatchSubscription;
+#[cfg(not(target_os = "linux"))]
 use notify::RecommendedWatcher;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,9 +31,13 @@ use std::time::Duration;
 const POLL_INTERVAL: Duration = Duration::from_secs(4);
 const POLL_INTERVAL_MAX: Duration = Duration::from_secs(30);
 
-/// The active observation. Dropping a `Notify` handle stops its OS watcher;
-/// a `Poll` handle owns a stop flag that its poller thread checks each tick.
+/// The active observation. Dropping a subscription releases the view (and the
+/// shared OS watch on its last use); a `Poll` handle owns a stop flag that its
+/// poller thread checks each tick.
 pub enum WatchHandle {
+    #[cfg(target_os = "linux")]
+    Shared(LocalWatchSubscription),
+    #[cfg(not(target_os = "linux"))]
     Notify(RecommendedWatcher),
     Poll(Arc<AtomicBool>),
 }
@@ -38,7 +45,10 @@ pub enum WatchHandle {
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         match self {
-            // Dropping the notify watcher stops it; pollers need the signal.
+            // Dropping a shared subscription releases this view; pollers need the signal.
+            #[cfg(target_os = "linux")]
+            WatchHandle::Shared(_) => {}
+            #[cfg(not(target_os = "linux"))]
             WatchHandle::Notify(watcher) => {
                 let _ = &*watcher;
             }
@@ -53,7 +63,7 @@ impl Drop for WatchHandle {
 /// explorer: the last directory read takes the only watcher, and every other
 /// pane — including the visible ones — silently stops seeing changes. Each
 /// view therefore holds its own entry: navigation re-targets it, unmounting
-/// the view releases it.
+/// the view releases it. Linux entries share the underlying directory watch.
 #[derive(Default)]
 pub struct DirectoryWatcher {
     /// Serializes arms across all views. An arm stores its generation with its
@@ -173,6 +183,9 @@ pub fn arm_local_watcher(host: Arc<dyn Host>, canonical_path: PathBuf, watcher_i
 
     match local::create_directory_watcher(canonical_path.clone(), host) {
         Ok(watcher) => {
+            #[cfg(target_os = "linux")]
+            registry().install(watcher_id, generation, WatchHandle::Shared(watcher));
+            #[cfg(not(target_os = "linux"))]
             registry().install(watcher_id, generation, WatchHandle::Notify(watcher));
         }
         Err(error) => {
@@ -418,6 +431,72 @@ mod tests {
             watchers.claim("view", path).is_some(),
             "nothing was installed, so the next read must try again"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "release A/B benchmark; writes a fixture and prints raw counters"]
+    fn a_step1_directory_watch_benchmark() {
+        use crate::host::testing::RecordingHost;
+        use std::fs;
+        use std::time::Instant;
+
+        fn inotify_watches() -> usize {
+            let mut count = 0;
+            for entry in fs::read_dir("/proc/self/fd").expect("read /proc/self/fd") {
+                let Ok(entry) = entry else { continue };
+                let Ok(target) = fs::read_link(entry.path()) else {
+                    continue;
+                };
+                if !target.to_string_lossy().starts_with("anon_inode:inotify") {
+                    continue;
+                }
+                let Ok(info) = fs::read_to_string(format!(
+                    "/proc/self/fdinfo/{}",
+                    entry.file_name().to_string_lossy()
+                )) else {
+                    continue;
+                };
+                count += info
+                    .lines()
+                    .filter(|line| line.starts_with("inotify wd:"))
+                    .count();
+            }
+            count
+        }
+
+        for views in [1, 4, 8, 16] {
+            let fixture = tempfile::tempdir().expect("fixture");
+            let path = fixture.path().canonicalize().expect("canonical fixture");
+            let hosts: Vec<_> = (0..views)
+                .map(|_| Arc::new(RecordingHost::default()))
+                .collect();
+            for (index, host) in hosts.iter().enumerate() {
+                arm_local_watcher(host.clone(), path.clone(), &format!("step1-{index}"));
+            }
+
+            let started = Instant::now();
+            for index in 0..1_000 {
+                let name = format!("file-{index:04}");
+                let child = path.join(&name);
+                fs::write(&child, b"initial").expect("create");
+                fs::write(&child, b"modified").expect("modify");
+                fs::rename(&child, path.join(format!("renamed-{index:04}"))).expect("rename");
+                fs::remove_file(path.join(format!("renamed-{index:04}"))).expect("delete");
+            }
+            thread::sleep(Duration::from_millis(500));
+
+            let events: usize = hosts.iter().map(|host| host.take().len()).sum();
+            println!(
+                "STEP1_SAMPLE views={views} watches={} events={events} elapsed_us={}",
+                inotify_watches(),
+                started.elapsed().as_micros()
+            );
+
+            for index in 0..views {
+                unwatch_directory(format!("step1-{index}"));
+            }
+        }
     }
 
     #[test]

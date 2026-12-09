@@ -1,11 +1,18 @@
+#[cfg(target_os = "linux")]
+use super::linux_watch;
 use crate::fs::entry_codec::{self, ListingRow};
 use crate::fs::error::FileSystemError;
 use crate::fs::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, canonical_path, entry_sort_key,
     name_order, path_to_string,
 };
-use crate::host::{Event as UiEvent, Host};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(not(target_os = "linux"))]
+use crate::host::Event as UiEvent;
+use crate::host::Host;
+#[cfg(any(not(target_os = "linux"), test))]
+use notify::EventKind;
+#[cfg(not(target_os = "linux"))]
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
@@ -31,6 +38,15 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_
 /// (ReFS) / 1.5 ms (NTFS) against a 15 ms full re-read behind a 150 ms
 /// debounce. That is not worth a second watcher implementation and a richer
 /// event payload; ReFS would need the fallback anyway.
+#[cfg(target_os = "linux")]
+pub(crate) fn create_directory_watcher(
+    path: PathBuf,
+    host: Arc<dyn Host>,
+) -> Result<linux_watch::LocalWatchSubscription, FileSystemError> {
+    linux_watch::subscribe_directory(path, host)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn create_directory_watcher(
     path: PathBuf,
     host: Arc<dyn Host>,
@@ -81,6 +97,7 @@ pub fn create_directory_watcher(
 /// pinned to a row. `Any` and `Other` make no promise about what changed, and an
 /// event naming the watched directory itself — a delete of it, a rename reported
 /// against it — has no child to name.
+#[cfg(any(not(target_os = "linux"), test))]
 fn changed_children(directory: &Path, event: &notify::Event) -> Vec<String> {
     if matches!(event.kind, EventKind::Any | EventKind::Other) {
         return Vec::new();
