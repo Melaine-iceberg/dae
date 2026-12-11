@@ -318,7 +318,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         println!(
             "cargo:rustc-link-lib=framework={}",
-            lib.strip_prefix("Qt6").unwrap_or(lib)
+            lib.replacen("Qt6", "Qt", 1)
         );
         #[cfg(not(target_os = "macos"))]
         println!("cargo:rustc-link-lib=dylib={lib}");
