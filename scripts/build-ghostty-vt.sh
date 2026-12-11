@@ -47,8 +47,8 @@ deps_url="$base/libghostty-vt-$version-deps.tar.gz"
 # The SHA256SUMS lines for this release. They are part of the pin: a moved
 # release file, or a proxy serving something else, fails the build instead
 # of being vendored. Update both when VERSION moves.
-source_sha256="1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e"
-deps_sha256="c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d"
+source_sha256="e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570"
+deps_sha256="a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8"
 
 sha256() { # file
     if command -v sha256sum >/dev/null 2>&1; then

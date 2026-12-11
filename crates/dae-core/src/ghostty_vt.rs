@@ -2,7 +2,7 @@
 //!
 //! Only the surface `pty.rs` needs is declared here; the authoritative
 //! headers sit next to the binary in `ghostty-vt/include`. The values
-//! and layouts below track the 1.0.x ABI pinned in `ghostty-vt/VERSION`; a
+//! and layouts below track the 1.1.x ABI pinned in `ghostty-vt/VERSION`; a
 //! bump past a minor release means re-checking them against the new headers.
 //!
 //! Layout notes that matter for the `#[repr(C)]` mirrors below:

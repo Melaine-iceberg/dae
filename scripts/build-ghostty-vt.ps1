@@ -27,11 +27,11 @@ $ErrorActionPreference = "Stop"
 $releases = @{
     "x86_64-pc-windows-msvc"  = @{
         Zip  = "x86_64-windows-gnu"
-        Sha  = "f16ec4c167631e7feb24b9793d1f4b8e9b922e959c900dee984b111bb94a8fa8"
+        Sha  = "60682358c929102311e06f73581359bbf2f14deeb6aa146ceb56d013755a2d7c"
     }
     "aarch64-pc-windows-msvc" = @{
         Zip  = "aarch64-windows-gnu"
-        Sha  = "463f092cd94540580b1e4d3b3e57661b60eceafbf9f74f53ecb2db5eb05cbdd9"
+        Sha  = "23186ef7ae9984d3a490f576694b24f8519144fefc88b4dc56192356e7e04d3e"
     }
 }
 $release = $releases[$Target]
