@@ -1127,7 +1127,16 @@ fn main() {
     cc.compile("dae_app_qml");
 
     println!("cargo:rustc-link-search=native={}", libs.display());
+    // Qt ships frameworks, not .dylibs, on macOS (see crates/dae-qt/build.rs).
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-search=framework={}", libs.display());
     for lib in ["Qt6Core", "Qt6Qml"] {
+        #[cfg(target_os = "macos")]
+        println!(
+            "cargo:rustc-link-lib=framework={}",
+            lib.strip_prefix("Qt6").unwrap_or(lib)
+        );
+        #[cfg(not(target_os = "macos"))]
         println!("cargo:rustc-link-lib=dylib={lib}");
     }
 }

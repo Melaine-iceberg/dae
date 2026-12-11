@@ -303,6 +303,10 @@ fn main() {
     build.compile("dae_qt_cpp");
 
     println!("cargo:rustc-link-search=native={}", libs.display());
+    // Qt ships frameworks, not .dylibs, on macOS: `-lQt6Core` finds nothing
+    // there. Link the frameworks by their unversioned names instead.
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-search=framework={}", libs.display());
     for lib in [
         "Qt6Core",
         "Qt6Gui",
@@ -311,6 +315,12 @@ fn main() {
         "Qt6QuickControls2",
         "Qt6Network",
     ] {
+        #[cfg(target_os = "macos")]
+        println!(
+            "cargo:rustc-link-lib=framework={}",
+            lib.strip_prefix("Qt6").unwrap_or(lib)
+        );
+        #[cfg(not(target_os = "macos"))]
         println!("cargo:rustc-link-lib=dylib={lib}");
     }
 
