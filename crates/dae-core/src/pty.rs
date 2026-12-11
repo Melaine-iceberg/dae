@@ -1821,9 +1821,10 @@ mod tests {
             b"a"
         );
         vt.write(b"\x1b[<u\x1b[?9001l");
+        // Legacy again (application-cursor form: ?1h from above is still on).
         assert_eq!(
             vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false, None),
-            b"\x1b[A"
+            b"\x1bOA"
         );
 
         // Focus reporting (mode 1004).

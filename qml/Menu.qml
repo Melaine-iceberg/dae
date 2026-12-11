@@ -75,7 +75,9 @@ Item {
         NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
     }
 
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: root.Window.window
+    // qmllint enable incompatible-type
     readonly property bool nativePopup: Shell.popupUsesNativePopup()
     readonly property real dpr: (popupWindow.screen !== null
         && popupWindow.screen.devicePixelRatio > 0)
@@ -121,8 +123,10 @@ Item {
     Connections {
         target: Qt.application
         function onStateChanged(): void {
+            // qmllint disable missing-property
             if (root.shown && Qt.application.state !== Qt.ApplicationActive)
                 root.close()
+            // qmllint enable missing-property
         }
     }
 
@@ -585,7 +589,9 @@ Item {
                     list.resetScroll()
                 }
                 function headerHasFocus(): bool {
+                    // qmllint disable missing-property
                     return headerLoader.item !== null && headerLoader.item.activeFocus
+                    // qmllint enable missing-property
                 }
                 function takeFocus(): void {
                     list.takeFocus()

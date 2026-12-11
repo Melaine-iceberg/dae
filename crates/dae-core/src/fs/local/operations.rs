@@ -2654,6 +2654,23 @@ fn remove_entry(path: &Path) -> Result<(), FileSystemError> {
     Ok(())
 }
 
+/// Every other platform deletes through the generic recursive removal
+/// above; the descriptor walks are Linux- and Windows-specific.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn delete_entry(
+    path: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    if let Some(control) = progress.control() {
+        control.gate()?;
+    }
+
+    progress.begin_entry(path);
+    remove_entry(path)?;
+    progress.advance(path);
+    Ok(())
+}
+
 /// Windows deletes through the same find walk the listing uses: the kind of
 /// every child comes from `WIN32_FIND_DATAW`, so the recursive pass has no
 /// `stat` per entry, and files are unlinked with POSIX semantics.
@@ -2988,7 +3005,10 @@ mod tests {
         }
 
         // One byte per second: the first chunk is written and then the copy
-        // sleeps, which leaves the cancel plenty of room to land.
+        // sleeps, which leaves the cancel plenty of room to land. Merge is
+        // what routes every platform through the throttled chunk loop; the
+        // non-merge path uses the OS copy and can finish a small tree
+        // before the cancel arrives.
         let control = Arc::new(TransferControl::new(Some(1)));
         let progress = Controlled {
             inner: TestProgress::new(),
@@ -3000,7 +3020,7 @@ mod tests {
             std::thread::spawn(move || {
                 let mut journal = Vec::new();
                 let outcome = copy_entries_with_progress(
-                    vec![(source, ConflictAction::Fail)],
+                    vec![(source, ConflictAction::Merge)],
                     destination,
                     &progress,
                     &mut journal,
@@ -3012,7 +3032,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         control.cancel();
         let (outcome, journal) = worker.join().expect("copy thread");
-        assert!(matches!(outcome, Err(FileSystemError::Cancelled(_))));
+        assert!(matches!(outcome, Err(FileSystemError::Cancelled(_))), "outcome: {outcome:?}");
         assert!(
             journal
                 .iter()
@@ -3958,6 +3978,7 @@ mod tests {
         fs::symlink_metadata(path).expect("stat fixture").ino()
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_preserves_hardlinks_across_subdirectories_and_selected_roots() {
         let root = hardlink_fixture("tree");
@@ -4003,6 +4024,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_waiting_hardlink_copy_observes_cancellation_without_a_partial_target() {
         use std::os::unix::fs::MetadataExt;
@@ -4069,6 +4091,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_missing_hardlink_primary_falls_back_to_an_independent_copy() {
         let root = hardlink_fixture("fallback");
@@ -4098,6 +4121,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_template_copy_preserves_hardlinks() {
         let root = hardlink_fixture("template");
@@ -4115,6 +4139,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_merge_keeps_existing_hardlinks_and_copies_new_names_independently() {
         let root = hardlink_fixture("merge");
@@ -4148,6 +4173,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn undo_and_redo_rebuild_the_hardlink_relationship() {
         use crate::fs::undo::{Operation, execute_redo, execute_undo};
@@ -4188,6 +4214,7 @@ mod tests {
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_cross_device_move_copy_does_not_link_then_delete_the_source() {
         let root = hardlink_fixture("cross-device");

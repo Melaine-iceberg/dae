@@ -141,7 +141,9 @@ Item {
             BackdropWindow {
                 id: tipWindow
 
+                // qmllint disable incompatible-type
                 hostWindow: root.Window.window
+                // qmllint enable incompatible-type
                 darkTheme: Theme.dark
                 cornerRadius: Theme.radiusMd
                 nonActivating: true

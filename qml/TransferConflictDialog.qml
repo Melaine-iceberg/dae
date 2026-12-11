@@ -69,7 +69,7 @@ FocusScope {
         dark: root.dark
         accessibleTitle: root.Accessible.name
         panelWidth: Math.min(520, root.width - 48)
-        panelHeight: content.implicitHeight + 36
+        panelHeight: conflictBody.implicitHeight + 36
         radius: Theme.radiusXl
 
         // Dismissing the scrim cancels the whole batch, which is what the Tauri
@@ -78,7 +78,7 @@ FocusScope {
         onEscapePressed: Workspace.cancelConflict(Workspace.conflictJobId)
 
         Column {
-            id: content
+            id: conflictBody
             x: 18
             y: 18
             width: parent.width - 36

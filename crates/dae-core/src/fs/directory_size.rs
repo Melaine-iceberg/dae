@@ -829,7 +829,7 @@ mod tests {
         // scheduler hiccup from deciding the answer.
         for _ in 0..2 {
             assert_eq!(find_walk().1, expected);
-            assert_eq!(ignore_walk().1, expected);
+            assert_eq!(ignore_walk().1, expected.logical_bytes);
         }
         let mut find_samples = Vec::new();
         let mut ignore_samples = Vec::new();

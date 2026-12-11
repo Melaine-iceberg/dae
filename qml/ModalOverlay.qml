@@ -25,7 +25,9 @@ FocusScope {
     default property alias content: panelBody.data
     readonly property Item focusScope: modalScope
     readonly property Window overlayWindow: modalWindow
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: frame.Window.window
+    // qmllint enable incompatible-type
 
     signal scrimCanceled()
     signal escapePressed()

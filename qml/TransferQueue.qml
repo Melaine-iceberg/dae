@@ -43,7 +43,9 @@ Item {
         NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
     }
 
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: root.Window.window
+    // qmllint enable incompatible-type
 
     visible: false
     Accessible.ignored: true

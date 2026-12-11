@@ -870,7 +870,9 @@ Item {
 
     readonly property bool completionsOpen: bar.visible && bar.editing && bar.completions.length > 0
     readonly property bool useWindowCompletion: Shell.supportsPositionedOverlays()
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: bar.Window.window
+    // qmllint enable incompatible-type
     property var completionBounds: ({
         "gx": 0,
         "gy": 0,

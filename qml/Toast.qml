@@ -21,7 +21,9 @@ Item {
     /// Three is what the bottom band can hold without covering the listing.
     readonly property int maxVisible: 3
     readonly property bool useWindowOverlay: Shell.supportsPositionedOverlays()
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: root.Window.window
+    // qmllint enable incompatible-type
 
     signal undoRequested()
 

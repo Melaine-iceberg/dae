@@ -2581,7 +2581,7 @@ Item {
                         rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
 
                         Behavior on rotation {
-                            NumberAnimation { duration: Motion.snap; easing.type: Easing.OutCubic }
+                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
                         }
                     }
 
@@ -2592,9 +2592,11 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         preventStealing: true
                         Accessible.role: Accessible.Button
+                        // qmllint disable missing-property
                         Accessible.name: row.treeExpanded
                             ? qsTr("折叠文件夹 %1").arg(row.name)
                             : qsTr("展开文件夹 %1").arg(row.name)
+                        // qmllint enable missing-property
                         onPressed: function (mouse) {
                             mouse.accepted = true
                         }
@@ -2877,7 +2879,7 @@ Item {
                             id: compareBadgeLabel
                             anchors.centerIn: parent
                             text: row.compareLabel
-                            font.family: Theme.sans
+                            font.family: Theme.uiFamily
                             font.pixelSize: 10
                             font.weight: Font.DemiBold
                             color: row.compareBadgeColor

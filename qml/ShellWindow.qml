@@ -6369,7 +6369,7 @@ Window {
                                             ? qsTr("两栏目录完全一致")
                                             : CompareBridge.summaryText))
                                 color: CompareBridge.error !== "" ? Theme.danger : Theme.ink
-                                font.family: Theme.sans
+                                font.family: Theme.uiFamily
                                 font.pixelSize: Theme.typeCaption
                                 elide: Text.ElideRight
                             }
@@ -6387,7 +6387,7 @@ Window {
                             Rectangle {
                                 width: diffOnlyLabel.implicitWidth + 18
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 color: CompareBridge.diffOnly
                                     ? Theme.accentSoftStrong
                                     : (diffOnlyMouse.containsMouse ? Theme.hover : Theme.field)
@@ -6399,7 +6399,7 @@ Window {
                                     id: diffOnlyLabel
                                     anchors.centerIn: parent
                                     text: qsTr("只看差异")
-                                    font.family: Theme.sans
+                                    font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeMicro
                                     font.weight: CompareBridge.diffOnly ? Font.DemiBold : Font.Normal
                                     color: CompareBridge.diffOnly ? Theme.accent : Theme.inkSecondary
@@ -6420,7 +6420,7 @@ Window {
                             Rectangle {
                                 width: hashCheckLabel.implicitWidth + 18
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 color: CompareBridge.checkHashes
                                     ? Theme.accentSoft
                                     : (hashCheckMouse.containsMouse ? Theme.hover : Theme.field)
@@ -6432,7 +6432,7 @@ Window {
                                     id: hashCheckLabel
                                     anchors.centerIn: parent
                                     text: qsTr("SHA-256 校验")
-                                    font.family: Theme.sans
+                                    font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeMicro
                                     color: CompareBridge.checkHashes ? Theme.accent : Theme.inkSecondary
                                     Accessible.ignored: true
@@ -6455,7 +6455,7 @@ Window {
                             Rectangle {
                                 width: syncLRLabel.implicitWidth + 18
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
                                 opacity: enabled ? 1 : 0.45
                                 color: syncLRMouse.containsMouse ? Theme.hover : Theme.field
@@ -6467,7 +6467,7 @@ Window {
                                     id: syncLRLabel
                                     anchors.centerIn: parent
                                     text: qsTr("左 → 右")
-                                    font.family: Theme.sans
+                                    font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeMicro
                                     color: Theme.ink
                                     Accessible.ignored: true
@@ -6487,7 +6487,7 @@ Window {
                             Rectangle {
                                 width: syncRLLabel.implicitWidth + 18
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
                                 opacity: enabled ? 1 : 0.45
                                 color: syncRLMouse.containsMouse ? Theme.hover : Theme.field
@@ -6499,7 +6499,7 @@ Window {
                                     id: syncRLLabel
                                     anchors.centerIn: parent
                                     text: qsTr("右 → 左")
-                                    font.family: Theme.sans
+                                    font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeMicro
                                     color: Theme.ink
                                     Accessible.ignored: true
@@ -6519,7 +6519,7 @@ Window {
                             Rectangle {
                                 width: syncBiLabel.implicitWidth + 18
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
                                 opacity: enabled ? 1 : 0.45
                                 color: syncBiMouse.containsMouse ? Theme.hover : Theme.accentSoft
@@ -6531,7 +6531,7 @@ Window {
                                     id: syncBiLabel
                                     anchors.centerIn: parent
                                     text: qsTr("双向同步")
-                                    font.family: Theme.sans
+                                    font.family: Theme.uiFamily
                                     font.pixelSize: Theme.typeMicro
                                     font.weight: Font.DemiBold
                                     color: Theme.accent
@@ -6552,7 +6552,7 @@ Window {
                             Rectangle {
                                 width: 26
                                 height: 26
-                                radius: Theme.radiusPill
+                                radius: Theme.radiusFull
                                 color: closeCompareMouse.containsMouse ? Theme.hover : "transparent"
                                 Accessible.ignored: true
 

@@ -882,6 +882,7 @@ mod tests {
         parse_mountinfo(SAMPLE.as_bytes())
     }
 
+    #[cfg(unix)]
     #[test]
     fn mountinfo_rows_decode_root_options_and_super_options() {
         let mounts = sample();
@@ -894,6 +895,7 @@ mod tests {
         assert!(!home.read_only());
     }
 
+    #[cfg(unix)]
     #[test]
     fn escaped_mount_points_are_unescaped_before_matching() {
         let mounts = sample();
@@ -903,6 +905,7 @@ mod tests {
         assert_eq!(mount.source, "/dev/sda1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn longest_prefix_wins_and_is_component_wise() {
         let mounts = sample();
@@ -918,6 +921,7 @@ mod tests {
         assert!(mount_for_path(&mounts, Path::new("/no/such/root")).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stacked_mounts_resolve_to_the_last_entry() {
         let rows = "\
@@ -1109,6 +1113,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn snapper_config_resolution_prefers_subvolume_then_mount_point() {
         let mounts = sample();

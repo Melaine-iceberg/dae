@@ -37,7 +37,9 @@ Item {
         NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
     }
 
+    // qmllint disable incompatible-type
     readonly property Window hostWindow: root.Window.window
+    // qmllint enable incompatible-type
 
     property bool creating: false
     property bool createPending: false
@@ -152,8 +154,10 @@ Item {
     Connections {
         target: Qt.application
         function onStateChanged(): void {
+            // qmllint disable missing-property
             if (root.visible && Qt.application.state !== Qt.ApplicationActive)
                 root.close()
+            // qmllint enable missing-property
         }
     }
 
