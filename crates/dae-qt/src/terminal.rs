@@ -361,10 +361,26 @@ mod session_impl {
             consumed_mods: i32,
             text: String,
             composing: bool,
+            win32_vk: i32,
+            win32_scan: i32,
+            win32_extended: bool,
+            win32_has_char: bool,
+            win32_char: i32,
         ) -> bool {
             let Some(session) = self.session.as_ref() else {
                 return false;
             };
+            // The C++ side only fills these on Windows, from the native
+            // QKeyEvent; zeros mean the encoder derives the values itself.
+            let win32 = (win32_vk != 0 || win32_scan != 0 || win32_has_char).then_some(
+                dae_core::ghostty_vt::GhosttyKeyEventWin32 {
+                    virtual_key: win32_vk.clamp(0, i32::from(u16::MAX)) as u16,
+                    scan_code: win32_scan.clamp(0, i32::from(u16::MAX)) as u16,
+                    extended: win32_extended,
+                    has_unicode_char: win32_has_char,
+                    unicode_char: win32_char.clamp(0, i32::from(u16::MAX)) as u16,
+                },
+            );
             session
                 .key_event(
                     action,
@@ -374,6 +390,7 @@ mod session_impl {
                     unshifted.max(0) as u32,
                     &text,
                     composing,
+                    win32,
                 )
                 .unwrap_or(false)
         }

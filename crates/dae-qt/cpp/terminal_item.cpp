@@ -246,6 +246,38 @@ QString printableKeyText(const QKeyEvent* event, Qt::KeyboardModifiers modifiers
     return text;
 }
 
+/// Whether a Windows virtual-key code is an "extended" key in scan-code
+/// terms (Set 1 E0/E1-prefixed sequences), for when Qt's native scan code
+/// carries only the low byte.
+bool win32ExtendedKey(quint32 virtualKey, Qt::KeyboardModifiers modifiers)
+{
+    switch (virtualKey) {
+    case 0x13: // VK_PAUSE (E1 sequence)
+    case 0x21: // VK_PRIOR (Page Up)
+    case 0x22: // VK_NEXT (Page Down)
+    case 0x23: // VK_END
+    case 0x24: // VK_HOME
+    case 0x25: // VK_LEFT
+    case 0x26: // VK_UP
+    case 0x27: // VK_RIGHT
+    case 0x28: // VK_DOWN
+    case 0x2C: // VK_SNAPSHOT (Print Screen)
+    case 0x2D: // VK_INSERT
+    case 0x2E: // VK_DELETE
+    case 0x5B: // VK_LWIN
+    case 0x5C: // VK_RWIN
+    case 0x5D: // VK_APPS
+    case 0x6F: // VK_DIVIDE (numpad /)
+    case 0xA3: // VK_RCONTROL
+    case 0xA5: // VK_RMENU
+        return true;
+    case 0x0D: // VK_RETURN is extended only on the keypad
+        return modifiers.testFlag(Qt::KeypadModifier);
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
 TerminalItem::TerminalItem(QQuickItem* parent)
@@ -1106,11 +1138,46 @@ bool TerminalItem::sendKeyEvent(int action, QKeyEvent* event)
                               && modifiers.testFlag(Qt::ShiftModifier) && !text.isEmpty())
         ? (1 << 0)
         : 0;
+    // win32-input-mode data: what Windows itself reported for this key, so
+    // the encoder's records match conhost on every layout (VK_PROCESSKEY
+    // included). Windows only — elsewhere the zeros let the encoder derive
+    // the values, and mode 9001 cannot be set by a Unix program's output
+    // unless it asked for the records. The scan code is the low byte only;
+    // `extended` carries the E0 prefix Qt folds into the high byte on some
+    // paths, with the VK identity as fallback.
+    int win32Vk = 0;
+    int win32Scan = 0;
+    bool win32Extended = false;
+    bool win32HasChar = false;
+    int win32Char = 0;
+#if defined(Q_OS_WIN32)
+    const quint32 virtualKey = event->nativeVirtualKey();
+    const quint32 nativeScan = event->nativeScanCode();
+    win32Vk = int(virtualKey & 0xFFFF);
+    win32Scan = int(nativeScan & 0xFF);
+    win32Extended = (nativeScan & 0xFF00) != 0 || win32ExtendedKey(virtualKey, modifiers);
+    if (!text.isEmpty()) {
+        win32Char = int(text.at(0).unicode());
+        win32HasChar = true;
+        m_win32ReleaseChars[event->key()] = quint16(win32Char);
+    } else if (action == 0) {
+        // Releases carry no text of their own; Windows repeats the press's
+        // character, so replay the cached one and drop it.
+        const auto it = m_win32ReleaseChars.find(event->key());
+        if (it != m_win32ReleaseChars.end()) {
+            win32Char = int(it.value());
+            win32HasChar = true;
+            m_win32ReleaseChars.erase(it);
+        }
+    }
+#endif
     bool sent = false;
     QMetaObject::invokeMethod(m_session.data(), "sendKey", Q_RETURN_ARG(bool, sent),
                               Q_ARG(int, action), Q_ARG(int, ghosttyKey), Q_ARG(int, mods),
                               Q_ARG(int, int(unshifted)), Q_ARG(int, consumedMods),
-                              Q_ARG(QString, text), Q_ARG(bool, false));
+                              Q_ARG(QString, text), Q_ARG(bool, false), Q_ARG(int, win32Vk),
+                              Q_ARG(int, win32Scan), Q_ARG(bool, win32Extended),
+                              Q_ARG(bool, win32HasChar), Q_ARG(int, win32Char));
     return sent;
 }
 

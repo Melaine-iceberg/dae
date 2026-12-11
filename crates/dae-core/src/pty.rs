@@ -522,6 +522,9 @@ impl TerminalSession {
     /// Encodes and writes a key event via libghostty-vt's key encoder,
     /// following the terminal's active modes (cursor/keypad application,
     /// alt-esc prefix, backarrow, modifyOtherKeys, Kitty protocol).
+    /// `win32` carries the host-reported Windows key data (virtual key, scan
+    /// code, character) for win32-input-mode records; `None` for synthetic
+    /// events and non-Windows hosts.
     #[allow(clippy::too_many_arguments)]
     pub fn key_event(
         &self,
@@ -532,6 +535,7 @@ impl TerminalSession {
         unshifted_codepoint: u32,
         utf8: &str,
         composing: bool,
+        win32: Option<ghostty_vt::GhosttyKeyEventWin32>,
     ) -> Result<bool, String> {
         let bytes = {
             let mut state = self
@@ -546,6 +550,7 @@ impl TerminalSession {
                 unshifted_codepoint,
                 utf8,
                 composing,
+                win32,
             )
         };
         if bytes.is_empty() {
@@ -654,6 +659,7 @@ impl TerminalSession {
                     0,
                     "",
                     false,
+                    None,
                 );
                 (true, seq)
             }
@@ -1714,12 +1720,12 @@ mod tests {
 
         // Cursor up: normal vs DECCKM (?1h).
         assert_eq!(
-            vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false),
+            vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false, None),
             b"\x1b[A"
         );
         vt.write(b"\x1b[?1h");
         assert_eq!(
-            vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false),
+            vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false, None),
             b"\x1bOA"
         );
 
@@ -1732,7 +1738,8 @@ mod tests {
                 0,
                 b'c' as u32,
                 "",
-                false
+                false,
+                None
             ),
             b"\x03"
         );
@@ -1744,9 +1751,79 @@ mod tests {
                 0,
                 b'x' as u32,
                 "x",
-                false
+                false,
+                None
             ),
             b"\x1bx"
+        );
+
+        // win32-input-mode (mode 9001): ConPTY asks for it at boot, and the
+        // encoder follows the terminal's mode with host-reported Win32 data.
+        // Cs carries ENHANCED_KEY (0x100) for extended keys, as conhost does.
+        vt.write(b"\x1b[?9001h");
+        assert_eq!(
+            vt.encode_key(
+                ghostty_vt::KEY_ACTION_PRESS,
+                ghostty_vt::KEY_ARROW_UP,
+                0,
+                0,
+                0,
+                "",
+                false,
+                Some(ghostty_vt::GhosttyKeyEventWin32 {
+                    virtual_key: 0x26, // VK_UP
+                    scan_code: 0x48,
+                    extended: true,
+                    has_unicode_char: false,
+                    unicode_char: 0,
+                })
+            ),
+            b"\x1b[38;72;0;1;256;1_"
+        );
+        assert_eq!(
+            vt.encode_key(
+                ghostty_vt::KEY_ACTION_PRESS,
+                20, // GHOSTTY_KEY_A
+                0,
+                0,
+                b'a' as u32,
+                "a",
+                false,
+                Some(ghostty_vt::GhosttyKeyEventWin32 {
+                    virtual_key: 0x41, // VK_A
+                    scan_code: 0x1E,
+                    extended: false,
+                    has_unicode_char: true,
+                    unicode_char: b'a' as u16,
+                })
+            ),
+            b"\x1b[65;30;97;1;0;1_"
+        );
+        // Nonzero Kitty flags take precedence over win32-input-mode.
+        vt.write(b"\x1b[>1u");
+        assert_eq!(
+            vt.encode_key(
+                ghostty_vt::KEY_ACTION_PRESS,
+                20, // GHOSTTY_KEY_A
+                0,
+                0,
+                b'a' as u32,
+                "a",
+                false,
+                Some(ghostty_vt::GhosttyKeyEventWin32 {
+                    virtual_key: 0x41,
+                    scan_code: 0x1E,
+                    extended: false,
+                    has_unicode_char: true,
+                    unicode_char: b'a' as u16,
+                })
+            ),
+            b"a"
+        );
+        vt.write(b"\x1b[<u\x1b[?9001l");
+        assert_eq!(
+            vt.encode_key(ghostty_vt::KEY_ACTION_PRESS, ghostty_vt::KEY_ARROW_UP, 0, 0, 0, "", false, None),
+            b"\x1b[A"
         );
 
         // Focus reporting (mode 1004).

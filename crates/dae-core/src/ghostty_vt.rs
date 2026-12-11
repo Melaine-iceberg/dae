@@ -58,6 +58,9 @@ pub const TERMINAL_DATA_MODE: c_int = 37;
 pub const MODE_FOCUS_EVENT: u16 = 1004;
 pub const MODE_BRACKETED_PASTE: u16 = 2004;
 pub const MODE_ALT_SCREEN: u16 = 1047;
+/// `GHOSTTY_MODE_WIN32_INPUT`: the program (or ConPTY at boot) asked for
+/// win32-input-mode with `CSI ? 9001 h`.
+pub const MODE_WIN32_INPUT: u16 = 9001;
 
 /// The window title the shell last set with OSC 0/2 (`GhosttyString`).
 pub const TERMINAL_DATA_TITLE: c_int = 12;
@@ -318,6 +321,9 @@ pub const KEY_UNIDENTIFIED: c_int = 0;
 pub const KEY_ARROW_DOWN: c_int = 75;
 pub const KEY_ARROW_UP: c_int = 78;
 
+// GhosttyKeyEncoderOption
+pub const KEY_ENCODER_OPT_WIN32_INPUT: c_int = 9;
+
 // GhosttyMouseAction
 pub const MOUSE_ACTION_PRESS: c_int = 0;
 pub const MOUSE_ACTION_RELEASE: c_int = 1;
@@ -335,6 +341,22 @@ pub const MOUSE_BUTTON_FIVE: c_int = 5;
 pub const MOUSE_ENCODER_OPT_SIZE: c_int = 3;
 pub const MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: c_int = 4;
 pub const MOUSE_ENCODER_OPT_TRACK_LAST_CELL: c_int = 5;
+
+/// The `GhosttyKeyEventWin32` the host reports for a key: what Windows
+/// itself saw. Every field is optional — a zeroed struct clears the
+/// values and the encoder derives them from the bare key event.
+/// `scan_code` is the low byte only; `extended` carries the E0 prefix.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GhosttyKeyEventWin32 {
+    pub virtual_key: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+    pub has_unicode_char: bool,
+    pub unicode_char: u16,
+}
+
+const _: () = assert!(size_of::<GhosttyKeyEventWin32>() == 8);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -467,6 +489,11 @@ unsafe extern "C" {
         encoder: GhosttyKeyEncoder,
         terminal: GhosttyTerminal,
     ) -> GhosttyResult;
+    pub fn ghostty_key_encoder_set(
+        encoder: GhosttyKeyEncoder,
+        option: c_int,
+        value: *const c_void,
+    ) -> GhosttyResult;
     pub fn ghostty_key_encoder_encode(
         encoder: GhosttyKeyEncoder,
         event: GhosttyKeyEvent,
@@ -497,6 +524,10 @@ unsafe extern "C" {
     pub fn ghostty_key_event_set_unshifted_codepoint(
         event: GhosttyKeyEvent,
         codepoint: u32,
+    ) -> GhosttyResult;
+    pub fn ghostty_key_event_set_win32(
+        event: GhosttyKeyEvent,
+        win32: GhosttyKeyEventWin32,
     ) -> GhosttyResult;
     pub fn ghostty_mouse_encoder_new(
         allocator: *const c_void,
@@ -944,6 +975,10 @@ impl<U> Vt<U> {
 
     /// Encodes a key event using the terminal's active modes (cursor/keypad
     /// application, alt-esc prefix, backarrow, modifyOtherKeys, Kitty protocol).
+    /// When the terminal has win32-input-mode set (mode 9001), the encoder is
+    /// switched to Windows key records; `win32` carries the host-reported
+    /// virtual key/scan code/character for exact records, `None` (the
+    /// default for synthetic events) lets the encoder derive them.
     pub fn encode_key(
         &mut self,
         action: c_int,
@@ -953,9 +988,21 @@ impl<U> Vt<U> {
         unshifted_codepoint: u32,
         utf8: &str,
         composing: bool,
+        win32: Option<GhosttyKeyEventWin32>,
     ) -> Vec<u8> {
         unsafe {
             ghostty_key_encoder_set_from_terminal(self.key_encoder, self.terminal);
+            // set_from_terminal resets win32-input-mode off: the C API leaves
+            // the choice to the host because ConPTY sets mode 9001 for the
+            // life of the console. ConPTY also asks for it at boot, so
+            // following the terminal's mode 9001 is what Windows Terminal
+            // does; nonzero Kitty flags still take precedence in the encoder.
+            let win32_input = self.mode(MODE_WIN32_INPUT);
+            ghostty_key_encoder_set(
+                self.key_encoder,
+                KEY_ENCODER_OPT_WIN32_INPUT,
+                &win32_input as *const bool as *const c_void,
+            );
             ghostty_key_event_set_action(self.key_event, action);
             if ghostty_key_event_set_key(self.key_event, key) != GHOSTTY_SUCCESS {
                 ghostty_key_event_set_key(self.key_event, KEY_UNIDENTIFIED);
@@ -973,6 +1020,9 @@ impl<U> Vt<U> {
                 len: utf8.len(),
             };
             ghostty_key_event_set_utf8(self.key_event, text);
+            // The event object is reused across calls; a zeroed struct
+            // clears the previous call's Win32 values.
+            ghostty_key_event_set_win32(self.key_event, win32.unwrap_or_default());
 
             let mut buf = [0u8; 128];
             let mut written = 0usize;

@@ -17,6 +17,7 @@
 #include <QElapsedTimer>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QQuickPaintedItem>
@@ -215,6 +216,10 @@ private:
     QVector<TerminalCell> m_cells;
     QVector<SearchRect> m_searchRects;
     QString m_preedit;
+    /// The Unicode character of each key still held down, keyed by Qt key,
+    /// so a release (which carries no text) can replay the press's
+    /// character in its win32-input-mode record, as Windows does.
+    QHash<int, quint16> m_win32ReleaseChars;
     bool m_hasFrame = false;
     QTimer m_blink;
     bool m_blinkOn = true;
