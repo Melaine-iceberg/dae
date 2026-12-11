@@ -246,6 +246,7 @@ QString printableKeyText(const QKeyEvent* event, Qt::KeyboardModifiers modifiers
     return text;
 }
 
+#if defined(Q_OS_WIN32)
 /// Whether a Windows virtual-key code is an "extended" key in scan-code
 /// terms (Set 1 E0/E1-prefixed sequences), for when Qt's native scan code
 /// carries only the low byte.
@@ -278,6 +279,7 @@ bool win32ExtendedKey(quint32 virtualKey, Qt::KeyboardModifiers modifiers)
     }
 }
 
+#endif
 } // namespace
 
 TerminalItem::TerminalItem(QQuickItem* parent)
