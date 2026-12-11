@@ -1130,6 +1130,8 @@ fn main() {
     // Qt ships frameworks, not .dylibs, on macOS (see crates/dae-qt/build.rs).
     #[cfg(target_os = "macos")]
     println!("cargo:rustc-link-search=framework={}", libs.display());
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libs.display());
     for lib in ["Qt6Core", "Qt6Qml"] {
         #[cfg(target_os = "macos")]
         println!(

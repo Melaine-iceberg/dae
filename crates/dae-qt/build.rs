@@ -307,6 +307,8 @@ fn main() {
     // there. Link the frameworks by their unversioned names instead.
     #[cfg(target_os = "macos")]
     println!("cargo:rustc-link-search=framework={}", libs.display());
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libs.display());
     for lib in [
         "Qt6Core",
         "Qt6Gui",
