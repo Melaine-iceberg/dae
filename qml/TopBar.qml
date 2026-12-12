@@ -291,6 +291,8 @@ Item {
             return "home"
         if (tab.trash === true)
             return "trash"
+        if (tab.settings === true)
+            return "gear"
         const path = tab.listing ? String(tab.listing.path || "") : ""
         if (/^cloud:\/\//i.test(path))
             return "cloud"

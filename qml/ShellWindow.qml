@@ -203,14 +203,17 @@ Window {
     readonly property DirectoryListModel gitListing: activeTab !== null ? activeTab.listing : null
     readonly property bool trashActive: activeTab !== null && activeTab.trash
     readonly property bool overviewActive: activeTab !== null && activeTab.overview
+    readonly property bool settingsActive: activeTab !== null && activeTab.settings
     readonly property bool folderActive: activeTab !== null && activeTab.folder
-    /// The bar's label for the two non-folder surfaces. A folder tab keeps
+    /// The bar's label for the non-folder surfaces. A folder tab keeps
     /// using the breadcrumb trail or the path editor.
     readonly property string surfaceTitle: {
         if (trashActive)
             return qsTr("回收站")
         if (overviewActive)
             return qsTr("概览")
+        if (settingsActive)
+            return qsTr("设置")
         return ""
     }
     readonly property bool gitVisible: folderActive && gitListing !== null
@@ -568,7 +571,7 @@ Window {
     readonly property var config: configLoader.item
     readonly property bool modalOpen: menu.shown || namePrompt.shown
         || commandPalette.shown
-        || passwordDialog.shown || settingsPanel.shown || confirmDialog.shown
+        || passwordDialog.shown || confirmDialog.shown
         || connectDialog.shown || cloudDialog.shown || openWithDialog.shown
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || gitPanel.shown || quickPreview.open
@@ -667,6 +670,8 @@ Window {
             // The landing page's recents change as folders are visited; an
             // already-open overview tab must re-read them when it comes back.
             overviewModelInstance.refresh()
+        else if (root.settingsActive)
+            Qt.callLater(settingsView.takeFocus)
     }
 
     onActiveChanged: {
@@ -843,6 +848,8 @@ Window {
             Qt.callLater(fileList.takeFocus)
         else if (root.overviewActive)
             Qt.callLater(overviewView.takeFocus)
+        else if (root.settingsActive)
+            Qt.callLater(settingsView.takeFocus)
     }
 
     function addTab(path) {
@@ -1040,6 +1047,8 @@ Window {
             tab.openTrash()
         } else if (state.surface === "overview") {
             tab.openOverview()
+        } else if (state.surface === "settings") {
+            tab.openSettings()
         } else if (state.surface === "space" && !state.path) {
             // Sessions from older versions may still name a removed space.
             // Fall back to the overview rather than leaving an empty tab.
@@ -1814,6 +1823,34 @@ Window {
         root.activeTab.openOverview()
         overviewModelInstance.refresh()
         Qt.callLater(overviewView.takeFocus)
+    }
+
+    /// Settings is a tab of its own, the way Chrome's `chrome://settings` is:
+    /// one per window, and re-opening it activates the tab that is already
+    /// there instead of stacking copies. `page` names the sub-page to land
+    /// on; without one it is the main page, and merely re-pressing the
+    /// shortcut while already on it leaves the sub-page (and any field being
+    /// edited there) alone.
+    function openSettingsTab(page) {
+        const targetPage = page ? String(page) : "general"
+        for (let index = 0; index < root.tabs.length; index += 1) {
+            const tab = root.tabs[index]
+            if (tab !== null && tab.settings) {
+                if (root.activeIndex === index && !page) {
+                    settingsView.takeFocus()
+                    return
+                }
+                root.activeIndex = index
+                settingsView.activate(targetPage)
+                return
+            }
+        }
+        const tab = root.createTab("")
+        if (tab === null)
+            return
+        tab.openSettings()
+        root.insertTab(tab)
+        settingsView.activate(targetPage)
     }
 
     function trashTargetIds() {
@@ -2943,7 +2980,7 @@ Window {
         else if (id === "close-tab")
             root.closeTab(root.activeIndex)
         else if (id === "settings")
-            settingsPanel.open()
+            root.openSettingsTab()
         else if (id === "path-jump") {
             if (root.folderActive)
                 root.beginPathEditing()
@@ -3215,7 +3252,7 @@ Window {
         } else if (id === "manageWorkspaces") {
             root.openWorkspaceManager()
         } else if (id === "settings") {
-            settingsPanel.open()
+            root.openSettingsTab()
         } else if (id === "checkUpdates") {
             updateDialog.open()
         }
@@ -4978,6 +5015,8 @@ Window {
                 overviewView.takeFocus()
             else if (root.trashActive)
                 trashView.takeFocus()
+            else if (root.settingsActive)
+                settingsView.takeFocus()
             else if (root.splitActive && root.splitFocused && root.splitList !== null)
                 root.splitList.takeFocus()
             else
@@ -6084,7 +6123,8 @@ Window {
                             : (root.pathEditing ? "address" : "breadcrumb"))
                     interactive: root.folderActive
                     surfaceTitle: root.surfaceTitle
-                    surfaceGlyph: root.trashActive ? "trash" : "home"
+                    surfaceGlyph: root.settingsActive ? "gear"
+                        : (root.trashActive ? "trash" : "home")
                     isRemote: root.remoteLocation
                     isFavorite: root.currentFavorite
                     names: root.activeTab !== null
@@ -6251,7 +6291,10 @@ Window {
 
             Sidebar {
                 id: sidebar
-                width: root.sidebarVisible ? ExplorerPrefs.sidebarWidth : 0
+                // The settings tab carries its own navigation; the places
+                // sidebar beside it would be a second, competing one.
+                width: root.sidebarVisible && !root.settingsActive
+                    ? ExplorerPrefs.sidebarWidth : 0
                 height: parent.height
                 visible: width > 0
                 dark: root.dark
@@ -7393,6 +7436,41 @@ Window {
                     }
 
                     LazySurface {
+                        id: settingsView
+                        anchors.fill: parent
+                        // A tab page, not a dialog: built the first time a
+                        // settings tab shows, kept afterwards like the other
+                        // surfaces. `activate` is the old panel `open()`: it
+                        // (re)syncs the page's fields and lands on `page`.
+                        visible: root.settingsActive
+                        loadWhenShown: root.settingsActive
+                        surface: Component {
+                            SettingsPanel {
+                                anchors.fill: parent
+                                dark: root.dark
+                                accent: root.accent
+                                isMac: root.isMac
+                                shortcutMap: root.shortcutMap
+                                blurSupported: chrome.blurSupported
+                            }
+                        }
+
+                        // Read from the Escape and open-settings shortcuts'
+                        // `enabled`, which have to answer before the page
+                        // has ever been built.
+                        readonly property bool capturing: content !== null && content.capturing
+                        function activate(page: string): void {
+                            const panel = instantiate()
+                            if (panel !== null)
+                                panel.show(page)
+                        }
+                        function takeFocus() {
+                            if (content !== null)
+                                content.forceActiveFocus()
+                        }
+                    }
+
+                    LazySurface {
                         id: overviewView
                         anchors.fill: parent
                         // Like the trash view: built the first time the content
@@ -7778,6 +7856,8 @@ Window {
                             return bin + " · " + qsTr("已选 %1 项").arg(trashView.selectionCount)
                         return bin
                     }
+                    if (root.settingsActive)
+                        return qsTr("更改会立即生效")
                     if (root.searchActive) {
                         const search = root.searchMode === "content"
                             ? root.activeTab.contentSearch : root.activeTab.nameSearch
@@ -8891,33 +8971,6 @@ Window {
         }
     }
 
-    LazySurface {
-        id: settingsPanel
-        anchors.fill: parent
-        z: 1001
-        surface: Component {
-            SettingsPanel {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                isMac: root.isMac
-                shortcutMap: root.shortcutMap
-                blurSupported: chrome.blurSupported
-
-                onClosed: root.modalClosed()
-            }
-        }
-        // Read from the Escape shortcut's `enabled`, which has to answer while
-        // the panel does not exist.
-        readonly property bool capturing: content !== null && content.capturing
-        function open(): void {
-            instantiate().open();
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
 
     LazySurface {
         id: commandPalette
@@ -9325,8 +9378,8 @@ Window {
 
     Shortcut {
         sequence: root.shortcutSequence("app.openSettings")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: settingsPanel.open()
+        enabled: !root.modalOpen && !settingsView.capturing && sequence !== ""
+        onActivated: root.openSettingsTab()
     }
 
     Shortcut {
@@ -9514,7 +9567,7 @@ Window {
     /// shortcuts would race each other when two are visible.
     Shortcut {
         sequence: "Escape"
-        enabled: root.modalOpen && !settingsPanel.capturing
+        enabled: root.modalOpen && !settingsView.capturing
         onActivated: {
             // Dialogs first: a question that needs an answer owns Escape while
             // it is up. Menus come last, because they are the least modal
@@ -9554,8 +9607,6 @@ Window {
                 cloudDialog.dismiss()
             else if (connectDialog.shown)
                 connectDialog.dismiss()
-            else if (settingsPanel.shown)
-                settingsPanel.close()
             else if (confirmDialog.shown) {
                 confirmDialog.close()
                 root.confirmMode = ""

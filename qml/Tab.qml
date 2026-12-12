@@ -9,9 +9,9 @@ import dae 1.0
 QtObject {
     id: tab
 
-    /// What this tab is showing. A folder tab owns `listing`; the trash and
-    /// overview surfaces reuse the same tab so the tab strip keeps one stable
-    /// identity while the body swaps.
+    /// What this tab is showing. A folder tab owns `listing`; the trash,
+    /// overview and settings surfaces reuse the same tab so the tab strip
+    /// keeps one stable identity while the body swaps.
     property string surface: "folder"
     /// Pinned tabs survive "close others" and "close left/right", and the strip
     /// marks them with a signal dot. The flag is part of the session record.
@@ -21,11 +21,14 @@ QtObject {
     readonly property bool folder: surface === "folder"
     readonly property bool trash: surface === "trash"
     readonly property bool overview: surface === "overview"
+    readonly property bool settings: surface === "settings"
     property string title: {
         if (surface === "trash")
             return qsTr("回收站")
         if (surface === "overview")
             return qsTr("概览")
+        if (surface === "settings")
+            return qsTr("设置")
         return listing.path !== "" ? listing.path : qsTr("新标签页")
     }
     property DirectoryListModel listing: DirectoryListModel {}
@@ -151,6 +154,14 @@ QtObject {
         cancelSearch()
         listing.clearSelection()
         surface = "overview"
+    }
+
+    /// Shows the settings page. Like the overview it owns no listing of its
+    /// own; the window hosts one `SettingsPanel` for whichever tab shows it.
+    function openSettings() {
+        cancelSearch()
+        listing.clearSelection()
+        surface = "settings"
     }
 
     function cancelSearch() {

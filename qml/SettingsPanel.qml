@@ -8,15 +8,16 @@ import "Localize.js" as Localize
 import "Shortcut.js" as ShortcutJS
 import "DialogFocus.js" as DialogFocus
 
-// The settings document.
-//
-// The panel intentionally has no global "save" step: appearance, language and
-// shortcuts apply immediately, while the terminal typography page keeps its
-// own save button because a half-typed font size should not resize the live
-// terminal. Appearance, language, terminal typography and shortcuts live in
-// the shared `settings.toml`. The default-file-manager page changes an OS
-// association, so its buttons call the
-// platform immediately and its state is re-read whenever the page opens.
+// The settings document, hosted as a tab page (like `chrome://settings`):
+// ShellWindow owns the tab and shows this surface in the content stack, so
+// there is no dialog open/close and no "done" button — leaving settings is
+// closing its tab. Changes apply immediately, with one exception kept from
+// the dialog era: the terminal typography page has its own save button
+// because a half-typed font size should not resize the live terminal.
+// Appearance, language, terminal typography and shortcuts live in the
+// shared `settings.toml`. The default-file-manager page changes an OS
+// association, so its buttons call the platform immediately and its state
+// is re-read whenever the page opens.
 FocusScope {
     id: root
 
@@ -28,8 +29,6 @@ FocusScope {
     /// Windows materials are resolved per build by the native side.
     property bool blurSupported: true
 
-    signal closed()
-
     Keys.onTabPressed: function (event) {
         event.accepted = DialogFocus.cycle(root, true)
     }
@@ -37,8 +36,6 @@ FocusScope {
         event.accepted = DialogFocus.cycle(root, false)
     }
 
-    visible: false
-    z: 1001
     focus: visible
 
     Accessible.role: Accessible.Dialog
@@ -149,7 +146,6 @@ FocusScope {
     readonly property color hairline: Theme.hairline
     readonly property color fieldColor: Theme.field
     readonly property color panelColor: Theme.raised
-    readonly property color sidebarColor: Theme.chrome
     readonly property color hoverFill: Theme.hover
     readonly property color selectedFill: Theme.selection
 
@@ -173,6 +169,70 @@ FocusScope {
         : Workspace.defaultManagerIsRegistered
             ? Theme.warning
             : Theme.inkSecondary
+
+    /// What the sidebar search can find: one entry per section, landing on
+    /// that section's page. Keywords carry the row labels and the stored
+    /// preference names, because those are the words a user remembers.
+    readonly property var settingsIndex: [
+        { page: "general", title: qsTr("浏览与交互"),
+          keywords: "单击打开 双击打开 打开方式 直接键入 跳行定位 即时过滤 时间显示 大小单位 新建标签页 启动时恢复标签页 会话 singleClickOpen typingAction timestampFormat sizeUnits newTabTarget restoreSession" },
+        { page: "general", title: qsTr("复制与移动"),
+          keywords: "复制 移动 元数据 权限 ACL 保留完整元数据 preserveCopyMetadata" },
+        { page: "general", title: qsTr("图形渲染"),
+          keywords: "Vulkan 渲染后端 GPU QSG_RHI_BACKEND vulkanRhi" },
+        { page: "general", title: qsTr("删除与安全确认"),
+          keywords: "删除 移到回收站 永久删除 确认 confirmTrash confirmDelete" },
+        { page: "general", title: qsTr("工具栏按钮"),
+          keywords: "工具栏按钮 快捷按钮 地址栏右侧 toolbarLeading toolbarTrailing toolbarExtras" },
+        { page: "general", title: qsTr("默认文件管理器"),
+          keywords: "默认应用 默认文件管理器 注册 系统关联 defaultManager" },
+        { page: "appearance", title: qsTr("颜色"),
+          keywords: "主题 深色 浅色 跟随系统 强调色 自定义色 取色 界面语言 语言 theme accent language customAccent" },
+        { page: "appearance", title: qsTr("网格与密度"),
+          keywords: "界面密度 紧凑 标准 宽松 缩略图形状 文件大小单位 density gridThumb sizeUnits" },
+        { page: "appearance", title: qsTr("界面"),
+          keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections" },
+        { page: "appearance", title: qsTr("背景"),
+          keywords: "背景图 背景图片 遮罩 壁纸 backgroundImage backgroundDim" },
+        { page: "appearance", title: qsTr("字体"),
+          keywords: "界面字体 等宽字体 字体族名 uiFont monoFont" },
+        { page: "terminal", title: qsTr("终端"),
+          keywords: "终端 字号 行高 字体 Shell 选中即复制 terminalFontSize terminalLineHeight terminalShell terminalProfile copyOnSelect" },
+        { page: "shortcuts", title: qsTr("快捷键"),
+          keywords: "快捷键 绑定 录制 清除绑定 恢复默认 shortcut" },
+        { page: "actions", title: qsTr("外部动作"),
+          keywords: "外部动作 程序 参数 预设 自定义动作 actions" },
+        { page: "tags", title: qsTr("标签"),
+          keywords: "标签 定义 颜色 导入 导出 重建索引 tags" },
+        { page: "logs", title: qsTr("日志"),
+          keywords: "日志 log 记录" }
+    ]
+    function pageTitleOf(pageId: string): string {
+        switch (pageId) {
+        case "appearance": return qsTr("外观与字体")
+        case "terminal": return qsTr("终端")
+        case "shortcuts": return qsTr("快捷键")
+        case "actions": return qsTr("外部动作")
+        case "tags": return qsTr("标签")
+        case "logs": return qsTr("日志")
+        default: return qsTr("常规与工具栏")
+        }
+    }
+
+    readonly property var searchResults: {
+        const query = settingsSearch.text.trim().toLowerCase()
+        if (query === "")
+            return []
+        const found = []
+        for (let index = 0; index < settingsIndex.length; index += 1) {
+            const entry = settingsIndex[index]
+            if (String(entry.title + " " + entry.keywords).toLowerCase().indexOf(query) >= 0)
+                found.push(entry)
+            if (found.length >= 8)
+                break
+        }
+        return found
+    }
 
     readonly property var themeOptions: [
         { value: "system", label: qsTr("跟随系统") },
@@ -384,9 +444,11 @@ FocusScope {
         return rows
     }
 
-    function open(): void {
-        root.visible = true
-        root.page = "general"
+    /// Lands on `pageId` with every page's fields re-synced from the stored
+    /// preferences. Called by the shell when the settings tab is opened or
+    /// re-activated, and once on completion for a session-restored tab.
+    function show(pageId: string): void {
+        root.page = pageId !== "" ? pageId : "general"
         root.captureId = ""
         root.shortcutError = ""
         root.terminalError = ""
@@ -403,10 +465,25 @@ FocusScope {
         })
     }
 
-    function close(): void {
-        root.visible = false
-        root.captureId = ""
-        root.closed()
+    /// The one way the sidebar, the search box and accessibility actions
+    /// change page, so the per-page refreshes live in exactly one place.
+    function goToPage(pageId: string): void {
+        root.page = pageId
+        root.shortcutError = ""
+        if (settingsSearch.text !== "")
+            settingsSearch.text = ""
+        if (pageId === "terminal")
+            root.syncTerminalFields()
+        else if (pageId === "general")
+            Workspace.refreshDefaultManager()
+        else if (pageId === "actions")
+            root.refreshActions()
+    }
+
+    Component.onCompleted: {
+        root.syncTerminalFields()
+        root.syncFontFields()
+        Workspace.refreshDefaultManager()
     }
 
     function syncTerminalFields(): void {
@@ -694,6 +771,34 @@ FocusScope {
     // being recorded that handler is disabled and the capture layer cancels
     // instead of closing the whole panel.
 
+    /// One section's rows on one raised plate, the way Chrome groups a
+    /// settings sub-page: 12 dp corners, a hairline edge, and rows inset so
+    /// their dividers stop short of the card edge. The default property
+    /// feeds the inner column, so a section reads as plain rows between
+    /// `SettingsCard { ... }` braces.
+    component SettingsCard: Rectangle {
+        id: card
+
+        property int contentSpacing: 0
+        default property alias content: cardColumn.data
+
+        width: parent ? parent.width : 0
+        height: cardColumn.implicitHeight + 16
+        radius: Theme.radiusLg
+        color: Theme.raised
+        border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+        border.color: root.hairline
+
+        Column {
+            id: cardColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            spacing: card.contentSpacing
+        }
+    }
+
     /// §11.7: settings is a page, and every key-value row carries the control
     /// on the right and a per-row default beside it.
     component SettingsRow: Item {
@@ -702,6 +807,9 @@ FocusScope {
         property string label
         property string description
         property bool showReset: true
+        /// The last row of a card carries no divider: the card's own edge
+        /// closes the group.
+        property bool showSeparator: true
         default property alias control: controlHost.data
         signal reset()
 
@@ -810,6 +918,7 @@ FocusScope {
         }
 
         Rectangle {
+            visible: setting.showSeparator
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -831,74 +940,198 @@ FocusScope {
         onTriggered: root.fontStatus = ""
     }
 
-    // A full page, not a dialog: the chrome bar stays live so the window can
-    // still be moved and closed; everything below it belongs to settings.
+    // A full page, not a dialog: the shell's tab strip, toolbar and status
+    // bar stay live around it; everything between them belongs to settings.
+    // The page sits on the tonal well (`inset`) so the raised section cards
+    // read as plates on it, the way Chrome's settings content floats on
+    // its grey ground.
     Rectangle {
         id: panel
         anchors.fill: parent
-        anchors.topMargin: Theme.shellTitle
-        color: Theme.hasBackground ? Theme.content : Theme.canvas
+        color: Theme.inset
         clip: true
 
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-        }
-
         // ---------------------------------------------------------------- nav
+        // Chrome's settings rail: a title, a search pill, then destinations
+        // with icons whose selection is a full pill. No divider — the page
+        // ground continues under the rail.
         Rectangle {
             id: sidebar
-            width: 200
+            width: panel.width < 900 ? 216 : 264
             height: parent.height
-            color: root.sidebarColor
-
-            Rectangle {
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: Theme.ruleWidth(Screen.devicePixelRatio)
-                color: root.hairline
-            }
+            color: "transparent"
 
             Text {
-                x: 20
-                y: 20
+                x: 24
+                y: 22
                 text: qsTr("设置")
                 color: root.textColor
-                font.pixelSize: Theme.typeHeading
+                font.pixelSize: Theme.typeTitleLarge
                 font.weight: Font.Medium
             }
 
-            Text {
-                x: 20
-                y: 46
-                text: qsTr("dae · Qt 桌面壳")
-                color: root.faintColor
-                font.pixelSize: Theme.typeCaption
+            Rectangle {
+                id: searchField
+
+                // Above the nav column: the results popup hangs over it.
+                z: 20
+
+                x: 16
+                y: 62
+                width: parent.width - 32
+                height: 40
+                radius: 20
+                color: root.fieldColor
+                border.width: 1
+                border.color: settingsSearch.activeFocus
+                    ? root.accent : Theme.outlineVariant
+
+                Glyph {
+                    x: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    height: 18
+                    kind: "search"
+                    tint: root.mutedColor
+                }
+
+                TextInput {
+                    id: settingsSearch
+
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: qsTr("搜索设置")
+
+                    anchors.left: parent.left
+                    anchors.leftMargin: 40
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.textColor
+                    selectionColor: root.accent
+                    selectedTextColor: Theme.inkOnAccent
+                    font.pixelSize: Theme.typeBody
+                    selectByMouse: true
+                    clip: true
+                    onAccepted: {
+                        if (root.searchResults.length > 0)
+                            root.goToPage(root.searchResults[0].page)
+                    }
+                    Keys.onEscapePressed: text = ""
+                }
+
+                Text {
+                    // displayText, not text: during IME composition the
+                    // preedit string renders in the field while text is
+                    // still empty, and the hint would print through it.
+                    visible: settingsSearch.displayText === ""
+                    x: 40
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("搜索设置")
+                    color: root.faintColor
+                    font.pixelSize: Theme.typeBody
+                }
+
+                Rectangle {
+                    visible: settingsSearch.text.trim() !== ""
+                        && root.searchResults.length > 0
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.bottom
+                    anchors.topMargin: 6
+                    height: searchResultsColumn.implicitHeight + 12
+                    radius: Theme.radiusLg
+                    color: Theme.raised
+                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+                    border.color: root.hairline
+                    z: 10
+
+                    Column {
+                        id: searchResultsColumn
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.topMargin: 6
+                        spacing: 2
+
+                        Repeater {
+                            model: root.searchResults
+
+                            delegate: Rectangle {
+                                id: searchResultRow
+
+                                required property var modelData
+
+                                width: parent.width
+                                height: 40
+                                radius: 20
+                                color: searchResultMouse.containsMouse
+                                    ? root.hoverFill : "transparent"
+
+                                Accessible.role: Accessible.Button
+                                Accessible.name: searchResultRow.modelData.title
+                                Accessible.onPressAction:
+                                    root.goToPage(searchResultRow.modelData.page)
+
+                                Text {
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - resultPageLabel.width - 32
+                                    text: searchResultRow.modelData.title
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeBody
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    id: resultPageLabel
+
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: root.pageTitleOf(searchResultRow.modelData.page)
+                                    color: root.faintColor
+                                    font.pixelSize: Theme.typeCaption
+                                    elide: Text.ElideRight
+                                }
+
+                                MouseArea {
+                                    id: searchResultMouse
+
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked:
+                                        root.goToPage(searchResultRow.modelData.page)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Column {
-                x: 8
-                y: 80
-                width: parent.width - 16
+                x: 16
+                y: 118
+                width: parent.width - 32
                 spacing: 4
 
-                NavItem { label: qsTr("常规与工具栏"); value: "general" }
-                NavItem { label: qsTr("外观与字体"); value: "appearance" }
-                NavItem { label: qsTr("终端"); value: "terminal" }
-                NavItem { label: qsTr("快捷键"); value: "shortcuts" }
-                NavItem { label: qsTr("外部动作"); value: "actions" }
-                NavItem { label: qsTr("标签"); value: "tags" }
-                NavItem { label: qsTr("日志"); value: "logs" }
+                NavItem { label: qsTr("常规与工具栏"); value: "general"; glyph: "gear" }
+                NavItem { label: qsTr("外观与字体"); value: "appearance"; glyph: "eye" }
+                NavItem { label: qsTr("终端"); value: "terminal"; glyph: "terminal" }
+                NavItem { label: qsTr("快捷键"); value: "shortcuts"; glyph: "list" }
+                NavItem { label: qsTr("外部动作"); value: "actions"; glyph: "external" }
+                NavItem { label: qsTr("标签"); value: "tags"; glyph: "tag" }
+                NavItem { label: qsTr("日志"); value: "logs"; glyph: "text" }
             }
         }
 
         // ------------------------------------------------------------ content
         Item {
             id: content
-            x: sidebar.width + 1
-            width: parent.width - sidebar.width - 1
-            height: parent.height - footer.height
+            x: sidebar.width
+            width: parent.width - sidebar.width
+            height: parent.height
 
             // --------------------------------------------------------- general
             Flickable {
@@ -917,7 +1150,7 @@ FocusScope {
 
                     x: 24
                     y: 20
-                    width: Math.min(760, Math.max(320, content.width - 48))
+                    width: Math.min(880, Math.max(320, content.width - 48))
                     spacing: 0
 
                     Text {
@@ -947,6 +1180,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("项目打开方式")
                         description: qsTr("控制单击文件或文件夹时的默认动作（按 Ctrl / Shift 仍可多选）。")
@@ -1054,6 +1288,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("启动时恢复标签页")
+                        showSeparator: false
                         description: qsTr("下次打开应用时恢复上次退出前打开的文件夹标签。")
                         onReset: ExplorerPrefs.setBool("restoreSession", true)
 
@@ -1071,6 +1306,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1084,9 +1320,13 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
                     }
 
-                    SettingsRow {
+                    SettingsCard {
+                        visible: Qt.platform.os === "linux"
+
+                        SettingsRow {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("保留完整元数据")
+                        showSeparator: false
                         description: qsTr("本地复制和跨磁盘移动时保留权限、ACL、扩展属性及纳秒时间戳。关闭可加快大量小文件的复制，但目标文件只获得基本权限。")
                         onReset: Workspace.applyPreserveCopyMetadata(true)
 
@@ -1104,6 +1344,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Text {
                         height: 34
@@ -1115,9 +1356,13 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
                     }
 
-                    SettingsRow {
+                    SettingsCard {
+                        visible: Qt.platform.os === "linux"
+
+                        SettingsRow {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("Vulkan 渲染后端")
+                        showSeparator: false
                         description: qsTr("让 Qt Quick 使用 Vulkan 后端（QSG_RHI_BACKEND=vulkan）绘制界面。修改后需要重启应用才生效；若环境中已设置 QSG_RHI_BACKEND，则以环境变量为准。")
                         onReset: ExplorerPrefs.setBool("vulkanRhi", false)
 
@@ -1135,6 +1380,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1147,6 +1393,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("移到回收站前确认")
                         description: qsTr("按 Delete 或从菜单删除本地文件时是否弹出确认窗口。")
@@ -1169,6 +1416,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("永久删除前确认")
+                        showSeparator: false
                         description: qsTr("使用 Shift+Delete 永久删除（无法撤回）时弹出确认窗口。")
                         onReset: ExplorerPrefs.setBool("confirmDelete", true)
 
@@ -1185,6 +1433,7 @@ FocusScope {
                                 onClicked: ExplorerPrefs.setBool("confirmDelete", true)
                             }
                         }
+                    }
                     }
 
                     Item { width: 1; height: 14 }
@@ -1208,6 +1457,7 @@ FocusScope {
 
                     Item { width: 1; height: 8 }
 
+                    SettingsCard {
                     Flow {
                         width: parent.width
                         spacing: 8
@@ -1237,6 +1487,7 @@ FocusScope {
                         label: qsTr("工具栏默认布局")
                         description: qsTr("恢复默认图标顺序并清空附加快捷按钮。")
                         showReset: false
+                        showSeparator: false
 
                         Rectangle {
                             width: 96
@@ -1271,6 +1522,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1293,6 +1545,7 @@ FocusScope {
 
                     Item { width: 1; height: 10 }
 
+                    SettingsCard {
                     Row {
                         height: Theme.controlXs
                         spacing: 7
@@ -1370,6 +1623,7 @@ FocusScope {
                         font.pixelSize: Theme.typeCaption
                         wrapMode: Text.WordWrap
                     }
+                    }
                 }
             }
 
@@ -1404,7 +1658,7 @@ FocusScope {
                     /// A settings page keeps a readable measure instead of
                     /// stretching rows to a 1200 dp window: the label and its
                     /// control stay one glance apart.
-                    width: Math.min(760, Math.max(320, content.width - 48))
+                    width: Math.min(880, Math.max(320, content.width - 48))
                     spacing: 0
 
                     Text {
@@ -1435,6 +1689,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("主题")
                         description: qsTr("跟随系统时，深浅色会随系统切换。")
@@ -1565,6 +1820,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("界面语言")
+                        showSeparator: false
                         description: qsTr("切换后整个窗口立即重新翻译。")
                         onReset: Appearance.chooseLanguage("system")
 
@@ -1582,6 +1838,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1595,6 +1852,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("界面密度")
                         description: qsTr("影响文件列表的行高与网格间距。")
@@ -1646,6 +1904,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("文件大小单位")
+                        showSeparator: false
                         description: qsTr("只影响显示；排序与比较仍用字节数。")
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
@@ -1667,6 +1926,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1680,6 +1940,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("动效方案")
                         description: qsTr("生动方案带弹簧过冲；标准方案平稳落入，不回弹。")
@@ -1781,6 +2042,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("主页小部件")
+                        showSeparator: false
                         description: qsTr("关闭一项后，概览页对应的分组整段隐藏。")
                         onReset: ExplorerPrefs.setString("hiddenHomeSections", "")
 
@@ -1804,6 +2066,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1817,6 +2080,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     SettingsRow {
                         label: qsTr("背景图")
                         description: qsTr("图片铺在列表后面，列表用半透明画布盖住它。")
@@ -1913,6 +2177,7 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("遮罩")
+                        showSeparator: false
                         description: qsTr("遮罩越高，背景图上的文字越清楚。")
                         onReset: ExplorerPrefs.setNumber("backgroundDim", 70)
 
@@ -1936,6 +2201,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
 
                     Item { width: 1; height: 14 }
 
@@ -1949,6 +2215,7 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
+                    SettingsCard {
                     Text {
                         width: Math.min(parent.width, 620)
                         text: qsTr("输入系统已安装的字体族名；留空使用内置字体。界面字体在重启后生效，等宽字体立即生效。")
@@ -2091,6 +2358,7 @@ FocusScope {
                         }
                     }
 
+                    }
                     Item { width: 1; height: 18 }
 
                     Rectangle {
@@ -2159,11 +2427,22 @@ FocusScope {
                     wrapMode: Text.WordWrap
                 }
 
-                ListView {
-                    id: shortcutList
+                Rectangle {
                     x: 24
                     y: root.shortcutError !== "" ? 92 : 76
-                    width: content.width - 48
+                    width: Math.min(880, content.width - 48)
+                    height: content.height - y - 8
+                    radius: Theme.radiusLg
+                    color: Theme.raised
+                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+                    border.color: root.hairline
+                }
+
+                ListView {
+                    id: shortcutList
+                    x: 40
+                    y: root.shortcutError !== "" ? 92 : 76
+                    width: Math.min(880, content.width - 48) - 32
                     height: content.height - y - 8
                     spacing: 2
                     clip: true
@@ -2518,10 +2797,11 @@ FocusScope {
                                         color: root.faintColor
                                         font.pixelSize: Theme.typeCaption
                                         elide: Text.ElideRight
-                                        visible: actionRow.editExtensions.length === 0
+                                        visible: actionExtInput.displayText === ""
                                     }
 
                                     TextInput {
+                                        id: actionExtInput
                                         Accessible.role: Accessible.EditableText
                                         Accessible.name: qsTr("动作扩展名")
                                         anchors.fill: parent
@@ -2555,10 +2835,11 @@ FocusScope {
                                         color: root.faintColor
                                         font.pixelSize: Theme.typeCaption
                                         elide: Text.ElideRight
-                                        visible: actionRow.editCategories.length === 0
+                                        visible: actionCatInput.displayText === ""
                                     }
 
                                     TextInput {
+                                        id: actionCatInput
                                         Accessible.role: Accessible.EditableText
                                         Accessible.name: qsTr("动作类别")
                                         anchors.fill: parent
@@ -2668,6 +2949,9 @@ FocusScope {
                         font.pixelSize: Theme.typeCaption
                         font.weight: Font.Medium
                     }
+
+                    SettingsCard {
+                        contentSpacing: 10
 
                     Flow {
                         width: parent.width
@@ -2839,10 +3123,11 @@ FocusScope {
                                 color: root.faintColor
                                 font.pixelSize: Theme.typeCaption
                                 elide: Text.ElideRight
-                                visible: root.newActionExtensions.length === 0
+                                visible: newActionExtInput.displayText === ""
                             }
 
                             TextInput {
+                                id: newActionExtInput
                                 Accessible.role: Accessible.EditableText
                                 Accessible.name: qsTr("新动作扩展名")
                                 anchors.fill: parent
@@ -2876,10 +3161,11 @@ FocusScope {
                                 color: root.faintColor
                                 font.pixelSize: Theme.typeCaption
                                 elide: Text.ElideRight
-                                visible: root.newActionCategories.length === 0
+                                visible: newActionCatInput.displayText === ""
                             }
 
                             TextInput {
+                                id: newActionCatInput
                                 Accessible.role: Accessible.EditableText
                                 Accessible.name: qsTr("新动作类别")
                                 anchors.fill: parent
@@ -2982,6 +3268,7 @@ FocusScope {
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -3012,6 +3299,17 @@ FocusScope {
                     color: root.mutedColor
                     font.pixelSize: Theme.typeCaption
                     wrapMode: Text.WordWrap
+                }
+
+                Rectangle {
+                    x: 8
+                    y: 74
+                    width: Math.min(content.width - 16, 896)
+                    height: 348
+                    radius: Theme.radiusLg
+                    color: Theme.raised
+                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+                    border.color: root.hairline
                 }
 
                 Text {
@@ -3363,9 +3661,19 @@ FocusScope {
                     lineHeight: Theme.leadingBody
                 }
 
-                ListView {
+                Rectangle {
                     x: 24; y: 172
-                    width: content.width - 48
+                    width: Math.min(880, content.width - 48)
+                    height: content.height - 256
+                    radius: Theme.radiusLg
+                    color: Theme.raised
+                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+                    border.color: root.hairline
+                }
+
+                ListView {
+                    x: 40; y: 172
+                    width: Math.min(880, content.width - 48) - 32
                     height: content.height - 256
                     clip: true
                     reuseItems: true
@@ -3530,6 +3838,17 @@ FocusScope {
                     lineHeight: Theme.leadingBody
                 }
 
+                Rectangle {
+                    x: 8
+                    y: 84
+                    width: Math.min(content.width - 16, 896)
+                    height: 278
+                    radius: Theme.radiusLg
+                    color: Theme.raised
+                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
+                    border.color: root.hairline
+                }
+
                 Text {
                     x: 24; y: 96
                     text: qsTr("日志目录")
@@ -3641,60 +3960,6 @@ FocusScope {
             }
         }
 
-        // ------------------------------------------------------------- footer
-        Rectangle {
-            id: footer
-            anchors.left: sidebar.right
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 52
-            color: "transparent"
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                color: root.hairline
-            }
-
-            Text {
-                x: 24
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.page === "appearance"
-                    ? qsTr("外观与等宽字体立即生效，界面字体修改后需重启生效")
-                    : qsTr("更改会立即生效")
-                color: root.faintColor
-                font.pixelSize: Theme.typeCaption
-            }
-
-            Rectangle {
-                anchors.right: parent.right
-                anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                width: 76
-                height: Theme.controlLg
-                radius: Theme.radiusSm
-                color: doneMouse.containsMouse
-                    ? Theme.accentHover : root.accent
-
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("完成")
-                    color: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeCaption
-                    font.weight: Theme.weightStrong
-                }
-
-                MouseArea {
-                    id: doneMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.close()
-                }
-            }
-        }
-
         // ------------------------------------------------------------ capture
         ModalOverlay {
             id: captureOverlay
@@ -3760,13 +4025,19 @@ FocusScope {
         id: nav
         property string label: ""
         property string value: ""
+        property string glyph: ""
 
         width: parent.width
-        height: 36
-        radius: Theme.radiusSm
+        height: 40
+        radius: 20
         color: root.page === nav.value
             ? root.selectedFill
             : (navMouse.containsMouse ? root.hoverFill : "transparent")
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
 
         /// The settings pages are a tab list: the label is the name and the
         /// current page is the selection.
@@ -3774,42 +4045,35 @@ FocusScope {
         Accessible.name: nav.label
         Accessible.selectable: true
         Accessible.selected: root.page === nav.value
-        Accessible.onPressAction: {
-            root.page = nav.value
-            root.shortcutError = ""
-            if (nav.value === "terminal")
-                root.syncTerminalFields()
-            else if (nav.value === "general")
-                Workspace.refreshDefaultManager()
-            else if (nav.value === "actions")
-                root.refreshActions()
+        Accessible.onPressAction: root.goToPage(nav.value)
+
+        Glyph {
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            width: 18
+            height: 18
+            kind: nav.glyph
+            tint: root.page === nav.value ? Theme.selectionInk : root.mutedColor
         }
 
         Text {
             anchors.left: parent.left
-            anchors.leftMargin: 14
+            anchors.leftMargin: 44
             anchors.verticalCenter: parent.verticalCenter
             text: nav.label
             color: root.page === nav.value ? Theme.selectionInk : root.mutedColor
-            font.pixelSize: Theme.typeRow
+            font.pixelSize: Theme.typeBody
             font.weight: root.page === nav.value
                 ? Theme.weightEmphasis : Font.Normal
+            elide: Text.ElideRight
         }
 
         MouseArea {
             id: navMouse
             anchors.fill: parent
             hoverEnabled: true
-            onClicked: {
-                root.page = nav.value
-                root.shortcutError = ""
-                if (nav.value === "terminal")
-                    root.syncTerminalFields()
-                else if (nav.value === "defaultManager")
-                    Workspace.refreshDefaultManager()
-                else if (nav.value === "actions")
-                    root.refreshActions()
-            }
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.goToPage(nav.value)
         }
     }
 
