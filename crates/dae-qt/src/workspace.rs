@@ -282,6 +282,7 @@ mod workspace_impl {
         terminal_font_family: String,
         shortcuts_json: String,
         log_directory: String,
+        crash_dump_directory: String,
         search_index_available: bool,
         open_with_picker_supported: bool,
         default_manager_supported: bool,
@@ -372,6 +373,9 @@ mod workspace_impl {
                 log_directory: crate::logging::app_log_directory()
                     .to_string_lossy()
                     .into_owned(),
+                crash_dump_directory: crate::crash::dump_directory()
+                    .to_string_lossy()
+                    .into_owned(),
                 search_index_available: dae_core::fs::search_index::backend().is_some(),
                 open_with_picker_supported: cfg!(any(target_os = "macos", target_os = "linux")),
                 default_manager_supported: cfg!(any(target_os = "macos", target_os = "linux", windows)),
@@ -435,6 +439,11 @@ mod workspace_impl {
         qproperty!("terminalFontFamily", Member = terminal_font_family, Notify = terminal_font_family_changed);
         qproperty!("shortcutsJson", Member = shortcuts_json, Notify = shortcuts_json_changed);
         qproperty!("logDirectory", Member = log_directory, Notify = log_directory_changed);
+        qproperty!(
+            "crashDumpDirectory",
+            Member = crash_dump_directory,
+            Notify = crash_dump_directory_changed
+        );
         qproperty!("searchIndexAvailable", Member = search_index_available, Notify = search_index_available_changed);
         qproperty!("openWithPickerSupported", Member = open_with_picker_supported, Notify = open_with_picker_supported_changed);
         qproperty!("defaultManagerSupported", Member = default_manager_supported, Notify = default_manager_supported_changed);
@@ -541,6 +550,8 @@ mod workspace_impl {
         #[qsignal]
         fn log_directory_changed(&mut self);
         #[qsignal]
+        fn crash_dump_directory_changed(&mut self);
+        #[qsignal]
         fn search_index_available_changed(&mut self);
         #[qsignal]
         fn open_with_picker_supported_changed(&mut self);
@@ -606,6 +617,7 @@ mod workspace_impl {
             set_terminal_font_family(String) => terminal_font_family, terminal_font_family_changed;
             set_shortcuts_json(String) => shortcuts_json, shortcuts_json_changed;
             set_log_directory(String) => log_directory, log_directory_changed;
+            set_crash_dump_directory(String) => crash_dump_directory, crash_dump_directory_changed;
             set_search_index_available(bool) => search_index_available, search_index_available_changed;
             set_open_with_picker_supported(bool) => open_with_picker_supported, open_with_picker_supported_changed;
             set_default_manager_supported(bool) => default_manager_supported, default_manager_supported_changed;
@@ -4146,16 +4158,6 @@ mod workspace_impl {
                 Ok(()) => self.set_status("Opened log directory".to_owned()),
                 Err(message) => self.set_last_error(message.to_owned()),
             }
-        }
-
-        /// Where `crash` writes `.dmp` files: beside the logs, so one folder
-        /// holds everything a bug report needs.
-        #[qslot]
-
-        fn crash_dump_directory(&self) -> String {
-            crate::crash::dump_directory()
-                .to_string_lossy()
-                .into_owned()
         }
 
         #[qslot]
