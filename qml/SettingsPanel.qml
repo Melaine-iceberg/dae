@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Dialogs
+import QtQuick.Shapes
 import QtQml.Models
 import Qt.labs.synchronizer
 import dae 1.0
@@ -187,7 +188,7 @@ FocusScope {
         { page: "general", title: qsTr("默认文件管理器"),
           keywords: "默认应用 默认文件管理器 注册 系统关联 defaultManager" },
         { page: "appearance", title: qsTr("颜色"),
-          keywords: "主题 深色 浅色 跟随系统 强调色 自定义色 取色 界面语言 语言 theme accent language customAccent" },
+          keywords: "主题 深色 浅色 设备 跟随系统 强调色 遵循设备 自定义色 取色 界面语言 语言 theme accent language customAccent" },
         { page: "appearance", title: qsTr("网格与密度"),
           keywords: "界面密度 紧凑 标准 宽松 缩略图形状 文件大小单位 density gridThumb sizeUnits" },
         { page: "appearance", title: qsTr("界面"),
@@ -235,23 +236,33 @@ FocusScope {
     }
 
     readonly property var themeOptions: [
-        { value: "system", label: qsTr("跟随系统") },
-        { value: "light", label: qsTr("浅色") },
-        { value: "dark", label: qsTr("深色") }
+        { value: "light", label: qsTr("浅色"), glyph: "sun" },
+        { value: "dark", label: qsTr("深色"), glyph: "moon" },
+        { value: "system", label: qsTr("设备"), glyph: "desktop" }
     ]
-    readonly property var accentOptions: [
-        { value: "system", label: qsTr("系统强调色") },
-        { value: "brand", label: qsTr("青蓝") },
-        { value: "custom", label: qsTr("自定义") }
-    ]
-    /// The seed palette offered when the accent source is "custom". Mid-tone
-    /// saturated hues: the M3 derivation guards every container/ink pair for
-    /// contrast, so any of these stays readable in both themes.
+    /// The seed palette behind the colour grid. Mid-tone saturated hues: the
+    /// M3 derivation guards every container/ink pair for contrast, so any of
+    /// these stays readable in both themes.
     readonly property var accentPalette: [
         "#007a7b", "#2563eb", "#4f46e5", "#7c3aed",
         "#c026d3", "#db2777", "#dc2626", "#ea580c",
         "#d97706", "#65a30d", "#16a34a", "#0891b2"
     ]
+    /// The grid's circles: the brand seed first (painted at its light tone,
+    /// so the swatch is the same schematic in both themes), then every custom
+    /// seed. The system accent has no circle — the follow-device switch
+    /// below the grid carries it, the way Chrome's panel splits the axes:
+    /// mode (light/dark/device) above, colour source below.
+    readonly property var accentSwatches: [
+        { seed: "#0b57d0", brand: true }
+    ].concat(root.accentPalette.map(function (seed) {
+        return { seed: seed, brand: false }
+    }))
+    /// A custom accent picked off-palette (the colour dialog), i.e. no
+    /// circle owns it; the eyedropper cell carries the selection badge then.
+    readonly property bool customAccentOffPalette:
+        Appearance.accent === "custom" && Appearance.customAccent !== ""
+        && root.accentPalette.indexOf(Appearance.customAccent) < 0
     readonly property var languageOptions: [
         { value: "system", label: qsTr("跟随系统") },
         { value: "zh-CN", label: qsTr("简体中文") },
@@ -1690,124 +1701,387 @@ FocusScope {
                     }
 
                     SettingsCard {
-                    SettingsRow {
-                        label: qsTr("主题")
-                        description: qsTr("跟随系统时，深浅色会随系统切换。")
-                        onReset: Appearance.chooseTheme("system")
-
-                        Row {
-                            spacing: 8
-
-                            Repeater {
-                                model: root.themeOptions
-                                delegate: ChoiceChip {
-                                    required property var modelData
-                                    label: modelData.label
-                                    selected: Appearance.theme === modelData.value
-                                    onClicked: Appearance.chooseTheme(modelData.value)
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsRow {
-                        label: qsTr("强调色")
-                        description: qsTr("“系统”读取桌面强调色，“青蓝”用自带色，“自定义”从调色盘选种色。")
-                        onReset: Appearance.chooseAccent("system")
-
-                        Row {
-                            spacing: 8
-
-                            Repeater {
-                                model: root.accentOptions
-                                delegate: ChoiceChip {
-                                    required property var modelData
-                                    label: modelData.label
-                                    selected: Appearance.accent === modelData.value
-                                    swatch: modelData.value === "brand" ? Theme.brandAccent
-                                        : modelData.value === "custom"
-                                            ? (Appearance.customAccent !== ""
-                                                ? Appearance.customAccent : Theme.accent)
-                                            : Workspace.accent
-                                    onClicked: Appearance.chooseAccent(modelData.value)
-                                }
-                            }
-                        }
-                    }
-
-                    /// The seed palette, revealed only while the accent source
-                    /// is "custom" so the row ladder stays 40 dp elsewhere.
-                    /// Picking a swatch re-derives every M3 role live.
+                    // Chrome's 自定义外观 panel, mapped onto the store's two
+                    // axes: the segmented control is Appearance.theme (设备
+                    // is "system"), a circle picks the accent seed (brand
+                    // first, then the custom palette), the eyedropper cell
+                    // opens the colour dialog, and the switch under the grid
+                    // is accent === "system" — Chrome's follow-device-colours
+                    // is the OS accent, separate from the light/dark mode.
+                    // Picking a circle while the switch is on therefore turns
+                    // it off: the accent source moves with the pick.
                     Item {
-                        visible: Appearance.accent === "custom"
                         width: parent.width
-                        height: visible ? paletteBody.implicitHeight + 12 : 0
+                        height: appearancePicker.implicitHeight + 20
 
                         Column {
-                            id: paletteBody
-                            width: parent.width
-                            spacing: 10
+                            id: appearancePicker
 
-                            Flow {
+                            x: 16
+                            y: 10
+                            /// Chrome's panel is a narrow column; in a wide
+                            /// card the same grid would stretch its tiles to
+                            /// banners, so the picker keeps a panel measure.
+                            width: Math.min(parent.width - 32, 560)
+                            spacing: 14
+
+                            // ── 浅色 / 深色 / 设备 ──────────────────────
+                            Rectangle {
                                 width: parent.width
-                                spacing: 8
+                                height: 44
+                                radius: height / 2
+                                color: Theme.canvas
+                                border.width: Theme.edgeWidth
+                                border.color: Theme.outlineVariant
 
-                                Repeater {
-                                    model: root.accentPalette
-                                    delegate: Rectangle {
-                                        id: accentSwatch
-                                        required property var modelData
-                                        property color hue: modelData
-                                        readonly property bool picked:
-                                            Appearance.customAccent === modelData
-                                        width: 26
-                                        height: 26
-                                        radius: 13
-                                        color: hue
-                                        border.width: picked ? 2 : 1
-                                        border.color: picked ? Theme.ink : Theme.outlineVariant
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    spacing: 0
 
-                                        Accessible.role: Accessible.RadioButton
-                                        Accessible.name: modelData
-                                        Accessible.checkable: true
-                                        Accessible.checked: picked
-                                        Accessible.onPressAction:
-                                            Appearance.chooseCustomAccent(modelData)
+                                    Repeater {
+                                        model: root.themeOptions
+                                        delegate: Rectangle {
+                                            id: segmentItem
+                                            required property var modelData
+                                            readonly property bool picked:
+                                                Appearance.theme === modelData.value
+                                            width: parent.width / 3
+                                            height: parent.height
+                                            radius: height / 2
+                                            color: segmentItem.picked
+                                                ? Theme.accent
+                                                : (segmentMouse.containsMouse
+                                                   ? Theme.hover : "transparent")
 
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            visible: accentSwatch.picked
-                                            width: 8
-                                            height: 8
-                                            radius: 4
-                                            color: Theme.readableInk(accentSwatch.hue)
-                                        }
+                                            Behavior on color {
+                                                enabled: Theme.motion
+                                                ColorAnimation {
+                                                    duration: Theme.motionFast
+                                                    easing.type: Theme.motionEaseEffects
+                                                }
+                                            }
 
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: Appearance.chooseCustomAccent(
-                                                accentSwatch.modelData)
+                                            Accessible.role: Accessible.RadioButton
+                                            Accessible.name: modelData.label
+                                            Accessible.checkable: true
+                                            Accessible.checked: segmentItem.picked
+                                            Accessible.onPressAction:
+                                                Appearance.chooseTheme(segmentItem.modelData.value)
+
+                                            activeFocusOnTab: true
+                                            Keys.onReturnPressed:
+                                                Appearance.chooseTheme(segmentItem.modelData.value)
+                                            Keys.onSpacePressed:
+                                                Appearance.chooseTheme(segmentItem.modelData.value)
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.margins: 2
+                                                radius: height / 2
+                                                color: "transparent"
+                                                border.width: 2
+                                                border.color: Theme.accent
+                                                visible: segmentItem.activeFocus
+                                            }
+
+                                            Row {
+                                                anchors.centerIn: parent
+                                                spacing: 8
+
+                                                Glyph {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: 16
+                                                    height: 16
+                                                    kind: segmentItem.picked
+                                                        ? "check" : segmentItem.modelData.glyph
+                                                    tint: segmentItem.picked
+                                                        ? Theme.inkOnAccent : Theme.inkSecondary
+                                                }
+
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: segmentItem.modelData.label
+                                                    color: segmentItem.picked
+                                                        ? Theme.inkOnAccent : root.mutedColor
+                                                    font.pixelSize: Theme.typeBody
+                                                    font.weight: segmentItem.picked
+                                                        ? Theme.weightStrong : Font.Normal
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: segmentMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: Appearance.chooseTheme(
+                                                    segmentItem.modelData.value)
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            Row {
+                            // ── 色圈网格 + 取色格 ───────────────────────
+                            Grid {
+                                width: parent.width
+                                columns: 4
                                 spacing: 8
 
-                                ChoiceChip {
-                                    label: qsTr("取色…")
-                                    onClicked: accentPicker.open()
+                                Repeater {
+                                    model: root.accentSwatches
+                                    delegate: Rectangle {
+                                        id: swatchTile
+                                        required property var modelData
+                                        readonly property bool picked: modelData.brand
+                                            ? Appearance.accent === "brand"
+                                            : Appearance.accent === "custom"
+                                              && Appearance.customAccent === modelData.seed
+                                        property color seed: modelData.seed
+                                        readonly property var hsl: Theme.rgbToHsl(swatchTile.seed)
+                                        // Chrome's circle is three tones of one
+                                        // hue: pale container on top, primary
+                                        // bottom-left, mid secondary bottom-right.
+                                        readonly property color toneTop:
+                                            Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.90, 1)
+                                        readonly property color toneLeft:
+                                            Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.40, 1)
+                                        readonly property color toneRight:
+                                            Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.68, 1)
+                                        width: (appearancePicker.width - 24) / 4
+                                        height: 84
+                                        radius: Theme.radiusLg
+                                        color: swatchMouse.containsMouse
+                                            ? Theme.fieldHover : Theme.inset
+
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.name: modelData.brand
+                                            ? qsTr("品牌色") : modelData.seed
+                                        Accessible.checkable: true
+                                        Accessible.checked: swatchTile.picked
+                                        Accessible.onPressAction: {
+                                            if (swatchTile.modelData.brand)
+                                                Appearance.chooseAccent("brand")
+                                            else
+                                                Appearance.chooseCustomAccent(swatchTile.modelData.seed)
+                                        }
+
+                                        activeFocusOnTab: true
+                                        Keys.onReturnPressed: swatchTile.pickedClicked()
+                                        Keys.onSpacePressed: swatchTile.pickedClicked()
+                                        function pickedClicked(): void {
+                                            if (swatchTile.modelData.brand)
+                                                Appearance.chooseAccent("brand")
+                                            else
+                                                Appearance.chooseCustomAccent(swatchTile.modelData.seed)
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.margins: 3
+                                            radius: Theme.radiusMd
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: Theme.accent
+                                            visible: swatchTile.activeFocus
+                                        }
+
+                                        Item {
+                                            id: swatchCircle
+
+                                            anchors.centerIn: parent
+                                            width: Math.min(58, parent.width - 24)
+                                            height: width
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: width / 2
+                                                color: swatchTile.toneRight
+                                            }
+
+                                            Shape {
+                                                anchors.fill: parent
+                                                preferredRendererType: Shape.CurveRenderer
+
+                                                // Top semicircle, then the
+                                                // bottom-left quadrant; the
+                                                // base circle shows through as
+                                                // the bottom-right quadrant.
+                                                ShapePath {
+                                                    strokeWidth: -1
+                                                    fillColor: swatchTile.toneTop
+                                                    startX: 0
+                                                    startY: swatchCircle.height / 2
+                                                    PathArc {
+                                                        x: swatchCircle.width
+                                                        y: swatchCircle.height / 2
+                                                        radiusX: swatchCircle.width / 2
+                                                        radiusY: swatchCircle.height / 2
+                                                        direction: PathArc.Clockwise
+                                                    }
+                                                }
+
+                                                ShapePath {
+                                                    strokeWidth: -1
+                                                    fillColor: swatchTile.toneLeft
+                                                    startX: swatchCircle.width / 2
+                                                    startY: swatchCircle.height / 2
+                                                    PathLine {
+                                                        x: 0
+                                                        y: swatchCircle.height / 2
+                                                    }
+                                                    PathArc {
+                                                        x: swatchCircle.width / 2
+                                                        y: swatchCircle.height
+                                                        radiusX: swatchCircle.width / 2
+                                                        radiusY: swatchCircle.height / 2
+                                                        direction: PathArc.Counterclockwise
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: swatchTile.picked
+                                                x: parent.width / 2 + parent.width * 0.3536 - width / 2
+                                                y: parent.height / 2 - parent.height * 0.3536 - height / 2
+                                                width: 22
+                                                height: 22
+                                                radius: width / 2
+                                                color: Theme.accent
+                                                border.width: 2
+                                                border.color: swatchTile.color
+
+                                                Glyph {
+                                                    anchors.centerIn: parent
+                                                    width: 12
+                                                    height: 12
+                                                    kind: "check"
+                                                    tint: Theme.inkOnAccent
+                                                }
+                                            }
+                                        }
+
+                                        ToolTip {
+                                            text: swatchTile.modelData.brand
+                                                ? qsTr("品牌色") : swatchTile.modelData.seed
+                                        }
+
+                                        MouseArea {
+                                            id: swatchMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: swatchTile.pickedClicked()
+                                        }
+                                    }
                                 }
 
+                                Rectangle {
+                                    id: pickerTile
+
+                                    readonly property bool picked: root.customAccentOffPalette
+                                    width: (appearancePicker.width - 24) / 4
+                                    height: 84
+                                    radius: Theme.radiusLg
+                                    color: pickerTile.picked ? Theme.selection
+                                        : (pickerMouse.containsMouse
+                                           ? Theme.fieldHover : Theme.inset)
+
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: qsTr("自定义颜色")
+                                    Accessible.checkable: true
+                                    Accessible.checked: pickerTile.picked
+                                    Accessible.onPressAction: accentPicker.open()
+
+                                    activeFocusOnTab: true
+                                    Keys.onReturnPressed: accentPicker.open()
+                                    Keys.onSpacePressed: accentPicker.open()
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: 3
+                                        radius: Theme.radiusMd
+                                        color: "transparent"
+                                        border.width: 2
+                                        border.color: Theme.accent
+                                        visible: pickerTile.activeFocus
+                                    }
+
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        width: 22
+                                        height: 22
+                                        kind: "eyedropper"
+                                        tint: pickerTile.picked
+                                            ? Theme.accent : Theme.inkSecondary
+                                    }
+
+                                    Rectangle {
+                                        visible: pickerTile.picked
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.rightMargin: 6
+                                        anchors.topMargin: 6
+                                        width: 22
+                                        height: 22
+                                        radius: width / 2
+                                        color: Theme.accent
+                                        border.width: 2
+                                        border.color: pickerTile.color
+
+                                        Glyph {
+                                            anchors.centerIn: parent
+                                            width: 12
+                                            height: 12
+                                            kind: "check"
+                                            tint: Theme.inkOnAccent
+                                        }
+                                    }
+
+                                    ToolTip {
+                                        text: Appearance.customAccent !== ""
+                                            ? Appearance.customAccent : qsTr("自定义颜色")
+                                    }
+
+                                    MouseArea {
+                                        id: pickerMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: accentPicker.open()
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                                color: root.hairline
+                            }
+
+                            // ── 遵循设备强调色 ──────────────────────────
+                            Item {
+                                width: parent.width
+                                height: 40
+
                                 Text {
+                                    anchors.left: parent.left
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: Appearance.customAccent !== ""
-                                        ? Appearance.customAccent : qsTr("未选择")
-                                    color: root.mutedColor
-                                    font.pixelSize: Theme.typeCaption
-                                    font.family: Theme.monoFamily
+                                    text: qsTr("遵循设备强调色")
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeBody
+                                }
+
+                                M3Switch {
+                                    id: followDeviceSwitch
+
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: Appearance.accent === "system"
+                                    Accessible.name: qsTr("遵循设备强调色")
+                                    onClicked: Appearance.chooseAccent(
+                                        Appearance.accent === "system" ? "brand" : "system")
                                 }
                             }
                         }
@@ -1816,6 +2090,13 @@ FocusScope {
                             id: accentPicker
                             onAccepted: Appearance.chooseCustomAccent(selectedColor)
                         }
+                    }
+
+                    Rectangle {
+                        x: 16
+                        width: Math.min(parent.width - 32, 560)
+                        height: Theme.ruleWidth(Screen.devicePixelRatio)
+                        color: root.hairline
                     }
 
                     SettingsRow {

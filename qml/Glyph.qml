@@ -33,7 +33,8 @@ Item {
     /// Files: "folder", "file", "image", "text", "code", "archive", "exe",
     /// "media", "link".
     /// Controls: "chevron" (and its left/up/down forms), "check", "close",
-    /// "refresh", "eye", "info", "copy", "cut", "paste", "pencil", "external",
+    /// "refresh", "eye", "sun", "moon", "eyedropper", "info", "copy", "cut",
+    /// "paste", "pencil", "external",
     /// "undo", "sort", "filter", "split", "extract", "arrowLeft", "arrowRight",
     /// "arrowUp", "arrowDown", "pause", "play", "windowMin", "windowMax",
     /// "windowClose", "windowFullScreen", "windowExitFullScreen".
