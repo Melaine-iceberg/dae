@@ -974,4 +974,75 @@ qmlpreview --verbose --resource target\debug\build\dae-app\<hash>\out\dae_resour
    `"return type var cannot be resolved"` 归零（`0`）。
 
 
+## 23. 冷启动测量与 QML 侧三条尝试（2026-12-15）
+
+> HEAD `0184a56`，release + AOT，Qt 6.12.1，D3D11，默认设置（`shellFirst=true`、
+> 字体预热开启）。每次新起进程、读到 `first-frame` 后结束；同批次交错测量。绝对值跨批次
+> 会漂（同机 `first-frame` 783 → 723 ms 都出现过），只引用配对结果。
+
+一次 7 对测量里基线 A 的中位（内部时钟，ms）：
+
+| 分段 | 起点 → 终点 | 耗时 |
+|---|---|---:|
+| 窗口初始化 | `qt-init` 48.6 → `shell` 193.1 | 144.5 |
+| 占位窗首帧 | `shell` 193.1 → `shell-frame` 356.1 | 163.0 |
+| 建树 | `shell-frame` 356.1 → `qml-root-completed` 650.0 | **293.9** |
+| 收尾 | `qml-root-completed` → `qml-loaded` 669.8 | 19.8 |
+| 模型 | `qml-loaded` → `qml-first-model` 743.7 | **73.9** |
+| 首帧 | `qml-first-model` → `first-frame` 783.4 | 39.7 |
+
+字体预热线程：`48.7` 启动，`font-db warm end` 208.0（159 ms），`cjk-warm end` 568.4
+（**360 ms**）；`qml-root-completed` 在预热结束后 82 ms 才完成，建树和首帧仍以这条线程为
+关键路径。外部 `spawn → first-frame` 822.7 ms。
+
+三项排除性测量：
+
+- 早期测量（`DAE_FONT_WARM=0`，7 轮）：外部 `first-frame` 995.3 → 1475.8 ms，直接多
+  ~480 ms，预热不能去掉。
+- overview 数据源在 release 下单独计时：`system_places` 3.35 ms，favorites / hidden /
+  recents / disks / tags 全部 < 0.5 ms；Tokio multi-thread runtime 构建 0.4 ms，
+  `spawn_blocking` 首跳 0.2 ms。`qml-loaded → qml-first-model` 的约 74 ms 不是数据构建，
+  是 GUI 线程在服务真实窗口的 show/render。
+- 软件后端（`QT_QUICK_BACKEND=software`，5 轮）：`shell-frame` 185.3 ms（−228），但
+  `qml-root-completed` 814.3 与 D3D11 的 810.4 相同，最终 `first-frame` 只差 ~30 ms——
+  `engine.load` 提前 228 ms 开始也被字体预热结束前的锁等待吃掉了。
+
+### 尝试 1（已回退）：CJK face 改在 GUI 线程构建
+
+把 `dae_qt_warm_font_database` 拆成 worker 只跑 `QFontDatabase::families()`、GUI 线程在
+`load_after_shell` 连接之后同步跑 `dae_qt_warm_cjk_face()`（试图利用等 `shell-frame` 的
+空档）。7 对交错 A/B，成对 `first-frame` 中位 **+212.6 ms**（0/7 变快），
+`shell-frame` 356.1 → 705.0、`qml-root-completed` 650.0 → 871.9。
+
+原因：GUI 线程在 `app.run()` 之前阻塞，占位窗的 expose/首帧同样拿不到事件循环，窗口首帧
+被拖到 face 建完之后；而 worker 方案本来就把 360 ms 的 face 构建和建树并行起来了。
+代码已全部还原。
+
+### 尝试 2（未实施）：占位窗提前创建
+
+`qt-init` 44.5 → `font-db warm begin` 44.7 → `shell` 177.8：占位窗在预热线程启动后
+0.2 ms 就开始创建。它之前的 `apply_fonts`（约 18 ms）是预热线程取得字体库锁的前提，
+占位窗又必须在 `enable_alpha` 之后；把占位窗挪到 `apply_fonts` 之前会把预热线程推迟
+约 145 ms，`first-frame` 净亏大于首像素收益。要再压首像素需要纯 Win32 占位窗 + 隐藏
+QQuickWindow 预热 D3D11 的独立改造，不属于调序。
+
+### 尝试 3（已保留）：补回 overview 的 `qml-first-list` 标记
+
+[`OverviewView.qml`](../qml/OverviewView.qml) 的 `Flickable` 补上 `onContentHeightChanged`
+里的 `Startup.mark("qml-first-list")`，与 `FileList`/`FileGrid` 同一契约（此前只有概览
+落地页没有这个标记，启动时间线缺一段）。5 对交错 A/B 外部 `first-frame` 中位差
+**+0.2 ms**（无回归）；单次运行的标记顺序：
+
+```
+qml-root-completed  609.7
+qml-loaded          626.5
+qml-first-model     680.7
+first-frame         716.0
+qml-first-list      716.4
+```
+
+`qml-first-list` 落在 `first-frame` 之后 0.3 ms：布局不是首帧的前置阻塞项；尾部剩余主要
+是首次真实窗口的 show/交换链管线，QML 侧没有可继续压缩的数据或布局开销。
+
+
 

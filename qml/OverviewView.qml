@@ -213,6 +213,11 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         contentWidth: width
         contentHeight: stack.height + 48
+        /// Startup split, same contract as the explorer views: the model marks
+        /// its publish point in Rust, this is the layout half.
+        onContentHeightChanged: if (root.visible && root.model !== null
+                                    && root.model.count > 0 && stack.height > 0)
+            Startup.mark("qml-first-list")
 
         Column {
             id: stack
