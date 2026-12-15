@@ -109,6 +109,14 @@ windows = { version = "0.62.2", features = [
   # MSIX package, which decides whether the portable updater may run at all.
   "Win32_Storage_Packaging_Appx",
   "Win32_System_Com",
+  # `fs::thumbnails::windows` decodes a video's first frame through an
+  # `IMFSourceReader` backed by a D3D11 video decoder and asks the shell's
+  # thumbnail cache before generating.
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Media_MediaFoundation",
   # `clipboard` reads the `STGMEDIUM` a virtual-file data object hands back.
   "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",

@@ -12,6 +12,7 @@
 #include <QFont>
 #include <QImageReader>
 #include <QMutexLocker>
+#include <QThreadPool>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygonF>
@@ -42,6 +43,11 @@ constexpr int kDefaultSize = 256;
 constexpr int kMaxSize = 2048;
 constexpr qint64 kMaxSourceBytes = 64LL * 1024 * 1024;
 constexpr int kCacheEntries = 256;
+// Two workers let a small image grid overlap decodes. Media Foundation's
+// H.264 decoder already uses several threads internally: 8 concurrent 4K
+// decodes were twice as slow as one at a time, and 4 workers measured slower
+// than 2 on both 1080p and 4K test clips.
+constexpr int kThumbnailThreads = 2;
 
 // Windows `FILE_ATTRIBUTE_*` bits that say reading the bytes will recall the
 // file from the cloud. `dae_qt_file_attributes` hands over the raw mask.
@@ -246,14 +252,72 @@ QImage decodePngWithWic(const QString& path)
 
 } // namespace
 
-ThumbnailImageProvider::ThumbnailImageProvider()
-    : QQuickImageProvider(QQuickImageProvider::Image)
+struct ThumbnailStore {
+    QMutex mutex;
+    QCache<QString, QImage> cache;
+    QThreadPool pool;
+
+    ThumbnailStore()
+    {
+        cache.setMaxCost(kCacheEntries);
+        pool.setMaxThreadCount(kThumbnailThreads);
+    }
+};
+
+namespace {
+
+/// The remote half of the thumbnail provider: bounded bytes from the vfs
+/// layer, decoded from memory the same way the local half decodes from disk.
+/// The revision in the URL (`v=mtime-size`) is the only freshness fact a
+/// remote source has, so it doubles as the cache key.
+QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& id,
+                   const QString& path, int dimension)
 {
-    m_cache.setMaxCost(kCacheEntries);
+    const QString key = QStringLiteral("%1|%2|%3|remote")
+                            .arg(path)
+                            .arg(dimension)
+                            .arg(revisionOf(id));
+    {
+        QMutexLocker locker(&store->mutex);
+        if (const QImage* cached = store->cache.object(key))
+            return *cached;
+    }
+
+    const rust::Vec<uint8_t> bytes =
+        dae_qt_fetch_remote_thumbnail(path.toStdString(), kMaxSourceBytes);
+    if (bytes.empty())
+        return {};
+
+    QBuffer buffer;
+    buffer.setData(reinterpret_cast<const char*>(bytes.data()),
+                   qint64(bytes.size()));
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setAutoTransform(true);
+    const QSize original = reader.size();
+    if (original.isValid() && original.width() > 0 && original.height() > 0) {
+        const QSize target = original.scaled(dimension, dimension, Qt::KeepAspectRatio);
+        if (target.isValid())
+            reader.setScaledSize(target);
+    }
+    QImage image = reader.read();
+    if (!image.isNull()
+        && (image.width() > dimension || image.height() > dimension)) {
+        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    }
+    if (image.isNull())
+        return {};
+
+    {
+        QMutexLocker locker(&store->mutex);
+        store->cache.insert(key, new QImage(image));
+    }
+    return image;
 }
 
-QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
-                                            const QSize& requestedSize)
+QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QString& id,
+                       const QSize& requestedSize)
 {
     const QString path = decodedPath(id);
     const int dimension = requestedDimension(id, requestedSize);
@@ -261,7 +325,7 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     // A network backend is not a file QFileInfo could stat; its bytes arrive
     // bounded from the vfs layer and its revision travels in the URL.
     if (!dae_qt_is_local_path(path.toStdString()))
-        return remoteImage(id, path, dimension, size);
+        return remoteImage(store, id, path, dimension);
 
     const QFileInfo info(path);
     if (!info.isFile() || !info.isReadable())
@@ -274,12 +338,9 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
                             .arg(info.size());
 
     {
-        QMutexLocker locker(&m_mutex);
-        if (const QImage* cached = m_cache.object(key)) {
-            if (size)
-                *size = cached->size();
+        QMutexLocker locker(&store->mutex);
+        if (const QImage* cached = store->cache.object(key))
             return *cached;
-        }
     }
 
     // A dehydrated Cloud Files placeholder reports its full cloud size, so the
@@ -361,70 +422,72 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     if (image.isNull())
         return {};
 
-    if (size)
-        *size = image.size();
-
     {
-        QMutexLocker locker(&m_mutex);
-        m_cache.insert(key, new QImage(image));
+        QMutexLocker locker(&store->mutex);
+        store->cache.insert(key, new QImage(image));
     }
     return image;
 }
 
-// The remote half of the thumbnail provider: bounded bytes from the vfs
-// layer, decoded from memory the same way the local half decodes from disk.
-// The revision in the URL (`v=mtime-size`) is the only freshness fact a
-// remote source has, so it doubles as the cache key.
-QImage ThumbnailImageProvider::remoteImage(const QString& id, const QString& path,
-                                           int dimension, QSize* size)
+class ThumbnailImageResponse final : public QQuickImageResponse
 {
-    const QString key = QStringLiteral("%1|%2|%3|remote")
-                            .arg(path)
-                            .arg(dimension)
-                            .arg(revisionOf(id));
+public:
+    ThumbnailImageResponse(std::shared_ptr<ThumbnailStore> store, QString id,
+                           QSize requestedSize)
+        : m_store(std::move(store))
+        , m_id(std::move(id))
+        , m_requestedSize(requestedSize)
     {
-        QMutexLocker locker(&m_mutex);
-        if (const QImage* cached = m_cache.object(key)) {
-            if (size)
-                *size = cached->size();
-            return *cached;
-        }
     }
 
-    const rust::Vec<uint8_t> bytes =
-        dae_qt_fetch_remote_thumbnail(path.toStdString(), kMaxSourceBytes);
-    if (bytes.empty())
-        return {};
-
-    QBuffer buffer;
-    buffer.setData(reinterpret_cast<const char*>(bytes.data()),
-                   qint64(bytes.size()));
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer);
-    reader.setAutoTransform(true);
-    const QSize original = reader.size();
-    if (original.isValid() && original.width() > 0 && original.height() > 0) {
-        const QSize target = original.scaled(dimension, dimension, Qt::KeepAspectRatio);
-        if (target.isValid())
-            reader.setScaledSize(target);
-    }
-    QImage image = reader.read();
-    if (!image.isNull()
-        && (image.width() > dimension || image.height() > dimension)) {
-        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                             Qt::SmoothTransformation);
-    }
-    if (image.isNull())
-        return {};
-
-    if (size)
-        *size = image.size();
-
+    QQuickTextureFactory* textureFactory() const override
     {
-        QMutexLocker locker(&m_mutex);
-        m_cache.insert(key, new QImage(image));
+        if (m_image.isNull())
+            return nullptr;
+        return QQuickTextureFactory::textureFactoryForImage(m_image);
     }
-    return image;
+
+    QString errorString() const override
+    {
+        return m_image.isNull() ? QStringLiteral("thumbnail unavailable") : QString();
+    }
+
+    void cancel() override
+    {
+        m_cancelled.store(true, std::memory_order_relaxed);
+    }
+
+    void run()
+    {
+        if (!m_cancelled.load(std::memory_order_relaxed))
+            m_image = renderThumbnail(m_store, m_id, m_requestedSize);
+        emit finished();
+    }
+
+private:
+    std::shared_ptr<ThumbnailStore> m_store;
+    QString m_id;
+    QSize m_requestedSize;
+    QImage m_image;
+    std::atomic<bool> m_cancelled{ false };
+};
+
+} // namespace
+
+ThumbnailImageProvider::ThumbnailImageProvider()
+    : QQuickAsyncImageProvider()
+    , m_store(std::make_shared<ThumbnailStore>())
+{
+}
+
+ThumbnailImageProvider::~ThumbnailImageProvider() = default;
+
+QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(
+    const QString& id, const QSize& requestedSize)
+{
+    auto* response = new ThumbnailImageResponse(m_store, id, requestedSize);
+    m_store->pool.start([response]() { response->run(); });
+    return response;
 }
 
 FileIconImageProvider::FileIconImageProvider()

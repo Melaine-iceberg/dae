@@ -24,27 +24,29 @@
 #include <QQuickImageProvider>
 #include <QString>
 #include <cstddef>
+#include <memory>
 
 class QQmlApplicationEngine;
 
 namespace dae_qt {
 
-class ThumbnailImageProvider : public QQuickImageProvider
+struct ThumbnailStore;
+
+// Async so a grid of videos decodes on several workers instead of queueing
+// behind one image-loading thread. The cache and worker pool live in a shared
+// store held by responses too, so a response can finish after the provider is
+// gone.
+class ThumbnailImageProvider : public QQuickAsyncImageProvider
 {
 public:
     ThumbnailImageProvider();
+    ~ThumbnailImageProvider() override;
 
-    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override;
+    QQuickImageResponse* requestImageResponse(const QString& id,
+                                              const QSize& requestedSize) override;
 
 private:
-    /// The remote half of `requestImage`: bounded bytes from the vfs layer,
-    /// decoded from memory. Split out because the local half's `QFileInfo`
-    /// guard and the revision sources differ.
-    QImage remoteImage(const QString& id, const QString& path, int dimension,
-                       QSize* size);
-
-    QMutex m_mutex;
-    QCache<QString, QImage> m_cache;
+    std::shared_ptr<ThumbnailStore> m_store;
 };
 
 // The OS icon provider.

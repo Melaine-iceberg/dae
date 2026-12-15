@@ -134,40 +134,10 @@ mod macos;
 use macos as backend;
 
 #[cfg(windows)]
-mod backend {
-    //! The shell's registered thumbnail handler, through `windows_image`.
-    //! `SIIGBF_THUMBNAILONLY` makes a file with no handler a miss rather than an
-    //! icon scaled up to thumbnail size.
+mod windows;
 
-    use std::time::SystemTime;
-
-    use super::Thumbnail;
-    use crate::fs::icons::BitmapLayout;
-
-    pub(super) fn extract(
-        path: &str,
-        size: u32,
-        _modified: Option<SystemTime>,
-        cache_only: bool,
-    ) -> Option<Thumbnail> {
-        let kind = if cache_only {
-            crate::fs::windows_image::ShellImage::ThumbnailCached
-        } else {
-            crate::fs::windows_image::ShellImage::Thumbnail
-        };
-        crate::fs::windows_image::shell_image_bitmap(path, size, kind).map(|bitmap| Thumbnail {
-            mime: "image/rgba8",
-            bytes: bitmap.bytes,
-            path: None,
-            bitmap: Some(BitmapLayout {
-                width: bitmap.width,
-                height: bitmap.height,
-                stride: bitmap.stride,
-                premultiplied: false,
-            }),
-        })
-    }
-}
+#[cfg(windows)]
+use windows as backend;
 
 /// No producer is written for this platform. Saying so is the difference between
 /// a view that falls back to its type glyph and one that fails to build.
