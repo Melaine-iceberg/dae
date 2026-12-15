@@ -2,6 +2,7 @@
 
 #include "dae-qt/src/icons.rs.h"
 #include "icon_image.h"
+#include "jpeg_thumbnail.h"
 #include "material_marks.h"
 
 #include <QFileInfo>
@@ -292,8 +293,13 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     // process, so the video this check would have rejected is still eligible
     // for a first frame — through the producer, not through a doomed probe.
     if (!cloudPlaceholder && info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
-        if (info.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
+        const QString suffix = info.suffix();
+        if (suffix.compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
             image = decodePngWithWic(path);
+        else if (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
+                 || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
+                 || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0)
+            image = decodeJpegExifThumbnail(path, dimension);
         if (image.isNull()) {
             QImageReader reader(path);
             reader.setAutoTransform(true);
