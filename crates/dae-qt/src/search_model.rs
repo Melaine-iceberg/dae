@@ -608,8 +608,15 @@ mod search_rows {
             let mut total: u64 = 0;
             let mut counted = false;
             if count > 0 {
-                for row in &self.rows {
-                    if !row.selected || row.kind != EntryKind::File {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let indices = selection.ensure_indices(rows);
+                for &index in indices {
+                    let Some(row) = rows.get(index) else {
+                        continue;
+                    };
+                    if row.kind != EntryKind::File {
                         continue;
                     }
                     if let Some(size) = row.size {
@@ -671,12 +678,21 @@ mod search_rows {
         }
 
         #[qslot]
-        fn selected_paths(&self) -> Vec<String> {
-            self.rows
-                .iter()
-                .filter(|row| row.selected)
-                .map(|row| row.path.clone())
-                .collect()
+        fn selected_paths(&mut self) -> Vec<String> {
+            if self.selection.count() == 0 {
+                return Vec::new();
+            }
+            let Self {
+                rows, selection, ..
+            } = self;
+            let indices = selection.ensure_indices(rows);
+            let mut paths = Vec::with_capacity(indices.len());
+            for &index in indices {
+                if let Some(row) = rows.get(index) {
+                    paths.push(row.path.clone());
+                }
+            }
+            paths
         }
 
         #[qslot]

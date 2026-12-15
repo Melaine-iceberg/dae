@@ -85,10 +85,16 @@ impl Selection {
     }
 
     /// The keys of every selected row. Allocates one key per selected row, so
-    /// it is a rebuild helper, not a per-click path.
-    pub(crate) fn selected_keys<T: SelectableRow>(&self, rows: &[T]) -> Vec<String> {
-        rows.iter()
-            .filter(|row| row.is_selected())
+    /// it is a rebuild helper, not a per-click path. Walks the cached indices
+    /// instead of every row when they are still valid.
+    pub(crate) fn selected_keys<T: SelectableRow>(&mut self, rows: &[T]) -> Vec<String> {
+        if self.count == 0 {
+            return Vec::new();
+        }
+        let indices = self.ensure_indices(rows);
+        indices
+            .iter()
+            .filter_map(|&index| rows.get(index))
             .map(|row| row.selection_key().to_owned())
             .collect()
     }
@@ -332,16 +338,33 @@ impl Selection {
         self.pending_keys = None;
     }
 
-    /// Takes the selected indices, rebuilding them from the row flags when a
-    /// row edit dropped them.
-    fn take_indices<T: SelectableRow>(&mut self, rows: &[T]) -> Vec<usize> {
-        self.indices.take().unwrap_or_else(|| {
-            rows.iter()
+    /// The selected indices, rebuilt from the row flags when a row edit
+    /// dropped them. Selection callers that only need the selected rows walk
+    /// this slice instead of rescanning the whole listing on every change.
+    pub(crate) fn ensure_indices<T: SelectableRow>(&mut self, rows: &[T]) -> &[usize] {
+        if self.indices.is_none() {
+            let rebuilt: Vec<usize> = rows
+                .iter()
                 .enumerate()
                 .filter(|(_, row)| row.is_selected())
                 .map(|(index, _)| index)
-                .collect()
-        })
+                .collect();
+            self.indices = Some(rebuilt);
+        }
+        self.indices.as_deref().unwrap_or(&[])
+    }
+
+    /// Takes the selected indices, rebuilding them from the row flags when a
+    /// row edit dropped them.
+    fn take_indices<T: SelectableRow>(&mut self, rows: &[T]) -> Vec<usize> {
+        if let Some(indices) = self.indices.take() {
+            return indices;
+        }
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_selected())
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn write<T: SelectableRow>(&mut self, rows: &mut [T], next: Vec<usize>) -> Vec<Run> {
@@ -674,6 +697,7 @@ mod tests {
         selection.invalidate();
         assert_eq!(selection.count(), 1);
         assert_eq!(selected(&rows), vec!["c"]);
+        assert_eq!(selection.selected_keys(&rows), vec!["c".to_owned()]);
         // The next click finds the selected row from the flags, not from the
         // index the click before the sort left behind.
         assert_eq!(selection.toggle(&mut rows, 1), vec![(1, 1)]);

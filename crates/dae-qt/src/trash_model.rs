@@ -347,12 +347,21 @@ mod rows {
 
         /// The selected system trash ids, in display order.
         #[qslot]
-        fn selected_ids(&self) -> Vec<String> {
-            self.rows
-                .iter()
-                .filter(|row| row.selected)
-                .map(|row| row.entry_id.clone())
-                .collect()
+        fn selected_ids(&mut self) -> Vec<String> {
+            if self.selection.count() == 0 {
+                return Vec::new();
+            }
+            let Self {
+                rows, selection, ..
+            } = self;
+            let indices = selection.ensure_indices(rows);
+            let mut ids = Vec::with_capacity(indices.len());
+            for &index in indices {
+                if let Some(row) = rows.get(index) {
+                    ids.push(row.entry_id.clone());
+                }
+            }
+            ids
         }
 
         fn apply_result(

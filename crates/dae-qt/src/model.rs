@@ -358,12 +358,17 @@ impl StoredRow {
 
 /// The selected files' byte total, as the action bar prints it. Directories
 /// are skipped on purpose: their size is the on-demand measurement, and a
-/// selection summary must not start a directory walk.
-fn selected_size_text(rows: &[StoredRow]) -> String {
+/// selection summary must not start a directory walk. Walk the selected
+/// indices rather than every row: a single click in a 120,000-row listing
+/// must not read the whole row table.
+fn selected_size_text(rows: &[StoredRow], indices: &[usize]) -> String {
     let mut total: u64 = 0;
     let mut counted = false;
-    for row in rows {
-        if !row.selected || row.kind != EntryKind::File {
+    for &index in indices {
+        let Some(row) = rows.get(index) else {
+            continue;
+        };
+        if row.kind != EntryKind::File {
             continue;
         }
         if let Some(size) = row.size {
@@ -2891,14 +2896,16 @@ mod rows {
                 return;
             }
             let mut paths: Vec<String> = Vec::with_capacity(last - first + 1);
-            for row in &self.rows[first..=last] {
+            let mut rows: Vec<usize> = Vec::with_capacity(last - first + 1);
+            for (offset, row) in self.rows[first..=last].iter().enumerate() {
                 let path = row.full_path(&self.base);
                 if !self.tags_cache.contains_key(&path) && !paths.contains(&path) {
                     paths.push(path);
+                    rows.push(first + offset);
                 }
             }
             if !paths.is_empty() {
-                self.start_tag_load(paths, false);
+                self.start_tag_load(paths, false, Some(rows));
             }
         }
 
@@ -2918,13 +2925,13 @@ mod rows {
             }
             // A tag edit can change a sort or grouping that reads the tags, so a
             // refresh also re-runs the order once the new ids are in.
-            self.start_tag_load(paths, false);
+            self.start_tag_load(paths, false, None);
         }
 
         /// Reads `paths`' tags on a blocking thread. Results carry the load's
         /// generation and the tag epoch; a load that started before an edit (or
         /// before a navigation) is dropped instead of repainting stale ids.
-        fn start_tag_load(&mut self, paths: Vec<String>, full: bool) {
+        fn start_tag_load(&mut self, paths: Vec<String>, full: bool, rows: Option<Vec<usize>>) {
             let generation = self.generation;
             let epoch = self.tag_generation;
             let thread = self.get_thread_handle();
@@ -2932,7 +2939,7 @@ mod rows {
                 let read = tokio::task::spawn_blocking(move || dae_core::fs::tags::tags_for(&paths));
                 if let Ok(entries) = read.await {
                     let _ = thread.invoke_mut(move |model| {
-                        model.adopt_tags(generation, epoch, full, entries)
+                        model.adopt_tags(generation, epoch, full, rows, entries)
                     });
                 }
             });
@@ -2943,7 +2950,7 @@ mod rows {
                 return;
             }
             let paths = tag_load_paths(&self.rows, &self.base);
-            self.start_tag_load(paths, true);
+            self.start_tag_load(paths, true, None);
         }
 
         fn adopt_tags(
@@ -2951,43 +2958,73 @@ mod rows {
             generation: u64,
             epoch: u64,
             full: bool,
+            rows: Option<Vec<usize>>,
             entries: Vec<dae_core::fs::tags::EntryTags>,
         ) {
             if self.generation != generation || self.tag_generation != epoch {
                 return;
             }
             let base = self.base.to_string();
-            let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-            let mut by_path: HashMap<String, Vec<String>> = HashMap::new();
-            for entry in entries {
-                self.tags_cache
-                    .insert(entry.path.clone(), entry.tag_ids.clone());
-                match entry.path.strip_prefix(base.as_str()) {
-                    Some(name) if !name.contains(['/', '\\']) => {
-                        by_name.insert(name.to_owned(), entry.tag_ids);
-                    }
-                    _ => {
-                        by_path.insert(entry.path, entry.tag_ids);
+            let hinted = match (full, rows) {
+                (false, Some(indices))
+                    if indices.len() == entries.len()
+                        && indices.iter().zip(&entries).all(|(&index, entry)| {
+                            self.rows
+                                .get(index)
+                                .is_some_and(|row| row_matches_path(row, &base, &entry.path))
+                        }) =>
+                {
+                    Some(indices)
+                }
+                _ => None,
+            };
+            if let Some(indices) = hinted {
+                let Self {
+                    rows,
+                    tags_cache,
+                    tag_definitions,
+                    ..
+                } = self;
+                for (index, entry) in indices.into_iter().zip(entries) {
+                    tags_cache.insert(entry.path.clone(), entry.tag_ids.clone());
+                    let row = &mut rows[index];
+                    if row.tag_ids != entry.tag_ids {
+                        set_row_tags(row, &entry.tag_ids, tag_definitions);
                     }
                 }
-            }
-            let definitions = self.tag_definitions.clone();
-            {
-                let Self {
-                    rows, tags_cache, ..
-                } = self;
-                for row in rows.iter_mut() {
-                    let ids = match by_name.get(row.name.as_str()) {
-                        Some(ids) => Some(ids),
-                        None => {
-                            let path = row.full_path(&base);
-                            by_path.get(&path).or_else(|| tags_cache.get(&path))
+            } else {
+                let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+                let mut by_path: HashMap<String, Vec<String>> = HashMap::new();
+                for entry in entries {
+                    self.tags_cache
+                        .insert(entry.path.clone(), entry.tag_ids.clone());
+                    match entry.path.strip_prefix(base.as_str()) {
+                        Some(name) if !name.contains(['/', '\\']) => {
+                            by_name.insert(name.to_owned(), entry.tag_ids);
                         }
-                    };
-                    if let Some(ids) = ids
-                        && row.tag_ids != *ids
-                    {
-                        set_row_tags(row, ids, &definitions);
+                        _ => {
+                            by_path.insert(entry.path, entry.tag_ids);
+                        }
+                    }
+                }
+                let definitions = self.tag_definitions.clone();
+                {
+                    let Self {
+                        rows, tags_cache, ..
+                    } = self;
+                    for row in rows.iter_mut() {
+                        let ids = match by_name.get(row.name.as_str()) {
+                            Some(ids) => Some(ids),
+                            None => {
+                                let path = row.full_path(&base);
+                                by_path.get(&path).or_else(|| tags_cache.get(&path))
+                            }
+                        };
+                        if let Some(ids) = ids
+                            && row.tag_ids != *ids
+                        {
+                            set_row_tags(row, ids, &definitions);
+                        }
                     }
                 }
             }
@@ -3314,7 +3351,7 @@ mod rows {
             let total = self.rows.len() as i32;
             self.set_loaded(total);
             if !tag_paths.is_empty() {
-                self.start_tag_load(tag_paths, false);
+                self.start_tag_load(tag_paths, false, None);
             }
         }
 
@@ -3640,19 +3677,25 @@ mod rows {
         }
 
         #[qslot]
-        fn selection_breakdown(&self) -> String {
+        fn selection_breakdown(&mut self) -> String {
             let mut folders = 0;
             let mut families: BTreeMap<&'static str, i32> = BTreeMap::new();
-            for row in &self.rows {
-                if !row.selected {
-                    continue;
-                }
-                match row.kind {
-                    EntryKind::Directory => folders += 1,
-                    EntryKind::File => {
-                        *families.entry(category_of(row.kind, &row.name)).or_insert(0) += 1;
+            if self.selection.count() > 0 {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let indices = selection.ensure_indices(rows);
+                for &index in indices {
+                    let Some(row) = rows.get(index) else {
+                        continue;
+                    };
+                    match row.kind {
+                        EntryKind::Directory => folders += 1,
+                        EntryKind::File => {
+                            *families.entry(category_of(row.kind, &row.name)).or_insert(0) += 1;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             format!(
@@ -3685,9 +3728,14 @@ mod rows {
         fn publish_selection_count(&mut self) {
             let count = self.selection.count();
             // No selection is the common case while a directory streams in, so it
-            // must not walk the rows just to publish an empty string.
+            // must not walk the rows just to publish an empty string. With a
+            // selection, walk only its cached indices rather than every row.
             let size = if count > 0 {
-                selected_size_text(&self.rows)
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let indices = selection.ensure_indices(rows);
+                selected_size_text(rows, indices)
             } else {
                 String::new()
             };
@@ -3803,10 +3851,22 @@ mod rows {
         }
 
         #[qslot]
-        fn selected_paths(&self) -> Vec<String> {
-            let mut paths = Vec::new();
-            for row in self.rows.iter().filter(|row| row.selected) {
-                paths.push(row.full_path(&self.base));
+        fn selected_paths(&mut self) -> Vec<String> {
+            if self.selection.count() == 0 {
+                return Vec::new();
+            }
+            let Self {
+                rows,
+                base,
+                selection,
+                ..
+            } = self;
+            let indices = selection.ensure_indices(rows);
+            let mut paths = Vec::with_capacity(indices.len());
+            for &index in indices {
+                if let Some(row) = rows.get(index) {
+                    paths.push(row.full_path(base));
+                }
             }
             paths
         }
@@ -5067,17 +5127,27 @@ fn row_edit(old: &[StoredRow], new: &[StoredRow]) -> (usize, usize, usize) {
     )
 }
 
+/// Whether `row` is the entry `row_for_path` would call `path` under `base`.
+fn row_matches_path(row: &StoredRow, base: &str, path: &str) -> bool {
+    match &row.path {
+        Some(full) => full == path,
+        None => path.strip_prefix(base) == Some(row.name.as_str()),
+    }
+}
+
 /// The row whose full path is `path`, or `None`.
 ///
 /// The normal row shape is `(base, name)`, so the comparison is a borrowed
 /// `strip_prefix` instead of building `base + name` for every row: a lookup on
 /// a 120,000-row listing used to allocate 120,000 `String`s, and it sits at the
-/// end of every model reset and on every Shift-click anchor.
+/// end of every model reset and on every Shift-click anchor. Strip the base
+/// once instead of comparing its prefix against every row.
 fn row_for_path(rows: &[StoredRow], base: &str, path: &str) -> Option<usize> {
+    let under_base = path.strip_prefix(base);
     rows.iter().position(|row| match &row.path {
         // A row outside the listing base carries its whole spelling.
         Some(full) => full == path,
-        None => path.strip_prefix(base) == Some(row.name.as_str()),
+        None => under_base == Some(row.name.as_str()),
     })
 }
 
@@ -5516,17 +5586,17 @@ mod tests {
 
     #[test]
     fn a_selection_summary_counts_files_and_skips_folders() {
-        let mut rows = vec![
+        let rows = vec![
             stored("a.bin", EntryKind::File, 100, 1, false),
             stored("b.bin", EntryKind::File, 250, 2, false),
             stored("folder", EntryKind::Directory, 0, 3, false),
         ];
-        for row in &mut rows {
-            row.selected = true;
-        }
-        assert_eq!(selected_size_text(&rows), crate::format::size(350));
-        rows.iter_mut().for_each(|row| row.selected = false);
-        assert_eq!(selected_size_text(&rows), "");
+        assert_eq!(
+            selected_size_text(&rows, &[0, 1, 2]),
+            crate::format::size(350)
+        );
+        assert_eq!(selected_size_text(&rows, &[2]), "");
+        assert_eq!(selected_size_text(&rows, &[]), "");
     }
 
     #[test]
