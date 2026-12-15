@@ -137,6 +137,33 @@ Item {
     readonly property int flowColumns: Math.max(1, Math.floor(
         Math.max(0, width - padding * 2) / (tileWidth + gapX)))
 
+    /// Only tiles near the viewport ask the image provider for a thumbnail.
+    /// `GridView`'s `cacheBuffer` keeps delegates warm for reuse, but an
+    /// `Image` inside an off-screen buffer tile still decodes its source
+    /// eagerly: opening a photo folder decoded every buffered row (155 tiles
+    /// for ~30 visible) before the user scrolled at all. One prefetched row
+    /// keeps the next row ready while scrolling without paying for the rest
+    /// of the buffer. `updateThumbWindow()` is called from the grid's scroll
+    /// and layout handlers so the per-tile binding only re-evaluates when the
+    /// window crosses a row boundary.
+    readonly property int thumbPrefetchRows: 1
+    property int thumbFirstIndex: 0
+    property int thumbLastIndex: -1
+
+    function updateThumbWindow(): void {
+        const cellH = Math.max(1, grid.cellHeight)
+        const firstRow = Math.max(0, Math.floor(
+            (grid.contentY - thumbPrefetchRows * cellH) / cellH))
+        const lastRow = Math.floor(
+            (grid.contentY + grid.height + thumbPrefetchRows * cellH) / cellH)
+        const first = firstRow * flowColumns
+        const last = (lastRow + 1) * flowColumns - 1
+        if (first !== thumbFirstIndex)
+            thumbFirstIndex = first
+        if (last !== thumbLastIndex)
+            thumbLastIndex = last
+    }
+
     function selectedPathList(): list<string> {
         return model !== null ? model.selectedPaths() : root.emptyList
     }
@@ -393,12 +420,21 @@ Item {
         /// them, and the buffer keeps a few rows of them warm above and below.
         reuseItems: true
         cacheBuffer: 1200
-        onContentYChanged: tileToolTip.hide()
+        onContentYChanged: {
+            tileToolTip.hide()
+            root.updateThumbWindow()
+        }
         onContentXChanged: tileToolTip.hide()
+        onWidthChanged: root.updateThumbWindow()
+        onHeightChanged: root.updateThumbWindow()
         /// The grid is the startup surface when the session opens in grid
         /// mode; the detail list marks the same stage when it is showing.
-        onContentHeightChanged: if (count > 0 && contentHeight > 0)
-            Startup.mark("qml-first-list")
+        onContentHeightChanged: {
+            if (count > 0 && contentHeight > 0)
+                Startup.mark("qml-first-list")
+            root.updateThumbWindow()
+        }
+        Component.onCompleted: root.updateThumbWindow()
         Keys.onPressed: function (event) {
             root.keyboardCursor = true
             if (root.keyHandler !== null && root.keyHandler(event))
@@ -432,6 +468,9 @@ Item {
             readonly property bool focusedCursor: grid.activeFocus
                 && root.keyboardCursor && cell.current
             readonly property bool hasThumbnail: cell.thumbnailSource !== ""
+            readonly property bool thumbWanted: cell.hasThumbnail
+                && cell.index >= root.thumbFirstIndex
+                && cell.index <= root.thumbLastIndex
             readonly property bool showImage: cell.hasThumbnail && cell.thumbReady
 
             GridView.onPooled: {
@@ -489,7 +528,7 @@ Item {
                 Loader {
                     id: thumbLoader
                     anchors.fill: parent
-                    active: cell.hasThumbnail
+                    active: cell.thumbWanted
                     visible: cell.showImage
                     Accessible.ignored: true
 
@@ -511,7 +550,7 @@ Item {
                             Image {
                                 id: thumbImage
                                 anchors.fill: parent
-                                source: cell.hasThumbnail ? cell.thumbnailSource : ""
+                                source: cell.thumbWanted ? cell.thumbnailSource : ""
                                 sourceSize.width: Math.round(root.thumbWidth * root.dpr)
                                 sourceSize.height: Math.round(root.thumbHeight * root.dpr)
                                 fillMode: Image.PreserveAspectCrop
