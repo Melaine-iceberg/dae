@@ -164,6 +164,10 @@ fn main() {
         println!("cargo:rustc-link-lib=gdi32");
         println!("cargo:rustc-link-lib=dwmapi");
         println!("cargo:rustc-link-lib=imm32");
+        // The thumbnail provider decodes PNGs through WIC; its COM calls need
+        // ole32 and the codec CLSIDs live in windowscodecs.
+        println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=windowscodecs");
     }
 
     #[cfg(target_os = "linux")]

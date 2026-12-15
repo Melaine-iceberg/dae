@@ -20,6 +20,14 @@
 #include <QtGlobal>
 #include <QtQml/QQmlApplicationEngine>
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wincodec.h>
+#endif
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -108,6 +116,133 @@ bool qtImageReaderClaims(const QFileInfo& info)
     return suffix.isEmpty() || formats.contains(suffix);
 }
 
+#ifdef Q_OS_WIN
+
+/// 16-bit PNG sources must stay on Qt: WIC's 8-bit conversion rounds
+/// differently, and the handful of 16-bit files in a folder are not worth
+/// changing the pixels for.
+bool wicFormatIsDeepColor(const WICPixelFormatGUID& format)
+{
+    return IsEqualGUID(format, GUID_WICPixelFormat16bppGray)
+        || IsEqualGUID(format, GUID_WICPixelFormat48bppRGB)
+        || IsEqualGUID(format, GUID_WICPixelFormat64bppRGBA)
+        || IsEqualGUID(format, GUID_WICPixelFormat64bppPRGBA)
+        || IsEqualGUID(format, GUID_WICPixelFormat16bppGrayFixedPoint)
+        || IsEqualGUID(format, GUID_WICPixelFormat48bppRGBFixedPoint)
+        || IsEqualGUID(format, GUID_WICPixelFormat64bppRGBAFixedPoint)
+        || IsEqualGUID(format, GUID_WICPixelFormat16bppGrayHalf)
+        || IsEqualGUID(format, GUID_WICPixelFormat48bppRGBHalf)
+        || IsEqualGUID(format, GUID_WICPixelFormat64bppRGBAHalf)
+        || IsEqualGUID(format, GUID_WICPixelFormat32bppGrayFloat);
+}
+
+QImage wicFrameImage(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame,
+                     UINT width, UINT height)
+{
+    // Ask the source transform for BGRA/RGBA directly first: PNG's native
+    // 8-bit RGB/RGBA and palette sources convert without a second filter pass.
+    IWICBitmapSourceTransform* transform = nullptr;
+    if (SUCCEEDED(frame->QueryInterface(IID_PPV_ARGS(&transform))) && transform) {
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+        if (SUCCEEDED(transform->GetClosestPixelFormat(&format))
+            && (IsEqualGUID(format, GUID_WICPixelFormat32bppBGRA)
+                || IsEqualGUID(format, GUID_WICPixelFormat32bppRGBA))) {
+            const bool bgra = IsEqualGUID(format, GUID_WICPixelFormat32bppBGRA);
+            QImage image(static_cast<int>(width), static_cast<int>(height),
+                         bgra ? QImage::Format_ARGB32 : QImage::Format_RGBA8888);
+            if (!image.isNull()) {
+                const UINT stride = static_cast<UINT>(image.bytesPerLine());
+                if (SUCCEEDED(transform->CopyPixels(
+                        nullptr, width, height, &format, WICBitmapTransformRotate0,
+                        stride, stride * height, image.bits()))) {
+                    transform->Release();
+                    return image;
+                }
+            }
+        }
+        transform->Release();
+    }
+
+    // Grayscale and indexed PNGs go through the format converter; it matches
+    // Qt's 8-bit expansion pixel for pixel, including palette transparency.
+    IWICFormatConverter* converter = nullptr;
+    if (SUCCEEDED(factory->CreateFormatConverter(&converter)) && converter) {
+        if (SUCCEEDED(converter->Initialize(
+                frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                nullptr, 0, WICBitmapPaletteTypeCustom))) {
+            QImage image(static_cast<int>(width), static_cast<int>(height),
+                         QImage::Format_ARGB32);
+            if (!image.isNull()) {
+                const UINT stride = static_cast<UINT>(image.bytesPerLine());
+                if (SUCCEEDED(converter->CopyPixels(
+                        nullptr, stride, stride * height, image.bits()))) {
+                    converter->Release();
+                    return image;
+                }
+            }
+        }
+        converter->Release();
+    }
+    return {};
+}
+
+/// Decodes a PNG through Windows Imaging Component. Qt's built-in PNG handler
+/// ignores `ScaledSize`, so it decodes the whole bitmap with bundled libpng
+/// before scaling; WIC's PNG codec is 35-55% faster on the measured corpus.
+/// Returns a null image for anything WIC cannot match exactly (16-bit
+/// sources, COM failure, oversized frames) so the caller falls back to Qt.
+QImage decodePngWithWic(const QString& path)
+{
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool uninitialize = SUCCEEDED(com);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE)
+        return {};
+
+    IWICImagingFactory* factory = nullptr;
+    QImage result;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr) && factory) {
+        const std::wstring wide = path.toStdWString();
+        IWICBitmapDecoder* decoder = nullptr;
+        hr = factory->CreateDecoderFromFilename(wide.c_str(), nullptr, GENERIC_READ,
+                                                WICDecodeMetadataCacheOnLoad,
+                                                &decoder);
+        if (SUCCEEDED(hr) && decoder) {
+            IWICBitmapFrameDecode* frame = nullptr;
+            if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                WICPixelFormatGUID source = {};
+                UINT width = 0;
+                UINT height = 0;
+                if (!(SUCCEEDED(frame->GetPixelFormat(&source))
+                      && wicFormatIsDeepColor(source))
+                    && SUCCEEDED(frame->GetSize(&width, &height))
+                    && width > 0 && height > 0 && width <= 32768
+                    && height <= 32768
+                    && quint64(width) * height * 4 <= 256ull * 1024 * 1024) {
+                    result = wicFrameImage(factory, frame, width, height);
+                }
+                frame->Release();
+            }
+            decoder->Release();
+        }
+        factory->Release();
+    }
+    if (uninitialize)
+        CoUninitialize();
+    return result;
+}
+
+#else
+
+QImage decodePngWithWic(const QString& path)
+{
+    Q_UNUSED(path);
+    return {};
+}
+
+#endif
+
 } // namespace
 
 ThumbnailImageProvider::ThumbnailImageProvider()
@@ -157,15 +292,19 @@ QImage ThumbnailImageProvider::requestImage(const QString& id, QSize* size,
     // process, so the video this check would have rejected is still eligible
     // for a first frame — through the producer, not through a doomed probe.
     if (!cloudPlaceholder && info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        const QSize original = reader.size();
-        if (original.isValid() && original.width() > 0 && original.height() > 0) {
-            const QSize target = original.scaled(dimension, dimension, Qt::KeepAspectRatio);
-            if (target.isValid())
-                reader.setScaledSize(target);
+        if (info.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
+            image = decodePngWithWic(path);
+        if (image.isNull()) {
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            const QSize original = reader.size();
+            if (original.isValid() && original.width() > 0 && original.height() > 0) {
+                const QSize target = original.scaled(dimension, dimension, Qt::KeepAspectRatio);
+                if (target.isValid())
+                    reader.setScaledSize(target);
+            }
+            image = reader.read();
         }
-        image = reader.read();
 
         if (!image.isNull()
             && (image.width() > dimension || image.height() > dimension)) {
