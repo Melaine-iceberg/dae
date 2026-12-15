@@ -134,6 +134,9 @@ mod windows_share {
         // the only state behind this one is an `AtomicUsize` and immutable
         // storage items.
         unsafe impl Send for SendIterable {}
+        // SAFETY: the inline handler is only ever shared by reference and
+        // `SetStorageItems` does not mutate the iterable.
+        unsafe impl Sync for SendIterable {}
         impl SendIterable {
             fn iterable(&self) -> &IIterable<IStorageItem> {
                 &self.0
@@ -209,6 +212,14 @@ mod windows_share {
         /// thread; a cursor is only advanced by whoever owns it.
         index: AtomicUsize,
     }
+
+    // SAFETY: `items` is immutable after construction and WinRT interface
+    // pointers are reference-counted atomically; every method reads the slice
+    // and only the cursor's `AtomicUsize` mutates. This is the same contract
+    // `SendIterable` above relies on for the sheet's callback thread.
+    unsafe impl Send for StorageItems {}
+    // SAFETY: see `Send`.
+    unsafe impl Sync for StorageItems {}
 
     impl IIterable_Impl<IStorageItem> for StorageItems_Impl {
         fn First(&self) -> Result<IIterator<IStorageItem>> {

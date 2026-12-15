@@ -400,7 +400,7 @@ fn populate_volume(store: &Store, root: &str, handle: HANDLE, max_usn: i64) -> O
             }
             Some(root_frn)
         }
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_INVALID_FUNCTION.0) => {
+        Err(error) if error.code() == HRESULT::from(ERROR_INVALID_FUNCTION) => {
             // ReFS hybrid: the enumeration is unsupported, but the journal is
             // not. No feeder here, because the journal can keep this volume
             // fresh — the crawl only has to supply the initial names.
@@ -500,9 +500,7 @@ fn query_journal(handle: HANDLE) -> windows::core::Result<Journal> {
         )?;
     }
     if (bytes as usize) < size_of::<USN_JOURNAL_DATA_V1>() {
-        return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
-            ERROR_INSUFFICIENT_BUFFER.0,
-        )));
+        return Err(windows::core::Error::from(ERROR_INSUFFICIENT_BUFFER));
     }
     // SAFETY: the bounds check above covers the whole prefix; the read is
     // unaligned because the buffer is a byte vector.
@@ -547,7 +545,7 @@ fn sweep(handle: HANDLE, max_usn: i64) -> windows::core::Result<FrnTree> {
             )
         };
         match result {
-            Err(error) if error.code() == HRESULT::from_win32(ERROR_HANDLE_EOF.0) => break,
+            Err(error) if error.code() == HRESULT::from(ERROR_HANDLE_EOF) => break,
             Err(error) => return Err(error),
             Ok(()) => {
                 if (bytes as usize) < 8 {
@@ -770,7 +768,7 @@ fn watch_volume(store: Store, root: String, mut root_frn: u128, journal_id: u64,
                     last_persist = Instant::now();
                 }
             }
-            Err(error) if error.code() == HRESULT::from_win32(ERROR_JOURNAL_ENTRY_DELETED.0) => {
+            Err(error) if error.code() == HRESULT::from(ERROR_JOURNAL_ENTRY_DELETED) => {
                 // The journal wrapped past the read position: the replay
                 // window is gone, so rebuild from a fresh sweep instead of
                 // trusting a partial history.

@@ -334,8 +334,10 @@ fn install_roots() -> Vec<PathBuf> {
             roots.push(PathBuf::from(value).join("WindowsApps"));
         }
     }
-    for disk in sysinfo::Disks::new_with_refreshed_list().list() {
-        roots.push(disk.mount_point().join("WindowsApps"));
+    if let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() {
+        for disk in &disks {
+            roots.push(disk.mount_point().join("WindowsApps"));
+        }
     }
     roots.sort();
     roots.dedup();

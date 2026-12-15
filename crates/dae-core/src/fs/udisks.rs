@@ -17,8 +17,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::Connection;
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 const SERVICE: &str = "org.freedesktop.UDisks2";
 const MANAGER_PATH: &str = "/org/freedesktop/UDisks2";
@@ -28,7 +28,7 @@ const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const PARTITION: &str = "org.freedesktop.UDisks2.Partition";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 
-type Interfaces = HashMap<String, HashMap<String, OwnedValue>>;
+type Interfaces = HashMap<String, HashMap<String, OwnedVariant>>;
 type ManagedObjects = HashMap<OwnedObjectPath, Interfaces>;
 
 /// One block device as the sidebar needs it.
@@ -70,7 +70,7 @@ pub(crate) fn connection() -> Result<Connection, zbus::Error> {
     {
         return Ok(connection.clone());
     }
-    let connection = Connection::system()?;
+    let connection = zbus::block_on(Connection::system())?;
     *cached = Some(connection.clone());
     Ok(connection)
 }
@@ -104,15 +104,14 @@ pub(crate) fn block_devices() -> Option<Vec<BlockDevice>> {
 }
 
 fn managed_objects(connection: &Connection) -> Option<ManagedObjects> {
-    let reply = connection
-        .call_method(
-            Some(SERVICE),
-            MANAGER_PATH,
-            Some(OBJECT_MANAGER),
-            "GetManagedObjects",
-            &(),
-        )
-        .ok()?;
+    let reply = zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        MANAGER_PATH,
+        Some(OBJECT_MANAGER),
+        "GetManagedObjects",
+        &(),
+    ))
+    .ok()?;
     reply.body().deserialize().ok()
 }
 
@@ -128,16 +127,15 @@ pub(crate) fn mount(device: &str) -> Result<String, String> {
     })
     .ok_or_else(|| format!("udisks2 does not know {device}"))?;
 
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
-    let reply = connection
-        .call_method(
-            Some(SERVICE),
-            block.object_path.as_str(),
-            Some(FILESYSTEM),
-            "Mount",
-            &(options,),
-        )
-        .map_err(|error| error.to_string())?;
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
+    let reply = zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        block.object_path.as_str(),
+        Some(FILESYSTEM),
+        "Mount",
+        &(options,),
+    ))
+    .map_err(|error| error.to_string())?;
     reply
         .body()
         .deserialize::<String>()
@@ -156,17 +154,16 @@ pub(crate) fn unmount(mount_point: &str) -> Result<(), String> {
     })
     .ok_or_else(|| format!("udisks2 does not know a volume mounted at {mount_point}"))?;
 
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
-    connection
-        .call_method(
-            Some(SERVICE),
-            block.object_path.as_str(),
-            Some(FILESYSTEM),
-            "Unmount",
-            &(options,),
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
+    zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        block.object_path.as_str(),
+        Some(FILESYSTEM),
+        "Unmount",
+        &(options,),
+    ))
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 /// Ejects the drive behind `device`.
@@ -185,17 +182,16 @@ pub(crate) fn eject(device: &str) -> Result<(), String> {
         .as_ref()
         .ok_or_else(|| format!("udisks2 reports no drive for {device}"))?;
 
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
-    connection
-        .call_method(
-            Some(SERVICE),
-            drive.as_str(),
-            Some(DRIVE),
-            "Eject",
-            &(options,),
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
+    zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        drive.as_str(),
+        Some(DRIVE),
+        "Eject",
+        &(options,),
+    ))
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 fn find_block(
@@ -269,23 +265,23 @@ fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
     devices
 }
 
-fn string_property(properties: &HashMap<String, OwnedValue>, name: &str) -> Option<String> {
+fn string_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<String> {
     let value = properties.get(name)?;
     let text = value.downcast_ref::<&str>().ok()?;
     Some(text.to_owned())
 }
 
-fn u64_property(properties: &HashMap<String, OwnedValue>, name: &str) -> Option<u64> {
+fn u64_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<u64> {
     u64::try_from(properties.get(name)?).ok()
 }
 
-fn bool_property(properties: &HashMap<String, OwnedValue>, name: &str) -> Option<bool> {
+fn bool_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<bool> {
     bool::try_from(properties.get(name)?).ok()
 }
 
 /// An `ay` property such as `Device`, which is a NUL-terminated path.
-fn byte_array_property(properties: &HashMap<String, OwnedValue>, name: &str) -> Option<Vec<u8>> {
-    let Value::Array(array) = &**properties.get(name)? else {
+fn byte_array_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<Vec<u8>> {
+    let Variant::Array(array) = &**properties.get(name)? else {
         return None;
     };
     array
@@ -296,18 +292,18 @@ fn byte_array_property(properties: &HashMap<String, OwnedValue>, name: &str) -> 
 }
 
 /// An `aay` property such as `MountPoints`.
-fn byte_array_array_property(properties: &HashMap<String, OwnedValue>, name: &str) -> Vec<Vec<u8>> {
+fn byte_array_array_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Vec<Vec<u8>> {
     let Some(value) = properties.get(name) else {
         return Vec::new();
     };
-    let Value::Array(array) = &**value else {
+    let Variant::Array(array) = &**value else {
         return Vec::new();
     };
     array
         .inner()
         .iter()
         .filter_map(|value| {
-            let Value::Array(inner) = value else {
+            let Variant::Array(inner) = value else {
                 return None;
             };
             inner
@@ -320,24 +316,24 @@ fn byte_array_array_property(properties: &HashMap<String, OwnedValue>, name: &st
 }
 
 fn object_path_property(
-    properties: &HashMap<String, OwnedValue>,
+    properties: &HashMap<String, OwnedVariant>,
     name: &str,
 ) -> Option<OwnedObjectPath> {
-    OwnedObjectPath::try_from(properties.get(name)?.clone()).ok()
+    OwnedObjectPath::try_from(properties.get(name)?.try_clone().ok()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::{Array, ObjectPath, Signature};
+    use zbus::{Array, ObjectPath, Signature};
 
-    fn properties(entries: &[(&str, Value<'static>)]) -> HashMap<String, OwnedValue> {
+    fn properties(entries: &[(&str, Variant<'static>)]) -> HashMap<String, OwnedVariant> {
         entries
             .iter()
             .map(|(name, value)| {
                 (
                     (*name).to_owned(),
-                    OwnedValue::try_from(value.try_clone().unwrap()).unwrap(),
+                    OwnedVariant::try_from(value.try_clone().unwrap()).unwrap(),
                 )
             })
             .collect()
@@ -347,22 +343,22 @@ mod tests {
         OwnedObjectPath::try_from(text.to_owned()).unwrap()
     }
 
-    fn object_path_value(text: &'static str) -> Value<'static> {
-        Value::ObjectPath(ObjectPath::from_static_str(text).unwrap())
+    fn object_path_value(text: &'static str) -> Variant<'static> {
+        Variant::ObjectPath(ObjectPath::from_static_str(text).unwrap())
     }
 
     /// An `ay` value, as `Device` and each `MountPoints` element arrive.
-    fn bytes_value(bytes: &'static [u8]) -> Value<'static> {
-        Value::from(bytes)
+    fn bytes_value(bytes: &'static [u8]) -> Variant<'static> {
+        Variant::from(bytes)
     }
 
     /// An `aay` value, as `MountPoints` arrives.
-    fn paths_value(paths: &[&'static [u8]]) -> Value<'static> {
+    fn paths_value(paths: &[&'static [u8]]) -> Variant<'static> {
         let mut array = Array::new(&Signature::array(Signature::U8));
         for path in paths {
             array.append(bytes_value(path)).unwrap();
         }
-        Value::Array(array)
+        Variant::Array(array)
     }
 
     /// The object layout `GetManagedObjects` returns for one USB stick: a
@@ -376,7 +372,7 @@ mod tests {
             object_path(drive),
             HashMap::from([(
                 DRIVE.to_owned(),
-                properties(&[("Removable", Value::from(true))]),
+                properties(&[("Removable", Variant::from(true))]),
             )]),
         );
         objects.insert(
@@ -386,12 +382,12 @@ mod tests {
                     BLOCK.to_owned(),
                     properties(&[
                         ("Device", bytes_value(b"/dev/sda1\0")),
-                        ("IdType", Value::from("exfat")),
-                        ("IdUsage", Value::from("filesystem")),
-                        ("IdLabel", Value::from("TUF C:")),
-                        ("Size", Value::from(32_000u64)),
+                        ("IdType", Variant::from("exfat")),
+                        ("IdUsage", Variant::from("filesystem")),
+                        ("IdLabel", Variant::from("TUF C:")),
+                        ("Size", Variant::from(32_000u64)),
                         ("Drive", object_path_value(drive)),
-                        ("HintIgnore", Value::from(false)),
+                        ("HintIgnore", Variant::from(false)),
                     ]),
                 ),
                 (
@@ -400,7 +396,7 @@ mod tests {
                 ),
                 (
                     PARTITION.to_owned(),
-                    properties(&[("Type", Value::from("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"))]),
+                    properties(&[("Type", Variant::from("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"))]),
                 ),
             ]),
         );
@@ -436,7 +432,7 @@ mod tests {
                 BLOCK.to_owned(),
                 properties(&[
                     ("Device", bytes_value(b"/dev/nvme0n1\0")),
-                    ("Size", Value::from(1000u64)),
+                    ("Size", Variant::from(1000u64)),
                     ("Drive", object_path_value("/")),
                 ]),
             )]),

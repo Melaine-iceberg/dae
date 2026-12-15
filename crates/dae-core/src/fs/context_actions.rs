@@ -1518,25 +1518,24 @@ fn install_fonts_user_linux(paths: &[String]) -> Result<(), FileSystemError> {
 fn mount_image_linux(path: &str) -> Result<String, FileSystemError> {
     use std::collections::HashMap;
     use std::os::fd::AsFd;
-    use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+    use zbus::{Fd, OwnedObjectPath, Variant};
 
     let file = std::fs::File::open(path).map_err(FileSystemError::from)?;
     let connection = super::udisks::system_connection().ok_or_else(|| {
         FileSystemError::Unsupported("UDisks2 is not available to mount disk images".into())
     })?;
 
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("read-only", Value::Bool(true));
+    let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+    options.insert("read-only", Variant::Bool(true));
 
-    let reply = connection
-        .call_method(
-            Some("org.freedesktop.UDisks2"),
-            "/org/freedesktop/UDisks2/Manager",
-            Some("org.freedesktop.UDisks2.Manager"),
-            "LoopSetup",
-            &(Fd::from(file.as_fd()), options),
-        )
-        .map_err(|error| FileSystemError::Internal(format!("UDisks2 LoopSetup failed: {error}")))?;
+    let reply = zbus::block_on(connection.call_method(
+        Some("org.freedesktop.UDisks2"),
+        "/org/freedesktop/UDisks2/Manager",
+        Some("org.freedesktop.UDisks2.Manager"),
+        "LoopSetup",
+        &(Fd::from(file.as_fd()), options),
+    ))
+    .map_err(|error| FileSystemError::Internal(format!("UDisks2 LoopSetup failed: {error}")))?;
     let loop_object: OwnedObjectPath = reply
         .body()
         .deserialize()

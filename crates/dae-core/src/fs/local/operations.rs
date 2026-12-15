@@ -1389,8 +1389,8 @@ unsafe extern "system" fn copy_file_callback(
 fn copy_file_error(error: windows::core::Error) -> FileSystemError {
     use windows::Win32::Foundation::{ERROR_REQUEST_ABORTED, ERROR_REQUEST_PAUSED};
 
-    if error.code() == windows::core::HRESULT::from_win32(ERROR_REQUEST_ABORTED.0)
-        || error.code() == windows::core::HRESULT::from_win32(ERROR_REQUEST_PAUSED.0)
+    if error.code() == windows::core::HRESULT::from(ERROR_REQUEST_ABORTED)
+        || error.code() == windows::core::HRESULT::from(ERROR_REQUEST_PAUSED)
     {
         return FileSystemError::Cancelled("The transfer was cancelled".to_owned());
     }

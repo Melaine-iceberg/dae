@@ -272,6 +272,15 @@ struct VirtualFiles {
     extras: Mutex<Vec<(u16, STGMEDIUM)>>,
 }
 
+// SAFETY: `entries` is immutable after construction; `extras` is only reached
+// through its `Mutex`, and the stored `STGMEDIUM` handles are owned by this
+// object and duplicated/released under the OLE contract. The previous
+// windows-core release treated `STGMEDIUM` as Send; this restores the same
+// invariant the mutex already encoded.
+unsafe impl Send for VirtualFiles {}
+// SAFETY: see `Send`.
+unsafe impl Sync for VirtualFiles {}
+
 impl VirtualFiles {
     fn formats(&self) -> [FORMATETC; 2] {
         [
@@ -459,6 +468,13 @@ struct VirtualFormats {
     formats: [FORMATETC; 2],
     cursor: AtomicUsize,
 }
+
+// SAFETY: `formats` is an immutable array whose `ptd` fields are null, and the
+// cursor is an `AtomicUsize`. The enum can be walked from another thread just
+// as the old windows-core `FORMATETC` Send/Sync impl allowed.
+unsafe impl Send for VirtualFormats {}
+// SAFETY: see `Send`.
+unsafe impl Sync for VirtualFormats {}
 
 impl IEnumFORMATETC_Impl for VirtualFormats_Impl {
     fn Next(&self, count: u32, output: *mut FORMATETC, fetched: *mut u32) -> windows::core::HRESULT {

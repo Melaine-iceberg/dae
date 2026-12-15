@@ -27,7 +27,7 @@
 //! This module needs suppaftp's sync rustls backend:
 //!
 //! ```toml
-//! suppaftp = { version = "12", default-features = false, features = ["rustls-ring", "deprecated"] }
+//! suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
 //! rustls-native-certs = "0.8"
 //! ```
 //!
@@ -635,7 +635,9 @@ impl FtpClient {
 
     fn mdtm_millis(&mut self, path: &str) -> FtpResult<Option<u64>> {
         on_client!(self, stream => stream.mdtm(path).map(|time| {
-            u64::try_from(time.and_utc().timestamp_millis()).ok()
+            time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .ok()
+                .and_then(|zoned| u64::try_from(zoned.timestamp().as_millisecond()).ok())
         }))
     }
 

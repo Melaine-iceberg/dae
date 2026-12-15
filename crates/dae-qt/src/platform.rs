@@ -371,15 +371,14 @@ fn reveal_via_file_manager1(target: &Path) -> bool {
     } else {
         "ShowItems"
     };
-    connection
-        .call_method(
-            Some("org.freedesktop.FileManager1"),
-            "/org/freedesktop/FileManager1",
-            Some("org.freedesktop.FileManager1"),
-            method,
-            &([uri.as_str()], ""),
-        )
-        .is_ok()
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.FileManager1"),
+        "/org/freedesktop/FileManager1",
+        Some("org.freedesktop.FileManager1"),
+        method,
+        &([uri.as_str()], ""),
+    ))
+    .is_ok()
 }
 
 /// The OS accent colour as `#rrggbb`, or the shell's default blue where the
@@ -545,8 +544,8 @@ fn platform_accent() -> Option<String> {
 pub(crate) mod portal {
     use std::sync::Mutex;
 
-    pub(crate) use zbus::blocking::Connection;
-    use zbus::zvariant::{OwnedValue, Value};
+    pub(crate) use zbus::Connection;
+    use zbus::{OwnedVariant, Variant};
 
     use super::{accent_to_hex, rgb_to_hex};
 
@@ -572,7 +571,7 @@ pub(crate) mod portal {
         {
             return Some(connection.clone());
         }
-        let connection = Connection::session().ok()?;
+        let connection = zbus::block_on(Connection::session()).ok()?;
         *cached = Some(connection.clone());
         Some(connection)
     }
@@ -585,37 +584,36 @@ pub(crate) mod portal {
     ///
     /// The watcher shares its long-lived connection with the initial read, so
     /// starting the subscription costs no extra bus handshake.
-    pub(crate) fn read(connection: &Connection) -> Option<OwnedValue> {
-        let reply = connection
-            .call_method(
-                Some(DESTINATION),
-                OBJECT_PATH,
-                Some(INTERFACE),
-                "Read",
-                &(NAMESPACE, KEY),
-            )
-            .ok()?;
+    pub(crate) fn read(connection: &Connection) -> Option<OwnedVariant> {
+        let reply = zbus::block_on(connection.call_method(
+            Some(DESTINATION),
+            OBJECT_PATH,
+            Some(INTERFACE),
+            "Read",
+            &(NAMESPACE, KEY),
+        ))
+        .ok()?;
         reply.body().deserialize().ok()
     }
 
     /// Decodes a `Read` reply or the value carried by `SettingChanged`.
-    pub(crate) fn decode(raw: OwnedValue) -> Option<String> {
+    pub(crate) fn decode(raw: OwnedVariant) -> Option<String> {
         // `Read` returns a variant; zbus hands that wrapper through as the
         // body. A value that is not a variant is passed through, so this is a
         // no-op if a future zbus strips the wrapper itself.
-        let value = match Value::from(raw) {
-            Value::Value(inner) => *inner,
+        let value: Variant<'static> = match Variant::from(raw) {
+            Variant::Variant(inner) => *inner,
             value => value,
         };
 
         match &value {
             // The spec's `(ddd)`: three sRGB channels in 0…1.
-            Value::Structure(_) => {
+            Variant::Structure(_) => {
                 let (red, green, blue) = <(f64, f64, f64)>::try_from(&value).ok()?;
                 rgb_to_hex([red, green, blue])
             }
             // Some early portals answered with a 1-based palette index.
-            Value::U32(index) => accent_to_hex(*index),
+            Variant::U32(index) => accent_to_hex(*index),
             _ => None,
         }
     }

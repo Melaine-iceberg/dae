@@ -258,32 +258,36 @@ pub fn save_hidden_places(places: Vec<PlaceKind>) -> Result<(), FileSystemError>
 /// an empty `mount_point` and the sidebar mounts them on demand.
 pub fn list_disks_sync() -> Vec<DiskVolume> {
     let mut volumes: Vec<DiskVolume> = Disks::new_with_refreshed_list()
-        .iter()
-        .filter(|disk| {
-            let file_system = disk.file_system().to_string_lossy();
-            disk.total_space() > 0 && is_visible_file_system(&file_system)
+        .map(|disks| {
+            disks
+                .iter()
+                .filter(|disk| {
+                    let file_system = disk.file_system().to_string_lossy();
+                    disk.total_space() > 0 && is_visible_file_system(&file_system)
+                })
+                .map(|disk| DiskVolume {
+                    mount_point: path_to_string(disk.mount_point()),
+                    name: disk.name().to_string_lossy().into_owned(),
+                    file_system: disk.file_system().to_string_lossy().into_owned(),
+                    total_bytes: disk.total_space(),
+                    available_bytes: disk.available_space(),
+                    is_removable: disk.is_removable(),
+                    // Only Linux exposes the `fs_spec` device through `Disk::name()`;
+                    // the other platforms hand `sysinfo` a volume rather than a node.
+                    device: if cfg!(target_os = "linux") {
+                        disk.name().to_string_lossy().into_owned()
+                    } else {
+                        String::new()
+                    },
+                    is_mounted: true,
+                    is_network: false,
+                    is_subst: false,
+                    is_dev_drive: false,
+                    state: String::new(),
+                })
+                .collect()
         })
-        .map(|disk| DiskVolume {
-            mount_point: path_to_string(disk.mount_point()),
-            name: disk.name().to_string_lossy().into_owned(),
-            file_system: disk.file_system().to_string_lossy().into_owned(),
-            total_bytes: disk.total_space(),
-            available_bytes: disk.available_space(),
-            is_removable: disk.is_removable(),
-            // Only Linux exposes the `fs_spec` device through `Disk::name()`;
-            // the other platforms hand `sysinfo` a volume rather than a node.
-            device: if cfg!(target_os = "linux") {
-                disk.name().to_string_lossy().into_owned()
-            } else {
-                String::new()
-            },
-            is_mounted: true,
-            is_network: false,
-            is_subst: false,
-            is_dev_drive: false,
-            state: String::new(),
-        })
-        .collect();
+        .unwrap_or_default();
 
     // `sysinfo` only reports volumes it can size. A disconnected mapped drive
     // or a locked BitLocker volume has no capacity figure, so the Win32 drive
@@ -1247,7 +1251,7 @@ mod tests {
             partition_type: Option<&str>,
         ) -> BlockDevice {
             BlockDevice {
-                object_path: zbus::zvariant::OwnedObjectPath::try_from(
+                object_path: zbus::OwnedObjectPath::try_from(
                     "/org/freedesktop/UDisks2/block_devices/test".to_owned(),
                 )
                 .unwrap(),
@@ -1384,7 +1388,7 @@ mod tests {
         use crate::fs::udisks::BlockDevice;
 
         let mut block = BlockDevice {
-            object_path: zbus::zvariant::OwnedObjectPath::try_from(
+            object_path: zbus::OwnedObjectPath::try_from(
                 "/org/freedesktop/UDisks2/block_devices/test".to_owned(),
             )
             .unwrap(),

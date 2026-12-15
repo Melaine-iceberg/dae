@@ -214,9 +214,10 @@ fn accent_signal_loop(thread: Arc<QThreadHandle<Workspace>>) {
 /// current reading in that case.
 #[cfg(target_os = "linux")]
 fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
-    use zbus::MatchRule;
-    use zbus::blocking::MessageIterator;
+    use futures_util::StreamExt;
+    use std::num::NonZeroUsize;
     use zbus::message::Type;
+    use zbus::{MatchRule, MessageStream};
 
     use crate::platform::portal;
 
@@ -232,12 +233,16 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
                 .ok_or_else(|| zbus::Error::Failure("no session bus".to_owned()))?;
             let rule = MatchRule::builder()
                 .msg_type(Type::Signal)
-                .sender(portal::DESTINATION)?
-                .path(portal::OBJECT_PATH)?
-                .interface(portal::INTERFACE)?
-                .member("SettingChanged")?
-                .build();
-            let signals = MessageIterator::for_match_rule(rule, &connection, Some(16))?;
+                .sender(portal::DESTINATION)
+                .path(portal::OBJECT_PATH)
+                .interface(portal::INTERFACE)
+                .member("SettingChanged")
+                .build()?;
+            let signals = zbus::block_on(MessageStream::for_match_rule(
+                rule,
+                &connection,
+                Some(NonZeroUsize::new(16).expect("non-zero queue size")),
+            ))?;
             Ok::<_, zbus::Error>((connection, signals))
         })();
 
@@ -268,14 +273,14 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
             on_accent(Some(accent));
         }
 
-        for message in &mut signals {
+        while let Some(message) = zbus::block_on(signals.next()) {
             let Ok(message) = message else {
                 break;
             };
             let Ok((namespace, key, value)) =
                 message
                     .body()
-                    .deserialize::<(String, String, zbus::zvariant::OwnedValue)>()
+                    .deserialize::<(String, String, zbus::OwnedVariant)>()
             else {
                 continue;
             };
@@ -427,7 +432,7 @@ fn start_device_watch() {
         .spawn(move || {
             let (sender, receiver) = mpsc::channel();
             // The signal block lives on its own thread so this one can wait
-            // with a timeout; `MessageIterator` has no timed receive.
+            // with a timeout; `MessageStream` has no timed receive.
             if let Err(error) = std::thread::Builder::new()
                 .name("dae-device-signals".to_owned())
                 .spawn(move || listen_for_device_changes(sender))
@@ -458,9 +463,10 @@ fn start_device_watch() {
 /// streak.
 #[cfg(target_os = "linux")]
 fn listen_for_device_changes(sender: std::sync::mpsc::Sender<()>) {
-    use zbus::MatchRule;
-    use zbus::blocking::MessageIterator;
+    use futures_util::StreamExt;
+    use std::num::NonZeroUsize;
     use zbus::message::Type;
+    use zbus::{MatchRule, MessageStream};
 
     const UDISKS: &str = "org.freedesktop.UDisks2";
     const MANAGER_PATH: &str = "/org/freedesktop/UDisks2";
@@ -475,11 +481,15 @@ fn listen_for_device_changes(sender: std::sync::mpsc::Sender<()>) {
                 .ok_or_else(|| zbus::Error::Failure("no system bus".to_owned()))?;
             let rule = MatchRule::builder()
                 .msg_type(Type::Signal)
-                .sender(UDISKS)?
-                .path(MANAGER_PATH)?
-                .interface(OBJECT_MANAGER)?
-                .build();
-            let signals = MessageIterator::for_match_rule(rule, &connection, Some(64))?;
+                .sender(UDISKS)
+                .path(MANAGER_PATH)
+                .interface(OBJECT_MANAGER)
+                .build()?;
+            let signals = zbus::block_on(MessageStream::for_match_rule(
+                rule,
+                &connection,
+                Some(NonZeroUsize::new(64).expect("non-zero queue size")),
+            ))?;
             Ok::<_, zbus::Error>((connection, signals))
         })();
 
@@ -501,7 +511,7 @@ fn listen_for_device_changes(sender: std::sync::mpsc::Sender<()>) {
             }
         };
 
-        for message in &mut signals {
+        while let Some(message) = zbus::block_on(signals.next()) {
             if message.is_err() {
                 break;
             }
@@ -584,8 +594,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use zbus::blocking::Connection;
-    use zbus::zvariant::Value;
+    use zbus::{Connection, Variant};
 
     /// A private session bus, so the test never reads or writes the user's
     /// desktop accent. The minimal configuration carries no `<servicedir>`,
@@ -691,28 +700,26 @@ mod tests {
         // the retry below tolerates a signal emitted before that lands.
         std::thread::sleep(Duration::from_millis(300));
 
-        let portal = Connection::session().expect("private session bus");
-        portal
-            .request_name("org.freedesktop.portal.Desktop")
+        let portal = zbus::block_on(Connection::session()).expect("private session bus");
+        zbus::block_on(portal.request_name("org.freedesktop.portal.Desktop"))
             .expect("portal name on the private bus");
 
-        let emit = |key: &str, value: Value<'static>| {
-            portal
-                .emit_signal(
-                    None::<&str>,
-                    "/org/freedesktop/portal/desktop",
-                    "org.freedesktop.portal.Settings",
-                    "SettingChanged",
-                    &("org.freedesktop.appearance", key, value),
-                )
-                .expect("emit SettingChanged");
+        let emit = |key: &str, value: Variant<'static>| {
+            zbus::block_on(portal.emit_signal(
+                None::<&str>,
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "SettingChanged",
+                &("org.freedesktop.appearance", key, value),
+            ))
+            .expect("emit SettingChanged");
         };
 
         // Establish the subscription: the listener registers its match rule
         // asynchronously, so repeat until one emission lands.
         let mut received = None;
         for _ in 0..50 {
-            emit("accent-color", Value::from((0.2f64, 0.4f64, 0.6f64)));
+            emit("accent-color", Variant::from((0.2f64, 0.4f64, 0.6f64)));
             if let Ok(accent) = receiver.recv_timeout(Duration::from_millis(100)) {
                 received = accent;
                 break;
@@ -720,7 +727,7 @@ mod tests {
         }
         assert_eq!(received.as_deref(), Some("#336699"));
 
-        emit("color-scheme", Value::from(1u32));
+        emit("color-scheme", Variant::from(1u32));
         assert!(
             receiver.recv_timeout(Duration::from_millis(300)).is_err(),
             "an unrelated appearance key must not be reported"
@@ -728,7 +735,7 @@ mod tests {
 
         // The palette-index branch, timed now that the rule is known live.
         let started = std::time::Instant::now();
-        emit("accent-color", Value::from(3u32));
+        emit("accent-color", Variant::from(3u32));
         let accent = receiver
             .recv_timeout(Duration::from_secs(2))
             .expect("accent change");

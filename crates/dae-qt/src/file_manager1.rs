@@ -30,9 +30,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use zbus::blocking::Connection;
 use zbus::fdo::RequestNameFlags;
 use zbus::interface;
+use zbus::Connection;
 
 use crate::activation;
 
@@ -76,9 +76,9 @@ fn forward(command: &str, uris: &[String], _startup_id: &str) {
     }
 }
 
-/// The connection that owns the name, kept for the life of the process. zbus
-/// runs the message loop on its own executor thread; dropping this would drop
-/// the name with it.
+/// The connection that owns the name, kept for the life of the process. zbus's
+/// default runtime keeps its connection running on a helper thread while no
+/// `block_on` call drives it; dropping this would drop the name with it.
 static CONNECTION: Mutex<Option<Connection>> = Mutex::new(None);
 
 /// Serves the interface and asks for the bus name, queueing behind another
@@ -88,7 +88,7 @@ pub(crate) fn acquire() {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     if guard.is_none() {
-        let connection = match Connection::session() {
+        let connection = match zbus::block_on(Connection::session()) {
             Ok(connection) => connection,
             Err(error) => {
                 log::warn!(
@@ -98,7 +98,9 @@ pub(crate) fn acquire() {
                 return;
             }
         };
-        if let Err(error) = connection.object_server().at(OBJECT_PATH, FileManager1) {
+        if let Err(error) =
+            zbus::block_on(connection.object_server().at(OBJECT_PATH, FileManager1))
+        {
             log::warn!(
                 target: "dae::file_manager1",
                 "could not export {OBJECT_PATH}: {error}"
@@ -115,7 +117,9 @@ pub(crate) fn acquire() {
     // missing `DoNotQueue` keeps the request waiting behind a running Nautilus
     // or Dolphin instead of failing outright. `ReplaceExisting` cannot help
     // against Nautilus: it requested the name without `AllowReplacement`.
-    match connection.request_name_with_flags(BUS_NAME, RequestNameFlags::AllowReplacement.into()) {
+    match zbus::block_on(
+        connection.request_name_with_flags(BUS_NAME, RequestNameFlags::ALLOW_REPLACEMENT),
+    ) {
         Ok(reply) => log::info!(
             target: "dae::file_manager1",
             "requested {BUS_NAME}: {reply:?}"
@@ -135,7 +139,7 @@ pub(crate) fn release() {
     let Some(connection) = guard.as_ref() else {
         return;
     };
-    match connection.release_name(BUS_NAME) {
+    match zbus::block_on(connection.release_name(BUS_NAME)) {
         Ok(released) => log::debug!(
             target: "dae::file_manager1",
             "released {BUS_NAME}: {released}"

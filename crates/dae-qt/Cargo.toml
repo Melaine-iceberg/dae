@@ -37,7 +37,7 @@ tree-sitter-highlight = "0.27"
 tree-sitter-language = "0.1"
 tree-sitter-bash = "0.25"
 tree-sitter-c = "0.24"
-tree-sitter-c-sharp = "0.23"
+tree-sitter-c-sharp = "0.24"
 tree-sitter-cmake = "0.7"
 tree-sitter-cpp = "0.23"
 tree-sitter-css = "0.25"
@@ -78,14 +78,18 @@ core-foundation = "0.10.1"
 # every Linux desktop. The blocking API keeps the signal watcher free of a
 # second async runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
-# The freedesktop settings portal and udisks2 are D-Bus services; one blocking
-# client covers the accent signal, the volume actions and the device watcher.
-zbus = "5"
+# The freedesktop settings portal and udisks2 are D-Bus services; one client,
+# driven through `zbus::block_on`, covers the accent signal, the volume actions
+# and the device watcher.
+zbus = "6"
+# `MessageStream` is polled synchronously on the watcher threads with
+# `StreamExt::next`, so the watcher needs no async runtime of its own.
+futures-util = "0.3"
 # `poll(2)` on `/proc/self/mountinfo` is how the sidebar learns about mounts.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "ApplicationModel_DataTransfer",
   "Foundation",
   "Foundation_Collections",
@@ -116,18 +120,19 @@ windows = { version = "0.62.2", features = [
   "Win32_System_WinRT",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
 # The share handler hands `DataPackage` a custom `IIterable<IStorageItem>`;
 # those interfaces live in the collection crate the `windows` facade builds on.
-windows-collections = "0.3"
+windows-collections = "0.101"
 # `#[windows::core::implement]` expands to items that name the `windows_core`
 # crate directly, so it has to be a dependency of this crate, not only of the
 # `windows` facade.
-windows-core = "0.62"
+windows-core = "0.101"
 # `StorageFile::GetFileFromPathAsync` returns a `windows_future` operation;
 # its blocking `join` is the only wait this build needs.
-windows-future = "0.3"
+windows-future = "0.101"
 
 [build-dependencies]
 cc = "1"

@@ -652,7 +652,11 @@ mod windows_search {
         // SAFETY: the variant's own tag decides which union member is read.
         unsafe {
             match variant.Anonymous.Anonymous.vt {
-                VT_BSTR => Some((*variant.Anonymous.Anonymous.Anonymous.bstrVal).to_string()),
+                VT_BSTR => Some(
+                    (*variant.Anonymous.Anonymous.Anonymous.bstrVal)
+                        .display()
+                        .to_string(),
+                ),
                 _ => None,
             }
         }

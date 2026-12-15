@@ -36,9 +36,9 @@ log = "0.4"
 md-5 = "0.11.0"
 # `fs::discovery` browses `_smb._tcp` / `_sftp-ssh._tcp` / `_webdav._tcp` for
 # the sidebar's network section; results fill host and port only.
-mdns-sd = "0.21"
+mdns-sd = "0.23"
 minisign-verify = "0.3"
-notify = "8.2.0"
+notify = "9"
 portable-pty = "0.9"
 # `fs::shell_commands::windows` reads the packaged verbs out of each Appx
 # manifest's XML.
@@ -56,23 +56,26 @@ reqwest = { version = "0.13", default-features = false, features = [
   # dependency provides.
   "blocking",
 ] }
-russh = { version = "0.64", default-features = false, features = ["ring", "rsa", "flate2"] }
-russh-sftp = "3.0.0"
+russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh-sftp = "4.0.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sevenz-rust2 = "0.24.1"
+sevenz-rust2 = "0.28"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
-smb2 = "0.34.0"
+smb2 = "0.44.0"
 # `fs::ftp`: FTP and FTPS. `rustls-ring` matches the provider the rest of the
-# crate installs; `deprecated` is the only way suppaftp 12 exposes implicit
+# crate installs; `deprecated` is the only way suppaftp 13 exposes implicit
 # FTPS (`connect_secure_implicit`), which port 990 needs.
-suppaftp = { version = "12", default-features = false, features = ["rustls-ring", "deprecated"] }
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
+# suppaftp 13 returns `MDTM` timestamps as `jiff::civil::DateTime`; the FTP
+# backend converts them to Unix milliseconds for `Entry.modified`.
+jiff = "1"
 # The FTPS trust anchors: the OS store, the same one reqwest uses.
 rustls-native-certs = "0.8"
-sysinfo = { version = "0.39", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2.0.20"
@@ -91,10 +94,10 @@ url = "2"
 zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 # `fs::file_index` persists the filename index (Everything-style name search)
 # in one SQLite state file; `bundled` keeps the build free of a system lib.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
@@ -179,13 +182,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # The icon theme's SVG answers are rasterized out of process-free gdk-pixbuf
 # (no display, no main-thread hop). The windowing toolkit itself stays out of
 # this crate.
-gdk-pixbuf = "0.18"
-gio = "0.18"
+gdk-pixbuf = "0.22"
+gio = "0.22"
 # `fs::udisks` reads the block-device database from udisks2 over the system bus
 # instead of forking `lsblk`, and mounts/unmounts/ejects through the same
-# interface instead of `udisksctl`. The blocking API keeps the sidebar's
-# synchronous refresh a plain call.
-zbus = "5"
+# interface instead of `udisksctl`. `zbus::block_on` drives the async API on the
+# caller's thread so the sidebar's synchronous refresh stays a plain call.
+zbus = "6"
 # The theme lookup names mimetype icons; the Linux module is also compiled
 # under `cfg(test)` on other hosts so its rules can be tested there.
 mime_guess = "2"
