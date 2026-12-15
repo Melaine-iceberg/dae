@@ -582,6 +582,30 @@ Item {
         onTriggered: root.loadingLineVisible = true
     }
 
+    /// The first switch to the grid used to pay for ~31 visible delegates on
+    /// the GUI thread (tens of milliseconds on a large directory). Once the
+    /// detail list has been still for a moment, build the hidden grid off
+    /// that critical path. `gridPrewarm` keeps the model bound only until the
+    /// user actually opens the grid; an invalidation below drops it again so
+    /// browsing in list view never pays hidden-grid work.
+    property bool gridUsed: false
+    property bool gridPrewarm: false
+    Timer {
+        id: gridPrewarmTimer
+        interval: 1000
+        repeat: true
+        running: root.visible && root.viewMode === "list" && root.searchModel === null
+            && root.tab !== null && root.model !== null && !root.gridUsed
+            && !root.gridPrewarm && !root.listingLoading
+            && root.renamePath === "" && !root.dragArmed
+        onTriggered: {
+            if (list.moving || list.flicking)
+                return
+            root.gridPrewarm = true
+            gridSurface.instantiate()
+        }
+    }
+
     /// Set while a key press owns the cursor, so the focus ring never paints
     /// over a row the user just clicked. The prototype's `focuskb` class is
     /// the same distinction: keyboard movement shows the 1 px signal ring,
@@ -715,6 +739,12 @@ Item {
         root.parkedIndex = list.currentIndex
     }
     onViewModeChanged: {
+        if (viewMode === "grid") {
+            root.gridUsed = true
+            root.gridPrewarm = false
+        } else if (root.gridPrewarm && !root.gridUsed) {
+            root.gridPrewarm = false
+        }
         if (viewMode !== "list")
             return
         root.restoringParked = true
@@ -927,11 +957,20 @@ Item {
     }
 
     onTabChanged: {
+        if (!root.gridUsed)
+            root.gridPrewarm = false
         applyViewPreferences()
         root.cancelRename()
         root.forgetParkedScroll()
     }
-    Component.onCompleted: applyViewPreferences()
+    Component.onCompleted: {
+        applyViewPreferences()
+        root.gridUsed = root.viewMode === "grid"
+    }
+    onSearchModelChanged: {
+        if (root.searchModel !== null && !root.gridUsed && root.gridPrewarm)
+            root.gridPrewarm = false
+    }
 
     Connections {
         target: root.model
@@ -948,6 +987,14 @@ Item {
         function onSortApplied() {
             tagTimer.restart()
             Qt.callLater(root.updateStickyGroup)
+        }
+        function onModelReset() {
+            if (!root.gridUsed && root.gridPrewarm)
+                root.gridPrewarm = false
+        }
+        function onPathChanged() {
+            if (!root.gridUsed && root.gridPrewarm)
+                root.gridPrewarm = false
         }
     }
 
@@ -3469,10 +3516,12 @@ Item {
             }
         }
 
-        /// The grid and the column view are built the first time their mode is
-        /// shown, and kept afterwards. Both used to be instantiated up front,
-        /// so every completion reset destroyed and recreated 177 delegates in
-        /// views nobody could see (docs/decisions/listing-shell-costs.md §9).
+        /// The column view is built the first time its mode is shown, and
+        /// kept afterwards. The grid is built the same way unless the idle
+        /// list already prewarmed it (`gridPrewarmTimer`). Both used to be
+        /// instantiated up front, so every completion reset destroyed and
+        /// recreated 177 delegates in views nobody could see
+        /// (docs/decisions/listing-shell-costs.md §9).
         LazySurface {
             id: gridSurface
             anchors.fill: parent
@@ -3481,8 +3530,11 @@ Item {
             surface: Component {
                 FileGrid {
                     anchors.fill: parent
+                    active: root.viewMode === "grid"
                     tab: root.tab
-                    model: root.searchModel === null && root.tab !== null ? root.tab.listing : null
+                    model: (root.viewMode === "grid" || root.gridUsed || root.gridPrewarm)
+                        && root.searchModel === null && root.tab !== null
+                        ? root.tab.listing : null
                     dpr: root.dpr
                     dropTargetPath: root.dropTargetPath
                     keyHandler: root.handleKey

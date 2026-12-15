@@ -55,4 +55,4 @@ Loader {
 ## 5. 何时重新考虑
 
 - 预取行数（`thumbPrefetchRows`）只保留 1 行：更大的值会重新把多行离屏图片拉进解码，当前在 120 Hz 下已观察到掉帧；若要增加，需按 §1 的方法重新测 `grid-enter` 与滚动阶段帧间隔。
-- 切网格瞬间仍有约 38–44 ms 的 delegate 创建停顿（与缩略图无关，来自 `cacheBuffer` 范围内 154 个 tile 的一次性创建），是下一个单独的优化面；若把 `FileGrid` delegate 进一步瘦身或缩小初始 `cacheBuffer`，应重新测这项停顿。
+- 切网格瞬间的 delegate 创建停顿已在 [`grid-view-prewarm.md`](grid-view-prewarm.md) 处理：复核确认旧记录里的 38–44 ms 混入了脚本按键间隔，且 `cacheBuffer` 的 delegate 由 Qt 异步创建；真正的同步成本是视口内约 31 个可见 delegate。最终把 `cacheBuffer` 缩到 1 行、瘦身 delegate，并在列表空闲时预热隐藏网格，切网格首帧延迟中位数降到 12–14 ms（folders/png/images）。

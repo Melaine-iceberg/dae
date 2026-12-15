@@ -21,6 +21,10 @@ Item {
     property DirectoryListModel model: null
     property real dpr: Screen.devicePixelRatio
     property string dropTargetPath: ""
+    /// True while this grid is the visible presentation. Prewarming creates
+    /// the hidden surface with the model bound; thumbnails and tooltips must
+    /// stay dormant until it is actually shown.
+    property bool active: true
     property var keyHandler: null
     /// True while a key press owns the cursor. The focus ring is drawn only
     /// for keyboard movement, never for a click.
@@ -136,6 +140,28 @@ Item {
     /// or a band selects the row below the one under the pointer.
     readonly property int flowColumns: Math.max(1, Math.floor(
         Math.max(0, width - padding * 2) / (tileWidth + gapX)))
+    /// Theme lookups inside a per-tile binding are late-bound (the Theme
+    /// singleton is not AOT compiled); reading them once at grid scope keeps
+    /// the picture identical while shortening every delegate's setup.
+    readonly property color inkColor: Theme.ink
+    readonly property color inkTertiaryColor: Theme.inkTertiary
+    readonly property color selectionColor: Theme.selection
+    readonly property color selectionInkColor: Theme.selectionInk
+    readonly property color hoverColor: Theme.hover
+    readonly property color accentColor: Theme.accent
+    readonly property color accentSoftColor: Theme.accentSoft
+    readonly property color cardSurfaceColor: Theme.surfaceContainerLow
+    readonly property color cardInsetColor: Theme.inset
+    readonly property color cardOutlineColor: Theme.outlineVariant
+    readonly property real cardRadius: Theme.radiusMd
+    readonly property real cardInsetRadius: Theme.radiusXs
+    readonly property int cardBorderWidth: Theme.edgeWidth
+    readonly property real nameFontSize: Theme.typeRow
+    readonly property real sizeFontSize: Theme.typeMicro
+    readonly property real tightLeading: Theme.leadingTight
+    readonly property string uiFamily: Theme.uiFamily
+    readonly property real strongWeight: Theme.weightStrong
+    readonly property int nameBoxHeight: Math.ceil(Theme.typeRow * Theme.leadingTight * 2)
 
     /// Only tiles near the viewport ask the image provider for a thumbnail.
     /// `GridView`'s `cacheBuffer` keeps delegates warm for reuse, but an
@@ -150,6 +176,16 @@ Item {
     property int thumbFirstIndex: 0
     property int thumbLastIndex: -1
 
+    onActiveChanged: {
+        if (active) {
+            updateThumbWindow()
+        } else {
+            tileToolTip.hide()
+            thumbFirstIndex = 0
+            thumbLastIndex = -1
+        }
+    }
+
     function updateThumbWindow(): void {
         const cellH = Math.max(1, grid.cellHeight)
         const firstRow = Math.max(0, Math.floor(
@@ -162,6 +198,165 @@ Item {
             thumbFirstIndex = first
         if (last !== thumbLastIndex)
             thumbLastIndex = last
+    }
+
+    /// Grid tiles draw their family glyph with the shared `fileglyph://`
+    /// provider directly instead of instantiating the full `FileIcon`
+    /// component (which adds a Loader, an inline Component, and per-tile JS
+    /// colour/known-folder bindings). The URLs depend only on the category and
+    /// the grid's geometry, so they are built once per category here.
+    readonly property int glyphEdge: Math.max(32,
+        Math.min(56, Math.round(root.thumbWidth * 0.7)))
+    readonly property int glyphPixelEdge: Math.max(12, Math.round(glyphEdge * dpr))
+    readonly property int glyphMarkSize: Math.round(glyphEdge * 0.45)
+    readonly property int glyphMarkPixelEdge: Math.max(8,
+        Math.round(glyphMarkSize * dpr))
+    property var glyphUrlCache: ({})
+    property var glyphMarkUrlCache: ({})
+
+    function fileGlyphUrl(category: string): string {
+        const key = String(category) + "|" + glyphPixelEdge + "|" + Theme.dark
+        let url = glyphUrlCache[key]
+        if (url === undefined) {
+            url = "image://fileglyph/" + String(category)
+                + "?size=" + glyphPixelEdge
+                + "&ink=" + colorHex(Theme.inkTertiary)
+                + "&fc=" + colorHex(Theme.fileColor(category))
+            glyphUrlCache[key] = url
+        }
+        return url
+    }
+
+    function knownFolderMarkUrl(kind: string): string {
+        const key = String(kind) + "|" + glyphMarkPixelEdge + "|"
+            + glyphMarkSize + "|" + Theme.dark
+        let url = glyphMarkUrlCache[key]
+        if (url === undefined) {
+            url = "image://glyph/" + String(kind)
+                + "?size=" + glyphMarkPixelEdge
+                + "&dp=" + Math.max(8, glyphMarkSize)
+                + "&ink=" + colorInk(Theme.fileColor("folder"))
+                + "&wash=0.00"
+            glyphMarkUrlCache[key] = url
+        }
+        return url
+    }
+
+    function colorHex(color: color): string {
+        const value = color.toString()
+        return value.substring(value.length - 6)
+    }
+
+    function colorInk(color: color): string {
+        return color.toString().substring(1)
+    }
+
+    /// The sidebar mark for a well-known directory, matching FileIcon's rule.
+    function knownFolderFor(path: string): string {
+        let end = path.length
+        while (end > 0 && (path.charCodeAt(end - 1) === 47
+                           || path.charCodeAt(end - 1) === 92))
+            end -= 1
+        if (end === 0)
+            return ""
+        const clean = path.substring(0, end)
+        const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"))
+        const base = clean.substring(sep + 1).toLowerCase()
+        let home = String(Workspace.homeDirectory || "")
+        let homeEnd = home.length
+        while (homeEnd > 0 && (home.charCodeAt(homeEnd - 1) === 47
+                               || home.charCodeAt(homeEnd - 1) === 92))
+            homeEnd -= 1
+        home = home.substring(0, homeEnd).toLowerCase()
+        if (home !== "" && clean.toLowerCase() === home)
+            return "home"
+        switch (base) {
+        case "downloads": case "下载": return "downloads"
+        case "documents": case "文档": case "我的文档": return "documents"
+        case "pictures": case "图片": case "我的图片": return "pictures"
+        case "music": case "音乐": case "我的音乐": return "music"
+        case "videos": case "视频": case "我的视频": return "videos"
+        case "desktop": case "桌面": return "desktop"
+        default: return ""
+        }
+    }
+
+    Component {
+        id: thumbCardComponent
+        Rectangle {
+            id: thumbCard
+            anchors.fill: parent
+            radius: root.cardRadius
+            color: root.cardSurfaceColor
+            border.width: root.cardBorderWidth
+            border.color: root.cardOutlineColor
+            Accessible.ignored: true
+            // qmllint disable missing-property
+            property string ownerSource: parent ? parent.thumbSource : ""
+            property var ownerCell: parent ? parent.thumbCell : null
+            // qmllint enable missing-property
+
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 4
+                radius: root.cardInsetRadius
+                color: root.cardInsetColor
+                Accessible.ignored: true
+
+                Image {
+                    anchors.fill: parent
+                    source: thumbCard.ownerSource
+                    sourceSize.width: Math.round(root.thumbWidth * root.dpr)
+                    sourceSize.height: Math.round(root.thumbHeight * root.dpr)
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    smooth: true
+                    cache: true
+                    Accessible.ignored: true
+                    onStatusChanged: if (thumbCard.ownerCell !== null)
+                        thumbCard.ownerCell.thumbReady = (status === Image.Ready)
+                }
+            }
+        }
+    }
+
+    Component {
+        id: selectedBadgeComponent
+        Rectangle {
+            anchors.fill: parent
+            radius: 9
+            color: root.accentColor
+            border.width: 2
+            border.color: root.selectionColor
+            Accessible.ignored: true
+
+            Glyph {
+                anchors.centerIn: parent
+                width: 9
+                height: 9
+                kind: "check"
+                dpr: root.dpr
+                tint: Theme.inkOnAccent
+                Accessible.ignored: true
+            }
+        }
+    }
+
+    Component {
+        id: knownFolderMarkComponent
+        Image {
+            anchors.fill: parent
+            // qmllint disable missing-property
+            source: parent ? root.knownFolderMarkUrl(parent.markKind) : ""
+            // qmllint enable missing-property
+            sourceSize.width: root.glyphMarkPixelEdge
+            sourceSize.height: root.glyphMarkPixelEdge
+            fillMode: Image.Stretch
+            smooth: true
+            cache: true
+            asynchronous: false
+            Accessible.ignored: true
+        }
     }
 
     function selectedPathList(): list<string> {
@@ -419,7 +614,11 @@ Item {
         /// tiles that left the viewport instead of destroying and rebuilding
         /// them, and the buffer keeps a few rows of them warm above and below.
         reuseItems: true
-        cacheBuffer: 1200
+        /// One row of lookahead on each side. Qt creates buffered delegates
+        /// asynchronously; the earlier 1200 px window kept ~100 extra tiles
+        /// (and their bindings) alive across the first frames of the grid.
+        /// One row keeps pool reuse on scroll while cutting grid-enter CPU.
+        cacheBuffer: root.tileHeight + root.gapY
         onContentYChanged: {
             tileToolTip.hide()
             root.updateThumbWindow()
@@ -468,10 +667,12 @@ Item {
             readonly property bool focusedCursor: grid.activeFocus
                 && root.keyboardCursor && cell.current
             readonly property bool hasThumbnail: cell.thumbnailSource !== ""
-            readonly property bool thumbWanted: cell.hasThumbnail
+            readonly property bool thumbWanted: root.active && cell.hasThumbnail
                 && cell.index >= root.thumbFirstIndex
                 && cell.index <= root.thumbLastIndex
             readonly property bool showImage: cell.hasThumbnail && cell.thumbReady
+            readonly property string knownFolder: cell.isDir
+                ? root.knownFolderFor(cell.filePath) : ""
 
             GridView.onPooled: {
                 tileToolTip.hide()
@@ -495,19 +696,17 @@ Item {
 
             /// Selection is a tonal cell plus a check dot, never a tinted
             /// thumbnail; the pointer only changes the cell's wash.
-            readonly property int glyphEdge: Math.max(32,
-                Math.min(56, Math.round(thumb.width * 0.7)))
 
             /// Hover, selection, drop target, and keyboard cursor share one
             /// tile plate so ordinary tiles do not carry an extra border box.
             Rectangle {
                 anchors.fill: parent
-                radius: Theme.radiusMd
-                color: cell.dropTarget ? Theme.accentSoft
-                    : cell.selected ? Theme.selection
-                    : (hover.containsMouse ? Theme.hover : "transparent")
+                radius: root.cardRadius
+                color: cell.dropTarget ? root.accentSoftColor
+                    : cell.selected ? root.selectionColor
+                    : (hover.containsMouse ? root.hoverColor : "transparent")
                 border.width: (cell.dropTarget || (cell.focusedCursor && !cell.selected)) ? 2 : 0
-                border.color: Theme.accent
+                border.color: root.accentColor
                 Accessible.ignored: true
             }
 
@@ -527,53 +726,44 @@ Item {
                 /// card frames or Image items.
                 Loader {
                     id: thumbLoader
+                    property string thumbSource: cell.thumbWanted
+                        ? cell.thumbnailSource : ""
+                    property var thumbCell: cell
                     anchors.fill: parent
                     active: cell.thumbWanted
                     visible: cell.showImage
                     Accessible.ignored: true
-
-                    sourceComponent: Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusMd
-                        color: Theme.surfaceContainerLow
-                        border.width: Theme.edgeWidth
-                        border.color: Theme.outlineVariant
-                        Accessible.ignored: true
-
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            radius: Theme.radiusXs
-                            color: Theme.inset
-                            Accessible.ignored: true
-
-                            Image {
-                                id: thumbImage
-                                anchors.fill: parent
-                                source: cell.thumbWanted ? cell.thumbnailSource : ""
-                                sourceSize.width: Math.round(root.thumbWidth * root.dpr)
-                                sourceSize.height: Math.round(root.thumbHeight * root.dpr)
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                smooth: true
-                                cache: true
-                                Accessible.ignored: true
-                                onStatusChanged: cell.thumbReady = (status === Image.Ready)
-                                Component.onDestruction: cell.thumbReady = false
-                            }
-                        }
-                    }
+                    sourceComponent: thumbCardComponent
+                    onActiveChanged: if (!active)
+                        cell.thumbReady = false
                 }
 
                 /// The family mark sits on the inset like a stamp on paper.
                 /// Folders keep the outline glyph rather than a yellow plate.
-                FileIcon {
+                Image {
                     anchors.centerIn: parent
                     visible: !cell.showImage
-                    dpr: root.dpr
-                    category: cell.isDir ? "folder" : cell.category
-                    path: cell.filePath
-                    edge: cell.glyphEdge
+                    width: root.glyphEdge
+                    height: root.glyphEdge
+                    source: root.fileGlyphUrl(cell.isDir ? "folder" : cell.category)
+                    sourceSize.width: root.glyphPixelEdge
+                    sourceSize.height: root.glyphPixelEdge
+                    fillMode: Image.Stretch
+                    smooth: true
+                    cache: true
+                    asynchronous: false
+                    Accessible.ignored: true
+
+                    Loader {
+                        anchors.centerIn: parent
+                        width: root.glyphMarkSize
+                        height: root.glyphMarkSize
+                        property string markKind: cell.knownFolder
+                        active: cell.knownFolder !== ""
+                        visible: active
+                        sourceComponent: knownFolderMarkComponent
+                        Accessible.ignored: true
+                    }
                 }
 
                 /// §11.2: a 16 dp accent dot with a white check marks the
@@ -588,80 +778,62 @@ Item {
                     active: cell.selected
                     visible: active
                     Accessible.ignored: true
-
-                    sourceComponent: Rectangle {
-                        anchors.fill: parent
-                        radius: 9
-                        color: Theme.accent
-                        border.width: 2
-                        border.color: Theme.selection
-                        Accessible.ignored: true
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            width: 9
-                            height: 9
-                            kind: "check"
-                            dpr: root.dpr
-                            tint: Theme.inkOnAccent
-                        }
-                    }
+                    sourceComponent: selectedBadgeComponent
                 }
             }
 
             /// Two lines of name, then the figure. The label is centred and
             /// never inverts: the ring carries the selection.
-            Column {
-                id: label
+            Text {
+                id: nameText
                 anchors.top: thumb.bottom
                 anchors.topMargin: 8
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: 2
                 anchors.rightMargin: 2
-                spacing: 2
-
-                Text {
-                    id: nameText
-                    width: parent.width
-                    /// The two name lines keep their box even when the name is
-                    /// one word: the figure under it is anchored to that box,
-                    /// so every tile in a row prints its size on one baseline
-                    /// instead of following its own name length.
-                    height: Math.ceil(Theme.typeRow * Theme.leadingTight * 2)
-                    verticalAlignment: Text.AlignBottom
-                    text: {
-                        if (ExplorerPrefs.showExtensions || cell.extension === "")
-                            return cell.fileName
-                        const suffix = "." + cell.extension
-                        return cell.fileName.endsWith(suffix)
-                            ? cell.fileName.substring(0, cell.fileName.length - suffix.length)
-                            : cell.fileName
-                    }
-                    color: cell.hidden ? Theme.inkTertiary
-                        : (cell.selected ? Theme.selectionInk : Theme.ink)
-                    font.pixelSize: Theme.typeRow
-                    font.weight: cell.selected ? Theme.weightStrong : Font.Normal
-                    lineHeight: Theme.leadingTight
-                    horizontalAlignment: Text.AlignHCenter
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                /// The two name lines keep their box even when the name is
+                /// one word: the figure under it is anchored to that box,
+                /// so every tile in a row prints its size on one baseline
+                /// instead of following its own name length.
+                height: root.nameBoxHeight
+                verticalAlignment: Text.AlignBottom
+                text: {
+                    if (ExplorerPrefs.showExtensions || cell.extension === "")
+                        return cell.fileName
+                    const suffix = "." + cell.extension
+                    return cell.fileName.endsWith(suffix)
+                        ? cell.fileName.substring(0, cell.fileName.length - suffix.length)
+                        : cell.fileName
                 }
+                color: cell.hidden ? root.inkTertiaryColor
+                    : (cell.selected ? root.selectionInkColor : root.inkColor)
+                font.pixelSize: root.nameFontSize
+                font.weight: cell.selected ? root.strongWeight : Font.Normal
+                lineHeight: root.tightLeading
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
 
-                Text {
-                    visible: text !== ""
-                    width: parent.width
-                    text: cell.isDir ? "" : cell.sizeText
-                    color: Theme.inkTertiary
-                    font.family: Theme.uiFamily
-                    font.pixelSize: Theme.typeMicro
-                    font.preferShaping: false
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                }
+            Text {
+                anchors.top: nameText.bottom
+                anchors.topMargin: 2
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 2
+                anchors.rightMargin: 2
+                visible: !cell.isDir && cell.sizeText !== ""
+                text: cell.isDir ? "" : cell.sizeText
+                color: root.inkTertiaryColor
+                font.family: root.uiFamily
+                font.pixelSize: root.sizeFontSize
+                font.preferShaping: false
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
             }
 
             MouseArea {
