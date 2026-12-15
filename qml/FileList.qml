@@ -3458,6 +3458,13 @@ Item {
                     width: parent.width * (0.34 + 0.07 * ((index * 5) % 9))
                     height: 12
                     radius: 6
+                    /// A hidden ShaderEffect does not pause a running QML
+                    /// animation: without this the eight bars keep advancing
+                    /// their phase (and waking the render loop) after the
+                    /// listing has finished. `visible` here is the column's
+                    /// own flag, which is also false when another view mode is
+                    /// active.
+                    running: skeletonRows.visible
                 }
             }
         }
