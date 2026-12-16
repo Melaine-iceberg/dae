@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：审计稿（待逐项实测）**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1 已实施并实测（见 §9）；§2–§6 待办**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -19,7 +19,7 @@
 
 | # | 优先级 | 机会 | 主要文件 | 现状瓶颈 | 先量什么 / 验收 |
 |---:|---|---|---|---|---|
-| 1 | **P0** | 文件索引名字查询全表 `LIKE` + 单连接锁 | `crates/dae-core/src/fs/file_index/store.rs`、`search.rs` | `lower(name) LIKE '%…%'` 无索引逐行求值；`query()` root 不下推；单 `Mutex<Connection>` 长查询堵写 | 约 80 万行索引测常见/罕见/无命中/CJK/高级查询 p50/p95，及查询期间 USN `upsert` 等待 |
+| 1 | **P0（已实施，见 §9）** | 文件索引名字查询全表 `LIKE` + 单连接锁 | `crates/dae-core/src/fs/file_index/store.rs`、`search.rs` | `lower(name) LIKE '%…%'` 无索引逐行求值；`query()` root 不下推；单 `Mutex<Connection>` 长查询堵写 | 约 80 万行索引测常见/罕见/无命中/CJK/高级查询 p50/p95，及查询期间 USN `upsert` 等待 |
 | 2 | **P1** | 图片缩略图无持久磁盘缓存，解码并发固定 2 | `crates/dae-core/src/fs/thumbnails/windows.rs`、`crates/dae-qt/cpp/image_provider.cpp`、`jpeg_thumbnail.cpp` | 只有视频有 `thumbnail-cache`；图片只进 256 项内存 `QCache`；2 线程按 MF 4K 视频标定 | 1,200 张图片目录的网格冷进入、重启重进、滚动 CPU 与 >16.7 ms 帧间隔 |
 | 3 | **P1** | USN 首次/重置全盘 MFT 扫单线程且整树驻内存 | `crates/dae-core/src/fs/file_index/usn.rs` | `sweep()` 单线程 → 内存 `FrnTree` → 批量写库；ReFS `crawl_volume` 串行 BFS；1 MiB 缓冲未复测 | 复测 C: 首扫时间/峰值内存；改后可续扫、同机对比 |
 | 4 | **P2** | FilterMenu 筛选变更触发整目录重读 | `crates/dae-qt/src/model.rs` | `set_filters` → `reload()` → 重新枚举；未过滤行不保留 | 12 万行本地与 SMB/SFTP 目录切 kind/modified/size/name 的就绪延迟 |
@@ -29,6 +29,8 @@
 ---
 
 ## 1. 文件索引名字查询：全表 `lower(name) LIKE` 扫描与单连接串行
+
+> **状态：已实施并实测（2026-12-16），实施记录与前后数字见 §9。**
 
 ### 现状与根因
 
@@ -148,6 +150,57 @@
 
 ## 8. 建议顺序
 
-1. **先量**（都不改代码）：§1 索引查询基准（约 80 万行 + upsert 等待）；§2 图片网格冷进入/重启重进 CPU；§3 1 MiB 缓冲后的 C: 首扫时间与内存。
-2. 若确认收益：§1（折叠列 + trigram/FTS + root 下推 + 查询不堵写）→ §2（图片磁盘缓存 + 并发拆分）→ §3（可续扫/流式/并行）→ §4（内存重过滤，先远程/中小目录）→ §5（有争用数据后）。
+1. **先量**（都不改代码）：§1 已完成（见 §9）；§2 图片网格冷进入/重启重进 CPU；§3 1 MiB 缓冲后的 C: 首扫时间与内存。
+2. 若确认收益：§2（图片磁盘缓存 + 并发拆分）→ §3（可续扫/流式/并行）→ §4（内存重过滤，先远程/中小目录）→ §5（有争用数据后）。
 3. 每项按仓库惯例先写/补本目录中的实测记录，同机成对 A/B，无正收益或正确性退化即回退。
+
+---
+
+## 9. §1 实施与实测记录（2026-12-16）
+
+### 9.1 改动
+
+- **折叠列与迁移**（[`store.rs`](../../crates/dae-core/src/fs/file_index/store.rs)）：`entries` 新增 `name_folded` / `path_folded`，写入时由 `fold()` 生成（Windows/macOS 转小写、Linux 原样），旧库在 `migrate()` 单个事务里 `ALTER TABLE` 回填并重建索引；使用 `ON CONFLICT(path) DO UPDATE`（不再是 `INSERT OR REPLACE`）保留 rowid。
+- **FTS5 trigram 索引**：`entries_name_fts(name_folded, content='entries', content_rowid='rowid', detail='none', tokenize='trigram case_sensitive 1')`。`detail=none` 不存位置表；`query()` 用查询串的全部 trigram（`"abc" AND "bcd" ...`）作 `MATCH` 取超集，再由 `name_folded LIKE ? ESCAPE '\'` 校验字面量、转义与相邻顺序，因此 `%`/`_`/引号/CJK 不依赖 FTS5 内建 LIKE 转换的转义行为。少于 3 个 Unicode 字符时不能形成 trigram，退回 `name_folded` 顺序扫描（`NOT INDEXED`）。
+- **`query_advanced()`**：同一套 FTS 收窄用于每个 DNF 分支——从分支的 `PositiveLike` 模式里提取最长的字面量连续段（>=3 字符），拼成 trigram AND 查询；只要有一个 OR 分支取不出 >=3 字符的字面量就不启用 FTS，整条退回 `name_folded` 扫描。分支的 LIKE/NOT LIKE 谓词始终保留在 SQL 里做精确判定。
+- **root 条件下推**：`query()` / `query_advanced()` 都把全部 roots 转成 `path_folded` 前缀范围谓词（精确等于 root 或 `root + sep` 前缀区间，上界由前缀末字节 +1 得出），不再在 Rust 里逐行 `is_under`（也省掉每行两次 `fold` 分配）。不建 `entries_path_folded` 索引：有索引时短查询会被规划成随机回表（实测 80 万行下 `zz` 从 ~0.09 s 恶化到 ~3 s），且明显拖慢批量写入；root 谓词作为过滤条件留在 SQL。
+- **读写分离**：WAL 可用时 `Store::open` 另开一个只读连接供 `query()` / `query_advanced()` / `covered_roots()` / `volume_cursor()` / `path_of_frn()` 使用，写连接只做事务；WAL 不可用或只读连接打开失败时读者复用写连接（与原行为一致）。
+- **索引维护**：不用触发器；`upsert()` / `rename()` 通过写连接上的临时表 `entries_stage`（`PRAGMA temp_store=MEMORY`、`WITHOUT ROWID`）批量完成：先查旧 `(rowid, name_folded)`，只对名字变化的行发 FTS `'delete'`，再 `INSERT ... SELECT ... ON CONFLICT DO UPDATE`，最后只为新行/改名行 `INSERT INTO entries_name_fts(rowid, name_folded)`。`remove()` / `remove_path()` / `forget_root()` 在删除前按 rowid + `name_folded` 发 FTS `'delete'`。
+- **基准**：`store.rs` 内 `#[ignore]` 基准 `reports_name_query_costs`（80 万条合成目录）：`cargo test -p dae-core --lib --release reports_name_query_costs -- --ignored --nocapture`。
+
+### 9.2 实测（同机 release，800,000 行，7 次中位）
+
+| 项目 | 实施前 | 实施后 | 变化 |
+|---|---:|---:|---:|
+| 建 80 万行（seed，含夹具生成） | 14.67 s | 13.48 s | 同量级，无退化 |
+| `query("report")`（命中 800） | 118.31 ms | **0.35 ms** | ~338× |
+| `query("needle")`（命中 80） | 120.33 ms | **0.12 ms** | ~1000× |
+| `query("zzzz-no-such-name")`（0 命中） | 118.07 ms | **0.32 ms** | ~369× |
+| `query("文档")`（2 字，回退扫描，limit 1000） | 73.79 ms | 53.69 ms | −27%（仍为扫描） |
+| `query("im")`（早停命中 1000） | 0.54 ms | 0.30 ms | ~1.8× |
+| `query("zz")`（2 字，0 命中，回退扫描） | 118.16 ms | 87.07 ms | −26%（仍为扫描） |
+| `query_advanced("ext:txt report")`（800 命中） | 255.62 ms | **0.39 ms** | ~655× |
+| `query_advanced("ext:png zzzz-no-such-name")`（0 命中） | 268.80 ms | **0.25 ms** | ~1075× |
+| 无命中查询进行中的单行 upsert（median / max） | 118.17 / 127.11 ms | **0.19 / 12.08 ms** | 写不再被长查询阻塞 |
+
+（中间版本曾因 `UPDATE ... FROM` 被规划成对 `entries` 的全表扫描，seed 一度升到 64 s / 32.9 s；改成相关标量子查询 + `WITHOUT ROWID` 内存 stage 后回到基线。表中只取最终版本。）
+
+### 9.3 测试与检查
+
+- `cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：53 passed，5 ignored。
+- `cargo test -p dae-core --lib fs::search:: -- --test-threads=1`：8 passed。
+- 新增/改写的单测：
+  - `trigram_query_matches_the_same_rows_as_a_folded_substring`（含 `%`/`_`/引号/CJK/2 字符回退，与全量 `fold` 子串对照）；
+  - `advanced_queries_keep_like_semantics_with_trigram_narrowing`（`ext:` 交集、OR 分支、排除、`%` 字面量、短字面量分支整体回退）；
+  - `root_filter_matches_is_under_across_roots_and_siblings`（子目录 / 兄弟前缀 / 尾分隔符 / 多 root / 大小写按平台）；
+  - `replacing_a_row_keeps_its_rowid_and_updates_the_trigram_index`；
+  - `migrating_old_rows_backfills_folded_columns_and_trigram_index`；
+  - `reader_queries_do_not_block_the_writer`（读者停在回调里时写连接可提交）。
+- `rustfmt --edition 2024 --check crates/dae-core/src/fs/file_index/store.rs` 通过。
+
+### 9.4 边界与后续
+
+- 少于 3 个 Unicode 字符的查询（如 2 字中文词「文档」、`zz`）无法使用 trigram，仍是 `name_folded` 全表扫描（比旧 `lower(name)` 扫描快约 26%）。
+- `query_advanced()` 的某个 OR 分支没有 >=3 字符字面量时不使用 FTS；这是正确性优先的回退。
+- 旧库升级首次打开需要回填 `name_folded`/`path_folded` 并 `rebuild` FTS；本次只有小样本单测验证正确性，未在真实大库计时，上线前应在本机索引上测一次首开耗时。
+- root 过滤是不带索引的 SQL 谓词（`path_folded` 前缀范围），FTS 命中集和短查询扫描都在行上求值。若未来短查询或超大索引的子目录搜索成为瓶颈，再评估覆盖索引或按 root 分表，而不是恢复 `entries_path_folded` 索引。

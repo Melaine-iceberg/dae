@@ -3,17 +3,19 @@
 //! Everything-style name search needs one thing from storage: answer "which
 //! paths under these roots have a name containing this text" without walking
 //! the disk. The store keeps a flat `entries` table (path, name, parent,
-//! is_dir) with the path as primary key and answers queries with a plain
-//! SQL `LIKE` scan — no FTS, no extra tables. A full-volume index is a few
-//! hundred thousand rows; a covered scan of that size is faster than even a
-//! shallow directory walk, and the alternative (FTS5) buys ranking we do not
-//! need because `fs::local::search` already ranks candidates.
+//! is_dir) with folded copies (`name_folded`, `path_folded`) for exact
+//! comparison on every platform, and answers name queries with an FTS5
+//! `trigram` index on the folded name. Substrings of three or more characters
+//! go through the trigram index; shorter queries fall back to a scan of
+//! `name_folded`. The search module ranks candidates, so the store only needs
+//! to find them, not order them.
 //!
-//! One connection lives behind a `Mutex`, and every mutation is a single
-//! transaction: a crawl batch of thousands of entries either lands whole or
-//! not at all, so a killed dae never leaves a half-populated index. WAL is
-//! enabled so reads never block behind a crawl's write transaction. Cheap
-//! queries run on the caller's blocking thread; nothing here spawns one.
+//! The writer connection is the only one that mutates, in single transactions:
+//! a crawl batch of thousands of entries either lands whole or not at all, so
+//! a killed dae never leaves a half-populated index. On a WAL database a
+//! separate read-only connection answers queries, so a long scan or an open
+//! streaming cursor does not hold the writer lock. Queries run on the caller's
+//! blocking thread; nothing here spawns one.
 //!
 //! Paths are the canonical form pinned by the module contract: absolute,
 //! native-separator, no trailing separator on folders (volume roots keep
@@ -30,11 +32,14 @@
 //! simply sweeps again.
 
 use crate::fs::search_query::{IndexNameClause, SearchQuery};
-use rusqlite::{Connection, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Smallest substring length the FTS5 trigram tokenizer can index.
+const FTS_MIN_CHARS: usize = 3;
 
 /// One indexed filesystem object.
 ///
@@ -69,63 +74,74 @@ pub struct VolumeCursor {
     pub root_frn: u128,
 }
 
-/// The persistent index. Cheap to clone: every clone shares one connection.
+/// The persistent index. Cheap to clone: every clone shares the writer and
+/// reader connections.
 #[derive(Clone)]
 pub struct Store {
+    /// The only connection that mutates; every mutation is one transaction.
     conn: Arc<Mutex<Connection>>,
+    /// Queries use this connection. On a WAL database it is a separate
+    /// read-only connection so scanning does not block the writer; where WAL
+    /// is unavailable it is a clone of `conn` and serializes as before.
+    reader: Arc<Mutex<Connection>>,
 }
 
 impl Store {
-    /// Opens/creates `<dir>/file-index.db`, creating the tables and enabling
-    /// WAL. The directory is created if it does not exist yet.
+    /// Opens/creates `<dir>/file-index.db`, migrating older schemas and
+    /// enabling WAL. The directory is created if it does not exist yet.
     pub fn open(dir: &Path) -> rusqlite::Result<Store> {
         // Connection::open reports the failure itself if creating the
         // directory did not succeed.
         let _ = std::fs::create_dir_all(dir);
-        let conn = Connection::open(dir.join("file-index.db"))?;
-        // WAL keeps name queries answering while a crawl's batches commit.
+        let database = dir.join("file-index.db");
+        let mut conn = Connection::open(&database)?;
         // The pragma returns the mode it selected; anything but "wal" means
-        // the volume cannot use it (a network share), which is fine.
-        let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
+        // the volume cannot use it (a network share), in which case queries
+        // share the writer connection below.
+        let journal_mode: String =
+            conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // SQLite's LIKE folds ASCII case on every platform by default; on
-        // Linux the file system does not, so pin the operator to match it.
-        #[cfg(not(any(windows, target_os = "macos")))]
+        // Both folded columns are compared byte-for-byte. SQLite's LIKE folds
+        // ASCII case by default, which would both hide index use on the path
+        // range and diverge from `fold()` on Linux.
         conn.pragma_update(None, "case_sensitive_like", true)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        migrate(&mut conn)?;
+        // The staging table is bounded by one upsert batch; keeping it in
+        // memory avoids disk temporaries during a full crawl.
+        conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        // Per-writer staging table for batch upserts: the FTS index is
+        // maintained set-wise from it instead of through per-row triggers.
+        // WITHOUT ROWID avoids a second B-tree keyed by an integer rowid.
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS entries(
-                 path   TEXT PRIMARY KEY,
-                 name   TEXT NOT NULL,
-                 parent TEXT NOT NULL,
-                 is_dir INTEGER NOT NULL,
-                 frn    BLOB
-             );
-             CREATE TABLE IF NOT EXISTS roots(
-                 root    TEXT PRIMARY KEY,
-                 covered INTEGER NOT NULL,
-                 touched INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS volumes(
-                 root       TEXT PRIMARY KEY,
-                 journal_id INTEGER NOT NULL,
-                 next_usn   INTEGER NOT NULL,
-                 root_frn   TEXT NOT NULL,
-                 indexed_at INTEGER NOT NULL
-             );",
+            "CREATE TEMP TABLE IF NOT EXISTS entries_stage(
+                 path        TEXT PRIMARY KEY,
+                 name        TEXT NOT NULL,
+                 name_folded TEXT NOT NULL,
+                 parent      TEXT NOT NULL,
+                 path_folded TEXT NOT NULL,
+                 is_dir      INTEGER NOT NULL,
+                 frn         BLOB,
+                 old_rowid   INTEGER,
+                 old_folded  TEXT
+             ) WITHOUT ROWID;",
         )?;
-        // A database created before `frn` existed keeps its `entries` table;
-        // `CREATE TABLE IF NOT EXISTS` cannot add the column, and the index
-        // below would fail against the old shape. `PRAGMA table_info` is the
-        // portable way to tell the two apart — a duplicate-column `ALTER`
-        // would also work, but only by treating an expected error as control
-        // flow.
-        if !has_column(&conn, "entries", "frn")? {
-            conn.execute("ALTER TABLE entries ADD COLUMN frn BLOB", [])?;
-        }
-        conn.execute_batch("CREATE INDEX IF NOT EXISTS entries_frn ON entries(frn);")?;
-        Ok(Store {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        let wal = journal_mode.eq_ignore_ascii_case("wal");
+        let conn = Arc::new(Mutex::new(conn));
+        let reader = if wal {
+            match open_reader(&database) {
+                Ok(reader) => Arc::new(Mutex::new(reader)),
+                Err(error) => {
+                    log::warn!(
+                        "file index reader connection unavailable, sharing the writer: {error}"
+                    );
+                    Arc::clone(&conn)
+                }
+            }
+        } else {
+            Arc::clone(&conn)
+        };
+        Ok(Store { conn, reader })
     }
 
     /// Atomic batch upsert. An empty batch commits nothing and succeeds.
@@ -135,24 +151,7 @@ impl Store {
         }
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO entries(path, name, parent, is_dir, frn)
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for entry in batch {
-                // `as_deref` hands rusqlite a borrowed 16-byte slice, so a
-                // populated FRN costs no allocation per row.
-                let frn = entry.frn.map(u128::to_le_bytes);
-                stmt.execute(params![
-                    entry.path,
-                    entry.name,
-                    entry.parent,
-                    i64::from(entry.is_dir),
-                    frn.as_ref().map(|bytes| &bytes[..])
-                ])?;
-            }
-        }
+        upsert_rows(&tx, batch)?;
         tx.commit()
     }
 
@@ -166,9 +165,22 @@ impl Store {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         {
-            let mut stmt = tx.prepare("DELETE FROM entries WHERE path = ?1")?;
+            let mut find = tx.prepare("SELECT rowid, name_folded FROM entries WHERE path = ?1")?;
+            let mut fts_delete = tx.prepare(
+                "INSERT INTO entries_name_fts(entries_name_fts, rowid, name_folded)
+                 VALUES('delete', ?1, ?2)",
+            )?;
+            let mut delete = tx.prepare("DELETE FROM entries WHERE path = ?1")?;
             for path in paths {
-                stmt.execute(params![path])?;
+                let found = find
+                    .query_row(params![path], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()?;
+                if let Some((rowid, name_folded)) = found {
+                    fts_delete.execute(params![rowid, name_folded])?;
+                    delete.execute(params![path])?;
+                }
             }
         }
         tx.commit()
@@ -185,13 +197,14 @@ impl Store {
         }
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (pred, exact, pattern) = subtree_predicates(from);
+        let mut args: Vec<Value> = Vec::new();
+        let pred = subtree_predicate(from, "path_folded", &mut args);
         let rows: Vec<(String, String, bool, Option<u128>)> = {
             let mut stmt = tx.prepare(&format!(
                 "SELECT path, parent, is_dir, frn FROM entries WHERE {pred}"
             ))?;
             let found = stmt
-                .query_map(params![exact, pattern], |row| {
+                .query_map(params_from_iter(args.iter()), |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -259,60 +272,78 @@ impl Store {
             });
         }
         {
+            delete_fts_for_predicate(&tx, &pred, &args)?;
             let mut stmt = tx.prepare(&format!("DELETE FROM entries WHERE {pred}"))?;
-            stmt.execute(params![exact, pattern])?;
-            let mut upsert = tx.prepare(
-                "INSERT OR REPLACE INTO entries(path, name, parent, is_dir, frn)
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for entry in &updates {
-                let frn = entry.frn.map(u128::to_le_bytes);
-                upsert.execute(params![
-                    entry.path,
-                    entry.name,
-                    entry.parent,
-                    i64::from(entry.is_dir),
-                    frn.as_ref().map(|bytes| &bytes[..])
-                ])?;
-            }
+            stmt.execute(params_from_iter(args.iter()))?;
         }
+        upsert_rows(&tx, &updates)?;
         tx.commit()
     }
 
     /// Paths whose *name* contains `text` (case per platform), under one of
-    /// `roots`, at most `limit` of them. Scanning stops as soon as the limit
-    /// is reached — on a volume-wide index the cost is reaching the matches,
-    /// not counting past them. Errors are logged, never propagated into the
-    /// search hot path; a failing query answers with whatever it collected.
+    /// `roots`, at most `limit` of them.
+    ///
+    /// Three or more characters are answered by the trigram index (the LIKE
+    /// still proves the match exactly, so escaping and case rules stay those
+    /// of the folded column); shorter queries cannot form a trigram and scan
+    /// `name_folded` directly. Both forms push the root condition into SQL and
+    /// stop at `limit`. Errors are logged, never propagated into the search
+    /// hot path; a failing query answers with whatever it collected.
     pub fn query(&self, text: &str, roots: &[String], limit: usize) -> Vec<String> {
         if limit == 0 || roots.is_empty() || text.is_empty() {
             return Vec::new();
         }
-        let pattern = format!("%{}%", escape_like(&fold(text)));
-        let conn = self.lock();
+        let folded = fold(text);
+        let pattern = format!("%{}%", escape_like(&folded));
+        let mut args: Vec<Value> = Vec::new();
+        let roots_sql = roots_predicate(roots, "entries.path_folded", &mut args);
+        let sql = if folded.chars().count() >= FTS_MIN_CHARS {
+            let match_arg = bind_text(&mut args, fts_trigram_query(&folded));
+            // The LIKE stays after MATCH: it proves the literal substring
+            // (and its escaping) on the rows the index nominated.
+            let like_arg = bind_text(&mut args, pattern);
+            args.push(Value::Integer(limit as i64));
+            let limit_arg = format!("?{}", args.len());
+            format!(
+                "SELECT entries.path FROM entries_name_fts \
+                 JOIN entries ON entries.rowid = entries_name_fts.rowid \
+                 WHERE entries_name_fts MATCH {match_arg} \
+                   AND entries.name_folded LIKE {like_arg} ESCAPE '\\' \
+                   AND {roots_sql} LIMIT {limit_arg}"
+            )
+        } else {
+            let like_arg = bind_text(&mut args, pattern);
+            args.push(Value::Integer(limit as i64));
+            let limit_arg = format!("?{}", args.len());
+            format!(
+                "SELECT entries.path FROM entries NOT INDEXED \
+                 WHERE entries.name_folded LIKE {like_arg} ESCAPE '\\' \
+                   AND {roots_sql} LIMIT {limit_arg}"
+            )
+        };
+        let conn = self.read();
         let mut out = Vec::new();
-        let mut scan = match conn.prepare(&name_scan_sql()) {
-            Ok(scan) => scan,
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(stmt) => stmt,
             Err(error) => {
                 log::warn!("file index query prepare failed: {error}");
                 return out;
             }
         };
-        let rows = match scan.query_map(params![pattern], |row| row.get::<_, String>(0)) {
-            Ok(rows) => rows,
-            Err(error) => {
-                log::warn!("file index query failed: {error}");
-                return out;
-            }
-        };
+        let rows =
+            match stmt.query_map(params_from_iter(args.iter()), |row| row.get::<_, String>(0)) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    log::warn!("file index query failed: {error}");
+                    return out;
+                }
+            };
         for row in rows {
             match row {
                 Ok(path) => {
-                    if roots.iter().any(|root| is_under(&path, root)) {
-                        out.push(path);
-                        if out.len() == limit {
-                            break;
-                        }
+                    out.push(path);
+                    if out.len() >= limit {
+                        break;
                     }
                 }
                 Err(error) => {
@@ -326,6 +357,11 @@ impl Store {
 
     /// Streams indexed paths under `roots` matching the coarse SQLite filename/extension
     /// plan derived from `query` until `accept` returns [`ControlFlow::Break(())`].
+    ///
+    /// Every branch is narrowed with an FTS5 phrase built from its longest
+    /// literal LIKE run when one exists (three or more characters); the LIKE
+    /// clauses stay in the SQL and decide the exact answer. Branches made only
+    /// of short literals fall back to scanning the folded column.
     pub fn query_advanced(
         &self,
         query: &SearchQuery,
@@ -335,57 +371,75 @@ impl Store {
         if roots.is_empty() || query.is_empty() {
             return;
         }
-        let mut sql = String::from("SELECT path FROM entries");
-        let mut where_clauses: Vec<String> = Vec::new();
-        let mut bind_values: Vec<Value> = Vec::new();
-
-        if roots.len() == 1 {
-            let (sub_sql, exact, prefix) = subtree_predicates(&roots[0]);
-            bind_values.push(Value::Text(exact));
-            bind_values.push(Value::Text(prefix));
-            let s = sub_sql
-                .replace("?1", &format!("?{}", bind_values.len() - 1))
-                .replace("?2", &format!("?{}", bind_values.len()));
-            where_clauses.push(format!("({s})"));
-        }
-
+        let mut args: Vec<Value> = Vec::new();
+        let roots_sql = roots_predicate(roots, "entries.path_folded", &mut args);
+        let mut branch_sql: Option<String> = None;
+        let mut fts_match: Option<String> = None;
         if let Some(branches) = query.index_candidate_branches() {
-            let mut branch_sqls = Vec::with_capacity(branches.len());
-            for branch in branches {
+            let mut rendered = Vec::with_capacity(branches.len());
+            let mut phrases = Vec::with_capacity(branches.len());
+            let mut every_branch_has_phrase = true;
+            for branch in &branches {
                 let mut parts = Vec::with_capacity(branch.len());
+                let mut longest_literal: Option<String> = None;
                 for clause in branch {
                     match clause {
-                        IndexNameClause::PositiveLike(pat) => {
-                            bind_values.push(Value::Text(pat));
-                            parts.push(format!(
-                                "lower(name) LIKE ?{} ESCAPE '\\'",
-                                bind_values.len()
-                            ));
+                        IndexNameClause::PositiveLike(pattern) => {
+                            let arg = bind_text(&mut args, pattern.clone());
+                            parts.push(format!("entries.name_folded LIKE {arg} ESCAPE '\\'"));
+                            if let Some(run) = longest_like_literal_run(pattern) {
+                                if longest_literal
+                                    .as_ref()
+                                    .map_or(true, |best| run.chars().count() > best.chars().count())
+                                {
+                                    longest_literal = Some(run);
+                                }
+                            }
                         }
-                        IndexNameClause::ExcludeLike(pat) => {
-                            bind_values.push(Value::Text(pat));
-                            parts.push(format!(
-                                "lower(name) NOT LIKE ?{} ESCAPE '\\'",
-                                bind_values.len()
-                            ));
+                        IndexNameClause::ExcludeLike(pattern) => {
+                            let arg = bind_text(&mut args, pattern.clone());
+                            parts.push(format!("entries.name_folded NOT LIKE {arg} ESCAPE '\\'"));
                         }
                     }
                 }
                 if !parts.is_empty() {
-                    branch_sqls.push(format!("({})", parts.join(" AND ")));
+                    rendered.push(format!("({})", parts.join(" AND ")));
+                }
+                match longest_literal {
+                    Some(run) => phrases.push(fts_trigram_query(&run)),
+                    None => every_branch_has_phrase = false,
                 }
             }
-            if !branch_sqls.is_empty() {
-                where_clauses.push(format!("({})", branch_sqls.join(" OR ")));
+            if !rendered.is_empty() {
+                branch_sql = Some(format!("({})", rendered.join(" OR ")));
+            }
+            if every_branch_has_phrase && !phrases.is_empty() {
+                fts_match = Some(phrases.join(" OR "));
             }
         }
-
-        if !where_clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&where_clauses.join(" AND "));
-        }
-
-        let conn = self.lock();
+        let sql = match fts_match {
+            Some(expression) => {
+                let match_arg = bind_text(&mut args, expression);
+                let mut sql = format!(
+                    "SELECT entries.path FROM entries_name_fts \
+                     JOIN entries ON entries.rowid = entries_name_fts.rowid \
+                     WHERE entries_name_fts MATCH {match_arg} AND {roots_sql}"
+                );
+                if let Some(branch) = &branch_sql {
+                    sql.push_str(&format!(" AND {branch}"));
+                }
+                sql
+            }
+            None => {
+                let mut sql =
+                    format!("SELECT entries.path FROM entries NOT INDEXED WHERE {roots_sql}");
+                if let Some(branch) = &branch_sql {
+                    sql.push_str(&format!(" AND {branch}"));
+                }
+                sql
+            }
+        };
+        let conn = self.read();
         let mut stmt = match conn.prepare(&sql) {
             Ok(stmt) => stmt,
             Err(error) => {
@@ -394,7 +448,7 @@ impl Store {
             }
         };
         let rows =
-            match stmt.query_map(params_from_iter(bind_values), |row| row.get::<_, String>(0)) {
+            match stmt.query_map(params_from_iter(args.iter()), |row| row.get::<_, String>(0)) {
                 Ok(rows) => rows,
                 Err(error) => {
                     log::warn!("file index advanced query failed: {error}");
@@ -405,9 +459,6 @@ impl Store {
             let Ok(path) = row else {
                 break;
             };
-            if roots.len() > 1 && !roots.iter().any(|r| is_under(&path, r)) {
-                continue;
-            }
             if accept(&path).is_break() {
                 break;
             }
@@ -430,7 +481,7 @@ impl Store {
     /// Every covered root. Whether a root is *usable* for a query path is
     /// the caller's call — that is exactly what [`is_under`] answers.
     pub fn covered_roots(&self) -> Vec<String> {
-        let conn = self.lock();
+        let conn = self.read();
         match conn
             .prepare("SELECT root FROM roots WHERE covered != 0 ORDER BY root")
             .and_then(|mut stmt| {
@@ -450,10 +501,12 @@ impl Store {
     pub fn forget_root(&self, root: &str) -> rusqlite::Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (pred, exact, pattern) = subtree_predicates(root);
+        let mut args = Vec::new();
+        let pred = subtree_predicate(root, "path_folded", &mut args);
+        delete_fts_for_predicate(&tx, &pred, &args)?;
         tx.execute(
             &format!("DELETE FROM entries WHERE {pred}"),
-            params![exact, pattern],
+            params_from_iter(args.iter()),
         )?;
         tx.execute("DELETE FROM roots WHERE root = ?1", params![root])?;
         tx.execute("DELETE FROM volumes WHERE root = ?1", params![root])?;
@@ -501,7 +554,7 @@ impl Store {
     /// still parses. A corrupt row answers `None`, which costs one re-sweep
     /// and never a wrong index.
     pub fn volume_cursor(&self, root: &str) -> Option<VolumeCursor> {
-        let conn = self.lock();
+        let conn = self.read();
         let row = conn.query_row(
             "SELECT journal_id, next_usn, root_frn FROM volumes WHERE root = ?1",
             params![root],
@@ -544,7 +597,7 @@ impl Store {
     /// number. The journal watcher asks this first for every record; a miss
     /// falls back to opening the file by ID.
     pub fn path_of_frn(&self, frn: u128) -> Option<String> {
-        let conn = self.lock();
+        let conn = self.read();
         let bytes = frn.to_le_bytes();
         match conn.query_row(
             "SELECT path FROM entries WHERE frn = ?1 LIMIT 1",
@@ -570,13 +623,29 @@ impl Store {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         if is_dir {
-            let (pred, exact, pattern) = subtree_predicates(path);
+            let mut args = Vec::new();
+            let pred = subtree_predicate(path, "path_folded", &mut args);
+            delete_fts_for_predicate(&tx, &pred, &args)?;
             tx.execute(
                 &format!("DELETE FROM entries WHERE {pred}"),
-                params![exact, pattern],
+                params_from_iter(args.iter()),
             )?;
         } else {
-            tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
+            let found = tx
+                .query_row(
+                    "SELECT rowid, name_folded FROM entries WHERE path = ?1",
+                    params![path],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            if let Some((rowid, name_folded)) = found {
+                tx.execute(
+                    "INSERT INTO entries_name_fts(entries_name_fts, rowid, name_folded)
+                     VALUES('delete', ?1, ?2)",
+                    params![rowid, name_folded],
+                )?;
+                tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
+            }
         }
         tx.commit()
     }
@@ -584,7 +653,7 @@ impl Store {
     /// Test-only row count for the real-machine probes.
     #[cfg(test)]
     pub fn count_entries(&self) -> i64 {
-        self.lock()
+        self.read()
             .query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))
             .unwrap_or(0)
     }
@@ -594,6 +663,12 @@ impl Store {
         // clone; rusqlite errors are values, so the only realistic poison
         // is a bug, and carrying on beats refusing every future query.
         self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn read(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -697,32 +772,317 @@ fn strip_prefix_folded<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     Some(&path[end..])
 }
 
-/// The SQL predicate + bindings matching `root` itself and everything under
-/// it, with the platform's case rules. The pattern is built from the folded
-/// spelling on Windows/macOS (the scan folds the column with `lower()` to
-/// meet it) and from the verbatim one on Linux.
-fn subtree_predicates(root: &str) -> (&'static str, String, String) {
-    let ends_with_sep = root.ends_with(|c: char| is_sep(c));
-    let pattern = if ends_with_sep {
-        format!("{}%", escape_like(&fold(root)))
-    } else {
-        let sep = if cfg!(windows) { "\\" } else { "/" };
-        format!("{}{}%", escape_like(&fold(root)), escape_like(sep))
-    };
-    #[cfg(any(windows, target_os = "macos"))]
-    let sql = "lower(path) = ?1 OR lower(path) LIKE ?2 ESCAPE '\\'";
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let sql = "path = ?1 OR path LIKE ?2 ESCAPE '\\'";
-    (sql, fold(root), pattern)
+/// Creates or upgrades the schema: folded columns, the folded path index, the
+/// FTS5 trigram table and its maintenance triggers. Everything runs in one
+/// transaction, so an interrupted upgrade leaves the previous schema whole.
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS entries(
+             path        TEXT PRIMARY KEY,
+             name        TEXT NOT NULL,
+             name_folded TEXT NOT NULL DEFAULT '',
+             parent      TEXT NOT NULL,
+             path_folded TEXT NOT NULL DEFAULT '',
+             is_dir      INTEGER NOT NULL,
+             frn         BLOB
+         );
+         CREATE TABLE IF NOT EXISTS roots(
+             root    TEXT PRIMARY KEY,
+             covered INTEGER NOT NULL,
+             touched INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS volumes(
+             root       TEXT PRIMARY KEY,
+             journal_id INTEGER NOT NULL,
+             next_usn   INTEGER NOT NULL,
+             root_frn   TEXT NOT NULL,
+             indexed_at INTEGER NOT NULL
+         );",
+    )?;
+    // A database created before `frn` existed keeps its `entries` table;
+    // `CREATE TABLE IF NOT EXISTS` cannot add the column. `PRAGMA table_info`
+    // is the portable way to tell the two apart.
+    if !has_column(&tx, "entries", "frn")? {
+        tx.execute("ALTER TABLE entries ADD COLUMN frn BLOB", [])?;
+    }
+    let mut needs_rebuild = false;
+    if !has_column(&tx, "entries", "name_folded")? {
+        tx.execute(
+            "ALTER TABLE entries ADD COLUMN name_folded TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        needs_rebuild = true;
+    }
+    if !has_column(&tx, "entries", "path_folded")? {
+        tx.execute(
+            "ALTER TABLE entries ADD COLUMN path_folded TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        needs_rebuild = true;
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS entries_frn ON entries(frn);")?;
+    let missing_folded: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE name_folded = '' OR path_folded = '')",
+        [],
+        |row| row.get(0),
+    )?;
+    if missing_folded != 0 {
+        needs_rebuild = true;
+        backfill_folded(&tx)?;
+    }
+    let fts_existed: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'entries_name_fts')",
+        [],
+        |row| row.get(0),
+    )?;
+    // `detail = 'none'` drops position lists: queries only need to know the
+    // document holds every trigram, and the SQL LIKE clause proves adjacency.
+    tx.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS entries_name_fts USING fts5(
+             name_folded,
+             content = 'entries',
+             content_rowid = 'rowid',
+             detail = 'none',
+             tokenize = 'trigram case_sensitive 1'
+         );",
+    )?;
+    if needs_rebuild || fts_existed == 0 {
+        tx.execute(
+            "INSERT INTO entries_name_fts(entries_name_fts) VALUES('rebuild')",
+            [],
+        )?;
+    }
+    tx.commit()
 }
 
-/// The name-contains scan, with the platform's case rules on the column.
-fn name_scan_sql() -> String {
-    #[cfg(any(windows, target_os = "macos"))]
-    let column = "lower(name)";
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let column = "name";
-    format!("SELECT path FROM entries WHERE {column} LIKE ?1 ESCAPE '\\'")
+/// Fills the folded columns of rows written before they existed.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn backfill_folded(conn: &Connection) -> rusqlite::Result<()> {
+    // `fold` is the identity there, so the backfill is one SQL statement.
+    conn.execute(
+        "UPDATE entries SET name_folded = name, path_folded = path
+         WHERE name_folded = '' OR path_folded = ''",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Fills the folded columns of rows written before they existed.
+#[cfg(any(windows, target_os = "macos"))]
+fn backfill_folded(conn: &Connection) -> rusqlite::Result<()> {
+    let mut last_rowid = i64::MIN;
+    loop {
+        let batch: Vec<(i64, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT rowid, name, path FROM entries
+                 WHERE rowid > ?1 AND (name_folded = '' OR path_folded = '')
+                 ORDER BY rowid LIMIT 5000",
+            )?;
+            stmt.query_map(params![last_rowid], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if batch.is_empty() {
+            break;
+        }
+        last_rowid = batch.last().map(|row| row.0).unwrap_or(last_rowid);
+        let mut stmt =
+            conn.prepare("UPDATE entries SET name_folded = ?1, path_folded = ?2 WHERE rowid = ?3")?;
+        for (rowid, name, path) in batch {
+            stmt.execute(params![fold(&name), fold(&path), rowid])?;
+        }
+    }
+    Ok(())
+}
+
+fn open_reader(database: &Path) -> rusqlite::Result<Connection> {
+    let reader = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.pragma_update(None, "case_sensitive_like", true)?;
+    reader.busy_timeout(Duration::from_secs(5))?;
+    Ok(reader)
+}
+
+/// Inserts/replaces `batch` inside the caller's transaction and keeps the
+/// trigram index in step: rows whose folded name changes lose their old index
+/// entry, every new or renamed row is indexed once, and metadata-only updates
+/// leave the index untouched. The staging table deduplicates repeated paths
+/// (the last row wins, as a sequential upsert would).
+fn upsert_rows(tx: &rusqlite::Transaction<'_>, batch: &[Entry]) -> rusqlite::Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    tx.execute("DELETE FROM entries_stage", [])?;
+    {
+        let mut stage = tx.prepare(
+            "INSERT OR REPLACE INTO entries_stage(
+                 path, name, name_folded, parent, path_folded, is_dir, frn
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for entry in batch {
+            // `as_ref` hands rusqlite a borrowed 16-byte slice, so a
+            // populated FRN costs no allocation per row.
+            let frn = entry.frn.map(u128::to_le_bytes);
+            stage.execute(params![
+                entry.path,
+                entry.name,
+                fold(&entry.name),
+                entry.parent,
+                fold(&entry.path),
+                i64::from(entry.is_dir),
+                frn.as_ref().map(|bytes| &bytes[..])
+            ])?;
+        }
+    }
+    tx.execute(
+        "UPDATE entries_stage
+         SET (old_rowid, old_folded) = (
+             SELECT rowid, name_folded FROM entries
+             WHERE entries.path = entries_stage.path
+         )",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO entries_name_fts(entries_name_fts, rowid, name_folded)
+         SELECT 'delete', old_rowid, old_folded FROM entries_stage
+         WHERE old_rowid IS NOT NULL AND old_folded IS NOT name_folded",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO entries(path, name, name_folded, parent, path_folded, is_dir, frn)
+         SELECT path, name, name_folded, parent, path_folded, is_dir, frn
+         FROM entries_stage WHERE true
+         ON CONFLICT(path) DO UPDATE SET
+             name        = excluded.name,
+             name_folded = excluded.name_folded,
+             parent      = excluded.parent,
+             path_folded = excluded.path_folded,
+             is_dir      = excluded.is_dir,
+             frn         = excluded.frn",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO entries_name_fts(rowid, name_folded)
+         SELECT entries.rowid, entries_stage.name_folded
+         FROM entries_stage CROSS JOIN entries ON entries.path = entries_stage.path
+         WHERE entries_stage.old_rowid IS NULL
+            OR entries_stage.old_folded IS NOT entries_stage.name_folded",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Deletes the trigram index entries for every row matching `predicate`.
+fn delete_fts_for_predicate(
+    tx: &rusqlite::Transaction<'_>,
+    predicate: &str,
+    args: &[Value],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO entries_name_fts(entries_name_fts, rowid, name_folded)
+             SELECT 'delete', rowid, name_folded FROM entries WHERE {predicate}"
+        ),
+        params_from_iter(args.iter()),
+    )?;
+    Ok(())
+}
+
+/// SQL predicate matching any of `roots` or anything under them, against a
+/// folded path column. Bindings are appended to `args`.
+fn roots_predicate(roots: &[String], column: &str, args: &mut Vec<Value>) -> String {
+    let joined = roots
+        .iter()
+        .map(|root| subtree_predicate(root, column, args))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!("({joined})")
+}
+
+/// Predicate matching `root` itself and everything under it, comparing
+/// `column` (a column of folded paths) with prefix range bounds, mirroring
+/// [`is_under`]. The prefix ends in a path separator, so its last byte can be
+/// incremented to form the exclusive upper bound.
+fn subtree_predicate(root: &str, column: &str, args: &mut Vec<Value>) -> String {
+    let folded = fold(root);
+    let trimmed = folded.trim_end_matches(|c: char| is_sep(c));
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let prefix = format!("{trimmed}{sep}");
+    let upper = prefix_upper_bound(&prefix);
+    let lower_arg = bind_text(args, prefix);
+    let upper_arg = bind_text(args, upper);
+    let range = format!("({column} >= {lower_arg} AND {column} < {upper_arg})");
+    if trimmed.is_empty() {
+        range
+    } else {
+        let exact_arg = bind_text(args, trimmed);
+        format!("({column} = {exact_arg} OR {range})")
+    }
+}
+
+fn prefix_upper_bound(prefix: &str) -> String {
+    let mut bytes = prefix.as_bytes().to_vec();
+    if let Some(last) = bytes.last_mut() {
+        debug_assert!(*last < 0x7f);
+        *last += 1;
+    }
+    String::from_utf8(bytes).expect("an incremented ASCII separator is UTF-8")
+}
+
+fn bind_text(args: &mut Vec<Value>, value: impl Into<String>) -> String {
+    args.push(Value::Text(value.into()));
+    format!("?{}", args.len())
+}
+
+/// The FTS5 MATCH expression for a literal string: every trigram of `text`
+/// quoted and joined with AND. With `detail=none` a document matching the
+/// expression contains all trigrams but not necessarily next to each other;
+/// the caller's SQL LIKE clause re-checks the exact substring and escaping.
+fn fts_trigram_query(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut terms: Vec<String> = Vec::new();
+    for window in chars.windows(3) {
+        let trigram: String = window.iter().collect();
+        let quoted = format!("\"{}\"", trigram.replace('"', "\"\""));
+        if !terms.contains(&quoted) {
+            terms.push(quoted);
+        }
+    }
+    terms.join(" AND ")
+}
+
+/// The longest literal run in a SQLite LIKE pattern using backslash as the
+/// escape. `%` and `_` end a run; escaped characters are literal. Runs shorter
+/// than [`FTS_MIN_CHARS`] are ignored.
+fn longest_like_literal_run(pattern: &str) -> Option<String> {
+    fn consider(best: &mut Option<String>, run: String) {
+        if run.chars().count() >= FTS_MIN_CHARS
+            && best.as_ref().map_or(true, |current| {
+                run.chars().count() > current.chars().count()
+            })
+        {
+            *best = Some(run);
+        }
+    }
+
+    let mut best = None;
+    let mut current = String::new();
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            '%' | '_' => consider(&mut best, std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    consider(&mut best, current);
+    best
 }
 
 /// Escapes LIKE's wildcard and escape characters so user text matches
@@ -1253,5 +1613,483 @@ mod tests {
         let (parent, name) = split_last(&root());
         assert_eq!(parent, "");
         assert_eq!(name, root());
+    }
+
+    fn named(parent: &str, name: &str) -> Entry {
+        let path = if parent.ends_with(sep()) {
+            format!("{parent}{name}")
+        } else {
+            format!("{parent}{}{name}", sep())
+        };
+        Entry {
+            path,
+            name: name.to_owned(),
+            parent: parent.to_owned(),
+            is_dir: false,
+            frn: None,
+        }
+    }
+
+    #[test]
+    fn trigram_query_matches_the_same_rows_as_a_folded_substring() {
+        let (_dir, store) = store();
+        let names = [
+            "report-2024.txt",
+            "report.pdf",
+            "my-report-card.md",
+            "数据报告.txt",
+            "项目-文档.txt",
+            "weird%name.txt",
+            "list_a.txt",
+            "listba.txt",
+            "a\"quote\".txt",
+            "MiXeD-Case.TXT",
+            "alpha_beta_gamma.log",
+        ];
+        let parent = path(&["proj"]);
+        let batch: Vec<Entry> = names.iter().map(|name| named(&parent, name)).collect();
+        store.upsert(&batch).expect("upsert");
+
+        let queries = [
+            "report",
+            "REPORT",
+            "数据报告",
+            "文档",
+            "项目-文档",
+            "weird%na",
+            "%",
+            "list_a",
+            "listba",
+            "a\"quote",
+            "\"quote\"",
+            "Mixed",
+            "alpha_beta",
+            "pha_b",
+            "zz",
+            "x",
+        ];
+        for query in queries {
+            let folded_query = fold(query);
+            let mut expected: Vec<String> = batch
+                .iter()
+                .filter(|entry| fold(&entry.name).contains(&folded_query))
+                .map(|entry| entry.path.clone())
+                .collect();
+            expected.sort();
+            let mut found = store.query(query, &[root()], 100);
+            found.sort();
+            assert_eq!(found, expected, "query {query:?}");
+        }
+    }
+
+    #[test]
+    fn advanced_queries_keep_like_semantics_with_trigram_narrowing() {
+        use crate::fs::search_query::SearchQuery;
+        use std::ops::ControlFlow;
+
+        fn run(store: &Store, roots: &[String], raw: &str) -> Vec<String> {
+            let parsed = SearchQuery::parse(raw);
+            let mut hits = Vec::new();
+            store.query_advanced(&parsed, roots, |path| {
+                hits.push(path.to_owned());
+                ControlFlow::Continue(())
+            });
+            hits.sort();
+            hits
+        }
+
+        let (_dir, store) = store();
+        let names = [
+            "report-2024.txt",
+            "report.pdf",
+            "photo.png",
+            "old-report.txt",
+            "weird%name.txt",
+            "数据报告.txt",
+            "a.b",
+            "list_a.txt",
+            "abacus.txt",
+        ];
+        let batch: Vec<Entry> = names.iter().map(|name| named(&root(), name)).collect();
+        store.upsert(&batch).expect("upsert");
+        let roots = vec![root()];
+        let p = |name: &str| named(&root(), name).path;
+
+        assert_eq!(
+            run(&store, &roots, "ext:txt report"),
+            vec![p("old-report.txt"), p("report-2024.txt")]
+        );
+        assert_eq!(run(&store, &roots, "ext:txt | ext:png"), {
+            let mut expected: Vec<String> = [
+                "report-2024.txt",
+                "photo.png",
+                "old-report.txt",
+                "weird%name.txt",
+                "数据报告.txt",
+                "list_a.txt",
+                "abacus.txt",
+            ]
+            .iter()
+            .map(|name| p(name))
+            .collect();
+            expected.sort();
+            expected
+        });
+        assert_eq!(run(&store, &roots, "report -old"), {
+            let mut expected = vec![p("report-2024.txt"), p("report.pdf")];
+            expected.sort();
+            expected
+        });
+        assert_eq!(run(&store, &roots, "weird%name"), vec![p("weird%name.txt")]);
+        assert_eq!(run(&store, &roots, "a.b"), vec![p("a.b")]);
+        // No literal run reaches three characters: both branches fall back
+        // to the LIKE scan, and the short-literal branch still answers.
+        assert_eq!(run(&store, &roots, "ab"), vec![p("abacus.txt")]);
+        assert_eq!(
+            run(&store, &roots, "ext:pdf | ab"),
+            vec![p("abacus.txt"), p("report.pdf")]
+        );
+    }
+
+    #[test]
+    fn root_filter_matches_is_under_across_roots_and_siblings() {
+        let (_dir, store) = store();
+        store
+            .upsert(&[
+                entry(&["proj", "report-one.txt"], false),
+                entry(&["proj", "sub", "report-two.txt"], false),
+                entry(&["proj-other", "report-three.txt"], false),
+                entry(&["elsewhere", "report-four.txt"], false),
+            ])
+            .expect("upsert");
+        let proj = path(&["proj"]);
+        let other = path(&["proj-other"]);
+        let elsewhere = path(&["elsewhere"]);
+
+        let mut narrow = store.query("report", &[proj.clone()], 100);
+        narrow.sort();
+        assert_eq!(
+            narrow,
+            vec![
+                path(&["proj", "report-one.txt"]),
+                path(&["proj", "sub", "report-two.txt"])
+            ]
+        );
+
+        let with_trailing = format!("{proj}{}", sep());
+        assert_eq!(store.query("report", &[with_trailing], 100).len(), 2);
+
+        let mut wide = store.query("report", &[proj.clone(), other.clone()], 100);
+        wide.sort();
+        assert_eq!(wide.len(), 3);
+        assert!(!wide.contains(&path(&["elsewhere", "report-four.txt"])));
+
+        let mut everything = store.query("report", &[root()], 100);
+        everything.sort();
+        assert_eq!(everything.len(), 4);
+
+        // Advanced queries push every root down too.
+        let parsed = crate::fs::search_query::SearchQuery::parse("ext:txt report");
+        let mut narrow_advanced = Vec::new();
+        store.query_advanced(&parsed, std::slice::from_ref(&proj), |hit| {
+            narrow_advanced.push(hit.to_owned());
+            std::ops::ControlFlow::Continue(())
+        });
+        narrow_advanced.sort();
+        assert_eq!(
+            narrow_advanced,
+            vec![
+                path(&["proj", "report-one.txt"]),
+                path(&["proj", "sub", "report-two.txt"])
+            ]
+        );
+
+        if folds_case() {
+            let upper = proj.to_uppercase();
+            assert_eq!(store.query("report", &[upper], 100).len(), 2);
+        } else {
+            let upper = proj.to_uppercase();
+            assert!(store.query("report", &[upper], 100).is_empty());
+        }
+        let _ = elsewhere;
+    }
+
+    #[test]
+    fn replacing_a_row_keeps_its_rowid_and_updates_the_trigram_index() {
+        let (_dir, store) = store();
+        let target = path(&["report.txt"]);
+        store
+            .upsert(&[entry(&["report.txt"], false)])
+            .expect("insert");
+        let rowid_before: i64 = store
+            .lock()
+            .query_row(
+                "SELECT rowid FROM entries WHERE path = ?1",
+                rusqlite::params![target],
+                |row| row.get(0),
+            )
+            .expect("rowid before");
+        let mut renamed = entry(&["report.txt"], false);
+        renamed.name = "summary.txt".to_owned();
+        store.upsert(&[renamed]).expect("replace");
+        let rowid_after: i64 = store
+            .lock()
+            .query_row(
+                "SELECT rowid FROM entries WHERE path = ?1",
+                rusqlite::params![target],
+                |row| row.get(0),
+            )
+            .expect("rowid after");
+        assert_eq!(rowid_before, rowid_after);
+        assert!(store.query("report", &[root()], 10).is_empty());
+        assert_eq!(store.query("summary", &[root()], 10), vec![target]);
+    }
+
+    #[test]
+    fn migrating_old_rows_backfills_folded_columns_and_trigram_index() {
+        let dir = tempfile::TempDir::new().expect("create a temp dir");
+        let database = dir.path().join("file-index.db");
+        {
+            let conn = rusqlite::Connection::open(&database).expect("create the old schema");
+            conn.execute(
+                "CREATE TABLE entries(
+                     path   TEXT PRIMARY KEY,
+                     name   TEXT NOT NULL,
+                     parent TEXT NOT NULL,
+                     is_dir INTEGER NOT NULL
+                 )",
+                [],
+            )
+            .expect("old entries table");
+            for name in ["Report.PDF", "数据报告-文档.txt", "plain.txt"] {
+                conn.execute(
+                    "INSERT INTO entries VALUES(?1, ?2, ?3, 0)",
+                    rusqlite::params![format!("{}{name}", root()), name, root()],
+                )
+                .expect("seed the old row");
+            }
+        }
+
+        let store = Store::open(dir.path()).expect("migrate the old database");
+        if folds_case() {
+            assert_eq!(
+                store.query("report", &[root()], 10),
+                vec![format!("{}Report.PDF", root())]
+            );
+        } else {
+            assert!(store.query("report", &[root()], 10).is_empty());
+            assert_eq!(
+                store.query("Report", &[root()], 10),
+                vec![format!("{}Report.PDF", root())]
+            );
+        }
+        assert_eq!(
+            store.query("数据报告", &[root()], 10),
+            vec![format!("{}数据报告-文档.txt", root())]
+        );
+
+        let fresh = named(&root(), "fresh-name.txt");
+        store
+            .upsert(&[fresh.clone()])
+            .expect("upsert after migrating");
+        assert_eq!(
+            store.query("fresh-name", &[root()], 10),
+            vec![fresh.path.clone()]
+        );
+        store
+            .remove_path(&fresh.path, false)
+            .expect("delete after migrating");
+        assert!(store.query("fresh-name", &[root()], 10).is_empty());
+    }
+
+    #[test]
+    fn reader_queries_do_not_block_the_writer() {
+        use crate::fs::search_query::SearchQuery;
+        use std::ops::ControlFlow;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (_dir, store) = store();
+        store
+            .upsert(&[
+                entry(&["report-one.txt"], false),
+                entry(&["report-two.txt"], false),
+            ])
+            .expect("upsert");
+        let roots = vec![root()];
+        let parsed = SearchQuery::parse("report");
+        let reader_store = store.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            let mut first = true;
+            reader_store.query_advanced(&parsed, &roots, |_path| {
+                if first {
+                    first = false;
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                }
+                ControlFlow::Continue(())
+            });
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader reached its first row");
+
+        let writer_store = store.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let row = named(&root(), "during-query.txt");
+            let _ = done_tx.send(writer_store.upsert(&[row]));
+        });
+        let wrote = done_rx.recv_timeout(Duration::from_secs(5));
+        let _ = release_tx.send(());
+        let _ = reader.join();
+        let _ = writer.join();
+        assert!(wrote.is_ok(), "an open reader must not block an upsert");
+        wrote.expect("writer sent").expect("upsert succeeded");
+        assert_eq!(store.query("during-query", &[root()], 10).len(), 1);
+    }
+
+    /// Manual release benchmark for the name queries and writer concurrency
+    /// (not part of the normal suite):
+    /// `cargo test -p dae-core --lib --release reports_name_query_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual release benchmark; run with --release --ignored --nocapture"]
+    fn reports_name_query_costs() {
+        use crate::fs::search_query::SearchQuery;
+        use std::ops::ControlFlow;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        const ROWS: usize = 800_000;
+        const QUERY_LIMIT: usize = 1_000;
+
+        fn report(label: &str, samples: &mut Vec<f64>, hits: usize) {
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let median = samples[samples.len() / 2];
+            let max = *samples.last().unwrap();
+            println!("{label:<32} median {median:8.2} ms  max {max:8.2} ms  hits {hits}");
+        }
+
+        let (_dir, store) = store();
+        let started = Instant::now();
+        let mut batch = Vec::with_capacity(5_000);
+        for i in 0..ROWS {
+            let dir = format!("dir-{:04}", i % 500);
+            let dir_path = format!("{}{}", root(), dir);
+            let name = if i % 500 == 7 {
+                format!("项目-{i}-文档.txt")
+            } else if i % 1000 == 3 {
+                format!("project-{i}-report.txt")
+            } else if i % 10_000 == 5 {
+                format!("needle-{i}.log")
+            } else {
+                match i % 4 {
+                    0 => format!("img_{i}.png"),
+                    1 => format!("notes-{i}.md"),
+                    2 => format!("main-{i}.rs"),
+                    _ => format!("data-{i}.json"),
+                }
+            };
+            batch.push(Entry {
+                path: format!("{dir_path}{}{name}", sep()),
+                name,
+                parent: dir_path,
+                is_dir: false,
+                frn: None,
+            });
+            if batch.len() == 5_000 {
+                store.upsert(&batch).expect("upsert the seed batch");
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            store.upsert(&batch).expect("upsert the last seed batch");
+        }
+        println!(
+            "seed rows={ROWS} stored={} in {:.0} ms",
+            store.count_entries(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+
+        let roots = vec![root()];
+        for (label, text) in [
+            ("query common(report)", "report"),
+            ("query rare(needle)", "needle"),
+            ("query none", "zzzz-no-such-name"),
+            ("query cjk", "文档"),
+            ("query short(im)", "im"),
+            ("query short none(zz)", "zz"),
+        ] {
+            let mut samples = Vec::new();
+            let mut hits = 0;
+            for _ in 0..7 {
+                let t = Instant::now();
+                hits = store.query(text, &roots, QUERY_LIMIT).len();
+                samples.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            report(label, &mut samples, hits);
+        }
+
+        for (label, raw) in [
+            ("advanced txt+report", "ext:txt report"),
+            ("advanced ext:png none", "ext:png zzzz-no-such-name"),
+        ] {
+            let parsed = SearchQuery::parse(raw);
+            let mut samples = Vec::new();
+            let mut hits = 0;
+            for _ in 0..7 {
+                let t = Instant::now();
+                let mut found = 0usize;
+                store.query_advanced(&parsed, &roots, |_path| {
+                    found += 1;
+                    if found >= QUERY_LIMIT {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                });
+                hits = found;
+                samples.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            report(label, &mut samples, hits);
+        }
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let running = std::sync::Arc::clone(&stop);
+        let query_store = store.clone();
+        let query_roots = roots.clone();
+        let worker = std::thread::spawn(move || {
+            let mut scans = 0u32;
+            while !running.load(Ordering::Relaxed) {
+                let _ = query_store.query("zzzz-no-such-name", &query_roots, QUERY_LIMIT);
+                scans += 1;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            scans
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let mut latencies = Vec::new();
+        for i in 0..10 {
+            let row = Entry {
+                path: format!("{}writes-{i}.txt", root()),
+                name: format!("writes-{i}.txt"),
+                parent: root(),
+                is_dir: false,
+                frn: None,
+            };
+            let t = Instant::now();
+            store.upsert(&[row]).expect("upsert during queries");
+            latencies.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let scans = worker.join().expect("query worker joins");
+        report(
+            "upsert during no-match query",
+            &mut latencies,
+            scans as usize,
+        );
     }
 }
