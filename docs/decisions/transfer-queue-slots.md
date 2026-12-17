@@ -74,6 +74,12 @@ KIO Scheduler 还有一层我们没做：同一目标的 Job 串行、不同目�
 动机（慢链路不再堵队列）。如果将来实测发现「同盘 4 并发互相踩踏」，正确的
 下一步是按 `vfs` 的后端/主机分组限并发，而不是撤回多槽。
 
+**2026-12-17 更新（已实施）**：`jobs.rs` 已按规范化后的
+`backend://host:port`（云盘按 `provider:email`）分组，`MAX_SLOTS_PER_GROUP = 1`；
+同组 Job 保持提交顺序串行，忙组不会挡住队列里其它主机或本地 Job，本地路径
+不分组，仍可使用剩余全局槽位。实测与边界见
+[`backend-performance-opportunities.md`](backend-performance-opportunities.md) §13。
+
 ## 5. 明确没有做的
 
 - **可配置的槽位数。** 没有用户表述得出来的诉求之前不加设置项；改起来只是

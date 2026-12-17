@@ -163,10 +163,13 @@
 
 ## 8. 明确没有做的
 
-- **单文件字节级续传。** 需要后端支持「按偏移续写」，以及一份跨进程的
-  「这个目标是我写的、写到了第 N 字节」记录。当前 `FileSystemBackend` 的
-  `open_write` 只有截断语义，加 `open_append` 要 6 个后端各写一遍，云盘的
-  分片上传还要另算。留作下一步，前置条件是 §6 那份记录先有地方放。
+- **单文件字节级续传（2026-12-17 部分补齐）。** `FileSystemBackend::open_write_at`
+  已由本地、SFTP、SMB、FTP/FTPS 实现（SFTP seek、SMB positioned writer、FTP
+  APPE），并且 SMB/SFTP/FTP 的 `flush()` 会返回服务端最终完成/关闭错误；取消
+  续传沿用状态中心持久化的 `operations-qt.json`（`resume: true`）与目标半成品
+  自身的大小/时间。WebDAV 的流式 PUT 与云盘 provider 上传没有安全的按偏移
+  续写原语，仍整文件回退；详见
+  [`backend-performance-opportunities.md`](backend-performance-opportunities.md) §13。
 - **每个操作单独的限速。** 见 §5，用户的心智模型是链路，不是这一次操作。
 - **暂停时的「已写入 N 字节」精确显示。** 进度条停在暂停那一刻的数值；桶里
   待付的字节不回退，因为回退会让恢复后的第一秒突刺。

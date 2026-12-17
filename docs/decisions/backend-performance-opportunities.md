@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§4 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12）；§5–§6 待办**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§5 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12；§5 于 2026-12-17 见 §13）；§6 待办**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -23,7 +23,7 @@
 | 2 | **P1（已实施，见 §10）** | 图片缩略图无持久磁盘缓存，解码并发固定 2 | `crates/dae-core/src/fs/thumbnails/windows.rs`、`crates/dae-qt/cpp/image_provider.cpp`、`jpeg_thumbnail.cpp` | 只有视频有 `thumbnail-cache`；图片只进 256 项内存 `QCache`；2 线程按 MF 4K 视频标定 | 1,200 张图片目录的网格冷进入、重启重进、滚动 CPU 与 >16.7 ms 帧间隔 |
 | 3 | **P1（已实施，见 §11）** | USN 首次/重置全盘 MFT 扫单线程且整树驻内存 | `crates/dae-core/src/fs/file_index/usn.rs` | `sweep()` 单线程 → 内存 `FrnTree` → 批量写库；ReFS `crawl_volume` 串行 BFS；1 MiB 缓冲未复测 | 复测 C: 首扫时间/峰值内存；改后可续扫、同机对比 |
 | 4 | **P2（已实施，见 §12）** | FilterMenu 筛选变更触发整目录重读 | `crates/dae-qt/src/model.rs` | `set_filters` → `reload()` → 重新枚举；未过滤行不保留 | 12 万行本地与 SMB/SFTP 目录切 kind/modified/size/name 的就绪延迟 |
-| 5 | **P2** | 传输全局槽位未按主机分组；单文件字节级续传缺后端 | `transfer-queue-slots.md`、`transfer-control.md` | 4 槽全局共享；`open_append` 六后端未齐、WebDAV 缺 `finish()` | 同主机 4 并发 vs 分主机并发的墙钟/吞吐；续传重复字节数 |
+| 5 | **P2（已实施，见 §13）** | 传输全局槽位未按主机分组；单文件字节级续传缺后端 | `transfer-queue-slots.md`、`transfer-control.md` | 4 槽全局共享；SMB/SFTP/FTP 缺按偏移续写、部分后端 flush 不返回服务端最终错误 | 同主机 4 并发 vs 分主机并发的墙钟/吞吐；续传重复字节数 |
 | 6 | **P3** | 存量小项（终端 PTY 读缓冲、watcher 刷新计时、标签 `by_name` 等） | `crates/dae-core/src/pty.rs` 等 | 见 §6 | 按各项说明先测后动 |
 
 ---
@@ -121,6 +121,8 @@
 ---
 
 ## 5. 传输：按主机/后端分组限并发与单文件字节级续传
+
+> **状态：已实施并实测（2026-12-17），实施记录与实测数字见 §13。**
 
 ### 现状与根因
 
@@ -413,3 +415,36 @@ DAE_USN_TEST_ROOT=K:\ dae_core-bf4ee17bb6e31cd6.exe watches_a_real_refs_journal_
 - 平铺（flattened）、树模式（tree mode）和对比 diff-only 视图不走内存筛选缓存，仍用既有 reload；有筛选启动时流式收集的原始行缓存按完成时的顺序标记为未知（首次/后续切换由 worker 排序）；若以后需要降低带筛选启动的排序成本，可在完成时对缓存做一次后台排序。
 - watcher 事件在筛选激活时仍走原有 reload（刷新会重建缓存）；补丁路径只覆盖默认筛选/无即时筛选视图，本次未改变。远程轮询 watcher 本身仍按既有 4 s→30 s 退避请求后端，不属于筛选切换请求。
 - 缓存预算按行数与结构估算字节限制；大数据集超过上限会回退重读（保持有界），未实现 LRU 或按行数动态扩容。
+
+---
+
+## 13. §5 实施与实测记录（2026-12-17）
+
+### 13.1 改动
+
+- **调度按远端分组限并发（[`jobs.rs`](../../crates/dae-core/src/fs/jobs.rs)）**
+  - 新增 `MAX_SLOTS_PER_GROUP = 1`。每个 Job 从接受起持有全局槽位（仍为 `MAX_SLOTS = 4`）和它触及的所有远端组：源与目标路径解析为 `backend://host:port`（FTP/FTPS 归并为 `ftp://host:21`、WebDAV/WebDAVS 归并为 `webdav://host:443` 等默认端口；用户名不参与键），云盘归并为 `cloud://provider:email`（不区分大小写）。本地路径不分组，保留“慢链路占一槽、其余本地/其他主机继续跑”的四槽语义。
+  - 队列保持全局 FIFO，但 `pump()` 按队头顺序扫描第一个有空闲组且全局有槽位的 Job：同一组的 Job 严格按提交顺序排队，阻塞在忙组后的本地或其他主机 Job 不会被队头堵住；Job 完成/失败释放槽位并重新推进队列。冲突检查阶段也计入组槽位，和“槽位归整个 Job”的既有语义一致。
+  - 「同主机 4 并发」与「分主机并发」实测：本机启动 4 个独立 asyncssh SFTP 服务器（2231–2234），每 Job 复制 8 MiB 文件，3 轮。基线（无分组，4 槽全局）同主机 4 并发 **336–368 ms**，分主机 4 并发 **115–133 ms**（同主机约 3× 慢，确认主机侧是瓶颈）；加入分组（每组 1）后同主机 4 Job 依次运行 **323–366 ms**（总墙钟不退化，但占用 1 槽而不是 4 槽），分主机 **118–136 ms**；混合负载（4 个同主机 + 3 个分主机 Job）从基线 **472–535 ms** 降到 **382–420 ms**（中位 504 → 395 ms，约 **−22%**）。
+- **远端按偏移续写（`open_write_at`）**
+  - SFTP（[`sftp.rs`](../../crates/dae-core/src/fs/sftp.rs)）：打开已有文件用 `OpenFlags::WRITE`（不 CREATE/TRUNCATE），`AsyncSeekExt::seek(offset)` 后从断点写；若目标在 stat 后消失则打开失败，引擎回退整文件重写，避免写出稀疏洞。`SftpWriteAdapter::flush()` 现在 `flush + close` 并返回服务端 close 结果，不再把 close 错误留给 Drop。
+  - SMB（[`smb.rs`](../../crates/dae-core/src/fs/smb.rs)）：`open_write_at` 使用 `SmbClient::create_file_writer_at(tree, path, offset)`（不截断、定位写）；`SmbWriteAdapter::flush()` 调用 `FileWriter::finish()`，把未确认 WRITE、服务端 FLUSH/CLOSE 的错误返回到传输结果。
+  - FTP/FTPS（[`ftp.rs`](../../crates/dae-core/src/fs/ftp.rs)）：非零偏移使用 `append_with_stream`（`APPE`）续写到半成品末尾；服务器不支持 APPE 时打开失败，引擎按既有 `Unsupported` 回退完整 `STOR`。`FtpWriteStream::flush()` 现在关闭数据连接、读取 226 最终应答并归还/丢弃连接；错误会返回给调用方，而不是只在 Drop 里日志。
+  - 本地路径沿用既有 `CopyFile2`（`COPY_FILE_RESUME_FROM_PAUSE`）与 Linux 分块续写；通用引擎（`transfer.rs`）的 stat 判定与 `open_write_at` 调用链不变。
+  - WebDAV 上传的 `flush()` 已经在 `WebDavWriteAdapter::finish()` 中等待服务器最终响应；云端上传在 flush 时提交，且标准 WebDAV PUT / 当前云 provider 没有安全的按偏移续写原语，因此两者保留 `Unsupported` 整文件回退。
+- **跨进程续传记录**
+  - 取消后的“继续”沿用状态中心持久化的 `operations-qt.json` 重试载荷（取消的 copy 行在持久化前写入 `resume: true`）与目标半成品本身的大小/修改时间；未新增第二份偏移日志。后端补齐 `open_write_at` 后，重启应用再点“继续”也能对 SMB/SFTP/FTP 目标从半成品末尾续写。
+
+### 13.2 实测
+
+- **SFTP 取消后续传重复字节数**（本机 asyncssh SFTP 服务器 + 8,388,608 字节源文件 + 3,145,728 字节半成品）：经 `service::copy_entries` 以 `Merge` 续传，读取服务端 `WRITE` 日志汇总，续传阶段只写了 **5,242,880 字节，最小 offset = 3,145,728**；最终文件逐字节等于源文件，**重复发送前缀 0 字节**。
+- **remote smoke 实机验证**（本地 asyncssh SFTP 2231 与 pyftpdlib FTP 2121）：`remote_smoke` 的 SFTP、FTP 流程（连接/浏览/预览/复制/改名/删除 + 新增的 1 MiB 文件 384 KiB 半成品 `open_write_at` 续写断言）均通过；FTP APPE 与 SFTP seek 写入后的内容完全一致。
+- **SMB**：本机 `DevelopmentFiles` 共享拒绝 guest `SessionSetup`（`STATUS_ACCESS_DENIED`），未能在本会话做真实 SMB 写入 sniff；`SmbBackend::open_write_at`/`finish` 通过编译与现有会话池测试，保留 remote smoke 环境补跑。
+- **`dae-core` 库测试**：`cargo test --offline -p dae-core --lib -- --test-threads=1` **631 passed / 0 failed / 26 ignored**（新增 3 个调度分组单测；既有 transfer resume、backend、jobs 测试全部通过）。
+- 另：真实 ReFS 并行 `crawl_volume`、SMB remote smoke 仍需在对应环境补测；WebDAV/cloud 续传按 13.1 的回退策略工作，不受影响。
+
+### 13.3 边界
+
+- 分组键按 URL 的 backend/主机/规范端口计算，不解析 DNS 别名（同一服务器的不同别名/不同路径会被视为不同组）；同一组的 Job 严格按提交顺序串行，一个 Job 内部仍由跨后端引擎对同一主机并发发起最多 4 个请求。
+- 本地路径不分组；本地磁盘的四槽并发仍由既有 `transfer_pool` 和 OS 复制路径约束。
+- 偏移续写仍依赖 `transfer.rs` 的半成品判据（非空、小于源、修改时间不早于源减 2 s 容差）；损坏/被替换但大小与时间恰好匹配的半成品无法由 stat 判定，维持 `transfer-control.md` §6 记录的残余风险。
