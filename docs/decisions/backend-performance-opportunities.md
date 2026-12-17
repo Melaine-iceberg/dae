@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§4 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: 提权 USN 首扫通过，真实 ReFS journal 复测待补；§4 于 2026-12-17 见 §12）；§5–§6 待办**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§4 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12）；§5–§6 待办**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -77,7 +77,7 @@
 
 ## 3. USN 首次建库 / 日志重置仍是单线程全盘 MFT 扫
 
-> **状态：已实施并验证（2026-12-17）；真实 C:/ReFS 提权复测仍待补，实施与合成实测记录见 §11。**
+> **状态：已实施并验证（2026-12-17）；真实 C: release 首扫与 K: ReFS journal 提权实测通过，真实 ReFS 并行 crawl 仍待专项补测；实施与实测记录见 §11。**
 
 ### 现状与根因
 
@@ -300,12 +300,26 @@ dae_core-ace1f388a575ea35.exe sweeps_a_real_ntfs_journal --ignored --nocapture -
 
 - 测试通过，`ELEVATED_EXIT=0`：`USN sweep: covered C:\ in 71.9717782s`，`USN sweep: 1091419 rows indexed`（共 1,091,419 行），`USN warm resume: 0 ms`，整个测试耗时 72.09 s（含探针文件创建/校验/删除与断言）。
 - 根 FRN、持久化卷游标、探针文件 `C:\<unique>\probe.txt` 查询、暖重启游标和 `<1s` 断言全部通过。
-- 本次未采集峰值工作集；且二进制是 debug 构建、卷内容也不同于基线（基线记录为 78.1 s / 788,664 行），因此**不把 71.97 s 与 78.1 s 直接当作同口径加速比**；真实 release 首扫峰值内存仍待单独测量。
-- 真实 ReFS journal 测试 `watches_a_real_refs_journal_with_128_bit_ids`（`DAE_USN_TEST_ROOT=K:\`，本机 K: 为 ReFS）与真实 ReFS 并行 `crawl_volume` 尚未在本次提权窗口中执行，待补：
+- 本次未采集 debug 峰值工作集；且二进制是 debug 构建、卷内容也不同于基线（基线记录为 78.1 s / 788,664 行），因此**不把 71.97 s 与 78.1 s 直接当作同口径加速比**。
+
+**真实 C: release 提权实测（2026-12-17，同一 UAC 提权流程）**：
+
+使用当前代码的 release 测试二进制 `target/release/build/dae-core/bf4ee17bb6e31cd6/out/dae_core-bf4ee17bb6e31cd6.exe`，由提权 PowerShell 启动测试进程，`Process.PeakWorkingSet64` 每 50 ms 采样一次，结果记录在 `target/profiler/usn-real-closure.log` 与 `usn-sweep-release.{out,err}`：
+
+- 退出码 **0**，`1 passed / 0 failed`，测试耗时 **39.24 s**。
+- `USN sweep: covered C:\ in 39.140876s`，**1,008,793 rows indexed**，`USN warm resume: 0 ms`。
+- 测试进程（含 SQLite store、探针文件与全部断言）**峰值工作集 105.2 MB**（`110,297,088` 字节，609 次采样）；进程墙钟 39.282 s。
+- 与 debug 运行相比：同一版代码 release 构建下 71.97 s → **39.14 s**（约 **1.84×**；debug 那次索引 1,091,419 行、本次 1,008,793 行，卷内容已变化，因此这是含构建与快照差异的参考值，不是严格同快照 A/B）。相对于旧基线 78.1 s / 788,664 行，仍因基线来自 64 KiB 缓冲、不同卷快照而不作同口径加速宣称；当前同机 release 首扫墙钟与峰值内存已有可复测数字：**39.14 s / 105.2 MB**。
+
+**真实 K: ReFS journal 实测（2026-12-17，同一次提权脚本）**：
 
 ```text
-DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core watches_a_real_refs_journal_with_128_bit_ids -- --ignored --nocapture
+DAE_USN_TEST_ROOT=K:\ dae_core-bf4ee17bb6e31cd6.exe watches_a_real_refs_journal_with_128_bit_ids --ignored --nocapture --test-threads=1
 ```
+
+- 退出码 **0**，`1 passed / 0 failed`，测试耗时 **0.17 s**，进程墙钟 0.194 s，峰值工作集 **14.4 MB**。
+- 观察到 128 位 V3 记录（例：`frn=00000000000006000000000000000513 parent=00000000000006000000000000000000`），create / rename / delete 三条增量事件均被 watcher 送达（`usn-refs-release.{out,err}`）。
+- 说明：`#[ignore]` 的 `watches_a_real_refs_journal_with_128_bit_ids` 现在已通过；真实 ReFS 卷上的并行 `crawl_volume`（走 `sweeps_a_real_ntfs_journal` 的 ReFS 分支）仍没有对应的可执行端到端测试，保留为后续补测项。
 
 **合成扫描回放（无需提权，同机 debug 测试二进制）**
 
@@ -332,12 +346,12 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core watches_a_real_refs_journal_with_12
 - `cargo test -p dae-core --lib -- --test-threads=1`：**628 passed / 0 failed / 26 ignored**（其中 `fs::file_index` 57 passed / 6 ignored，包含新增的暂存往返、两阶段中断续扫、journal 失效重扫、并行 ReFS crawl 单测及 1 个手动合成基准）。
 - `cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：57 passed / 6 ignored。
 - `QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo build --offline --release -p dae-app`：通过。
-- `sweeps_a_real_ntfs_journal`（C: 提权）：通过 `sudo.exe` UAC 提权执行 **1 passed / 0 failed**（72.09 s，1,091,419 行，warm resume 0 ms，exit 0；见 11.2）。
-- `watches_a_real_refs_journal_with_128_bit_ids`（K: ReFS）：仍为 `#[ignore]`，本次提权运行未覆盖。
+- `sweeps_a_real_ntfs_journal`（C: 提权）：debug 通过（72.09 s，1,091,419 行，warm resume 0 ms，exit 0）；release 通过（**39.24 s，1,008,793 行，warm resume 0 ms，峰值工作集 105.2 MB，exit 0**；见 11.2）。
+- `watches_a_real_refs_journal_with_128_bit_ids`（K: ReFS）：提权通过 **1 passed / 0 failed**（0.17 s，128 位 V3 FRN，create/rename/delete 均送达，exit 0；见 11.2）。
 
 ### 11.4 边界与后续
 
-- 真实 C: 已通过 UAC 提权在 debug 构建上跑通（71.97 s / 1,091,419 行 / warm 0 ms）；峰值工作集、release 构建同口径数值以及真实 ReFS 并行 crawl/ journal 行为仍待补测；在拿到同口径数字前不宣称相对 78.1 s / 788,664 节点的墙钟提升。
+- 真实 C: 已通过 UAC 提权在 debug（71.97 s / 1,091,419 行 / warm 0 ms）与 release（39.14 s 首扫 / 1,008,793 行 / warm 0 ms / 峰值工作集 105.2 MB）构建上跑通；真实 K: ReFS journal 128 位 V3 FRN 增量路径也已提权通过（0.17 s）。旧基线 78.1 s / 788,664 节点来自 64 KiB 缓冲和不同卷快照，仍不据此宣称同口径加速比；真实 ReFS 并行 `crawl_volume` 仍待专项补测。
 - 两遍扫描会多枚举一遍 MFT（Pass 1 只保留目录、仍解码整页记录并丢弃文件名；Pass 2 流式处理文件）。合成测试中结构收益覆盖了这次额外回放；若真实卷上 `DeviceIoControl` 占主导，下一步可让 Pass 1 在解码阶段就按 `FILE_ATTRIBUTE_DIRECTORY` 跳过文件名分配，或改为把节点分批落盘只枚举一遍。
 - 暂存表位于主 `file-index.db`，扫描完成或失效时删除行；SQLite 释放页会留在数据库文件中复用（不主动 `VACUUM`）。中断后长期不再访问该卷时，暂存行会保留到下一次 `cover_volume` 处理。
 - Windows Search 初始种子未做；非提权卷仍交给既有的并行 feeder，不在本次改动内。
