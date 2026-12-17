@@ -74,6 +74,52 @@ pub struct VolumeCursor {
     pub root_frn: u128,
 }
 
+/// Which pass of a staged MFT sweep is in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepPhase {
+    /// Pass 1: enumerate directory records into `sweep_dirs`, then resolve
+    /// and upsert the directory entries.
+    Dirs = 0,
+    /// Pass 2: stream file records and upsert them straight into `entries`.
+    Files = 1,
+}
+
+impl SweepPhase {
+    fn from_i64(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Dirs),
+            1 => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
+/// Persistent progress of an interrupted MFT sweep.
+///
+/// `max_usn` and `next_usn` are the journal bounds captured **before** the
+/// sweep started: the enumerator only returns records at or below `max_usn`,
+/// and the watcher replays the journal from `next_usn` once the sweep ends,
+/// so changes made during a multi-run scan are never lost. `next_frn` is the
+/// `StartFileReferenceNumber` continuation saved after the last completed
+/// page. `root_frn` is filled when pass 1 completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepScan {
+    pub journal_id: u64,
+    pub max_usn: i64,
+    pub next_usn: i64,
+    pub phase: SweepPhase,
+    pub next_frn: u64,
+    pub root_frn: Option<u128>,
+}
+
+/// One directory record staged during pass 1 of a sweep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SweepDir {
+    pub frn: u128,
+    pub parent: u128,
+    pub name: String,
+}
+
 /// The persistent index. Cheap to clone: every clone shares the writer and
 /// reader connections.
 #[derive(Clone)]
@@ -550,6 +596,144 @@ impl Store {
         Ok(())
     }
 
+    /// The persisted progress of an unfinished MFT sweep for `root`.
+    /// Corrupt rows answer `None`, which discards the staging and starts over.
+    pub fn sweep_scan(&self, root: &str) -> Option<SweepScan> {
+        let conn = self.read();
+        let row = conn.query_row(
+            "SELECT journal_id, max_usn, next_usn, phase, next_frn, root_frn
+             FROM sweep_scans WHERE root = ?1",
+            params![root],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        );
+        match row {
+            Ok((journal_id, max_usn, next_usn, phase, next_frn, root_frn)) => {
+                let phase = SweepPhase::from_i64(phase)?;
+                let root_frn = if root_frn.is_empty() {
+                    None
+                } else {
+                    Some(u128::from_str_radix(&root_frn, 16).ok()?)
+                };
+                Some(SweepScan {
+                    journal_id: journal_id as u64,
+                    max_usn,
+                    next_usn,
+                    phase,
+                    next_frn: next_frn as u64,
+                    root_frn,
+                })
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                log::warn!("file index sweep progress read failed: {error}");
+                None
+            }
+        }
+    }
+
+    /// Writes (or replaces) the progress of a staged sweep.
+    pub fn set_sweep_scan(&self, root: &str, scan: &SweepScan) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO sweep_scans(
+                 root, journal_id, max_usn, next_usn, phase, next_frn, root_frn, updated_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(root) DO UPDATE SET
+                 journal_id = excluded.journal_id,
+                 max_usn    = excluded.max_usn,
+                 next_usn   = excluded.next_usn,
+                 phase      = excluded.phase,
+                 next_frn   = excluded.next_frn,
+                 root_frn   = excluded.root_frn,
+                 updated_at = excluded.updated_at",
+            params![
+                root,
+                scan.journal_id as i64,
+                scan.max_usn,
+                scan.next_usn,
+                scan.phase as i64,
+                scan.next_frn as i64,
+                scan.root_frn
+                    .map(|frn| format!("{frn:032x}"))
+                    .unwrap_or_default(),
+                now_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stages one page of directory records and advances the sweep cursor in
+    /// the same transaction, so an interruption can only replay the page,
+    /// never skip it.
+    pub fn append_sweep_dirs(
+        &self,
+        root: &str,
+        dirs: &[SweepDir],
+        next_frn: u64,
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR REPLACE INTO sweep_dirs(root, frn, parent, name)
+                 VALUES(?1, ?2, ?3, ?4)",
+            )?;
+            for dir in dirs {
+                let frn = dir.frn.to_le_bytes();
+                let parent = dir.parent.to_le_bytes();
+                insert.execute(params![root, &frn[..], &parent[..], dir.name])?;
+            }
+            tx.execute(
+                "UPDATE sweep_scans SET next_frn = ?2, updated_at = ?3 WHERE root = ?1",
+                params![root, next_frn as i64, now_millis()],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Loads every staged directory record for `root`.
+    pub fn load_sweep_dirs(&self, root: &str) -> rusqlite::Result<Vec<SweepDir>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare("SELECT frn, parent, name FROM sweep_dirs WHERE root = ?1")?;
+        let found = stmt.query_map(params![root], |row| {
+            let frn: Vec<u8> = row.get(0)?;
+            let parent: Vec<u8> = row.get(1)?;
+            let name: String = row.get(2)?;
+            let frn = frn_from_blob(Some(frn)).ok_or(rusqlite::Error::InvalidQuery)?;
+            let parent = frn_from_blob(Some(parent)).ok_or(rusqlite::Error::InvalidQuery)?;
+            Ok(SweepDir { frn, parent, name })
+        })?;
+        found.collect()
+    }
+
+    /// Advances pass 2's file continuation after its page's rows committed.
+    pub fn advance_sweep(&self, root: &str, next_frn: u64) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE sweep_scans SET next_frn = ?2, updated_at = ?3 WHERE root = ?1",
+            params![root, next_frn as i64, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// Drops the staging rows and progress for `root`.
+    pub fn clear_sweep(&self, root: &str) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM sweep_dirs WHERE root = ?1", params![root])?;
+        tx.execute("DELETE FROM sweep_scans WHERE root = ?1", params![root])?;
+        tx.commit()
+    }
+
     /// The persisted journal position for `root`, when one was written and
     /// still parses. A corrupt row answers `None`, which costs one re-sweep
     /// and never a wrong index.
@@ -798,7 +982,24 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
              next_usn   INTEGER NOT NULL,
              root_frn   TEXT NOT NULL,
              indexed_at INTEGER NOT NULL
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS sweep_scans(
+             root       TEXT PRIMARY KEY,
+             journal_id INTEGER NOT NULL,
+             max_usn    INTEGER NOT NULL,
+             next_usn   INTEGER NOT NULL,
+             phase      INTEGER NOT NULL,
+             next_frn   INTEGER NOT NULL,
+             root_frn   TEXT NOT NULL DEFAULT '',
+             updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS sweep_dirs(
+             root   TEXT NOT NULL,
+             frn    BLOB NOT NULL,
+             parent BLOB NOT NULL,
+             name   TEXT NOT NULL,
+             PRIMARY KEY(root, frn)
+         ) WITHOUT ROWID;",
     )?;
     // A database created before `frn` existed keeps its `entries` table;
     // `CREATE TABLE IF NOT EXISTS` cannot add the column. `PRAGMA table_info`
@@ -1136,7 +1337,7 @@ pub(crate) fn same_path(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Store, fold, is_under, split_last};
+    use super::{Entry, Store, SweepDir, SweepPhase, SweepScan, fold, is_under, split_last};
 
     /// Case rules are a platform property, so the expectations are selected
     /// the same way the code is.
@@ -1510,6 +1711,73 @@ mod tests {
         assert!(
             store.volume_cursor(&root()).is_none(),
             "forgetting a root must drop its journal position too"
+        );
+    }
+
+    #[test]
+    fn sweep_staging_round_trips_progress_and_directories() {
+        let (_dir, store) = store();
+        let journal_id = u64::MAX - 11;
+        let root_frn = 0x0000_0000_0000_0600_0000_0000_0000_0005u128;
+        let scan = SweepScan {
+            journal_id,
+            max_usn: 50_000,
+            next_usn: 49_000,
+            phase: SweepPhase::Dirs,
+            next_frn: 0,
+            root_frn: None,
+        };
+        store.set_sweep_scan(&root(), &scan).expect("start scan");
+        assert_eq!(store.sweep_scan(&root()), Some(scan));
+
+        let dirs = vec![
+            SweepDir {
+                frn: root_frn,
+                parent: root_frn,
+                name: String::new(),
+            },
+            SweepDir {
+                frn: 0x0000_0000_0000_0600_0000_0000_0000_0011,
+                parent: root_frn,
+                name: "Users".to_owned(),
+            },
+        ];
+        store
+            .append_sweep_dirs(&root(), &dirs, 128)
+            .expect("stage a directory page");
+        let progressed = store.sweep_scan(&root()).expect("scan row");
+        assert_eq!(progressed.next_frn, 128);
+        let mut loaded = store.load_sweep_dirs(&root()).expect("load dirs");
+        loaded.sort_by_key(|dir| dir.frn);
+        assert_eq!(loaded, dirs);
+
+        // Re-staging a replayed page is idempotent.
+        store
+            .append_sweep_dirs(&root(), &dirs[..1], 256)
+            .expect("replay the page");
+        assert_eq!(store.load_sweep_dirs(&root()).expect("load dirs").len(), 2);
+
+        let files = SweepScan {
+            phase: SweepPhase::Files,
+            next_frn: 0,
+            root_frn: Some(root_frn),
+            ..progressed
+        };
+        store.set_sweep_scan(&root(), &files).expect("switch pass");
+        store.advance_sweep(&root(), 512).expect("advance files");
+        let files = store.sweep_scan(&root()).expect("scan row");
+        assert_eq!(files.phase, SweepPhase::Files);
+        assert_eq!(files.next_frn, 512);
+        assert_eq!(files.root_frn, Some(root_frn));
+        assert_eq!(files.next_usn, scan.next_usn);
+
+        store.clear_sweep(&root()).expect("clear staging");
+        assert!(store.sweep_scan(&root()).is_none());
+        assert!(
+            store
+                .load_sweep_dirs(&root())
+                .expect("load dirs")
+                .is_empty()
         );
     }
 

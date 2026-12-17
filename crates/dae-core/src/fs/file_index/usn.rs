@@ -24,6 +24,14 @@
 //! table the search reads is the name resolver, and a restart resumes from
 //! the persisted journal position instead of re-reading the MFT.
 //!
+//! The initial sweep itself is staged and resumable: pass 1 streams directory
+//! records into `sweep_dirs` (only directories stay in memory for path
+//! resolution), and pass 2 streams file records straight into batched upserts
+//! without building a second whole-volume tree. Each completed page advances a
+//! persisted `StartFileReferenceNumber` continuation and keeps the journal
+//! position captured before the scan, so an interrupted sweep resumes where it
+//! stopped and the watcher still replays every change made during it.
+//!
 //! ReFS volumes whose `FSCTL_ENUM_USN_DATA` is unsupported (the local build
 //! answers `ERROR_INVALID_FUNCTION`) still have a readable journal, so they
 //! are crawled breadth-first instead of being handed to the feeder; from
@@ -38,6 +46,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use std::{mem::size_of, ptr, slice, thread};
 
@@ -61,7 +71,9 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
-use crate::fs::file_index::store::{Entry, Store, VolumeCursor, same_path};
+use crate::fs::file_index::store::{
+    Entry, Store, SweepDir, SweepPhase, SweepScan, VolumeCursor, same_path,
+};
 use crate::fs::local::windows_find::FindEntries;
 
 /// One `DeviceIoControl` output buffer. A megabyte amortizes the round trip
@@ -111,8 +123,9 @@ struct Node {
     is_dir: bool,
 }
 
-/// FRN → node. One per volume: the sweep fills it, the watcher keeps it
-/// current, and every record the watcher applies is answered against it.
+/// FRN → node. During the staged sweep it holds only directories (the file
+/// pass streams straight to the store); path-resolution tests exercise files
+/// through the same map.
 type FrnTree = HashMap<u128, Node>;
 
 /// One decoded `USN_RECORD_V2`/`V3`, in the same shape whether it came from
@@ -332,6 +345,13 @@ fn cover_volume(store: &Store, root: &str) -> Option<Covered> {
             cursor.next_usn,
             journal.next_usn
         );
+        // A completed scan clears its staging; anything left belongs to a
+        // scan that was superseded while the root stayed covered.
+        if store.sweep_scan(root).is_some() {
+            if let Err(error) = store.clear_sweep(root) {
+                log::warn!("Could not clear stale sweep staging for {root}: {error}");
+            }
+        }
         return Some(Covered {
             root_frn: cursor.root_frn,
             journal_id: journal.id,
@@ -339,17 +359,18 @@ fn cover_volume(store: &Store, root: &str) -> Option<Covered> {
         });
     }
 
-    // `journal.next_usn` was captured before the populate below, so the
-    // persisted position is at or before the sweep's own start: replaying
-    // from it repeats the changes made during the sweep, which is harmless
+    // The journal position captured before the populate (or by the first
+    // interrupted run) is at or before the sweep's own start: replaying from
+    // it repeats the changes made during the sweep, which is harmless
     // (upserts and removes are idempotent) and never skips one.
-    let Some(root_frn) = populate_volume(store, root, handle.0, journal.max_usn) else {
+    let Some((root_frn, replay_from)) = populate_volume(store, root, handle.0, &journal) else {
         // No rows to trust, so a cursor from an earlier life would resume
-        // into a half-empty table. Drop it; the next start sweeps again.
+        // into a half-empty table. Drop it; the next start resumes the sweep
+        // or sweeps again.
         store.clear_volume_cursor(root);
         return None;
     };
-    if let Err(error) = store.set_volume_cursor(root, journal.id, journal.next_usn, root_frn) {
+    if let Err(error) = store.set_volume_cursor(root, journal.id, replay_from, root_frn) {
         // The rows are queryable; only the restart is slower.
         log::warn!("Could not persist the USN position for {root}: {error}");
     }
@@ -357,10 +378,13 @@ fn cover_volume(store: &Store, root: &str) -> Option<Covered> {
         log::warn!("USN index could not mark {root} covered: {error}");
         return None;
     }
+    if let Err(error) = store.clear_sweep(root) {
+        log::warn!("Could not clear sweep staging for {root}: {error}");
+    }
     Some(Covered {
         root_frn,
         journal_id: journal.id,
-        start_usn: journal.next_usn,
+        start_usn: replay_from,
     })
 }
 
@@ -376,35 +400,34 @@ fn warm_cursor(store: &Store, root: &str, journal: &Journal) -> Option<VolumeCur
     resumable.then_some(cursor)
 }
 
-/// Fills the store for one volume and answers its root FRN.
+/// Fills the store for one volume and answers its root FRN plus the journal
+/// position from which the watcher must replay.
 ///
-/// The MFT sweep is the normal path. A volume whose file system refuses
-/// `FSCTL_ENUM_USN_DATA` (`ERROR_INVALID_FUNCTION`, which ReFS on the local
-/// build answers) still has a readable journal, so it gets the breadth-first
-/// crawl instead of the feeder: the journal then keeps it current, and rows
-/// without an FRN are resolved through `OpenFileById`.
-fn populate_volume(store: &Store, root: &str, handle: HANDLE, max_usn: i64) -> Option<u128> {
-    match sweep(handle, max_usn) {
-        Ok(tree) => {
-            // The real 128-bit root ID is what ReFS V3 records name. NTFS's
-            // enumeration omits the root record itself on some builds, so the
-            // root is also usable when the tree only names it as a parent. Keep
-            // the tree-shape fallback for a volume whose `FileIdInfo` read
-            // failed or whose 128-bit encoding disagrees with the journal.
-            let root_frn = root_file_id(root)
-                .filter(|frn| tree_names_root(&tree, *frn))
-                .or_else(|| find_root_frn(&tree))?;
-            if let Err(error) = upsert_tree(store, root, root_frn, &tree) {
-                log::warn!("Could not populate the USN index for {root}: {error}");
-                return None;
-            }
-            Some(root_frn)
-        }
-        Err(error) if error.code() == HRESULT::from(ERROR_INVALID_FUNCTION) => {
+/// The MFT sweep is the normal path and is resumable across interruptions;
+/// `replay_from` is the original pre-scan `NextUsn`, which for a resumed
+/// multi-run scan can be older than the journal's current end. A volume whose
+/// file system refuses `FSCTL_ENUM_USN_DATA` (`ERROR_INVALID_FUNCTION`, which
+/// ReFS on the local build answers) still has a readable journal, so it gets
+/// the parallel breadth-first crawl instead of the feeder: the journal then
+/// keeps it current, and rows without an FRN are resolved through
+/// `OpenFileById`.
+fn populate_volume(
+    store: &Store,
+    root: &str,
+    handle: HANDLE,
+    journal: &Journal,
+) -> Option<(u128, i64)> {
+    let root_hint = root_file_id(root);
+    match sweep_volume(store, root, handle, journal, root_hint) {
+        Ok((root_frn, replay_from)) => Some((root_frn, replay_from)),
+        Err(SweepError::Device(error)) if error.code() == HRESULT::from(ERROR_INVALID_FUNCTION) => {
             // ReFS hybrid: the enumeration is unsupported, but the journal is
             // not. No feeder here, because the journal can keep this volume
             // fresh — the crawl only has to supply the initial names.
             log::info!("USN sweep unsupported on {root}; using the ReFS crawl hybrid");
+            if let Err(error) = store.clear_sweep(root) {
+                log::warn!("Could not clear sweep staging for {root}: {error}");
+            }
             if let Err(error) = crawl_volume(store, root) {
                 log::warn!("ReFS crawl of {root} failed: {error}");
                 return None;
@@ -412,68 +435,192 @@ fn populate_volume(store: &Store, root: &str, handle: HANDLE, max_usn: i64) -> O
             // Without a swept root ID, 0 means "unknown": the watcher then
             // resolves every parent through `OpenFileById`, which is slower
             // but always correct.
-            let root_frn = root_file_id(root).unwrap_or_else(|| {
+            let root_frn = root_hint.unwrap_or_else(|| {
                 log::warn!(
                     "Could not read the root file id of {root}; journal paths use OpenFileById"
                 );
                 0
             });
-            Some(root_frn)
+            Some((root_frn, journal.next_usn))
         }
-        Err(error) => {
+        Err(SweepError::Device(error)) => {
             log::warn!("USN index skipped {root}: {error}; the crawl fallback covers it");
+            None
+        }
+        Err(SweepError::Store(error)) => {
+            log::warn!("Could not populate the USN index for {root}: {error}");
+            None
+        }
+        Err(SweepError::MissingRoot) => {
+            log::warn!("Could not find the root file id for {root}; the crawl fallback covers it");
+            if let Err(error) = store.clear_sweep(root) {
+                log::warn!("Could not clear sweep staging for {root}: {error}");
+            }
             None
         }
     }
 }
 
-/// Breadth-first crawl for a journal-capable volume whose MFT cannot be
-/// enumerated. Rows carry no FRN — the `FindFirstFileExW` API does not
+/// Shared work queue for the parallel ReFS crawl.
+struct DirQueue {
+    state: Mutex<DirQueueState>,
+    ready: Condvar,
+}
+
+struct DirQueueState {
+    pending: VecDeque<String>,
+    active: usize,
+    failed: bool,
+}
+
+impl DirQueue {
+    fn new(first: String) -> Self {
+        let mut pending = VecDeque::new();
+        pending.push_back(first);
+        Self {
+            state: Mutex::new(DirQueueState {
+                pending,
+                active: 0,
+                failed: false,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn pop(&self) -> Option<String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if state.failed {
+                return None;
+            }
+            if let Some(directory) = state.pending.pop_front() {
+                state.active += 1;
+                return Some(directory);
+            }
+            if state.active == 0 {
+                return None;
+            }
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn finish(&self, subdirs: Vec<String>, failed: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if failed {
+            state.failed = true;
+            state.pending.clear();
+        } else if !state.failed {
+            state.pending.extend(subdirs);
+        }
+        state.active -= 1;
+        self.ready.notify_all();
+    }
+}
+
+/// Parallel breadth-first crawl for a journal-capable volume whose MFT cannot
+/// be enumerated. Rows carry no FRN — the `FindFirstFileExW` API does not
 /// report one — so the watcher's `OpenFileById` fallback resolves them.
 /// Unreadable directories are skipped, matching the feeder's behaviour; a
 /// partially readable volume is still worth indexing.
 fn crawl_volume(store: &Store, root: &str) -> rusqlite::Result<()> {
-    let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
-    batch.push(Entry {
+    let mut initial: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
+    initial.push(Entry {
         path: root.to_owned(),
         name: root.trim_end_matches('\\').to_owned(),
         parent: String::new(),
         is_dir: true,
         frn: None,
     });
-    let mut pending: VecDeque<String> = VecDeque::new();
-    pending.push_back(root.to_owned());
-    while let Some(directory) = pending.pop_front() {
-        let Ok(mut entries) = FindEntries::open(Path::new(&directory)) else {
-            continue;
-        };
-        while let Some(found) = entries.next_entry() {
-            // Following a reparse point could revisit a directory and never
-            // terminate; the sweep omits them by never having a child edge.
-            if found.is_symlink() {
-                continue;
-            }
-            let name = found.name().to_string_lossy().into_owned();
-            let path = join_component(&directory, &name);
-            let is_dir = found.is_directory();
-            batch.push(Entry {
-                path: path.clone(),
-                name,
-                parent: directory.clone(),
-                is_dir,
-                frn: None,
-            });
-            if is_dir {
-                pending.push_back(path);
-            }
-            if batch.len() >= UPSERT_BATCH {
-                store.upsert(&batch)?;
-                batch.clear();
+    let queue = DirQueue::new(root.to_owned());
+    let batch = Mutex::new(initial);
+    let failed = AtomicBool::new(false);
+    let threads = thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(12);
+
+    let outcome: rusqlite::Result<()> = thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            workers.push(scope.spawn(|| -> rusqlite::Result<()> {
+                while let Some(directory) = queue.pop() {
+                    if failed.load(Ordering::Relaxed) {
+                        queue.finish(Vec::new(), true);
+                        return Ok(());
+                    }
+                    let mut subdirs = Vec::new();
+                    let result = (|| -> rusqlite::Result<()> {
+                        let Ok(mut entries) = FindEntries::open(Path::new(&directory)) else {
+                            return Ok(());
+                        };
+                        while let Some(found) = entries.next_entry() {
+                            // Following a reparse point could revisit a directory and never
+                            // terminate; the sweep omits them by never having a child edge.
+                            if found.is_symlink() {
+                                continue;
+                            }
+                            let name = found.name().to_string_lossy().into_owned();
+                            let path = join_component(&directory, &name);
+                            let is_dir = found.is_directory();
+                            if is_dir {
+                                subdirs.push(path.clone());
+                            }
+                            let flush = {
+                                let mut buffer = batch.lock().unwrap_or_else(|e| e.into_inner());
+                                buffer.push(Entry {
+                                    path,
+                                    name,
+                                    parent: directory.clone(),
+                                    is_dir,
+                                    frn: None,
+                                });
+                                if buffer.len() >= UPSERT_BATCH {
+                                    Some(std::mem::take(&mut *buffer))
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(chunk) = flush {
+                                store.upsert(&chunk)?;
+                            }
+                        }
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => queue.finish(subdirs, false),
+                        Err(error) => {
+                            failed.store(true, Ordering::Relaxed);
+                            queue.finish(Vec::new(), true);
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        }
+        let mut first_error = None;
+        for worker in workers {
+            match worker.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+                Err(_) => {
+                    first_error.get_or_insert(rusqlite::Error::InvalidQuery);
+                }
             }
         }
-    }
-    if !batch.is_empty() {
-        store.upsert(&batch)?;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    });
+    outcome?;
+
+    let remaining = std::mem::take(&mut *batch.lock().unwrap_or_else(|e| e.into_inner()));
+    if !remaining.is_empty() {
+        store.upsert(&remaining)?;
     }
     Ok(())
 }
@@ -513,61 +660,257 @@ fn query_journal(handle: HANDLE) -> windows::core::Result<Journal> {
     })
 }
 
-/// Whole-MFT sweep via `FSCTL_ENUM_USN_DATA`: every record contributes one
-/// FRN → (parent, name, kind) node, until the CTL reports
-/// `ERROR_HANDLE_EOF` — which is how it says the walk ran off the end of the
-/// file record table.
-fn sweep(handle: HANDLE, max_usn: i64) -> windows::core::Result<FrnTree> {
-    let mut input = MFT_ENUM_DATA_V1 {
-        StartFileReferenceNumber: 0,
-        LowUsn: 0,
-        HighUsn: max_usn,
-        MinMajorVersion: 2,
-        MaxMajorVersion: 3,
-    };
-    let mut buffer = vec![0u8; IO_BUFFER_BYTES];
-    let mut tree = FrnTree::new();
+/// One `FSCTL_ENUM_USN_DATA` page: the continuation to pass as the next
+/// `StartFileReferenceNumber`, plus the records that fit in the buffer.
+struct MftEnumerator {
+    handle: HANDLE,
+    buffer: Vec<u8>,
+}
 
-    loop {
+impl MftEnumerator {
+    fn new(handle: HANDLE) -> Self {
+        Self {
+            handle,
+            buffer: vec![0u8; IO_BUFFER_BYTES],
+        }
+    }
+
+    fn page(
+        &mut self,
+        start_frn: u64,
+        high_usn: i64,
+    ) -> windows::core::Result<Option<(u64, Vec<Record>)>> {
+        let input = MFT_ENUM_DATA_V1 {
+            StartFileReferenceNumber: start_frn,
+            LowUsn: 0,
+            HighUsn: high_usn,
+            MinMajorVersion: 2,
+            MaxMajorVersion: 3,
+        };
         let mut bytes = 0u32;
         // SAFETY: `input` is an owned CTL input, `buffer` is output storage
         // sized for a batch of records, and `bytes` receives the count.
         let result = unsafe {
             DeviceIoControl(
-                handle,
+                self.handle,
                 FSCTL_ENUM_USN_DATA,
                 Some(ptr::from_ref(&input).cast()),
                 size_of::<MFT_ENUM_DATA_V1>() as u32,
-                Some(buffer.as_mut_ptr().cast()),
-                buffer.len() as u32,
+                Some(self.buffer.as_mut_ptr().cast()),
+                self.buffer.len() as u32,
                 Some(&mut bytes),
                 None,
             )
         };
         match result {
-            Err(error) if error.code() == HRESULT::from(ERROR_HANDLE_EOF) => break,
-            Err(error) => return Err(error),
+            Err(error) if error.code() == HRESULT::from(ERROR_HANDLE_EOF) => Ok(None),
+            Err(error) => Err(error),
             Ok(()) => {
                 if (bytes as usize) < 8 {
-                    break;
+                    return Ok(None);
                 }
                 // The first 8 bytes name the record to continue from.
-                input.StartFileReferenceNumber =
-                    u64::from_le_bytes(buffer[..8].try_into().unwrap());
-                for record in decode_records(&buffer[8..bytes as usize]) {
-                    tree.insert(
-                        record.frn,
-                        Node {
-                            parent: record.parent,
-                            name: record.name,
-                            is_dir: record.is_dir,
-                        },
-                    );
-                }
+                let next = u64::from_le_bytes(self.buffer[..8].try_into().unwrap());
+                let records = decode_records(&self.buffer[8..bytes as usize]);
+                Ok(Some((next, records)))
             }
         }
     }
-    Ok(tree)
+}
+
+#[derive(Debug)]
+enum SweepError {
+    Device(windows::core::Error),
+    Store(rusqlite::Error),
+    MissingRoot,
+}
+
+impl From<windows::core::Error> for SweepError {
+    fn from(error: windows::core::Error) -> Self {
+        Self::Device(error)
+    }
+}
+
+impl From<rusqlite::Error> for SweepError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// Whether an interrupted scan can still be continued safely: same journal,
+/// still inside its readable range, and the journal position captured before
+/// the scan has not been deleted yet.
+fn resumable_scan(scan: &SweepScan, journal: &Journal) -> bool {
+    scan.journal_id == journal.id
+        && scan.max_usn <= journal.max_usn
+        && scan.next_usn >= journal.lowest_valid_usn
+        && scan.next_usn <= journal.next_usn
+        && match scan.phase {
+            SweepPhase::Dirs => scan.root_frn.is_none(),
+            SweepPhase::Files => scan.root_frn.is_some(),
+        }
+}
+
+fn staged_dirs(store: &Store, root: &str) -> rusqlite::Result<FrnTree> {
+    let mut dirs = FrnTree::new();
+    for dir in store.load_sweep_dirs(root)? {
+        dirs.insert(
+            dir.frn,
+            Node {
+                parent: dir.parent,
+                name: dir.name,
+                is_dir: true,
+            },
+        );
+    }
+    Ok(dirs)
+}
+
+fn sweep_volume(
+    store: &Store,
+    root: &str,
+    handle: HANDLE,
+    journal: &Journal,
+    root_hint: Option<u128>,
+) -> Result<(u128, i64), SweepError> {
+    let mut enumerator = MftEnumerator::new(handle);
+    sweep_with_pages(store, root, root_hint, journal, |start_frn, high_usn| {
+        enumerator.page(start_frn, high_usn)
+    })
+}
+
+/// Two-pass, resumable MFT sweep.
+///
+/// Pass 1 enumerates directories only and stages them in `sweep_dirs` one
+/// page at a time (the cursor and staged rows share a transaction), then
+/// resolves and upserts the directory rows. Pass 2 enumerates again and
+/// streams files straight into batched upserts, resolving each file's parent
+/// through the resolved directory map instead of keeping every node and path
+/// in memory. Every completed page advances the persisted continuation; an
+/// interrupted run resumes from it with the original pre-scan journal
+/// position, so the watcher replays all changes made while the scan was in
+/// progress.
+fn sweep_with_pages(
+    store: &Store,
+    root: &str,
+    root_hint: Option<u128>,
+    journal: &Journal,
+    mut page: impl FnMut(u64, i64) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
+) -> Result<(u128, i64), SweepError> {
+    let mut scan = match store.sweep_scan(root) {
+        Some(existing) if resumable_scan(&existing, journal) => existing,
+        existing => {
+            if existing.is_some() {
+                // Partial rows from an abandoned scan must not outlive the
+                // restart: the fresh pass rewrites the volume cleanly.
+                store.forget_root(root)?;
+            }
+            store.clear_sweep(root)?;
+            let fresh = SweepScan {
+                journal_id: journal.id,
+                max_usn: journal.max_usn,
+                next_usn: journal.next_usn,
+                phase: SweepPhase::Dirs,
+                next_frn: 0,
+                root_frn: None,
+            };
+            store.set_sweep_scan(root, &fresh)?;
+            fresh
+        }
+    };
+    let replay_from = scan.next_usn;
+
+    let (root_frn, paths) = if scan.phase == SweepPhase::Dirs {
+        let mut dirs = staged_dirs(store, root)?;
+        loop {
+            match page(scan.next_frn, scan.max_usn) {
+                Ok(None) => break,
+                Ok(Some((next, records))) => {
+                    let mut page_dirs = Vec::new();
+                    for record in records {
+                        if !record.is_dir {
+                            continue;
+                        }
+                        dirs.insert(
+                            record.frn,
+                            Node {
+                                parent: record.parent,
+                                name: record.name.clone(),
+                                is_dir: true,
+                            },
+                        );
+                        page_dirs.push(SweepDir {
+                            frn: record.frn,
+                            parent: record.parent,
+                            name: record.name,
+                        });
+                    }
+                    store.append_sweep_dirs(root, &page_dirs, next)?;
+                    scan.next_frn = next;
+                }
+                Err(error) => return Err(SweepError::Device(error)),
+            }
+        }
+        // The real 128-bit root ID is what ReFS V3 records name. NTFS's
+        // enumeration omits the root record itself on some builds, so the
+        // root is also usable when the directory tree only names it as a
+        // parent; the tree-shape fallback covers a missing `FileIdInfo`.
+        let root_frn = root_hint
+            .filter(|frn| tree_names_root(&dirs, *frn))
+            .or_else(|| find_root_frn(&dirs))
+            .ok_or(SweepError::MissingRoot)?;
+        let paths = upsert_tree(store, root, root_frn, &dirs)?;
+        scan.phase = SweepPhase::Files;
+        scan.next_frn = 0;
+        scan.root_frn = Some(root_frn);
+        store.set_sweep_scan(root, &scan)?;
+        (root_frn, paths)
+    } else {
+        let root_frn = scan.root_frn.ok_or(SweepError::MissingRoot)?;
+        let dirs = staged_dirs(store, root)?;
+        // Another populator (the feeder fallback after a failed sweep, or a
+        // watcher rescan) may have replaced directory rows with FRN-less
+        // copies while this scan was interrupted; re-upsert them so the file
+        // pass still leaves every directory carrying its FRN.
+        let paths = upsert_tree(store, root, root_frn, &dirs)?;
+        (root_frn, paths)
+    };
+
+    loop {
+        match page(scan.next_frn, scan.max_usn) {
+            Ok(None) => break,
+            Ok(Some((next, records))) => {
+                let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
+                for record in records {
+                    if record.is_dir || record.frn == root_frn {
+                        continue;
+                    }
+                    let Some(parent) = paths.get(&record.parent) else {
+                        continue;
+                    };
+                    let path = join_component(parent, &record.name);
+                    batch.push(Entry {
+                        path,
+                        name: record.name,
+                        parent: parent.clone(),
+                        is_dir: false,
+                        frn: Some(record.frn),
+                    });
+                    if batch.len() >= UPSERT_BATCH {
+                        store.upsert(&batch)?;
+                        batch.clear();
+                    }
+                }
+                if !batch.is_empty() {
+                    store.upsert(&batch)?;
+                }
+                store.advance_sweep(root, next)?;
+                scan.next_frn = next;
+            }
+            Err(error) => return Err(SweepError::Device(error)),
+        }
+    }
+    Ok((root_frn, replay_from))
 }
 
 /// Whether `root_frn` is the root the swept tree is keyed by.
@@ -817,13 +1160,19 @@ fn resweep(
             return false;
         }
     };
+    // A fresh rebuild must not resume an older staged scan: `forget_root`
+    // below removes the directory rows pass 1 had already written.
+    if let Err(error) = store.clear_sweep(root) {
+        log::warn!("Could not clear sweep staging for {root}: {error}");
+        return false;
+    }
     if let Err(error) = store.forget_root(root) {
         log::warn!("Could not drop stale rows for {root}: {error}");
         return false;
     }
-    // `populate_volume` can take minutes; the position was captured first,
-    // so the watcher replays everything that changed during the rebuild.
-    let Some(swept_root) = populate_volume(store, root, handle, journal.max_usn) else {
+    // `populate_volume` can take minutes; the journal bounds were captured
+    // first, so the watcher replays everything that changed during the rebuild.
+    let Some((swept_root, replay_from)) = populate_volume(store, root, handle, &journal) else {
         store.clear_volume_cursor(root);
         return false;
     };
@@ -831,10 +1180,13 @@ fn resweep(
     if let Err(error) = store.mark_root(root, true) {
         log::warn!("Could not re-mark {root} covered: {error}");
     }
-    persist_cursor(store, root, journal.id, journal.next_usn, swept_root);
+    persist_cursor(store, root, journal.id, replay_from, swept_root);
+    if let Err(error) = store.clear_sweep(root) {
+        log::warn!("Could not clear sweep staging for {root}: {error}");
+    }
     // A recreated journal gets a new id; either way the read re-anchors.
     read.UsnJournalID = journal.id;
-    read.StartUsn = journal.next_usn;
+    read.StartUsn = replay_from;
     true
 }
 
@@ -994,12 +1346,18 @@ fn strip_verbatim(path: &str) -> String {
     }
 }
 
-/// Resolves the whole FRN tree to paths and upserts it in batches, volume
-/// root entry included (`C:\` itself, the one row whose parent is empty).
-/// Orphans — `$MFT` and friends, whose parent never reaches the root — have
-/// no path and are left out, which is also what keeps system metadata out
-/// of the index.
-fn upsert_tree(store: &Store, root: &str, root_frn: u128, tree: &FrnTree) -> rusqlite::Result<()> {
+/// Resolves a directory tree to paths and upserts it in batches, volume root
+/// entry included (`C:\` itself, the one row whose parent is empty). Orphans
+/// — `$MFT` and friends, whose parent never reaches the root — have no path
+/// and are left out, which is also what keeps system metadata out of the
+/// index. The resolved path map is returned so the file pass can reuse it
+/// without resolving or loading the directory rows twice.
+fn upsert_tree(
+    store: &Store,
+    root: &str,
+    root_frn: u128,
+    tree: &FrnTree,
+) -> rusqlite::Result<HashMap<u128, String>> {
     let paths = resolve_tree(root, root_frn, tree);
     let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
     batch.push(Entry {
@@ -1033,7 +1391,7 @@ fn upsert_tree(store: &Store, root: &str, root_frn: u128, tree: &FrnTree) -> rus
     if !batch.is_empty() {
         store.upsert(&batch)?;
     }
-    Ok(())
+    Ok(paths)
 }
 
 /// Decodes the packed record run that follows a CTL's 8-byte position field.
@@ -1491,6 +1849,266 @@ mod tests {
         assert_eq!(join_component("C:\\Users", "me"), "C:\\Users\\me");
     }
 
+    #[test]
+    fn sweep_stages_directories_and_resumes_files_from_the_saved_cursor() {
+        let dir = tempfile::TempDir::new().expect("create a temp store dir");
+        let store = Store::open(dir.path()).expect("open the store");
+        let root = "C:\\";
+        let journal = Journal {
+            id: 77,
+            next_usn: 1000,
+            max_usn: 2000,
+            lowest_valid_usn: 0,
+        };
+        let a = 0x5000_0000_0000_0011u128;
+        let b = 0x5000_0000_0000_0012u128;
+        let f1 = 0x5000_0000_0000_0021u128;
+        let f2 = 0x5000_0000_0000_0022u128;
+        let f3 = 0x5000_0000_0000_0023u128;
+        let orphan = 0x5000_0000_0000_0031u128;
+        let record = |frn, parent, name: &str, is_dir| Record {
+            frn,
+            parent,
+            name: name.to_owned(),
+            is_dir,
+            reason: USN_REASON_FILE_CREATE,
+        };
+
+        // Pass 1 is interrupted after its first directory page; pass 2 is
+        // interrupted after its first file page.
+        let mut pass = 0;
+        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
+            pass += 1;
+            match pass {
+                1 => {
+                    assert_eq!(start, 0, "first pass starts at the MFT beginning");
+                    Ok(Some((
+                        100,
+                        vec![
+                            record(ROOT, ROOT, "", true),
+                            record(a, ROOT, "A", true),
+                            record(f2, ROOT, "root.txt", false),
+                        ],
+                    )))
+                }
+                2 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
+                _ => unreachable!("no page after the simulated interruption"),
+            }
+        });
+        assert!(matches!(interrupted, Err(SweepError::Device(_))));
+        let half = store.sweep_scan(root).expect("pass-1 progress");
+        assert_eq!(half.phase, SweepPhase::Dirs);
+        assert_eq!(half.next_frn, 100);
+        assert_eq!(half.next_usn, 1000, "replay anchor is the pre-scan USN");
+        assert_eq!(store.count_entries(), 0, "no entries written in pass 1 yet");
+
+        // A new process continues pass 1 from the saved continuation, then
+        // pass 2 from its own saved continuation.
+        let mut pass = 0;
+        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
+            pass += 1;
+            match pass {
+                1 => {
+                    assert_eq!(start, 100, "resumed pass 1 must not reread page 1");
+                    Ok(Some((
+                        200,
+                        vec![record(b, a, "B", true), record(f1, b, "deep.txt", false)],
+                    )))
+                }
+                2 => Ok(None),
+                3 => {
+                    assert_eq!(start, 0, "fresh pass 2 rewinds to the MFT start");
+                    Ok(Some((
+                        300,
+                        vec![
+                            record(ROOT, ROOT, "", true),
+                            record(a, ROOT, "A", true),
+                            record(b, a, "B", true),
+                            record(f1, b, "deep.txt", false),
+                            record(f2, ROOT, "root.txt", false),
+                            record(orphan, 0x5000_0000_0000_9999, "ghost.txt", false),
+                        ],
+                    )))
+                }
+                4 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
+                _ => unreachable!("no page after the simulated interruption"),
+            }
+        });
+        assert!(matches!(interrupted, Err(SweepError::Device(_))));
+        let files = store.sweep_scan(root).expect("pass-2 progress");
+        assert_eq!(files.phase, SweepPhase::Files);
+        assert_eq!(files.next_frn, 300);
+        assert_eq!(files.root_frn, Some(ROOT));
+        assert_eq!(files.next_usn, 1000);
+        for name in ["deep.txt", "root.txt"] {
+            assert!(
+                !store.query(name, &[root.to_owned()], 10).is_empty(),
+                "{name} from the completed page must be committed before the interruption"
+            );
+        }
+
+        // Third process resumes pass 2 at start 300 and finishes.
+        let mut calls = Vec::new();
+        let (root_frn, replay_from) =
+            sweep_with_pages(&store, root, Some(ROOT), &journal, |start, high| {
+                calls.push((start, high));
+                match start {
+                    300 => Ok(Some((400, vec![record(f3, b, "last.txt", false)]))),
+                    400 => Ok(None),
+                    other => panic!("unexpected resume cursor {other}"),
+                }
+            })
+            .expect("resumed sweep completes");
+        assert_eq!(root_frn, ROOT);
+        assert_eq!(replay_from, 1000);
+        assert_eq!(calls, vec![(300, 2000), (400, 2000)]);
+        for (name, expected) in [
+            ("deep.txt", "C:\\A\\B\\deep.txt"),
+            ("root.txt", "C:\\root.txt"),
+            ("last.txt", "C:\\A\\B\\last.txt"),
+        ] {
+            assert_eq!(
+                store.query(name, &[root.to_owned()], 10),
+                vec![expected.to_owned()],
+                "{name} path"
+            );
+        }
+        assert!(store.query("ghost.txt", &[root.to_owned()], 10).is_empty());
+    }
+
+    #[test]
+    fn an_invalidated_journal_discards_staged_sweep_progress() {
+        let dir = tempfile::TempDir::new().expect("create a temp store dir");
+        let store = Store::open(dir.path()).expect("open the store");
+        let root = "C:\\";
+        let first = Journal {
+            id: 1,
+            next_usn: 100,
+            max_usn: 200,
+            lowest_valid_usn: 0,
+        };
+        let record = |frn, parent, name: &str, is_dir| Record {
+            frn,
+            parent,
+            name: name.to_owned(),
+            is_dir,
+            reason: USN_REASON_FILE_CREATE,
+        };
+        let stale = 0x5000_0000_0000_0011u128;
+        let fresh = 0x5000_0000_0000_0012u128;
+        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &first, |start, _| {
+            if start == 0 {
+                Ok(Some((
+                    50,
+                    vec![
+                        record(ROOT, ROOT, "", true),
+                        record(stale, ROOT, "stale", true),
+                    ],
+                )))
+            } else {
+                Err(windows::core::Error::from(ERROR_HANDLE_EOF))
+            }
+        });
+        assert!(matches!(interrupted, Err(SweepError::Device(_))));
+        assert_eq!(store.load_sweep_dirs(root).expect("staged dirs").len(), 2);
+
+        // The journal wrapped past the saved pre-scan position: the staged
+        // directories cannot be trusted and the sweep restarts from zero.
+        let wrapped = Journal {
+            id: 1,
+            next_usn: 500,
+            max_usn: 600,
+            lowest_valid_usn: 400,
+        };
+        let mut call = 0;
+        let (root_frn, replay_from) =
+            sweep_with_pages(&store, root, Some(ROOT), &wrapped, |start, _| {
+                call += 1;
+                match call {
+                    1 => {
+                        assert_eq!(
+                            start, 0,
+                            "invalidated staging restarts at the MFT beginning"
+                        );
+                        Ok(Some((
+                            50,
+                            vec![
+                                record(ROOT, ROOT, "", true),
+                                record(fresh, ROOT, "fresh", true),
+                            ],
+                        )))
+                    }
+                    2 => {
+                        assert_eq!(start, 50);
+                        Ok(None)
+                    }
+                    3 => {
+                        assert_eq!(start, 0, "file pass rewinds to the MFT beginning");
+                        Ok(None)
+                    }
+                    _ => unreachable!("no page after pass 2 EOF"),
+                }
+            })
+            .expect("restarted sweep completes");
+        assert_eq!(root_frn, ROOT);
+        assert_eq!(replay_from, 500);
+        assert_eq!(
+            store.sweep_scan(root).expect("fresh scan").next_usn,
+            500,
+            "progress restarts from the wrapped journal's pre-scan position"
+        );
+        assert_eq!(
+            store.load_sweep_dirs(root).expect("fresh dirs"),
+            vec![
+                SweepDir {
+                    frn: ROOT,
+                    parent: ROOT,
+                    name: String::new(),
+                },
+                SweepDir {
+                    frn: fresh,
+                    parent: ROOT,
+                    name: "fresh".to_owned(),
+                },
+            ],
+            "stale staged directories were dropped"
+        );
+        assert!(store.query("stale", &[root.to_owned()], 10).is_empty());
+        assert_eq!(
+            store.query("fresh", &[root.to_owned()], 10),
+            vec!["C:\\fresh".to_owned()]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn crawl_volume_indexes_a_nested_tree_with_parallel_workers() {
+        let store_dir = tempfile::TempDir::new().expect("temp store dir");
+        let store = Store::open(store_dir.path()).expect("open store");
+        let tree = tempfile::TempDir::new().expect("temp tree");
+        let sub = tree.path().join("sub");
+        let deep = sub.join("deep");
+        std::fs::create_dir_all(&deep).expect("create nested dirs");
+        std::fs::write(deep.join("nested.txt"), b"nested").expect("write nested file");
+        std::fs::write(tree.path().join("top.txt"), b"top").expect("write top file");
+        let root = tree.path().to_string_lossy().into_owned();
+
+        crawl_volume(&store, &root).expect("crawl the tree");
+        let roots = [root.clone()];
+        assert_eq!(
+            store.query("nested.txt", &roots, 10),
+            vec![deep.join("nested.txt").to_string_lossy().into_owned()]
+        );
+        assert_eq!(
+            store.query("top.txt", &roots, 10),
+            vec![tree.path().join("top.txt").to_string_lossy().into_owned()]
+        );
+        assert_eq!(
+            store.query("deep", &roots, 10),
+            vec![deep.to_string_lossy().into_owned()]
+        );
+    }
+
     /// The watcher's record application against a real store in a tempdir:
     /// rows stand in for the volume, so every path is resolved through
     /// `path_of_frn` and no system call is made. Pins the two-handle rename
@@ -1927,5 +2545,157 @@ mod tests {
             "the delete record",
         );
         eprintln!("USN test: delete seen");
+    }
+
+    fn bench_working_set() -> (u64, u64) {
+        let pid = std::process::id();
+        let script = format!(
+            "$p = Get-Process -Id {pid}; Write-Output \"$($p.WorkingSet64) $($p.PeakWorkingSet64)\""
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .expect("powershell");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.split_whitespace();
+        let current = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        let peak = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        (current, peak)
+    }
+
+    /// Synthetic sweep benchmark, runnable without elevation:
+    ///
+    /// ```text
+    /// DAE_SWEEP_BENCH_MODE=tree|staged DAE_SWEEP_BENCH_N=300000 \
+    ///   cargo test -p dae-core reports_synthetic_sweep_cost -- --ignored --nocapture
+    /// ```
+    ///
+    /// `tree` replays the old shape (one full FRN tree plus every resolved
+    /// path in memory) through `upsert_tree`; `staged` runs the staged
+    /// two-pass `sweep_with_pages` over the same synthetic directory-heavy
+    /// records. Both write the same rows into a temporary store, so the
+    /// difference is the sweep structure itself (no real volume I/O).
+    #[test]
+    #[ignore = "manual synthetic sweep benchmark; set DAE_SWEEP_BENCH_MODE=tree|staged"]
+    fn reports_synthetic_sweep_cost() {
+        let mode = std::env::var("DAE_SWEEP_BENCH_MODE").unwrap_or_else(|_| "staged".to_owned());
+        let total: usize = std::env::var("DAE_SWEEP_BENCH_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(80_000);
+        let dirs = (total / 10).max(1);
+        let files = total.saturating_sub(dirs);
+        let root = "C:\\";
+        let store_dir = tempfile::TempDir::new().unwrap();
+        let store = Store::open(store_dir.path()).unwrap();
+        let dir_frn = |idx: usize| -> u128 {
+            if idx == 0 {
+                ROOT
+            } else {
+                0x5000_0000_0000_1000u128 + (idx as u128 - 1)
+            }
+        };
+        let file_frn = |idx: usize| -> u128 { 0x5000_0000_1000_0000u128 + idx as u128 };
+        let dir_parent = |idx: usize| -> u128 {
+            if idx == 0 {
+                ROOT
+            } else {
+                dir_frn((idx - 1) / 4)
+            }
+        };
+        let (before_ws, _) = bench_working_set();
+        let started = Instant::now();
+        match mode.as_str() {
+            "tree" => {
+                let mut tree = FrnTree::new();
+                for idx in 0..dirs {
+                    tree.insert(
+                        dir_frn(idx),
+                        Node {
+                            parent: dir_parent(idx),
+                            name: if idx == 0 {
+                                String::new()
+                            } else {
+                                format!("dir{idx}")
+                            },
+                            is_dir: true,
+                        },
+                    );
+                }
+                for idx in 0..files {
+                    tree.insert(
+                        file_frn(idx),
+                        Node {
+                            parent: dir_frn(idx % dirs),
+                            name: format!("file{idx}.txt"),
+                            is_dir: false,
+                        },
+                    );
+                }
+                let paths = upsert_tree(&store, root, ROOT, &tree).expect("upsert tree");
+                let (ws, peak) = bench_working_set();
+                eprintln!(
+                    "mode=tree nodes={total} rows={} inc={:.1}MB ws={:.1}MB peak={:.1}MB elapsed={:?}",
+                    store.count_entries(),
+                    (ws.saturating_sub(before_ws)) as f64 / 1e6,
+                    ws as f64 / 1e6,
+                    peak as f64 / 1e6,
+                    started.elapsed()
+                );
+                drop(paths);
+            }
+            "staged" => {
+                let page_size = 4096usize;
+                let journal = Journal {
+                    id: 1,
+                    next_usn: 10,
+                    max_usn: 20,
+                    lowest_valid_usn: 0,
+                };
+                let result = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
+                    let page_start = start as usize;
+                    if page_start >= total {
+                        return Ok(None);
+                    }
+                    let end = (page_start + page_size).min(total);
+                    let mut records = Vec::with_capacity(end - page_start);
+                    for idx in page_start..end {
+                        if idx < dirs {
+                            records.push(Record {
+                                frn: dir_frn(idx),
+                                parent: dir_parent(idx),
+                                name: if idx == 0 {
+                                    String::new()
+                                } else {
+                                    format!("dir{idx}")
+                                },
+                                is_dir: true,
+                                reason: 0,
+                            });
+                        } else {
+                            records.push(Record {
+                                frn: file_frn(idx - dirs),
+                                parent: dir_frn((idx - dirs) % dirs),
+                                name: format!("file{}.txt", idx - dirs),
+                                is_dir: false,
+                                reason: 0,
+                            });
+                        }
+                    }
+                    Ok(Some((end as u64, records)))
+                });
+                let (root_frn, _) = result.expect("staged sweep");
+                let (ws, peak) = bench_working_set();
+                eprintln!(
+                    "mode=staged nodes={total} root={root_frn:032x} rows={} inc={:.1}MB ws={:.1}MB peak={:.1}MB elapsed={:?}",
+                    store.count_entries(),
+                    (ws.saturating_sub(before_ws)) as f64 / 1e6,
+                    ws as f64 / 1e6,
+                    peak as f64 / 1e6,
+                    started.elapsed()
+                );
+            }
+            other => panic!("unknown mode {other}"),
+        }
     }
 }
