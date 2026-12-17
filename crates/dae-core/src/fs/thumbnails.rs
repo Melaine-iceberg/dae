@@ -92,6 +92,60 @@ pub fn extract_cached(path: &str, size: u32, modified: Option<SystemTime>) -> Op
     backend::extract(path, size, modified, true)
 }
 
+/// Loads a final-size thumbnail decoded in process from the private disk cache.
+///
+/// `path`, the requested long edge, the source's mtime and size, and the
+/// decoder version all take part in the key, so an edited file or a decoder
+/// upgrade misses instead of serving a stale frame. A `None` is an ordinary
+/// cache miss (no directory, no entry, or a corrupt entry).
+pub fn load_cached_image(
+    path: &str,
+    dimension: u32,
+    modified_ms: i64,
+    source_size: u64,
+    decoder_version: &str,
+) -> Option<CachedPixels> {
+    let key = cache::image_key(path, dimension, modified_ms, source_size, decoder_version)?;
+    let root = cache::cache_root()?;
+    cache::read_entry(root, &key)
+}
+
+/// Stores final-size RGBA8/BGRA8 pixels in the private disk cache.
+///
+/// Geometry and byte length are checked before anything is written; failures
+/// to create or publish the file are deliberately silent because the decoded
+/// image in hand is still the right answer.
+#[allow(clippy::too_many_arguments)]
+pub fn store_cached_image(
+    path: &str,
+    dimension: u32,
+    modified_ms: i64,
+    source_size: u64,
+    decoder_version: &str,
+    width: u32,
+    height: u32,
+    stride: u32,
+    premultiplied: bool,
+    bgra: bool,
+    bytes: &[u8],
+) {
+    let Some(key) = cache::image_key(path, dimension, modified_ms, source_size, decoder_version)
+    else {
+        return;
+    };
+    let root = cache::cache_root();
+    cache::write_entry(
+        root,
+        &key,
+        width,
+        height,
+        stride,
+        premultiplied,
+        bgra,
+        bytes,
+    );
+}
+
 /// Bounded bytes of a remote-backed image, for the in-process decoders to
 /// thumbnail (G-5: Dolphin's "pull it when the user can see it").
 ///
@@ -116,6 +170,10 @@ pub fn fetch_remote(path: &str, max_bytes: u64) -> Option<Vec<u8>> {
     reader.take(max_bytes).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
+
+mod cache;
+
+pub use cache::CachedPixels;
 
 // Compiled under `cfg(test)` as well as on Linux, the same arrangement as
 // `icons::linux`: the spec parsing and key arithmetic are where the quiet bugs

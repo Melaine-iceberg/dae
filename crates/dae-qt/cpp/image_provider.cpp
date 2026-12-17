@@ -43,11 +43,21 @@ constexpr int kDefaultSize = 256;
 constexpr int kMaxSize = 2048;
 constexpr qint64 kMaxSourceBytes = 64LL * 1024 * 1024;
 constexpr int kCacheEntries = 256;
-// Two workers let a small image grid overlap decodes. Media Foundation's
-// H.264 decoder already uses several threads internally: 8 concurrent 4K
-// decodes were twice as slow as one at a time, and 4 workers measured slower
-// than 2 on both 1080p and 4K test clips.
-constexpr int kThumbnailThreads = 2;
+// Desktop-rendered thumbnails (Media Foundation video frames, shell handlers)
+// stay at 2 workers: Media Foundation's H.264 decoder already uses several
+// threads internally, and 8 concurrent 4K decodes were twice as slow as one at
+// a time.
+constexpr int kSystemThumbnailThreads = 2;
+// In-process image decodes (WIC PNG, EXIF JPEG, Qt readers) are single-digit
+// milliseconds and do not fan out internally. They get their own pool so a
+// grid of photos never queues behind a video decode. On the 1,200-image
+// corpus (docs/decisions/backend-performance-opportunities.md §10) the visible
+// screen's cache entries were ready in 122/61/41/41 ms at 2/4/6/8 workers, so
+// 6 captures the win without the 8-worker oversubscription.
+constexpr int kImageThumbnailThreads = 6;
+// Bump when the pixels a decoder produces for the same file and target box
+// change, so older cache entries are not served.
+constexpr const char* kThumbnailCacheVersion = "image-v1";
 
 // Windows `FILE_ATTRIBUTE_*` bits that say reading the bytes will recall the
 // file from the cloud. `dae_qt_file_attributes` hands over the raw mask.
@@ -121,6 +131,21 @@ bool qtImageReaderClaims(const QFileInfo& info)
         QImageReader::supportedImageFormats();
     const QByteArray suffix = info.suffix().toLower().toLatin1();
     return suffix.isEmpty() || formats.contains(suffix);
+}
+
+/// Dispatches a request to the image pool when its suffix is one Qt's image
+/// plugins claim. Suffix-only and stat-free: the worker still checks
+/// local-ness, size and Cloud Files attributes before opening anything.
+/// Extensionless files and everything desktop-rendered stay on the system
+/// pool, which also runs the Qt reader fallback.
+bool imageDecodeCandidate(const QString& path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix.isEmpty())
+        return false;
+    static const QList<QByteArray> formats =
+        QImageReader::supportedImageFormats();
+    return formats.contains(suffix.toLatin1());
 }
 
 #ifdef Q_OS_WIN
@@ -250,17 +275,101 @@ QImage decodePngWithWic(const QString& path)
 
 #endif
 
+/// Adopts the cached pixels' own format instead of converting them: the DAE1
+/// header records BGRA vs RGBA and premultiplied alpha, so a hit avoids both
+/// a decode and a pixel shuffle.
+QImage cachedThumbnailImage(const ThumbnailImage& cached)
+{
+    if (!cached.raw || cached.bytes.empty() || cached.width == 0
+        || cached.height == 0 || cached.stride == 0)
+        return {};
+    const QImage::Format format = cached.bgra
+        ? (cached.premultiplied ? QImage::Format_ARGB32_Premultiplied
+                                : QImage::Format_ARGB32)
+        : (cached.premultiplied ? QImage::Format_RGBA8888_Premultiplied
+                                : QImage::Format_RGBA8888);
+    const QImage borrowed(reinterpret_cast<const uchar*>(cached.bytes.data()),
+                          int(cached.width), int(cached.height),
+                          int(cached.stride), format);
+    return borrowed.isNull() ? QImage() : borrowed.copy();
+}
+
+/// Reads a final-size in-process thumbnail from the private DAE1 disk cache.
+/// The source mtime/size and decoder version are part of the key, so an
+/// edited file never serves the old frame.
+QImage loadCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
+                           qint64 sourceSize)
+{
+    if (modifiedMs < 0 || sourceSize <= 0)
+        return {};
+    const ThumbnailImage cached = dae_qt_load_cached_image(
+        path.toStdString(), dimension, modifiedMs, sourceSize,
+        kThumbnailCacheVersion);
+    return cachedThumbnailImage(cached);
+}
+
+/// Stores a final-size in-process thumbnail in the private DAE1 disk cache.
+/// Qt's decoded JPEG/PNG results are already straight BGRA (ARGB32/RGB32) on
+/// little-endian hosts, so the common case stores their bytes directly instead
+/// of converting every tile to RGBA8.
+void storeCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
+                          qint64 sourceSize, const QImage& image)
+{
+    if (modifiedMs < 0 || sourceSize <= 0 || image.isNull())
+        return;
+    QImage stored = image;
+    bool bgra = false;
+    bool premultiplied = false;
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    switch (stored.format()) {
+    case QImage::Format_RGB32:
+    case QImage::Format_ARGB32:
+        bgra = true;
+        break;
+    case QImage::Format_ARGB32_Premultiplied:
+        bgra = true;
+        premultiplied = true;
+        break;
+    case QImage::Format_RGBA8888:
+        break;
+    case QImage::Format_RGBA8888_Premultiplied:
+        premultiplied = true;
+        break;
+    default:
+        stored = stored.convertToFormat(QImage::Format_RGBA8888);
+        break;
+    }
+#else
+    stored = stored.convertToFormat(QImage::Format_RGBA8888);
+#endif
+    if (stored.isNull() || stored.width() <= 0 || stored.height() <= 0
+        || stored.width() > 8192 || stored.height() > 8192)
+        return;
+    const qsizetype bytes = qsizetype(stored.bytesPerLine()) * stored.height();
+    if (bytes <= 0 || bytes > qsizetype(256) * 1024 * 1024)
+        return;
+    const auto* pixels =
+        reinterpret_cast<const uint8_t*>(stored.constBits());
+    dae_qt_store_cached_image(
+        path.toStdString(), dimension, modifiedMs, sourceSize,
+        kThumbnailCacheVersion, quint32(stored.width()), quint32(stored.height()),
+        quint32(stored.bytesPerLine()), premultiplied, bgra,
+        rust::Slice<const uint8_t>(pixels, static_cast<size_t>(bytes)));
+}
+
 } // namespace
 
 struct ThumbnailStore {
     QMutex mutex;
     QCache<QString, QImage> cache;
-    QThreadPool pool;
+    QThreadPool systemPool;
+    QThreadPool imagePool;
 
     ThumbnailStore()
     {
         cache.setMaxCost(kCacheEntries);
-        pool.setMaxThreadCount(kThumbnailThreads);
+        systemPool.setMaxThreadCount(kSystemThumbnailThreads);
+        imagePool.setMaxThreadCount(kImageThumbnailThreads);
     }
 };
 
@@ -331,11 +440,15 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     if (!info.isFile() || !info.isReadable())
         return {};
 
+    const QDateTime modified = info.lastModified();
+    const qint64 modifiedMs =
+        modified.isValid() ? modified.toMSecsSinceEpoch() : -1;
+    const qint64 sourceSize = info.size();
     const QString key = QStringLiteral("%1|%2|%3|%4")
                             .arg(path)
                             .arg(dimension)
-                            .arg(info.lastModified().toMSecsSinceEpoch())
-                            .arg(info.size());
+                            .arg(modifiedMs)
+                            .arg(sourceSize);
 
     {
         QMutexLocker locker(&store->mutex);
@@ -353,30 +466,38 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     // suffix Qt's image plugins claim. A desktop-produced thumbnail runs out of
     // process, so the video this check would have rejected is still eligible
     // for a first frame — through the producer, not through a doomed probe.
-    if (!cloudPlaceholder && info.size() <= kMaxSourceBytes && qtImageReaderClaims(info)) {
-        const QString suffix = info.suffix();
-        if (suffix.compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
-            image = decodePngWithWic(path);
-        else if (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
-                 || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
-                 || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0)
-            image = decodeJpegExifThumbnail(path, dimension);
+    if (!cloudPlaceholder && sourceSize <= kMaxSourceBytes && qtImageReaderClaims(info)) {
+        // A restart re-enters the grid through this disk cache instead of
+        // decoding the same screen of thumbnails again.
+        image = loadCachedThumbnail(path, dimension, modifiedMs, sourceSize);
         if (image.isNull()) {
-            QImageReader reader(path);
-            reader.setAutoTransform(true);
-            const QSize original = reader.size();
-            if (original.isValid() && original.width() > 0 && original.height() > 0) {
-                const QSize target = original.scaled(dimension, dimension, Qt::KeepAspectRatio);
-                if (target.isValid())
-                    reader.setScaledSize(target);
+            const QString suffix = info.suffix();
+            if (suffix.compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
+                image = decodePngWithWic(path);
+            else if (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
+                     || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
+                     || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0)
+                image = decodeJpegExifThumbnail(path, dimension);
+            if (image.isNull()) {
+                QImageReader reader(path);
+                reader.setAutoTransform(true);
+                const QSize original = reader.size();
+                if (original.isValid() && original.width() > 0 && original.height() > 0) {
+                    const QSize target =
+                        original.scaled(dimension, dimension, Qt::KeepAspectRatio);
+                    if (target.isValid())
+                        reader.setScaledSize(target);
+                }
+                image = reader.read();
             }
-            image = reader.read();
-        }
 
-        if (!image.isNull()
-            && (image.width() > dimension || image.height() > dimension)) {
-            image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                                 Qt::SmoothTransformation);
+            if (!image.isNull()
+                && (image.width() > dimension || image.height() > dimension)) {
+                image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                                     Qt::SmoothTransformation);
+            }
+            if (!image.isNull())
+                storeCachedThumbnail(path, dimension, modifiedMs, sourceSize, image);
         }
     }
 
@@ -385,8 +506,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     // PNG out of the bridge and out of a second in-memory copy.
     if (image.isNull()) {
         const ThumbnailImage thumbnail = dae_qt_render_system_thumbnail(
-            path.toStdString(), dimension, info.lastModified().toMSecsSinceEpoch(),
-            cloudPlaceholder);
+            path.toStdString(), dimension, modifiedMs, cloudPlaceholder);
         if (!thumbnail.path.empty()) {
             const QString cached = QString::fromUtf8(
                 thumbnail.path.data(), static_cast<qsizetype>(thumbnail.path.size()));
@@ -486,7 +606,10 @@ QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(
     const QString& id, const QSize& requestedSize)
 {
     auto* response = new ThumbnailImageResponse(m_store, id, requestedSize);
-    m_store->pool.start([response]() { response->run(); });
+    QThreadPool& pool = imageDecodeCandidate(decodedPath(id))
+        ? m_store->imagePool
+        : m_store->systemPool;
+    pool.start([response]() { response->run(); });
     return response;
 }
 

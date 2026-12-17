@@ -60,6 +60,7 @@ pub mod ffi {
         stride: u32,
         raw: bool,
         premultiplied: bool,
+        bgra: bool,
     }
 
     unsafe extern "C++" {
@@ -111,6 +112,34 @@ pub mod ffi {
             modified_ms: i64,
             cache_only: bool,
         ) -> ThumbnailImage;
+
+        /// Reads the private DAE1 disk cache for an in-process image decode.
+        /// The key includes the path, target long edge, source mtime and size,
+        /// and decoder version, so an edited file or upgraded decoder misses.
+        /// Empty bytes is an ordinary cache miss.
+        fn dae_qt_load_cached_image(
+            path: &str,
+            dimension: i32,
+            modified_ms: i64,
+            source_size: i64,
+            decoder_version: &str,
+        ) -> ThumbnailImage;
+
+        /// Stores final-size RGBA8/BGRA8 pixels in the same private DAE1 cache.
+        /// Best-effort: an unwritable cache directory is silent.
+        fn dae_qt_store_cached_image(
+            path: &str,
+            dimension: i32,
+            modified_ms: i64,
+            source_size: i64,
+            decoder_version: &str,
+            width: u32,
+            height: u32,
+            stride: u32,
+            premultiplied: bool,
+            bgra: bool,
+            bytes: &[u8],
+        );
 
         /// Whether a path addresses the local disk. The thumbnail provider
         /// asks before it touches `QFileInfo`, which only knows local files.
@@ -319,6 +348,7 @@ fn dae_qt_render_system_thumbnail(
         stride: 0,
         raw: false,
         premultiplied: false,
+        bgra: false,
     };
 
     let thumbnail = if cache_only {
@@ -357,8 +387,84 @@ fn dae_qt_render_system_thumbnail(
             stride,
             raw: bitmap.is_some(),
             premultiplied: bitmap.is_some_and(|bitmap| bitmap.premultiplied),
+            bgra: false,
         },
     }
+}
+
+fn dae_qt_load_cached_image(
+    path: &str,
+    dimension: i32,
+    modified_ms: i64,
+    source_size: i64,
+    decoder_version: &str,
+) -> ffi::ThumbnailImage {
+    let empty = || ffi::ThumbnailImage {
+        bytes: Vec::new(),
+        path: String::new(),
+        width: 0,
+        height: 0,
+        stride: 0,
+        raw: false,
+        premultiplied: false,
+        bgra: false,
+    };
+    let (Ok(dimension), Ok(source_size)) = (u32::try_from(dimension), u64::try_from(source_size))
+    else {
+        return empty();
+    };
+    let Some(cached) = dae_core::fs::thumbnails::load_cached_image(
+        path,
+        dimension,
+        modified_ms,
+        source_size,
+        decoder_version,
+    ) else {
+        return empty();
+    };
+    ffi::ThumbnailImage {
+        bytes: cached.bytes,
+        path: String::new(),
+        width: cached.width,
+        height: cached.height,
+        stride: cached.stride,
+        raw: true,
+        premultiplied: cached.premultiplied,
+        bgra: cached.bgra,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dae_qt_store_cached_image(
+    path: &str,
+    dimension: i32,
+    modified_ms: i64,
+    source_size: i64,
+    decoder_version: &str,
+    width: u32,
+    height: u32,
+    stride: u32,
+    premultiplied: bool,
+    bgra: bool,
+    bytes: &[u8],
+) {
+    let (Ok(dimension), Ok(source_size)) = (u32::try_from(dimension), u64::try_from(source_size))
+    else {
+        return;
+    };
+    dae_core::fs::thumbnails::store_cached_image(
+        path,
+        dimension,
+        modified_ms,
+        source_size,
+        decoder_version,
+        width,
+        height,
+        stride,
+        premultiplied,
+        bgra,
+        bytes,
+    );
 }
 
 fn dae_qt_is_local_path(path: &str) -> bool {

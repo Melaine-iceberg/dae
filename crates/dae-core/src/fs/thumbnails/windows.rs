@@ -14,11 +14,8 @@
 //! (the 4500×3000 Windows OOBE clip is one) and codecs a GPU may decode in
 //! software fall back to the shell rather than burning ten cores.
 
-use std::fs::File;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::SystemTime;
 
 use super::Thumbnail;
 use crate::fs::icons::BitmapLayout;
@@ -27,10 +24,6 @@ use crate::fs::windows_image::{self, ShellImage};
 /// Video extensions `DESKTOP_RENDERED_EXTENSIONS` asks the desktop for. Other
 /// desktop-produced types (PDF, HEIC, ...) stay on the shell path.
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv"];
-
-const CACHE_DIR: &str = "thumbnail-cache";
-const CACHE_MAGIC: &[u8; 4] = b"DAE1";
-const CACHE_HEADER_BYTES: usize = 20;
 
 /// How a video's first frame becomes a thumbnail: fit `box_size` (long edge)
 /// preserving aspect ratio. Zero impossible for sane inputs, but guard tiny
@@ -59,42 +52,8 @@ fn is_video_path(path: &str) -> bool {
     VIDEO_EXTENSIONS.contains(&extension.as_str())
 }
 
-fn cache_root() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())?;
-    Some(
-        PathBuf::from(base)
-            .join(crate::paths::APP_IDENTIFIER)
-            .join(CACHE_DIR),
-    )
-}
-
-fn md5_hex(bytes: &[u8]) -> String {
-    use md5::Digest as _;
-
-    let mut digest = md5::Md5::new();
-    digest.update(bytes);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = digest.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        hex.push(HEX[usize::from(byte >> 4)] as char);
-        hex.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    hex
-}
-
-/// Cache identity: path, requested long edge and the source mtime (which the
-/// caller already stat'ed for QML's own revision key). No mtime means no key;
-/// callers without one keep the uncached path rather than risk a stale frame.
 fn cache_key(path: &str, size: u32, modified: Option<SystemTime>) -> Option<String> {
-    let stamp = modified?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    let mut input = Vec::with_capacity(path.len() + 48);
-    input.extend_from_slice(b"dae-thumbnail-v1\0");
-    input.extend_from_slice(path.as_bytes());
-    input.push(0);
-    input.extend_from_slice(&size.to_le_bytes());
-    input.extend_from_slice(&stamp.to_le_bytes());
-    Some(md5_hex(&input))
+    super::cache::video_key(path, size, modified)
 }
 
 fn read_cached(
@@ -104,39 +63,16 @@ fn read_cached(
     modified: Option<SystemTime>,
 ) -> Option<Thumbnail> {
     let key = cache_key(path, size, modified)?;
-    let mut file = File::open(root.join(format!("{key}.rgba"))).ok()?;
-    let mut header = [0u8; CACHE_HEADER_BYTES];
-    file.read_exact(&mut header).ok()?;
-    if &header[..4] != CACHE_MAGIC {
-        return None;
-    }
-    let width = u32::from_le_bytes(header[4..8].try_into().ok()?);
-    let height = u32::from_le_bytes(header[8..12].try_into().ok()?);
-    let stride = u32::from_le_bytes(header[12..16].try_into().ok()?);
-    let flags = u32::from_le_bytes(header[16..20].try_into().ok()?);
-    if flags != 0 || width == 0 || height == 0 || width > 8192 || height > 8192 {
-        return None;
-    }
-    if stride != width.checked_mul(4)? {
-        return None;
-    }
-    let expected = usize::try_from(stride)
-        .ok()?
-        .checked_mul(usize::try_from(height).ok()?)?;
-    if file.metadata().ok()?.len() != (CACHE_HEADER_BYTES + expected) as u64 {
-        return None;
-    }
-    let mut bytes = vec![0u8; expected];
-    file.read_exact(&mut bytes).ok()?;
+    let pixels = super::cache::read_entry(root, &key)?;
     Some(Thumbnail {
         mime: "image/rgba8",
-        bytes,
+        bytes: pixels.bytes,
         path: None,
         bitmap: Some(BitmapLayout {
-            width,
-            height,
-            stride,
-            premultiplied: false,
+            width: pixels.width,
+            height: pixels.height,
+            stride: pixels.stride,
+            premultiplied: pixels.premultiplied,
         }),
     })
 }
@@ -148,60 +84,20 @@ fn write_cached(
     modified: Option<SystemTime>,
     thumb: &Thumbnail,
 ) {
-    let Some(root) = root else { return };
     let Some(bitmap) = thumb.bitmap else { return };
-    if bitmap.premultiplied
-        || bitmap.width == 0
-        || bitmap.height == 0
-        || bitmap.stride != bitmap.width.saturating_mul(4)
-    {
-        return;
-    }
-    let Some(expected) = usize::try_from(bitmap.stride)
-        .ok()
-        .and_then(|stride| stride.checked_mul(usize::try_from(bitmap.height).ok()?))
-    else {
-        return;
-    };
-    if thumb.bytes.len() != expected {
-        return;
-    }
     let Some(key) = cache_key(path, size, modified) else {
         return;
     };
-    if std::fs::create_dir_all(root).is_err() {
-        return;
-    }
-
-    let mut header = [0u8; CACHE_HEADER_BYTES];
-    header[..4].copy_from_slice(CACHE_MAGIC);
-    header[4..8].copy_from_slice(&bitmap.width.to_le_bytes());
-    header[8..12].copy_from_slice(&bitmap.height.to_le_bytes());
-    header[12..16].copy_from_slice(&bitmap.stride.to_le_bytes());
-    header[16..20].copy_from_slice(&0u32.to_le_bytes());
-
-    static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let temp = root.join(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let target = root.join(format!("{key}.rgba"));
-    let mut file = match File::create(&temp) {
-        Ok(file) => file,
-        Err(_) => return,
-    };
-    let written = file
-        .write_all(&header)
-        .and_then(|_| file.write_all(&thumb.bytes));
-    drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return;
-    }
-    if std::fs::rename(&temp, &target).is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    super::cache::write_entry(
+        root,
+        &key,
+        bitmap.width,
+        bitmap.height,
+        bitmap.stride,
+        bitmap.premultiplied,
+        false,
+        &thumb.bytes,
+    );
 }
 
 fn shell_thumbnail(path: &str, size: u32, kind: ShellImage) -> Option<Thumbnail> {
@@ -483,11 +379,8 @@ pub(super) fn extract(
     modified: Option<SystemTime>,
     cache_only: bool,
 ) -> Option<Thumbnail> {
-    let root = cache_root();
-    if let Some(thumb) = root
-        .as_deref()
-        .and_then(|root| read_cached(root, path, size, modified))
-    {
+    let root = super::cache::cache_root();
+    if let Some(thumb) = root.and_then(|root| read_cached(root, path, size, modified)) {
         return Some(thumb);
     }
     if cache_only {
@@ -498,17 +391,17 @@ pub(super) fn extract(
         // use it before decoding. `INCACHEONLY` makes a miss cheap and never
         // starts the slow shell surrogate.
         if let Some(thumb) = shell_thumbnail(path, size, ShellImage::ThumbnailCached) {
-            write_cached(root.as_deref(), path, size, modified, &thumb);
+            write_cached(root, path, size, modified, &thumb);
             return Some(thumb);
         }
         if let Some(thumb) = mf_video_thumbnail(path, size) {
-            write_cached(root.as_deref(), path, size, modified, &thumb);
+            write_cached(root, path, size, modified, &thumb);
             return Some(thumb);
         }
     }
     let thumb = shell_thumbnail(path, size, ShellImage::Thumbnail)?;
     if is_video_path(path) {
-        write_cached(root.as_deref(), path, size, modified, &thumb);
+        write_cached(root, path, size, modified, &thumb);
     }
     Some(thumb)
 }
@@ -516,23 +409,6 @@ pub(super) fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    fn sample_thumbnail(width: u32, height: u32) -> Thumbnail {
-        let stride = width * 4;
-        let bytes = (0..(stride * height) as u8).collect();
-        Thumbnail {
-            mime: "image/rgba8",
-            bytes,
-            path: None,
-            bitmap: Some(BitmapLayout {
-                width,
-                height,
-                stride,
-                premultiplied: false,
-            }),
-        }
-    }
 
     #[test]
     fn thumbnail_size_fits_the_box_and_preserves_aspect() {
@@ -551,44 +427,5 @@ mod tests {
         assert!(is_video_path("C:/clips/a.webm"));
         assert!(!is_video_path("C:/clips/a.pdf"));
         assert!(!is_video_path("C:/clips/no-extension"));
-    }
-
-    #[test]
-    fn disk_cache_round_trips_and_invalidates_on_mtime_and_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let modified = Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
-        let thumb = sample_thumbnail(4, 2);
-        write_cached(Some(root), "C:/clips/a.mp4", 228, modified, &thumb);
-
-        let hit = read_cached(root, "C:/clips/a.mp4", 228, modified).unwrap();
-        assert_eq!(hit.bytes, thumb.bytes);
-        let layout = hit.bitmap.unwrap();
-        assert_eq!((layout.width, layout.height, layout.stride), (4, 2, 16));
-
-        assert!(read_cached(root, "C:/clips/a.mp4", 96, modified).is_none());
-        let newer = Some(UNIX_EPOCH + Duration::from_secs(1_700_000_001));
-        assert!(read_cached(root, "C:/clips/a.mp4", 228, newer).is_none());
-        assert!(read_cached(root, "C:/clips/a.mp4", 228, None).is_none());
-    }
-
-    #[test]
-    fn disk_cache_rejects_truncated_and_corrupted_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let modified = Some(UNIX_EPOCH + Duration::from_secs(100));
-        let thumb = sample_thumbnail(2, 2);
-        write_cached(Some(root), "C:/clips/b.mp4", 228, modified, &thumb);
-        let key = cache_key("C:/clips/b.mp4", 228, modified).unwrap();
-        let file = root.join(format!("{key}.rgba"));
-
-        let bytes = std::fs::read(&file).unwrap();
-        std::fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(read_cached(root, "C:/clips/b.mp4", 228, modified).is_none());
-
-        let mut broken = bytes.clone();
-        broken[0] = b'X';
-        std::fs::write(&file, &broken).unwrap();
-        assert!(read_cached(root, "C:/clips/b.mp4", 228, modified).is_none());
     }
 }
