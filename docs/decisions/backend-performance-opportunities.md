@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1 已实施并实测（见 §9）；§2–§6 待办**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§4 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: 提权 USN 首扫通过，真实 ReFS journal 复测待补；§4 于 2026-12-17 见 §12）；§5–§6 待办**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -20,9 +20,9 @@
 | # | 优先级 | 机会 | 主要文件 | 现状瓶颈 | 先量什么 / 验收 |
 |---:|---|---|---|---|---|
 | 1 | **P0（已实施，见 §9）** | 文件索引名字查询全表 `LIKE` + 单连接锁 | `crates/dae-core/src/fs/file_index/store.rs`、`search.rs` | `lower(name) LIKE '%…%'` 无索引逐行求值；`query()` root 不下推；单 `Mutex<Connection>` 长查询堵写 | 约 80 万行索引测常见/罕见/无命中/CJK/高级查询 p50/p95，及查询期间 USN `upsert` 等待 |
-| 2 | **P1** | 图片缩略图无持久磁盘缓存，解码并发固定 2 | `crates/dae-core/src/fs/thumbnails/windows.rs`、`crates/dae-qt/cpp/image_provider.cpp`、`jpeg_thumbnail.cpp` | 只有视频有 `thumbnail-cache`；图片只进 256 项内存 `QCache`；2 线程按 MF 4K 视频标定 | 1,200 张图片目录的网格冷进入、重启重进、滚动 CPU 与 >16.7 ms 帧间隔 |
-| 3 | **P1** | USN 首次/重置全盘 MFT 扫单线程且整树驻内存 | `crates/dae-core/src/fs/file_index/usn.rs` | `sweep()` 单线程 → 内存 `FrnTree` → 批量写库；ReFS `crawl_volume` 串行 BFS；1 MiB 缓冲未复测 | 复测 C: 首扫时间/峰值内存；改后可续扫、同机对比 |
-| 4 | **P2** | FilterMenu 筛选变更触发整目录重读 | `crates/dae-qt/src/model.rs` | `set_filters` → `reload()` → 重新枚举；未过滤行不保留 | 12 万行本地与 SMB/SFTP 目录切 kind/modified/size/name 的就绪延迟 |
+| 2 | **P1（已实施，见 §10）** | 图片缩略图无持久磁盘缓存，解码并发固定 2 | `crates/dae-core/src/fs/thumbnails/windows.rs`、`crates/dae-qt/cpp/image_provider.cpp`、`jpeg_thumbnail.cpp` | 只有视频有 `thumbnail-cache`；图片只进 256 项内存 `QCache`；2 线程按 MF 4K 视频标定 | 1,200 张图片目录的网格冷进入、重启重进、滚动 CPU 与 >16.7 ms 帧间隔 |
+| 3 | **P1（已实施，见 §11）** | USN 首次/重置全盘 MFT 扫单线程且整树驻内存 | `crates/dae-core/src/fs/file_index/usn.rs` | `sweep()` 单线程 → 内存 `FrnTree` → 批量写库；ReFS `crawl_volume` 串行 BFS；1 MiB 缓冲未复测 | 复测 C: 首扫时间/峰值内存；改后可续扫、同机对比 |
+| 4 | **P2（已实施，见 §12）** | FilterMenu 筛选变更触发整目录重读 | `crates/dae-qt/src/model.rs` | `set_filters` → `reload()` → 重新枚举；未过滤行不保留 | 12 万行本地与 SMB/SFTP 目录切 kind/modified/size/name 的就绪延迟 |
 | 5 | **P2** | 传输全局槽位未按主机分组；单文件字节级续传缺后端 | `transfer-queue-slots.md`、`transfer-control.md` | 4 槽全局共享；`open_append` 六后端未齐、WebDAV 缺 `finish()` | 同主机 4 并发 vs 分主机并发的墙钟/吞吐；续传重复字节数 |
 | 6 | **P3** | 存量小项（终端 PTY 读缓冲、watcher 刷新计时、标签 `by_name` 等） | `crates/dae-core/src/pty.rs` 等 | 见 §6 | 按各项说明先测后动 |
 
@@ -54,6 +54,8 @@
 
 ## 2. 图片缩略图：没有持久磁盘缓存，解码并发被视频调成 2
 
+> **状态：已实施并实测（2026-12-17），实施记录与实测数字见 §10。**
+
 ### 现状与根因
 
 1. 只有**视频**首帧写了 `%LOCALAPPDATA%\<app>\thumbnail-cache`（`crates/dae-core/src/fs/thumbnails/windows.rs:11-12`，常量 `:31-33`，`cache_root()` `:62-70`）。进程内图片缩略图（EXIF 内嵌 JPEG：`crates/dae-qt/cpp/jpeg_thumbnail.cpp`；WIC PNG：`crates/dae-qt/cpp/image_provider.cpp` 的 WIC 路径；Shell 回退）只进进程内 `QCache`（`image_provider.cpp:45` 256 项，`:256-263`），重启或超过容量就重解。
@@ -74,6 +76,8 @@
 ---
 
 ## 3. USN 首次建库 / 日志重置仍是单线程全盘 MFT 扫
+
+> **状态：已实施并验证（2026-12-17）；真实 C:/ReFS 提权复测仍待补，实施与合成实测记录见 §11。**
 
 ### 现状与根因
 
@@ -96,6 +100,8 @@
 ---
 
 ## 4. 筛选条件变更触发整目录重读
+
+> **状态：已实施并实测（2026-12-17），实施记录与实测数字见 §12。**
 
 ### 现状与根因
 
@@ -204,3 +210,192 @@
 - `query_advanced()` 的某个 OR 分支没有 >=3 字符字面量时不使用 FTS；这是正确性优先的回退。
 - 旧库升级首次打开需要回填 `name_folded`/`path_folded` 并 `rebuild` FTS；本次只有小样本单测验证正确性，未在真实大库计时，上线前应在本机索引上测一次首开耗时。
 - root 过滤是不带索引的 SQL 谓词（`path_folded` 前缀范围），FTS 命中集和短查询扫描都在行上求值。若未来短查询或超大索引的子目录搜索成为瓶颈，再评估覆盖索引或按 root 分表，而不是恢复 `entries_path_folded` 索引。
+
+---
+
+## 10. §2 实施与实测记录（2026-12-17）
+
+### 10.1 改动
+
+- **共享 DAE1 缓存层**（[`cache.rs`](../../crates/dae-core/src/fs/thumbnails/cache.rs)，经 [`thumbnails.rs`](../../crates/dae-core/src/fs/thumbnails.rs) 暴露 `load_cached_image` / `store_cached_image`）：
+  - 沿用 20 字节头（`DAE1` + width/height/stride/flags）+ 原始像素。图片写入最终目标长边像素，命中后直接返回图，不再解码或缩放。
+  - `flags` 位 0 表示预乘 alpha，位 1 表示 BGRA 字节序，其余位视为损坏；视频条目仍写 `flags=0` 的 RGBA，视频缓存键保持不变（旧视频缓存继续有效）。
+  - 图片键为 `path + 目标边长 + mtime_ms + source_size + decoder_version` 的 MD5（解码/缩放输出变化时由调用方递增版本，当前 `image-v1`）。缓存根每进程只解析一次：Windows 仍是 `%LOCALAPPDATA%\com.melaine.dae\thumbnail-cache`，其他平台为 `dirs::cache_dir()/com.melaine.dae/thumbnail-cache`。
+  - 写入仍是同目录临时文件 + rename 原子发布；创建/写入/重命名失败静默当 miss，不影响已解码结果。
+- **Qt 桥接**（[`icons.rs`](../../crates/dae-qt/src/icons.rs)）：新增 `dae_qt_load_cached_image` / `dae_qt_store_cached_image`；`ThumbnailImage` 增加 `bgra`，命中按记录的 RGBA/BGRA 与预乘标志直接构造 `QImage`。
+- **provider**（[`image_provider.cpp`](../../crates/dae-qt/cpp/image_provider.cpp)）：
+  - 本地进程内解码分支（WIC PNG、EXIF JPEG、Qt `QImageReader` 回退）在内存 `QCache` miss 后先查磁盘缓存；解码/缩放完成后回写最终图。常见的 `Format_RGB32` / `Format_ARGB32` 直接按 BGRA 落盘，不做 RGBA 转换（其他格式才转换）。
+  - 线程池拆分：后缀属于 `QImageReader::supportedImageFormats` 的图片请求（含远程图片）走独立 `imagePool`（6 线程）；Media Foundation 视频、Shell 等系统缩略图及无后缀/不可声明后缀留在 2 线程 `systemPool`，沿用 4K H.264 实测最优值。
+- 未做可选项：图片/视频缓存仍无容量上限（与既有视频缓存一致，留给磁盘卫生单独处理）；HEVC/AV1/>4096 视频仍走 Shell。
+
+### 10.2 实测（同机 release，1,200 张图片）
+
+语料：`K:/dae-listing-bench/images-mixed`，共 1,200 张 = 400×1024×1024 PNG + 400×2048×2048 EXIF JPEG（160 px 内嵌缩略图）+ 400×2048×2048 无 EXIF JPEG（硬链接复用内容；原 `images` / `jpg-only` / `png-only` 未改动）。窗口 1180×780、120 Hz；流程：列表启动 → `Ctrl+2` 进网格，用 `GetProcessTimes` 取进程 CPU、20 ms 轮询缓存文件统计可见屏 35 张的就绪时间，并用 PresentMon 采主 swapchain 帧间隔；`Ctrl+1` 离开后再进；连续 140 次滚轮滚动 2 s。基线为改动前的本机 release 二进制（图片缩略图路径自 `0184a56` 未变）。
+
+**并发拆分（冷缓存，每组 1 次）**
+
+| 图片 worker | 可见屏 35 张就绪 | 滚动帧数 / >16.7 ms 次数 | 滚动最大间隔 | 冷进入 CPU |
+|---:|---:|---:|---:|---:|
+| 2 | 122.5 ms | 243 / 0 | 9.4 ms | 0.375 s |
+| 4 | 61.1 ms | 243 / 0 | 9.9 ms | 0.375 s |
+| 6 | **41.0 ms** | 243 / 0 | 10.1 ms | 0.328 s |
+| 8 | 41.1 ms | 243 / 0 | 11.7 ms | 0.359 s |
+
+就绪时间在 6 线程后不再下降（8 线程反而略增滚动最大间隙），冷进入 CPU 的组间差异在运行噪声内（同量级解码 CPU 主导）；取 **6**。
+
+**冷/重启对比（每项 3 次中位）**
+
+| 场景 | 网格进入 CPU | 滚动 2 s CPU | 滚动帧数（>16.7 ms） | 滚动最大间隔 |
+|---|---:|---:|---|---:|
+| 基线（每次启动重解码） | 0.312 s | 1.156 s | 243–245（0 次） | 9.4–9.6 ms |
+| 新（冷缓存） | 0.297 s | 1.297 s | 243–244（0 次） | 9.9–10.3 ms |
+| 新（重启，磁盘命中） | **0.109 s**（−67% vs 基线重启 0.328 s） | **0.453 s**（−61%） | 243–244（0 次） | 10.6–11.2 ms |
+
+- 冷进入 35 张落盘 7.28 MB（每张 228×228×4 + 20 B = 207,956 B），滚动后 140 张共 29.11 MB；重启进入后缓存文件数不增（可见屏 35 张全部命中；整轮 140/140 命中），插桩构建测得单张命中读取约 0.38 ms 中位（p95 0.57 ms）。
+- 冷滚动 CPU 比基线高约 12%（滚动期间多了 105 张缓存写入，约 0.45 ms/张）；热滚动因命中降到 −61%。冷进入 CPU 与基线持平（同量级解码 CPU 决定，缓存写入仅约 0.4 ms/张），并发收益体现在就绪时间 122.5 → 41.0 ms，且滚动期间 0 次 >16.7 ms 间隔。
+
+### 10.3 测试与检查
+
+- `cargo test -p dae-core --lib fs::thumbnails -- --test-threads=1`：**25 passed**（cache 单测覆盖键含 path/dimension/mtime/size/version、BGRA/预乘标志往返、截断/坏 magic/未知 flags/几何不匹配拒绝、原子覆盖后无临时文件残留、video flags=0 兼容）。
+- `QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib`：**291 passed / 0 failed / 3 ignored**。
+- `QMAKE=... cargo build --offline --release -p dae-app` 通过。
+- 端到端 mtime 冒烟（隔离 `APPDATA`/`LOCALAPPDATA`）：红色 PNG 落盘 flags=2 BGRA 像素 (255,0,0,255)；同内容同大小只改 mtime 后新增第二个缓存键；改内容为蓝色并更新 mtime 后最新缓存为 (0,0,255,255)，无陈旧缩略图。
+- release 网格截图确认 PNG/JPEG 缩略图与透明通道显示正常；运行日志无 ERROR。
+
+### 10.4 边界与后续
+
+- 只有本地进程内解码的图片走 DAE1 持久缓存；系统缩略图（MF 视频、Shell、Linux freedesktop 共享缓存、macOS QuickLook）保留各自缓存，远程图片仍只走进程内 `QCache`（URL 只有 revision，未拆分 mtime/size）。
+- 改动缩略图像素输出（解码器、缩放算法或方向处理）时递增 `kThumbnailCacheVersion`；改 mtime 后旧缓存文件留在目录中，容量上限/LRU 属于未做的可选项。
+- 如需进一步降冷进入 CPU，需继续优化单张解码本身（当前 1024² PNG WIC 约 7 ms、无 EXIF 2048² JPEG 约 12 ms）；并发只会缩短就绪时间，不改变总解码 CPU。
+
+---
+
+## 11. §3 实施与实测记录（2026-12-17）
+
+### 11.1 改动
+
+- **持久化扫描进度与目录暂存**（[`store.rs`](../../crates/dae-core/src/fs/file_index/store.rs)）：
+  - 新增 `sweep_scans`（`root` 主键：`journal_id`、`max_usn`、`next_usn`、`phase`、`next_frn`、`root_frn`）与 `sweep_dirs`（`root + frn` 主键，`parent`/`name`，128 位 FRN 用 16 字节 BLOB，`WITHOUT ROWID`）两张表。
+  - `append_sweep_dirs()` 在同一事务里写入一页目录记录并推进 `next_frn`；`advance_sweep()` 在每页文件行提交后推进游标；`sweep_scan()` / `load_sweep_dirs()` / `clear_sweep()` 负责读取与清理。
+- **两遍式可续扫**（[`usn.rs`](../../crates/dae-core/src/fs/file_index/usn.rs)）：
+  - Pass 1 只把目录记录按页写入 `sweep_dirs`，枚举结束后解析目录路径并 `upsert_tree` 写目录行；Pass 2 再枚举一次 MFT，按 5,000 行一批把文件行直接写入 `entries`，父路径只查已解析的目录路径表，文件节点与文件路径不再整棵驻留内存。
+  - 每完成一页就持久化 `StartFileReferenceNumber` 延续值；开始扫描前的 `journal_id/max_usn/next_usn` 一并保存。重启时若 `journal_id`、`max_usn` 匹配且 `next_usn >= lowest_valid_usn`，从保存的阶段和延续值继续；否则清理暂存和部分行，从 FRN 0 重新扫描。
+  - `sweep_with_pages` 返回首次开始前的 `replay_from`（原始 `NextUsn`），`cover_volume()` / `resweep()` 用它写卷游标并作为 watcher 起点，因此跨进程中断期间发生的创建/重命名/删除会由 journal 重放，不丢事件。
+  - 从暂存恢复进入 Pass 2 时按暂存目录幂等重写目录行，避免中断期间 feeder 回退或 watcher 重扫把目录行的 FRN 覆盖掉。
+- **ReFS 并行 crawl**：`crawl_volume` 改用 `FindEntries` + 共享 `DirQueue`（`Mutex`/`Condvar`，最多 12 个 worker）+ 5,000 行共享 upsert 批；worker 出错会清空队列并通知其余 worker 停止，保持跳过不可读目录与符号链接的语义。
+- 未做：Windows Search 初始种子（§3 方向 4）未实施；非提权路径仍走既有并行 feeder。
+
+### 11.2 实测
+
+**真实 C: 提权实测（2026-12-17，经 Windows `sudo.exe` UAC 提权）**：
+
+在非提权终端会因 `VolumeHandle::open` 返回 `拒绝访问 (0x80070005)` 无法运行；本次通过 UAC 提权在新窗口运行 debug 测试二进制 `dae_core-ace1f388a575ea35.exe`（`PATH` 含 `target\debug\deps` 以加载 `ghostty-vt.dll`）：
+
+```text
+set DAE_USN_SWEEP_ROOT=C:\
+dae_core-ace1f388a575ea35.exe sweeps_a_real_ntfs_journal --ignored --nocapture --test-threads=1
+```
+
+结果（日志 `target/profiler/usn-sweep-real.log`）：
+
+- 测试通过，`ELEVATED_EXIT=0`：`USN sweep: covered C:\ in 71.9717782s`，`USN sweep: 1091419 rows indexed`（共 1,091,419 行），`USN warm resume: 0 ms`，整个测试耗时 72.09 s（含探针文件创建/校验/删除与断言）。
+- 根 FRN、持久化卷游标、探针文件 `C:\<unique>\probe.txt` 查询、暖重启游标和 `<1s` 断言全部通过。
+- 本次未采集峰值工作集；且二进制是 debug 构建、卷内容也不同于基线（基线记录为 78.1 s / 788,664 行），因此**不把 71.97 s 与 78.1 s 直接当作同口径加速比**；真实 release 首扫峰值内存仍待单独测量。
+- 真实 ReFS journal 测试 `watches_a_real_refs_journal_with_128_bit_ids`（`DAE_USN_TEST_ROOT=K:\`，本机 K: 为 ReFS）与真实 ReFS 并行 `crawl_volume` 尚未在本次提权窗口中执行，待补：
+
+```text
+DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core watches_a_real_refs_journal_with_128_bit_ids -- --ignored --nocapture
+```
+
+**合成扫描回放（无需提权，同机 debug 测试二进制）**
+
+`reports_synthetic_sweep_cost` 用相同合成记录（10% 目录、90% 文件）对比旧形态（整棵 `FrnTree` + 全量 `resolve_tree` 路径 → `upsert_tree`）与新形态（`sweep_with_pages` 两遍分批）；两者写入相同的行数到临时 `Store`（包含 SQLite/FTS 写库），但不含真实卷 `DeviceIoControl`，耗时是 debug 构建数字，不能替代 release 真实卷复测。
+
+| 节点数（目录 + 文件） | 形态 | 工作集增量 | 峰值工作集 | 耗时 |
+|---:|---|---:|---:|---:|
+| 80,000（8,000 + 72,000） | 旧整树 + 全量路径 | 28.4 MB | 51.0 MB | 2.46 s |
+| 80,000（8,000 + 72,000） | 新两遍分批 | **4.4 MB** | **29.4 MB** | **2.25 s** |
+| 300,000（30,000 + 270,000） | 旧整树 + 全量路径 | 102.3 MB | 138.5 MB | 15.89 s |
+| 300,000（30,000 + 270,000） | 新两遍分批 | **6.5 MB** | **43.4 MB** | **9.18 s** |
+
+300k 节点下新形态峰值工作集 **138.5 → 43.4 MB（−69%）**，工作集增量 **102.3 → 6.5 MB**，合成耗时 **15.89 → 9.18 s（−42%）**；这是结构收益（只保留目录路径 + 分批写库），真实卷上仍待补测 `DeviceIoControl` 两遍枚举的真实成本。
+
+**中断恢复与行为单测**
+
+- Pass 1 在第 1 页后模拟中断：状态保留 `phase=Dirs, next_frn=100`；重启从 100 继续，不重读页 1，随后完成目录解析并切换 Pass 2。
+- Pass 2 在第 1 页后模拟中断：`next_frn=300` 与已提交文件保留；第三进程从 300 开始，只枚举 `300/400` 两页，最终路径 `C:\A\B\deep.txt`、`C:\root.txt`、`C:\A\B\last.txt` 正确，孤儿文件不写库。
+- journal 回绕（`lowest_valid_usn > 保存的 next_usn`）：暂存目录与部分行被丢弃，从 FRN 0 重新开始，`.stale` 不残留、`.fresh` 正确索引，`next_usn` 重置为回绕后捕获值。
+- 并行 `crawl_volume` 在临时嵌套目录上遍历并写入全部路径。
+
+### 11.3 测试与检查
+
+- `cargo test -p dae-core --lib -- --test-threads=1`：**628 passed / 0 failed / 26 ignored**（其中 `fs::file_index` 57 passed / 6 ignored，包含新增的暂存往返、两阶段中断续扫、journal 失效重扫、并行 ReFS crawl 单测及 1 个手动合成基准）。
+- `cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：57 passed / 6 ignored。
+- `QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo build --offline --release -p dae-app`：通过。
+- `sweeps_a_real_ntfs_journal`（C: 提权）：通过 `sudo.exe` UAC 提权执行 **1 passed / 0 failed**（72.09 s，1,091,419 行，warm resume 0 ms，exit 0；见 11.2）。
+- `watches_a_real_refs_journal_with_128_bit_ids`（K: ReFS）：仍为 `#[ignore]`，本次提权运行未覆盖。
+
+### 11.4 边界与后续
+
+- 真实 C: 已通过 UAC 提权在 debug 构建上跑通（71.97 s / 1,091,419 行 / warm 0 ms）；峰值工作集、release 构建同口径数值以及真实 ReFS 并行 crawl/ journal 行为仍待补测；在拿到同口径数字前不宣称相对 78.1 s / 788,664 节点的墙钟提升。
+- 两遍扫描会多枚举一遍 MFT（Pass 1 只保留目录、仍解码整页记录并丢弃文件名；Pass 2 流式处理文件）。合成测试中结构收益覆盖了这次额外回放；若真实卷上 `DeviceIoControl` 占主导，下一步可让 Pass 1 在解码阶段就按 `FILE_ATTRIBUTE_DIRECTORY` 跳过文件名分配，或改为把节点分批落盘只枚举一遍。
+- 暂存表位于主 `file-index.db`，扫描完成或失效时删除行；SQLite 释放页会留在数据库文件中复用（不主动 `VACUUM`）。中断后长期不再访问该卷时，暂存行会保留到下一次 `cover_volume` 处理。
+- Windows Search 初始种子未做；非提权卷仍交给既有的并行 feeder，不在本次改动内。
+
+---
+
+## 12. §4 实施与实测记录（2026-12-17）
+
+### 12.1 改动（[`model.rs`](../../crates/dae-qt/src/model.rs)）
+
+- **有界未过滤行缓存**：新增 `filter_cache: Option<Arc<Vec<StoredRow>>>` 与 `filter_build`（流式加载期间按批收集原始行，完成时提升为 cache）。硬上限 `FILTER_CACHE_MAX_ROWS = 150_000`、`FILTER_CACHE_MAX_BYTES = 64 MiB`；字节估算含 `StoredRow` 结构与 name/path/group/tag 字符串容量。任一超限时 `FilterCacheBuild::push_batch` 拒绝该批并丢弃整个缓存，筛选变更回退到既有 `reload()` 路径。普通未筛选视图不保留第二份行；首次切换筛选时从已排序的可见行（或 `instant_unfiltered`）建立缓存，切回默认且无 `/` 即时筛选时释放缓存；带筛选启动或刷新时直接由流式/刷新原始行建缓存并受同一上限约束。
+- **worker 内存过滤**：`set_filters()` 更新 `RowFilter` 后优先走 `try_start_memory_filter()`；在 worker 上执行 `filter_rows_for_listing()`（原 `keep_visible` 语义：hidden/kind/modified/size/name，含拼音与时间阈值），清掉缓存中陈旧的 `selected`/group/tag 状态，按当前分组与标签快照重做 `assign_groups`/`decorate_tags`，并在需要时排序（若缓存已是当前元数据顺序且非 Tag 排序/分组，则跳过排序，仅保留相对顺序）。结果回到 Qt 线程后用 `apply_refreshed_rows`（`row_edit` 公共前后缀 + `beginRemoveRows`/`beginInsertRows`）差量落盘，不重置模型、不打断滚动；选区按 key 保留。
+- **一致性与并发**：`FilterTicket` 绑定 generation/request/order/filter；加载、树/平铺/对比 diff-only 切换、`dispose`、失败路径都会使旧 worker 失效。筛选 worker 运行期间 watcher 变更记录 `reload_pending` 并在结果落地后再刷新；补丁路径增加 `!filtering` 守卫。`instant_filter` 与 RowFilter 叠加时由 worker 结果重新构造 `instant_unfiltered` 并应用当前即时查询。平铺/树/对比 diff-only 继续走原 reload 路径。
+
+### 12.2 实测（同机 release，应用内真实交互，3 次中位）
+
+测量方式：Windows 应用通过 UI Automation 驱动真实 FilterMenu 选项，状态栏 `N 项…` 文案变化即“列表就绪”；基线为改动前 release 二进制（`ctrl` 同机同 fixture）。该观测包含 Qt/无障碍状态传播的固定开销（新路径内部 worker+apply 另列），两侧口径一致。
+
+**120,000 行本地目录**（`K:/dae-listing-bench/huge`；8 次切换含每类筛选的设置与复位）：
+
+| 切换 | 基线 | 实施后 | 变化 | 新路径内部 worker+apply 中位 |
+|---|---:|---:|---:|---:|
+| kind → 仅图片 | 95.6 ms | **53.7 ms** | −44% | 10.1 ms |
+| kind → 全部 | 98.7 ms | **57.1 ms** | −42% | 22.2 ms |
+| modified → 今天 | 86.0 ms | **46.4 ms** | −46% | 4.6 ms |
+| modified → 不限 | 102.4 ms | **60.3 ms** | −41% | 22.5 ms |
+| size → 中（1–100 MB） | 82.8 ms | **46.8 ms** | −43% | 4.5 ms |
+| size → 不限 | 110.5 ms | **63.5 ms** | −43% | 22.0 ms |
+| name → `asset-` | 123.3 ms | **78.6 ms** | −36% | 68.1 ms |
+| name → 清空 | 67.8 ms | **24.0 ms** | −65% | 21.6 ms |
+
+名称筛选的内部 worker 时间较高（约 68 ms），因为 12 万行逐行走拼音/ASCII 匹配；仍比整目录重读 + 路径解析 + 模型更新更快。
+
+**SFTP 目录**（本机临时 asyncssh SFTP 服务器，chroot `K:/dae-listing-bench/sftp-mixed`，8,000 文件 + 80 目录；应用通过保存的 `sftp://127.0.0.1:2222` 连接真实浏览）：
+
+| 切换 | 基线 | 实施后 | 变化 | 新路径内部 worker+apply 中位 | 动作窗口内 `scandir` 次数（基线 → 新） |
+|---|---:|---:|---:|---:|---:|
+| kind → 仅图片 | 3703.2 ms | **38.8 ms** | ~95× | 2.5 ms | 2 → **0** |
+| kind → 全部 | 3353.5 ms | **39.2 ms** | ~86× | 2.8 ms | 1 → **0** |
+| modified → 今天 | 4846.6 ms | **44.7 ms** | ~108× | 1.4 ms | 2 → **0** |
+| modified → 不限 | 3350.4 ms | **36.7 ms** | ~91× | 2.9 ms | 1 → **0** |
+| size → 中（1–100 MB） | 3367.5 ms | **40.0 ms** | ~84× | 0.9 ms | 1 → **0** |
+| size → 不限 | 4265.6 ms | **37.7 ms** | ~113× | 2.5 ms | 2 → **0** |
+| name → `asset-000` | 3310.8 ms | **9.4 ms** | ~352× | 6.2 ms | 1 → **0** |
+| name → 清空 | 3294.8 ms | **5.3 ms** | ~622× | 2.6 ms | 1 → **0** |
+
+3 次运行 × 8 个切换，基线每次动作窗口内触发 1–2 次 SFTP `scandir`；实施后全部为 **0 次**。SFTP 服务器日志同时显示连接只保留原有后台轮询（4 s 基数/退避），筛选切换本身不发起列举请求。SFTP 绝对耗时受本地 Python 测试服务器实现影响，不代表真实 NAS 的绝对值；横向对比的是同一服务器下“重读 vs 不重读”。
+
+### 12.3 测试与检查
+
+- `QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib -- --test-threads=1`：**295 passed / 0 failed / 3 ignored**（新增 4 个单测：行/字节预算与溢出不克隆、全部谓词与陈旧视图状态清理、presorted 保留/非 presorted 排序、分组与标签快照装饰）。
+- `cargo test -p dae-core --lib -- --test-threads=1`：**628 passed / 0 failed / 26 ignored**（§3 后未改 core；保持通过）。
+- `QMAKE=... cargo build --offline --release -p dae-app`：通过。
+- 真实应用冒烟：选取仅图片筛选后 4 项 → 2 项；外部新建 PNG 在筛选仍激活时经 watcher 自动刷新为 3 项（153 ms）；筛选激活时外部重命名仍刷新；切回全部后外部新建/重命名文件在列表中可见。
+- 大目录内存上限回归：`filter_cache_budget_has_hard_row_and_byte_limits` 同时验证行数/字节上限与溢出批次不克隆；120k 行默认缓存容量在 64 MiB 上限内；超过上限时 builder 拒绝缓存，调用方回退 reload。
+
+### 12.4 边界与后续
+
+- 平铺（flattened）、树模式（tree mode）和对比 diff-only 视图不走内存筛选缓存，仍用既有 reload；有筛选启动时流式收集的原始行缓存按完成时的顺序标记为未知（首次/后续切换由 worker 排序）；若以后需要降低带筛选启动的排序成本，可在完成时对缓存做一次后台排序。
+- watcher 事件在筛选激活时仍走原有 reload（刷新会重建缓存）；补丁路径只覆盖默认筛选/无即时筛选视图，本次未改变。远程轮询 watcher 本身仍按既有 4 s→30 s 退避请求后端，不属于筛选切换请求。
+- 缓存预算按行数与结构估算字节限制；大数据集超过上限会回退重读（保持有界），未实现 LRU 或按行数动态扩容。
