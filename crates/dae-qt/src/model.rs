@@ -710,6 +710,162 @@ impl RowFilter {
     }
 }
 
+/// Hard bounds for the unfiltered rows kept in memory so a filter change can
+/// run on a worker instead of re-reading the directory. 120k-row listings fit
+/// comfortably under both limits; a larger view falls back to the existing
+/// reload path instead of keeping an unbounded second copy of the listing.
+const FILTER_CACHE_MAX_ROWS: usize = 150_000;
+const FILTER_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn stored_row_bytes(row: &StoredRow) -> usize {
+    std::mem::size_of::<StoredRow>()
+        + row.name.capacity()
+        + row.path.as_ref().map_or(0, String::capacity)
+        + row.group_label.capacity()
+        + row.tag_sort.capacity()
+        + row.tag_ids.iter().map(String::capacity).sum::<usize>()
+        + row.tree_parent_path.capacity()
+}
+
+fn filter_cache_budget_allows(row_count: usize, bytes: usize) -> bool {
+    row_count <= FILTER_CACHE_MAX_ROWS && bytes <= FILTER_CACHE_MAX_BYTES
+}
+
+fn rows_fit_filter_cache(rows: &[StoredRow]) -> bool {
+    if rows.len() > FILTER_CACHE_MAX_ROWS {
+        return false;
+    }
+    let mut bytes = 0usize;
+    for row in rows {
+        bytes = bytes.saturating_add(stored_row_bytes(row));
+        if bytes > FILTER_CACHE_MAX_BYTES {
+            return false;
+        }
+    }
+    filter_cache_budget_allows(rows.len(), bytes)
+}
+
+/// Accumulates the raw rows of a filtered streaming load within the cache
+/// bounds. A batch that would cross either limit makes the builder refuse it,
+/// and the caller drops the whole cache for that listing.
+struct FilterCacheBuild {
+    rows: Vec<StoredRow>,
+    bytes: usize,
+    max_rows: usize,
+    max_bytes: usize,
+}
+
+impl Default for FilterCacheBuild {
+    fn default() -> Self {
+        Self::with_limits(FILTER_CACHE_MAX_ROWS, FILTER_CACHE_MAX_BYTES)
+    }
+}
+
+impl FilterCacheBuild {
+    fn with_limits(max_rows: usize, max_bytes: usize) -> Self {
+        Self {
+            rows: Vec::new(),
+            bytes: 0,
+            max_rows,
+            max_bytes,
+        }
+    }
+
+    fn push_batch(&mut self, rows: &[StoredRow]) -> bool {
+        if self.rows.len().saturating_add(rows.len()) > self.max_rows {
+            return false;
+        }
+        let extra: usize = rows
+            .iter()
+            .fold(0usize, |total, row| total.saturating_add(stored_row_bytes(row)));
+        if self.bytes.saturating_add(extra) > self.max_bytes {
+            return false;
+        }
+        self.rows.extend(rows.iter().cloned());
+        self.bytes += extra;
+        true
+    }
+}
+
+/// Identifies one in-memory filter run. A load, a newer filter request, an
+/// order change or a newer filter run supersedes it without touching rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FilterTicket {
+    generation: u64,
+    request: u64,
+    order: ViewOrder,
+    filter: RowFilter,
+    raw_rows: usize,
+}
+
+/// The decoration snapshot a filter worker applies to the rows it keeps. The
+/// model's tags/grouping state is copied once per filter switch, not per row,
+/// so the worker can decorate and order without touching the Qt thread.
+#[derive(Clone, Default)]
+struct FilterDecorate {
+    grouping: Grouping,
+    tags_cache: HashMap<String, Vec<String>>,
+    tag_definitions: Vec<dae_core::fs::tags::TagDefinition>,
+    base: String,
+}
+
+fn decorate_rows_snapshot(
+    rows: &mut [StoredRow],
+    grouping: Grouping,
+    tags_cache: &HashMap<String, Vec<String>>,
+    tag_definitions: &[dae_core::fs::tags::TagDefinition],
+    base: &str,
+) {
+    if grouping.active() {
+        assign_groups(rows, grouping);
+    }
+    if !tags_cache.is_empty() {
+        decorate_tags(rows, tags_cache, tag_definitions, base);
+        if grouping.active() {
+            assign_groups(rows, grouping);
+        }
+    }
+}
+
+/// The pure half of the in-memory filter switch: clone the rows the filter
+/// keeps, strip stale view state (selection, group/tag decoration), decorate
+/// them for the current view, and order them. `presorted` skips the sort when
+/// filtering a cache that is already in the current metadata order, which
+/// preserves the relative order of the kept rows.
+fn filter_rows_for_listing(
+    raw: &[StoredRow],
+    filter: &RowFilter,
+    order: ViewOrder,
+    decorate: &FilterDecorate,
+    presorted: bool,
+) -> Vec<StoredRow> {
+    let cutoff = filter.modified_cutoff();
+    let mut rows = Vec::new();
+    for row in raw {
+        if !filter.keeps(row, cutoff) {
+            continue;
+        }
+        let mut kept = row.clone();
+        kept.selected = false;
+        kept.group_label.clear();
+        kept.group_rank = 0;
+        kept.tag_ids.clear();
+        kept.tag_sort.clear();
+        rows.push(kept);
+    }
+    decorate_rows_snapshot(
+        &mut rows,
+        decorate.grouping,
+        &decorate.tags_cache,
+        &decorate.tag_definitions,
+        &decorate.base,
+    );
+    if !presorted {
+        sort_rows(&mut rows, &order);
+    }
+    rows
+}
+
 /// ASCII-case-insensitive substring test for the name filter. The needle is
 /// already folded; the haystack is scanned without allocating a lowercased
 /// copy, because the predicate runs once per row per batch, and the rows
@@ -1667,6 +1823,22 @@ mod rows {
         /// Snapshot of all filter-eligible rows kept only while `instant_filter`
         /// is active so keystrokes filter in memory without disk reloads.
         instant_unfiltered: Option<Vec<StoredRow>>,
+        /// Unfiltered rows retained for in-memory filter switches. `None` when
+        /// the visible rows already are the unfiltered listing or when the
+        /// listing exceeded the cache budget.
+        filter_cache: Option<Arc<Vec<StoredRow>>>,
+        /// The metadata order `filter_cache` is already sorted under, when
+        /// known. `None` means a worker must sort the filtered rows.
+        filter_cache_order: Option<ViewOrder>,
+        /// Raw rows collected while a filtered listing streams in; promoted to
+        /// `filter_cache` at completion when within budget.
+        filter_build: Option<FilterCacheBuild>,
+        /// Lets a newer filter request, load or order change supersede a
+        /// worker's result without touching the rows.
+        filter_request: u64,
+        /// True while a filter worker runs; watcher patches and reloads
+        /// serialize behind it.
+        filtering: bool,
         /// When true, recursively flat-lists nested files from subdirectories.
         flattened: bool,
         /// When true, list view rows show expand/collapse disclosure triangles.
@@ -1776,6 +1948,11 @@ mod rows {
                 filter: RowFilter::default(),
                 instant_filter: String::new(),
                 instant_unfiltered: None,
+                filter_cache: None,
+                filter_cache_order: None,
+                filter_build: None,
+                filter_request: 0,
+                filtering: false,
                 flattened: false,
                 tree_mode: false,
                 writable_archive: false,
@@ -2240,6 +2417,13 @@ mod rows {
                 if !refreshing {
                     rust.tags_cache.clear();
                 }
+                // A pending filter answer describes the listing about to be
+                // replaced; every load starts with a clean filter cache.
+                rust.filter_request = rust.filter_request.wrapping_add(1);
+                rust.filtering = false;
+                rust.filter_cache = None;
+                rust.filter_cache_order = None;
+                rust.filter_build = None;
             }
             if let Some(stream_id) = self.stream_id.take() {
                 listing::cancel_directory_listing(stream_id);
@@ -2336,6 +2520,14 @@ mod rows {
 
             let stream_id = next_stream_id();
             self.stream_id = Some(stream_id.clone());
+
+            // A filtered first load collects the raw rows as they stream so
+            // later filter switches do not have to read the directory again.
+            // A same-directory refresh builds the cache in `finish_refresh`,
+            // where the complete raw stage is in hand.
+            if !refreshing && self.wants_filter_cache() && self.filter_cache_eligible() {
+                self.filter_build = Some(FilterCacheBuild::default());
+            }
 
             let target = Arc::new(QtBatchTarget::new(self.get_thread_handle(), generation));
             let watch_host: Arc<dyn Host> = Arc::new(ListingHost::new(self.get_thread_handle()));
@@ -2457,6 +2649,11 @@ mod rows {
                 rust.tags_cache.clear();
                 rust.rows.clear();
                 rust.instant_unfiltered = None;
+                rust.filter_request = rust.filter_request.wrapping_add(1);
+                rust.filtering = false;
+                rust.filter_cache = None;
+                rust.filter_cache_order = None;
+                rust.filter_build = None;
                 rust.base.clear();
                 rust.folder_sizes.clear();
                 rust.selection.reset();
@@ -2843,6 +3040,11 @@ mod rows {
             if needs_tags && !self.tags_complete {
                 self.start_full_tag_load();
             }
+            // The filter worker is the next authoritative ordering of these
+            // rows; sorting the superseded visible set would only race it.
+            if self.filtering {
+                return;
+            }
             if self.rows.len() < 2 || rows_are_sorted(&self.rows, &next) {
                 if regrouped {
                     self.emit_group_role();
@@ -3127,12 +3329,14 @@ mod rows {
                 size: SizeFilter::parse(&size),
                 name: (!folded.is_empty()).then_some(folded),
             };
-            if self.filter == next {
+            let previous = self.filter.clone();
+            if previous == next {
                 return;
             }
             self.filter = next;
             self.set_entry_filters_active(self.filter.narrows_entries());
-            if !self.path.is_empty() {
+            if !self.path.is_empty() && !self.try_start_memory_filter(&previous) {
+                self.invalidate_filter_job();
                 self.reload();
             }
         }
@@ -3149,6 +3353,10 @@ mod rows {
                 self.set_tree_mode_prop(false);
                 self.expanded_tree_dirs.clear();
             }
+            self.invalidate_filter_job();
+            self.filter_cache = None;
+            self.filter_cache_order = None;
+            self.filter_build = None;
             self.set_flattened_prop(value);
             self.instant_unfiltered = None;
             if !self.instant_filter.is_empty() {
@@ -3170,6 +3378,10 @@ mod rows {
             if self.tree_mode == value {
                 return;
             }
+            self.invalidate_filter_job();
+            self.filter_cache = None;
+            self.filter_cache_order = None;
+            self.filter_build = None;
             self.set_tree_mode_prop(value);
             if value {
                 if self.flattened {
@@ -3445,6 +3657,10 @@ mod rows {
             self.reload_pending = false;
             self.load_failed = true;
             self.refresh = None;
+            self.invalidate_filter_job();
+            self.filter_cache = None;
+            self.filter_cache_order = None;
+            self.filter_build = None;
             let archive_target = dae_core::fs::archive_view::archive_target_from_url(&requested_path)
                 .unwrap_or(requested_path);
             let message = if wrong_password {
@@ -3505,6 +3721,10 @@ mod rows {
                             if total == 1 { "" } else { "s" }
                         ));
                     }
+                }
+                if self.filter == RowFilter::default() && !self.filtering {
+                    self.filter_cache = None;
+                    self.filter_cache_order = None;
                 }
                 return;
             }
@@ -3602,6 +3822,196 @@ mod rows {
                 reset_ms
             );
             self.set_loaded(total);
+        }
+
+        /// Whether the current listing shape can be filtered from an unfiltered
+        /// in-memory row cache. Flat listings already discard hidden rows while
+        /// enumerating, tree rows carry expanded children, and comparison
+        /// diff-only views have their own snapshot. Those keep the reload path.
+        fn filter_cache_eligible(&self) -> bool {
+            !self.flattened
+                && !self.tree_mode
+                && !self.compare_diff_only
+                && self.compare_unfiltered.is_none()
+        }
+
+        /// A filter-aware view keeps its unfiltered rows; the plain listing
+        /// keeps none and seeds the cache when the first filter is applied.
+        fn wants_filter_cache(&self) -> bool {
+            self.filter != RowFilter::default() || !self.instant_filter.is_empty()
+        }
+
+        fn can_memory_filter(&self) -> bool {
+            self.finished
+                && self.stream_id.is_none()
+                && self.refresh.is_none()
+                && self.refresh_sort.is_none()
+                && !self.load_failed
+                && !self.closed
+                && self.filter_cache_eligible()
+        }
+
+        fn invalidate_filter_job(&mut self) {
+            self.filter_request = self.filter_request.wrapping_add(1);
+            self.filtering = false;
+        }
+
+        /// Runs the filter predicate and ordering on a worker over the cached
+        /// unfiltered rows. The visible rows stay in place until the replacement
+        /// lands, so the view never flashes empty between filter states.
+        fn start_filter_worker(&mut self, cache: Arc<Vec<StoredRow>>) {
+            let request = self.filter_request.wrapping_add(1);
+            self.filter_request = request;
+            self.filtering = true;
+            // A completion sort still in flight describes the old rows.
+            self.sorting = false;
+            self.sort_request = self.sort_request.wrapping_add(1);
+
+            let order = self.order;
+            let ticket = FilterTicket {
+                generation: self.generation,
+                request,
+                order,
+                filter: self.filter.clone(),
+                raw_rows: cache.len(),
+            };
+            let presorted = self.filter_cache_order == Some(order)
+                && order.key != SortKey::Tag
+                && !order.grouping.active();
+            let decorate = FilterDecorate {
+                grouping: order.grouping,
+                tags_cache: if self.tags_cache.is_empty() {
+                    HashMap::new()
+                } else {
+                    self.tags_cache.clone()
+                },
+                tag_definitions: if self.tags_cache.is_empty() {
+                    Vec::new()
+                } else {
+                    self.tag_definitions.clone()
+                },
+                base: self.base.clone(),
+            };
+            let thread = self.get_thread_handle();
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let rows = filter_rows_for_listing(&cache, &ticket.filter, order, &decorate, presorted);
+                let worker_ms = started.elapsed().as_secs_f64() * 1e3;
+                let _ = thread
+                    .invoke_mut(move |model| model.apply_filter_result(ticket, rows, worker_ms));
+            });
+        }
+
+        /// Starts the in-memory path for a filter change, seeding the raw-row
+        /// cache first when the view was unfiltered. Returns false when no
+        /// bounded source is available, in which case the caller reloads.
+        fn try_start_memory_filter(&mut self, previous: &RowFilter) -> bool {
+            if !self.can_memory_filter() {
+                return false;
+            }
+            let cache = if let Some(cache) = self.filter_cache.clone() {
+                cache
+            } else if *previous == RowFilter::default() {
+                if self.instant_filter.is_empty() {
+                    if !rows_fit_filter_cache(&self.rows) {
+                        return false;
+                    }
+                    let cache = Arc::new(self.rows.clone());
+                    self.filter_cache = Some(Arc::clone(&cache));
+                    self.filter_cache_order = (!self.sorting).then_some(self.order);
+                    cache
+                } else if let Some(raw) = self.instant_unfiltered.take() {
+                    if !rows_fit_filter_cache(&raw) {
+                        self.instant_unfiltered = Some(raw);
+                        return false;
+                    }
+                    let cache = Arc::new(raw);
+                    self.filter_cache = Some(Arc::clone(&cache));
+                    self.filter_cache_order = None;
+                    cache
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            };
+            self.start_filter_worker(cache);
+            true
+        }
+
+        fn apply_filter_result(
+            &mut self,
+            ticket: FilterTicket,
+            rows: Vec<StoredRow>,
+            worker_ms: f64,
+        ) {
+            if self.closed || self.generation != ticket.generation {
+                return;
+            }
+            if self.filter_request != ticket.request {
+                return;
+            }
+            if !self.filter_cache_eligible() {
+                self.filtering = false;
+                self.filter_cache = None;
+                self.filter_cache_order = None;
+                self.reload();
+                return;
+            }
+            if self.order != ticket.order || self.filter != ticket.filter {
+                if let Some(cache) = self.filter_cache.clone() {
+                    self.start_filter_worker(cache);
+                } else {
+                    self.filtering = false;
+                    self.reload();
+                }
+                return;
+            }
+            self.filtering = false;
+            let apply_started = std::time::Instant::now();
+            let mut visible = rows;
+            if self.instant_filter.is_empty() {
+                self.instant_unfiltered = None;
+            } else {
+                let query = self.instant_filter.clone();
+                let filtered: Vec<StoredRow> = visible
+                    .iter()
+                    .filter(|row| row_matches_instant(row, &query))
+                    .cloned()
+                    .collect();
+                self.instant_unfiltered = Some(visible);
+                visible = filtered;
+            }
+            self.schedule_link_checks(&self.base, visible.iter());
+            let keep: HashSet<String> = if self.selection.count() > 0 {
+                self.selection.selected_keys(&self.rows).into_iter().collect()
+            } else {
+                HashSet::new()
+            };
+            let total = visible.len() as i32;
+            self.apply_refreshed_rows(visible, &keep);
+            self.publish_counts();
+            self.publish_selection_count();
+            self.set_status(format!(
+                "{total} item{}",
+                if total == 1 { "" } else { "s" }
+            ));
+            if self.filter == RowFilter::default() && self.instant_filter.is_empty() {
+                self.filter_cache = None;
+                self.filter_cache_order = None;
+            }
+            log::debug!(
+                target: "dae::listing",
+                "filter: {} raw -> {} rows, worker {:.1} ms, apply {:.1} ms",
+                ticket.raw_rows,
+                total,
+                worker_ms,
+                apply_started.elapsed().as_secs_f64() * 1e3
+            );
+            if self.reload_pending {
+                self.reload_pending = false;
+                self.reload();
+            }
         }
 
         /// Applies the visibility filter to a batch that is about to be appended.
@@ -3984,6 +4394,11 @@ mod rows {
                 rust.git_generation = git_generation;
                 rust.rows.clear();
                 rust.instant_unfiltered = None;
+                rust.filter_request = rust.filter_request.wrapping_add(1);
+                rust.filtering = false;
+                rust.filter_cache = None;
+                rust.filter_cache_order = None;
+                rust.filter_build = None;
                 rust.base.clear();
                 rust.selection.reset();
                 rust.tags_cache.clear();
@@ -4144,21 +4559,13 @@ mod rows {
         /// is about to be inserted. Batch-local so an active section header is
         /// right before the completion sort, not only after it.
         fn decorate_rows(&self, rows: &mut [StoredRow]) {
-            let grouping = self.order.grouping;
-            if grouping.active() {
-                assign_groups(rows, grouping);
-            }
-            if !self.tags_cache.is_empty() {
-                decorate_tags(
-                    rows,
-                    &self.tags_cache,
-                    &self.tag_definitions,
-                    &self.base.to_string(),
-                );
-                if grouping.active() {
-                    assign_groups(rows, grouping);
-                }
-            }
+            decorate_rows_snapshot(
+                rows,
+                self.order.grouping,
+                &self.tags_cache,
+                &self.tag_definitions,
+                &self.base,
+            );
         }
 
         pub(super) fn append_rows(&mut self, generation: u64, rows: Vec<StoredRow>, done: bool) {
@@ -4174,6 +4581,16 @@ mod rows {
                     self.finish_refresh(generation);
                 }
                 return;
+            }
+
+            if self.filter_build.is_some() {
+                let fits = self
+                    .filter_build
+                    .as_mut()
+                    .is_some_and(|build| build.push_batch(&rows));
+                if !fits {
+                    self.filter_build = None;
+                }
             }
 
             let mut rows = self.keep_visible(rows);
@@ -4218,6 +4635,13 @@ mod rows {
             }
 
             if done {
+                if let Some(build) = self.filter_build.take()
+                    && self.filter_cache_eligible()
+                    && self.wants_filter_cache()
+                {
+                    self.filter_cache = Some(Arc::new(build.rows));
+                    self.filter_cache_order = None;
+                }
                 // Streamed chunks arrive in enumeration order, so each one is
                 // sorted on its own but the sequence as a whole is not. Sorting
                 // once here is what makes the finished listing obey the chosen
@@ -4380,6 +4804,20 @@ mod rows {
                 return;
             };
             let RefreshStage { rows, base, path } = stage;
+            // Keep the raw stage for later filter switches when a filter is
+            // active and the listing fits the cache budget. A refresh already
+            // paid for the read; the extra copy is bounded and freed as soon
+            // as the view returns to the unfiltered listing.
+            if self.wants_filter_cache()
+                && self.filter_cache_eligible()
+                && rows_fit_filter_cache(&rows)
+            {
+                self.filter_cache = Some(Arc::new(rows.clone()));
+                self.filter_cache_order = None;
+            } else {
+                self.filter_cache = None;
+                self.filter_cache_order = None;
+            }
             // The stage holds the raw listing: filter and order it the same way a
             // first read would, so a refresh neither resurrects a hidden row nor
             // changes the order under the user.
@@ -4608,7 +5046,7 @@ mod rows {
             if self.closed {
                 return;
             }
-            if self.stream_id.is_some() {
+            if self.stream_id.is_some() || self.filtering {
                 // The displayed path may still be the requested spelling while the
                 // head is in flight; the reload waits for it to adopt the
                 // canonical one instead of being dropped by the comparison below.
@@ -4641,6 +5079,7 @@ mod rows {
             !self.remote
                 && self.finished
                 && !self.sorting
+                && !self.filtering
                 && !self.load_failed
                 && self.refresh.is_none()
                 && !names.is_empty()
@@ -4693,6 +5132,7 @@ mod rows {
             if self.refresh.is_some()
                 || !self.finished
                 || self.load_failed
+                || self.filtering
                 || self.order.key != SortKey::Name
                 || self.filter != RowFilter::default()
                 || !self.instant_filter.is_empty()
@@ -4845,6 +5285,11 @@ mod rows {
             // A failed refresh keeps the rows already on screen; a failed
             // navigation had already cleared them.
             self.refresh = None;
+            self.filter_request = self.filter_request.wrapping_add(1);
+            self.filtering = false;
+            self.filter_cache = None;
+            self.filter_cache_order = None;
+            self.filter_build = None;
             self.set_status(message);
             self.set_finished(true);
         }
@@ -6545,6 +6990,142 @@ mod tests {
         assert!(ascii_fold_contains("README", "readme"));
         assert!(!ascii_fold_contains("README", "amd"));
         assert!(ascii_fold_contains("any", ""));
+    }
+
+    #[test]
+    fn filter_cache_budget_has_hard_row_and_byte_limits() {
+        assert!(filter_cache_budget_allows(120_000, 32 * 1024 * 1024));
+        assert!(!filter_cache_budget_allows(FILTER_CACHE_MAX_ROWS + 1, 0));
+        assert!(!filter_cache_budget_allows(1, FILTER_CACHE_MAX_BYTES + 1));
+
+        let batch = rows(&["a.txt", "b.txt", "c.txt"]);
+        let mut build = FilterCacheBuild::with_limits(2, usize::MAX);
+        assert!(build.push_batch(&batch[..2]));
+        assert_eq!(build.rows.len(), 2);
+        assert!(!build.push_batch(&batch[2..]));
+        assert_eq!(build.rows.len(), 2, "an overflowing batch is not cloned");
+
+        let row_bytes = stored_row_bytes(&batch[0]);
+        let mut build = FilterCacheBuild::with_limits(10, row_bytes);
+        assert!(build.push_batch(&batch[..1]));
+        assert!(!build.push_batch(&batch[1..2]));
+        assert_eq!(build.rows.len(), 1);
+        // The default builder accepts ordinary listings and stays under the
+        // same limits the app uses.
+        let mut default_build = FilterCacheBuild::default();
+        assert!(default_build.push_batch(&batch));
+        assert_eq!(default_build.rows.len(), 3);
+    }
+
+    #[test]
+    fn filter_rows_for_listing_applies_all_chips_and_strips_view_state() {
+        let now = chrono::Local::now().timestamp_millis().max(0) as u64;
+        let mut report = stored("Report.PNG", EntryKind::File, 2 * 1024 * 1024, now, false);
+        report.selected = true;
+        report.group_label = "Old".to_owned();
+        report.group_rank = 7;
+        report.tag_ids = vec!["stale".to_owned()];
+        report.tag_sort = "Stale".to_owned();
+        let raw = vec![
+            report,
+            stored("Report-Hidden.png", EntryKind::File, 2 * 1024 * 1024, now, true),
+            stored("report-folder", EntryKind::Directory, 0, now, false),
+            stored(
+                "report-old.png",
+                EntryKind::File,
+                2 * 1024 * 1024,
+                now.saturating_sub(40 * 86_400_000),
+                false,
+            ),
+            stored("report-data.bin", EntryKind::File, 4096, now, false),
+        ];
+        let filter = RowFilter {
+            show_hidden: false,
+            kind: KindFilter::Images,
+            modified: ModifiedFilter::Month,
+            size: SizeFilter::Medium,
+            name: Some("report".to_owned()),
+        };
+        let kept = filter_rows_for_listing(
+            &raw,
+            &filter,
+            ViewOrder::default(),
+            &FilterDecorate::default(),
+            false,
+        );
+        assert_eq!(names(&kept), ["Report.PNG"]);
+        assert!(!kept[0].selected, "selection is not carried by the cache");
+        assert!(kept[0].group_label.is_empty());
+        assert_eq!(kept[0].group_rank, 0);
+        assert!(kept[0].tag_ids.is_empty());
+        assert!(kept[0].tag_sort.is_empty());
+    }
+
+    #[test]
+    fn filter_rows_for_listing_sorts_unless_the_cache_is_presorted() {
+        let raw = rows(&["b.txt", "a.txt", "c.txt"]);
+        let order = ViewOrder::default();
+        let filter = RowFilter::default();
+        let decorate = FilterDecorate::default();
+
+        let sorted = filter_rows_for_listing(&raw, &filter, order, &decorate, false);
+        assert_eq!(names(&sorted), ["a.txt", "b.txt", "c.txt"]);
+        let preserved = filter_rows_for_listing(&sorted, &filter, order, &decorate, true);
+        assert_eq!(names(&preserved), ["a.txt", "b.txt", "c.txt"]);
+
+        let only_b = RowFilter {
+            name: Some("b".to_owned()),
+            ..RowFilter::default()
+        };
+        let kept = filter_rows_for_listing(&raw, &only_b, order, &decorate, false);
+        assert_eq!(names(&kept), ["b.txt"]);
+    }
+
+    #[test]
+    fn filter_rows_for_listing_decorates_groups_and_tags_from_the_snapshot() {
+        use dae_core::fs::tags::TagDefinition;
+
+        let mut alpha = stored("alpha.txt", EntryKind::File, 1, 1, false);
+        alpha.selected = true;
+        alpha.tag_ids = vec!["stale".to_owned()];
+        let raw = vec![
+            alpha,
+            stored("beta.txt", EntryKind::File, 1, 1, false),
+            stored("1.txt", EntryKind::File, 1, 1, false),
+        ];
+        let grouping = Grouping {
+            key: GroupKey::Name,
+            date: GroupDate::Month,
+        };
+        let order = ViewOrder {
+            key: SortKey::Name,
+            grouping,
+            ..ViewOrder::default()
+        };
+        let decorate = FilterDecorate {
+            grouping,
+            tags_cache: HashMap::from([(
+                "K:/dae/alpha.txt".to_owned(),
+                vec!["work".to_owned()],
+            )]),
+            tag_definitions: vec![TagDefinition {
+                id: "work".into(),
+                name: "Work".into(),
+                color: "#111111".into(),
+            }],
+            base: "K:/dae/".to_owned(),
+        };
+        let kept = filter_rows_for_listing(&raw, &RowFilter::default(), order, &decorate, false);
+        let alpha = kept.iter().find(|row| row.name == "alpha.txt").unwrap();
+        assert_eq!(alpha.group_label, "A");
+        assert_eq!(alpha.tag_ids, ["work"]);
+        assert_eq!(alpha.tag_sort, "Work");
+        assert!(!alpha.selected);
+        let beta = kept.iter().find(|row| row.name == "beta.txt").unwrap();
+        assert_eq!(beta.group_label, "B");
+        assert!(beta.tag_ids.is_empty());
+        let numeric = kept.iter().find(|row| row.name == "1.txt").unwrap();
+        assert_eq!(numeric.group_label, "#");
     }
 
     #[test]
