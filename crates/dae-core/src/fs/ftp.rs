@@ -734,13 +734,42 @@ impl<T: TlsStream> Drop for FtpReadStream<T> {
     }
 }
 
-/// An upload in progress. `flush` pushes the bytes; the server's completion
-/// reply can only be read once the data connection closes, so it is checked
-/// when this is dropped and a failure is logged rather than returned.
+/// An upload in progress. `flush` closes the data connection, reads the
+/// server's final reply and returns the pooled control connection; Drop does
+/// the same only as a fallback for an abandoned writer.
 struct FtpWriteStream<T: TlsStream> {
     transfer: Option<TransferStream<T>>,
     connection: Option<(FtpClient, Arc<ConnectionPool>)>,
     remote: String,
+}
+
+impl<T: TlsStream> FtpWriteStream<T> {
+    /// Finishes the upload and releases the connection exactly once. `flush`
+    /// calls this so a refused upload reaches the caller instead of being
+    /// logged during Drop; an already-finished stream is a no-op.
+    fn finish(&mut self) -> Result<(), FileSystemError> {
+        let Some(mut transfer) = self.transfer.take() else {
+            return Ok(());
+        };
+        let flush_error = transfer.flush().err();
+        let finish_result = transfer.finish();
+        let reusable = match &finish_result {
+            Ok(()) => true,
+            Err(error) => connection_survives(error),
+        };
+        if let Some((client, pool)) = self.connection.take() {
+            if reusable {
+                pool.release(client);
+            } else {
+                pool.forget();
+            }
+        }
+        match (finish_result, flush_error) {
+            (Err(error), _) => Err(map_ftp_error(error)),
+            (Ok(()), Some(error)) => Err(FileSystemError::Io(error.to_string())),
+            (Ok(()), None) => Ok(()),
+        }
+    }
 }
 
 impl<T: TlsStream> Write for FtpWriteStream<T> {
@@ -755,34 +784,15 @@ impl<T: TlsStream> Write for FtpWriteStream<T> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match self.transfer.as_mut() {
-            Some(transfer) => transfer.flush().map_err(io::Error::other),
-            None => Ok(()),
-        }
+        self.finish()
+            .map_err(|error| io::Error::other(error.to_string()))
     }
 }
 
 impl<T: TlsStream> Drop for FtpWriteStream<T> {
     fn drop(&mut self) {
-        let reusable = match self.transfer.take() {
-            Some(transfer) => match transfer.finish() {
-                Ok(()) => true,
-                Err(error) => {
-                    // The engine flushed before dropping, so this is the only
-                    // report a refused upload gets.
-                    log::warn!("FTP upload of {} did not complete: {error}", self.remote);
-                    connection_survives(&error)
-                }
-            },
-            None => true,
-        };
-
-        if let Some((client, pool)) = self.connection.take() {
-            if reusable {
-                pool.release(client);
-            } else {
-                pool.forget();
-            }
+        if let Err(error) = self.finish() {
+            log::warn!("FTP upload of {} did not complete: {error}", self.remote);
         }
     }
 }
@@ -825,31 +835,46 @@ fn begin_write(
     pool: Arc<ConnectionPool>,
     directory: &str,
     name: &str,
+    append: bool,
 ) -> Result<Box<dyn Write + Send>, FileSystemError> {
     let remote = format!("{directory}/{name}");
     match client {
-        FtpClient::Plain(mut stream) => match stream.put_with_stream(name) {
-            Ok(transfer) => Ok(Box::new(FtpWriteStream {
-                transfer: Some(transfer),
-                connection: Some((FtpClient::Plain(stream), pool)),
-                remote,
-            })),
-            Err(error) => {
-                pool.forget();
-                Err(map_ftp_error(error))
+        FtpClient::Plain(mut stream) => {
+            let opened = if append {
+                stream.append_with_stream(name)
+            } else {
+                stream.put_with_stream(name)
+            };
+            match opened {
+                Ok(transfer) => Ok(Box::new(FtpWriteStream {
+                    transfer: Some(transfer),
+                    connection: Some((FtpClient::Plain(stream), pool)),
+                    remote,
+                })),
+                Err(error) => {
+                    pool.forget();
+                    Err(map_ftp_error(error))
+                }
             }
-        },
-        FtpClient::Secure(mut stream) => match stream.put_with_stream(name) {
-            Ok(transfer) => Ok(Box::new(FtpWriteStream {
-                transfer: Some(transfer),
-                connection: Some((FtpClient::Secure(stream), pool)),
-                remote,
-            })),
-            Err(error) => {
-                pool.forget();
-                Err(map_ftp_error(error))
+        }
+        FtpClient::Secure(mut stream) => {
+            let opened = if append {
+                stream.append_with_stream(name)
+            } else {
+                stream.put_with_stream(name)
+            };
+            match opened {
+                Ok(transfer) => Ok(Box::new(FtpWriteStream {
+                    transfer: Some(transfer),
+                    connection: Some((FtpClient::Secure(stream), pool)),
+                    remote,
+                })),
+                Err(error) => {
+                    pool.forget();
+                    Err(map_ftp_error(error))
+                }
             }
-        },
+        }
     }
 }
 
@@ -1164,7 +1189,31 @@ impl FileSystemBackend for FtpBackend {
 
         let (directory, name) = self.split_remote(&parsed);
         let (client, pool) = self.lease_in(&directory)?.detach();
-        begin_write(client, pool, &directory, &name)
+        begin_write(client, pool, &directory, &name, false)
+    }
+
+    fn open_write_at(
+        &self,
+        path: &str,
+        offset: u64,
+    ) -> Result<Box<dyn Write + Send>, FileSystemError> {
+        let parsed = parse_dir(path)?;
+        if parsed.segments().is_empty() {
+            return Err(FileSystemError::InvalidInput(format!(
+                "Not a file path: {path}"
+            )));
+        }
+        if offset == 0 {
+            return self.open_write(path);
+        }
+
+        let (directory, name) = self.split_remote(&parsed);
+        let (client, pool) = self.lease_in(&directory)?.detach();
+        // APPE appends at the server's current end. The engine only passes a
+        // non-zero offset after checking the partial is smaller than the
+        // source, so its size is exactly `offset`; a server without APPE
+        // returns an error here and the engine falls back to STOR.
+        begin_write(client, pool, &directory, &name, true)
     }
 
     fn remove(&self, path: &str) -> Result<(), FileSystemError> {

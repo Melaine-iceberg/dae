@@ -188,6 +188,53 @@ impl Backend {
     }
 }
 
+/// Exercises `open_write_at` against a real backend: an interrupted upload
+/// leaves a prefix, and the resumable writer appends the remainder without
+/// truncating what is already there.
+fn exercise_resume(
+    backend: &dyn dae_core::fs::vfs::FileSystemBackend,
+    directory: &str,
+    label: &str,
+) {
+    let path = format!("{directory}/resume.bin");
+    let payload: Vec<u8> = (0..(1024 * 1024u32))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let split = 384 * 1024;
+
+    {
+        let mut writer = backend.open_write(&path).expect("open the partial upload");
+        writer
+            .write_all(&payload[..split])
+            .expect("write the partial upload");
+        writer.flush().expect("finalize the partial upload");
+    }
+    assert_eq!(
+        backend.stat(&path).expect("stat partial").size,
+        split as u64,
+        "{label}: partial size"
+    );
+
+    {
+        let mut writer = backend
+            .open_write_at(&path, split as u64)
+            .expect("open the resume writer");
+        writer
+            .write_all(&payload[split..])
+            .expect("write the remainder");
+        writer.flush().expect("finalize the resumed upload");
+    }
+
+    let mut resumed = Vec::new();
+    backend
+        .open_read(&path)
+        .expect("open the resumed file")
+        .read_to_end(&mut resumed)
+        .expect("read the resumed file");
+    assert_eq!(resumed, payload, "{label}: resumed bytes");
+    backend.remove(&path).expect("remove the resumed file");
+}
+
 fn exercise(backend_kind: Backend) {
     let (backend, root) = backend_kind.session();
     let label = backend_kind.label();
@@ -287,6 +334,13 @@ fn exercise(backend_kind: Backend) {
         content, "hello from the remote smoke test",
         "{label}: copy content"
     );
+
+    if matches!(
+        backend_kind,
+        Backend::Smb | Backend::Sftp | Backend::Ftp | Backend::Ftps
+    ) {
+        exercise_resume(backend.as_ref(), &source_dir, label);
+    }
 
     let renamed = format!("{source_dir}/renamed.txt");
     backend

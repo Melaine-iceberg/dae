@@ -630,7 +630,36 @@ impl FileSystemBackend for SmbBackend {
 
         Ok(Box::new(SmbWriteAdapter {
             runtime: Arc::clone(&self.runtime),
-            writer,
+            writer: Some(writer),
+        }))
+    }
+
+    fn open_write_at(
+        &self,
+        path: &str,
+        offset: u64,
+    ) -> Result<Box<dyn Write + Send>, FileSystemError> {
+        let url = parse_dir(path)?;
+        let (share, sub_path) = match url.segments() {
+            [share, rest @ ..] if !rest.is_empty() => (share.as_str(), rest.join("/")),
+            _ => {
+                return Err(FileSystemError::InvalidInput(format!(
+                    "Not a file path: {path}"
+                )));
+            }
+        };
+
+        // Positioned writer: the open does not truncate and the first WRITE
+        // lands at `offset`. The engine only calls this after checking the
+        // partial is smaller than the source and at least as new, so the
+        // offset is exactly the partial's end.
+        let writer = smb_tree_op!(self, share, (client, tree) => {
+            client.create_file_writer_at(tree, &sub_path, offset).await
+        })?;
+
+        Ok(Box::new(SmbWriteAdapter {
+            runtime: Arc::clone(&self.runtime),
+            writer: Some(writer),
         }))
     }
 
@@ -780,19 +809,34 @@ impl Read for SmbReadAdapter {
 /// Adapts the push-based async `FileWriter` to a byte-stream `Write`.
 struct SmbWriteAdapter {
     runtime: Arc<tokio::runtime::Runtime>,
-    writer: FileWriter,
+    writer: Option<FileWriter>,
 }
 
 impl Write for SmbWriteAdapter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the SMB upload has already finished",
+            ));
+        };
         self.runtime
-            .block_on(self.writer.write_chunk(buf))
+            .block_on(writer.write_chunk(buf))
             .map_err(|error| io::Error::other(error.to_string()))?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        // Finish drains every WRITE, flushes the handle, closes it and returns
+        // the server's verdict. Leaving that to Drop would only log a failed
+        // flush or close after the engine already reported success.
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        self.runtime
+            .block_on(writer.finish())
+            .map(|_| ())
+            .map_err(|error| io::Error::other(error.to_string()))
     }
 }
 

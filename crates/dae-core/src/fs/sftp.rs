@@ -21,11 +21,11 @@ use super::vfs::{FileSystemBackend, SharedBackend};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::fs::File as SftpFile;
-use russh_sftp::protocol::{FileAttributes, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const DEFAULT_PORT: u16 = 22;
 /// Per-request response timeout; transfers of large files issue many small
@@ -608,6 +608,36 @@ impl FileSystemBackend for SftpBackend {
         }))
     }
 
+    fn open_write_at(
+        &self,
+        path: &str,
+        offset: u64,
+    ) -> Result<Box<dyn Write + Send>, FileSystemError> {
+        let parsed = parse_dir(path)?;
+        if parsed.segments().is_empty() {
+            return Err(FileSystemError::InvalidInput(format!(
+                "Not a file path: {path}"
+            )));
+        }
+
+        // No CREATE/TRUNCATE: a merge only ever resumes a partial the previous
+        // run left behind. If the file disappeared in between, the open fails
+        // and the engine falls back to the full overwrite instead of writing
+        // the remainder past a sparse hole.
+        let mut file = self
+            .runtime
+            .block_on(self.sftp.open_with_flags(remote(&parsed), OpenFlags::WRITE))
+            .map_err(map_sftp_error)?;
+        self.runtime
+            .block_on(file.seek(std::io::SeekFrom::Start(offset)))
+            .map_err(|error| FileSystemError::Io(error.to_string()))?;
+
+        Ok(Box::new(SftpWriteAdapter {
+            runtime: Arc::clone(&self.runtime),
+            file: Some(file),
+        }))
+    }
+
     fn remove(&self, path: &str) -> Result<(), FileSystemError> {
         let parsed = parse_dir(path)?;
         if parsed.segments().is_empty() {
@@ -887,7 +917,12 @@ struct SftpWriteAdapter {
 
 impl Write for SftpWriteAdapter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let file = self.file.as_mut().expect("sftp file already closed");
+        let Some(file) = self.file.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the SFTP upload has already finished",
+            ));
+        };
         self.runtime
             .block_on(file.write_all(buf))
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -895,9 +930,18 @@ impl Write for SftpWriteAdapter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let file = self.file.as_mut().expect("sftp file already closed");
+        // Flush is the engine's end-of-upload signal: close the remote handle
+        // and return the server's close verdict instead of leaving it for Drop,
+        // where a failed close could only be logged.
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
         self.runtime
-            .block_on(file.flush())
+            .block_on(async move {
+                let mut file = file;
+                file.flush().await?;
+                file.close().await
+            })
             .map_err(|error| io::Error::other(error.to_string()))
     }
 }
@@ -906,7 +950,9 @@ impl Drop for SftpWriteAdapter {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
             // Dropping without close discards pending write errors.
-            let _ = self.runtime.block_on(file.close());
+            if let Err(error) = self.runtime.block_on(file.close()) {
+                log::debug!("SFTP upload did not close cleanly: {error}");
+            }
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::host::{Event, Host};
 use crate::types::{ConflictAction, TransferConflict, TransferItem};
 
 use super::service;
+use super::url::{EntryUrl, Location, Scheme};
 
 static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -37,6 +38,67 @@ static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
 /// the queue behind it still runs local copies, and the global token
 /// bucket — not this count — is what keeps the wire honest.
 pub const MAX_SLOTS: usize = 4;
+
+/// How many jobs one remote host/backend (or cloud account) may hold at once.
+/// A single job already drives up to four concurrent requests to its host
+/// through the cross-backend engine, so additional jobs to that host only
+/// multiply contention — see `jobs::request_groups`. Local paths are not
+/// grouped: the local transfer pool already bounds their concurrency and the
+/// four-slot design intentionally keeps local copies moving beside a slow
+/// remote job.
+pub const MAX_SLOTS_PER_GROUP: usize = 1;
+
+/// The normalized `backend://host:port` (or `cloud://provider:email`) groups
+/// a transfer touches. Local and archive paths return `None`.
+fn path_group(path: &str) -> Option<String> {
+    let url = EntryUrl::parse(path).ok()?;
+    match url.location() {
+        Location::Server { scheme, server, .. } => {
+            let backend = match scheme {
+                Scheme::Ftp | Scheme::Ftps => "ftp",
+                Scheme::WebDav | Scheme::WebDavS => "webdav",
+                other => other.as_str(),
+            };
+            let default_port = match scheme {
+                Scheme::Smb => 445,
+                Scheme::Sftp => 22,
+                Scheme::Ftp | Scheme::Ftps => 21,
+                Scheme::WebDav => 80,
+                Scheme::WebDavS => 443,
+                _ => return None,
+            };
+            let port = server.port.unwrap_or(default_port);
+            Some(format!(
+                "{backend}://{}:{port}",
+                server.host.to_ascii_lowercase()
+            ))
+        }
+        Location::Cloud {
+            provider, email, ..
+        } => Some(format!(
+            "cloud://{}:{}",
+            provider.as_str(),
+            email.to_ascii_lowercase()
+        )),
+        Location::Local { .. } | Location::Archive { .. } => None,
+    }
+}
+
+fn request_groups(request: &TransferRequest) -> Vec<String> {
+    let mut groups = Vec::new();
+    for path in request
+        .sources
+        .iter()
+        .chain(std::iter::once(&request.destination))
+    {
+        if let Some(group) = path_group(path)
+            && !groups.contains(&group)
+        {
+            groups.push(group);
+        }
+    }
+    groups
+}
 
 /// One copy or move, from request to completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +168,8 @@ struct ActiveJob {
     /// shell and doubles as the token that drops stale async callbacks.
     id: u64,
     request: TransferRequest,
+    /// Remote groups this job counts against while it holds a slot.
+    groups: Vec<String>,
     /// Collisions found before transferring. Empty while the copy runs.
     conflicts: Vec<TransferConflict>,
     /// The conflict the dialog is showing; `conflicts.len()` means every
@@ -121,9 +185,11 @@ struct ActiveJob {
 
 impl ActiveJob {
     fn new(id: u64, request: TransferRequest) -> Self {
+        let groups = request_groups(&request);
         Self {
             id,
             request,
+            groups,
             conflicts: Vec::new(),
             index: 0,
             decisions: HashMap::new(),
@@ -208,11 +274,22 @@ enum Spawn {
 }
 
 impl State {
-    /// A slot is free. A job holds its slot through its whole pre-run phase
-    /// — the shell serves each job's prompts independently — so one job
-    /// checking or asking never holds up the next.
-    fn can_accept(&self) -> bool {
-        self.jobs.len() < MAX_SLOTS
+    /// A global slot is free and every remote group this request touches has
+    /// room. A job holds its slot through its whole pre-run phase — the shell
+    /// serves each job's prompts independently — so one job checking or
+    /// asking never holds up the next unrelated job.
+    fn can_accept(&self, request: &TransferRequest) -> bool {
+        if self.jobs.len() >= MAX_SLOTS {
+            return false;
+        }
+        let groups = request_groups(request);
+        groups.iter().all(|group| {
+            self.jobs
+                .iter()
+                .filter(|job| job.groups.iter().any(|held| held == group))
+                .count()
+                < MAX_SLOTS_PER_GROUP
+        })
     }
 
     fn job(&mut self, job_id: u64) -> Option<&mut ActiveJob> {
@@ -272,14 +349,23 @@ impl State {
         (vec![event], spawn)
     }
 
-    /// Accepts waiting jobs while a slot allows. A resume starts running
-    /// inside `accept` without freeing a slot, so the loop simply continues
-    /// until the slots are full or the queue is empty.
+    /// Accepts waiting jobs while a slot and each job's remote group allow.
+    /// Jobs for a busy host stay queued while unrelated jobs behind them may
+    /// still run; scanning in queue order keeps each group FIFO. A resume
+    /// starts running inside `accept` without freeing a slot, so the loop
+    /// simply continues until no queued job fits.
     fn pump(&mut self) -> (Vec<JobEvent>, Vec<Spawn>) {
         let mut events = Vec::new();
         let mut spawns = Vec::new();
-        while self.can_accept() && !self.queue.is_empty() {
-            let request = self.queue.remove(0);
+        loop {
+            let Some(index) = self
+                .queue
+                .iter()
+                .position(|request| self.can_accept(request))
+            else {
+                break;
+            };
+            let request = self.queue.remove(index);
             let (more, spawn) = self.accept(request);
             events.extend(more);
             spawns.push(spawn);
@@ -361,15 +447,8 @@ impl JobScheduler {
     pub fn submit(self: &Arc<Self>, request: TransferRequest) {
         let (events, spawns) = {
             let mut state = self.lock();
-            if !state.can_accept() {
-                state.queue.push(request);
-                return;
-            }
-            let (mut events, spawn) = state.accept(request);
-            let (more, mut spawns) = state.pump();
-            events.extend(more);
-            spawns.insert(0, spawn);
-            (events, spawns)
+            state.queue.push(request);
+            state.pump()
         };
         self.deliver(events, spawns);
     }
@@ -594,6 +673,98 @@ mod tests {
         let items = active.items();
         assert_eq!(items[0].on_conflict, ConflictAction::Skip);
         assert_eq!(items[1].on_conflict, ConflictAction::Merge);
+    }
+
+    #[test]
+    fn remote_groups_normalize_backend_host_and_port() {
+        assert_eq!(
+            path_group("sftp://NAS.Example:22/home"),
+            Some("sftp://nas.example:22".to_owned())
+        );
+        assert_eq!(
+            path_group("sftp://nas.example/home"),
+            Some("sftp://nas.example:22".to_owned())
+        );
+        assert_eq!(
+            path_group("smb://nas/share"),
+            path_group("smb://nas:445/share")
+        );
+        assert_eq!(path_group("ftp://nas/pub"), Some("ftp://nas:21".to_owned()));
+        assert_eq!(
+            path_group("ftps://nas/pub"),
+            Some("ftp://nas:21".to_owned())
+        );
+        assert_eq!(
+            path_group("webdavs://nas/dav"),
+            Some("webdav://nas:443".to_owned())
+        );
+        assert_eq!(
+            path_group("cloud://google_drive:Me@Example.com/folder"),
+            Some("cloud://google_drive:me@example.com".to_owned())
+        );
+        assert_eq!(path_group("C:/data/file.txt"), None);
+        assert_eq!(path_group("archive:C:/a.zip!/inside"), None);
+    }
+
+    #[test]
+    fn a_request_touches_both_source_and_destination_groups() {
+        let req = request(
+            &["sftp://source/home/a", "sftp://source/home/b"],
+            "smb://destination/share/out",
+            false,
+        );
+        assert_eq!(
+            request_groups(&req),
+            vec![
+                "sftp://source:22".to_owned(),
+                "smb://destination:445".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn same_host_jobs_wait_while_other_hosts_and_locals_run() {
+        let mut state = State::default();
+        state
+            .queue
+            .push(request(&["C:/local"], "sftp://nas:22/one", false));
+        state
+            .queue
+            .push(request(&["C:/local"], "sftp://nas:22/two", false));
+        state
+            .queue
+            .push(request(&["C:/local"], "smb://other/share/two", false));
+        state
+            .queue
+            .push(request(&["C:/local"], "sftp://nas:2222/three", false));
+
+        let (events, spawns) = state.pump();
+        assert_eq!(events.len(), 3, "two hosts and one port are three groups");
+        assert_eq!(spawns.len(), 3);
+        assert_eq!(state.queue.len(), 1, "the second nas:22 job waits");
+        // Local work is not grouped and can still fill the fourth slot.
+        state.queue.push(request(&["C:/a"], "C:/dst", false));
+        let (events, _) = state.pump();
+        assert!(matches!(
+            events.as_slice(),
+            [JobEvent::Accepted { job_id: 4, .. }]
+        ));
+        assert_eq!(
+            state.queue.len(),
+            1,
+            "the blocked nas:22 job is still waiting"
+        );
+
+        // Finishing the first nas:22 job frees its group and the wait starts.
+        state.remove(1);
+        let (events, spawns) = state.pump();
+        assert!(matches!(
+            events.as_slice(),
+            [JobEvent::Accepted { job_id: 5, .. }]
+        ));
+        assert_eq!(spawns.len(), 1);
+        assert!(matches!(spawns[0], Spawn::Check { .. }));
+        assert!(state.queue.is_empty());
     }
 
     /// A slot belongs to a whole job — checking, awaiting answers, running,
