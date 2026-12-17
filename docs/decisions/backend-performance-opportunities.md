@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§5 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12；§5 于 2026-12-17 见 §13）；§6 待办**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§5 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12；§5 于 2026-12-17 见 §13）；§6 已实测与收口（2026-12-17 见 §14）**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -24,7 +24,7 @@
 | 3 | **P1（已实施，见 §11）** | USN 首次/重置全盘 MFT 扫单线程且整树驻内存 | `crates/dae-core/src/fs/file_index/usn.rs` | `sweep()` 单线程 → 内存 `FrnTree` → 批量写库；ReFS `crawl_volume` 串行 BFS；1 MiB 缓冲未复测 | 复测 C: 首扫时间/峰值内存；改后可续扫、同机对比 |
 | 4 | **P2（已实施，见 §12）** | FilterMenu 筛选变更触发整目录重读 | `crates/dae-qt/src/model.rs` | `set_filters` → `reload()` → 重新枚举；未过滤行不保留 | 12 万行本地与 SMB/SFTP 目录切 kind/modified/size/name 的就绪延迟 |
 | 5 | **P2（已实施，见 §13）** | 传输全局槽位未按主机分组；单文件字节级续传缺后端 | `transfer-queue-slots.md`、`transfer-control.md` | 4 槽全局共享；SMB/SFTP/FTP 缺按偏移续写、部分后端 flush 不返回服务端最终错误 | 同主机 4 并发 vs 分主机并发的墙钟/吞吐；续传重复字节数 |
-| 6 | **P3** | 存量小项（终端 PTY 读缓冲、watcher 刷新计时、标签 `by_name` 等） | `crates/dae-core/src/pty.rs` 等 | 见 §6 | 按各项说明先测后动 |
+| 6 | **P3（已实测，见 §14）** | 存量小项（watcher 补丁规划、标签补丁已修；PTY 缓冲无收益保留 16 KiB） | `crates/dae-core/src/pty.rs`、`crates/dae-qt/src/model.rs` 等 | 见 §6 | watcher 64 新子项 315 → 5.4 ms；标签 12 万全缓存 × 18 批 608 → 50 ms；PTY 16 KiB vs 64 KiB 无差异 |
 
 ---
 
@@ -136,11 +136,11 @@
 
 ---
 
-## 6. 存量小项（按需，收益未定）
+## 6. 存量小项（已实测，2026-12-17，记录见 §14）
 
-- **终端重输出**：输出按帧合并后 10 万行 CPU 3.09 → 2.30 s（[`listing-shell-costs.md`](listing-shell-costs.md) §10.5），剩余在 PTY 读取与网格解析；`crates/dae-core/src/pty.rs:406` 读缓冲 16 KiB，可试更大缓冲/批读并测 CPU 与输入延迟。收益最低，别先动。
-- **watcher 刷新路径**：整段仍未计时（[`listing-shell-costs.md`](listing-shell-costs.md) §4.3、§9.1）；先用真实构建负载量 `stat_named_children` 补丁成本，再决定是否值得。`ReadDirectoryChangesExW` 已实测否决（[`windows-performance-opportunities.md`](windows-performance-opportunities.md) §12.3）。
-- **标签补丁**：`decorate_tags` 每批重建 `by_name`（仅标签缓存非空时，[`listing-shell-costs.md`](listing-shell-costs.md) §11.7）。
+- **终端重输出（已测，保留 16 KiB）**：输出按帧合并后 10 万行 CPU 3.09 → 2.30 s（[`listing-shell-costs.md`](listing-shell-costs.md) §10.5），剩余在 PTY 读取与网格解析。试过读缓冲 64 KiB：真实 10 万行负载下输出唤醒仍约 100,000 次、进程 CPU 无下降（§14.2.3），保留 16 KiB，不改读循环/批读。
+- **watcher 刷新路径（已量并修）**：`stat_named_children` 64 个名字在 12 万条目目录 0.60 ms、3.58 万条目 0.57 ms，对比全量重读 80.3 / 22.9 ms（§14.2.1）；同时修掉 `plan_patch` 对每个未命中名字扫全表的残留 `O(新子项 × 行数)`，64 个新子项 315 → 5.4 ms。`ReadDirectoryChangesExW` 仍保持否决（[`windows-performance-opportunities.md`](windows-performance-opportunities.md) §12.3）。
+- **标签补丁（已量并修）**：`decorate_tags` 不再每批重建 `by_name`（仅标签缓存非空时）；12 万全量缓存 × 18 个流式批 608 → 50 ms（§14.2.2）。
 - **`layoutChanged` 替代 reset**：单轮阻塞已 ≤22 ms，且需要 `cxx-qt` 没有的 `changePersistentIndexList`（§10.6），暂不做。
 - **`data()` 逐次格式化**：量过两头都亏（§7），不要重做。
 - **`NtQueryDirectoryFileEx`**：Windows 进阶候选仍标“按需评估”（[`windows-performance-opportunities.md`](windows-performance-opportunities.md) §11.1）；目录枚举已 13.7 ms / 35,803 条，优先级低。
@@ -158,7 +158,7 @@
 
 ## 8. 建议顺序
 
-1. **先量**（都不改代码）：§1 已完成（见 §9）；§2 图片网格冷进入/重启重进 CPU；§3 1 MiB 缓冲后的 C: 首扫时间与内存。
+1. **先量**（都不改代码）：§1 已完成（见 §9）；§2 图片网格冷进入/重启重进 CPU；§3 1 MiB 缓冲后的 C: 首扫时间与内存。§6 的 watcher/标签补丁/PTY 缓冲已于 2026-12-17 补测（见 §14）。
 2. 若确认收益：§2（图片磁盘缓存 + 并发拆分）→ §3（可续扫/流式/并行）→ §4（内存重过滤，先远程/中小目录）→ §5（有争用数据后）。
 3. 每项按仓库惯例先写/补本目录中的实测记录，同机成对 A/B，无正收益或正确性退化即回退。
 
@@ -448,3 +448,84 @@ DAE_USN_TEST_ROOT=K:\ dae_core-bf4ee17bb6e31cd6.exe watches_a_real_refs_journal_
 - 分组键按 URL 的 backend/主机/规范端口计算，不解析 DNS 别名（同一服务器的不同别名/不同路径会被视为不同组）；同一组的 Job 严格按提交顺序串行，一个 Job 内部仍由跨后端引擎对同一主机并发发起最多 4 个请求。
 - 本地路径不分组；本地磁盘的四槽并发仍由既有 `transfer_pool` 和 OS 复制路径约束。
 - 偏移续写仍依赖 `transfer.rs` 的半成品判据（非空、小于源、修改时间不早于源减 2 s 容差）；损坏/被替换但大小与时间恰好匹配的半成品无法由 stat 判定，维持 `transfer-control.md` §6 记录的残余风险。
+
+---
+
+## 14. §6 实测与收口（2026-12-17）
+
+### 14.1 改动（[`model.rs`](../../crates/dae-qt/src/model.rs)、[`pty.rs`](../../crates/dae-core/src/pty.rs)）
+
+- **watcher 补丁规划不再逐名扫行**：`plan_patch` 原先对每个未精确命中的请求名执行一次 `rows.iter().any(folded_eq)`，是 §11.3 “单遍查找”之后残留的 `O(未命中数 × 行数)`。现在把未命中名折叠一次放进 `HashSet`，行表只扫一遍：ASCII 行走字节级折叠并先按折叠字节长度跳过不可能命中的行，非 ASCII 行保留 `char::to_lowercase` 展开语义（U+0130 折叠为 `i` + U+0307，有单测）。精确命中、替换、删除的路径不变。
+- **`decorate_tags` 不再每批重建 `by_name`**：缓存小于行批时仍构建一次按名索引（小缓存 + 整表路径保持零行分配）；缓存不小于行批时（如 12 万全量标签缓存遇到流式批）改为在复用一个 `String` 缓冲里拼 `base + name` 直接查 `cache`。拼写带独立 `path` 的行仍按路径查。每批成本因此与该批行数成正比，不再随整个缓存规模增长。
+- **PTY 读缓冲**：读取缓冲提成 `READ_BUFFER_BYTES` 常量（仍为 16 KiB）用于 A/B 64 KiB；试完无收益后保留 16 KiB，没有生产行为变化。
+- **可复测基准**（均 `#[ignore]`，`--release --ignored --nocapture`）：
+  - [`model.rs`](../../crates/dae-qt/src/model.rs) 新增 `reports_the_cost_of_tag_patching`（12 万行 × 空/512/12 万缓存 × 每批/单遍）与 `reports_the_cost_of_planning_a_watcher_patch`（12 万行，替换/插入 1/8/64 名）；
+  - [`terminal_smoke.rs`](../../crates/dae-core/tests/terminal_smoke.rs) 新增 `reports_the_cost_of_streaming_terminal_output`（真实 PTY 跑 10 万行 × 3 轮，输出 wall / 进程 CPU / 输出唤醒数）；
+  - [`directory.rs`](../../crates/dae-core/src/fs/local/directory.rs) 既有 `reports_the_cost_of_patching_watched_children` 用于 `stat_named_children` 部分。
+
+### 14.2 实测（同机 release，Windows）
+
+#### 14.2.1 watcher 补丁
+
+`stat_named_children`（`DAE_WATCH_PATCH_BENCH=<dir> cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_patching_watched_children`，7 次中位）：
+
+| 目录 | 条目 | patch 1 | patch 8 | patch 64 | 全量重读 | patch 64 / 重读 |
+|---|---:|---:|---:|---:|---:|---:|
+| `K:/dae-listing-bench/huge` | 120,000 | 10.2 µs | 76.7 µs | 595.2 µs | 80.28 ms | 0.74% |
+| `K:/dae-listing-bench/big` | 35,803 | 10.0 µs | 75.1 µs | 566.2 µs | 22.87 ms | 2.48% |
+| `K:/code/dae/target/release/build` | 431 | 8.0 µs | 65.2 µs | 529.5 µs | 0.29 ms | 181%（小目录重读更便宜） |
+
+大目录上补丁的 core 半段远小于重读（0.6 ms vs 80 ms），且补丁不发 reset、不重建 delegate；431 条目的真实 build 输出目录里两者都在亚毫秒级，64 次独立 `stat`（0.53 ms）甚至略贵于热目录全量重读（0.29 ms），差异不足以值得按目录大小切路径。结论仍是保留现有补丁策略，不引入自维护 `ReadDirectoryChangesExW`。
+
+Qt 侧 `plan_patch`（12 万行，7 次中位；替换路径未改，小幅波动为运行噪声）：
+
+| 请求 | 改动前 | 改动后 | 变化 |
+|---|---:|---:|---:|
+| replace 1 | 4.23 ms | 2.80 ms | 同量级 |
+| replace 8 | 2.87 ms | 2.96 ms | 同量级 |
+| replace 64 | 2.96 ms | 2.98 ms | 同量级 |
+| insert 1 | 10.45 ms | **5.37 ms** | ~1.9× |
+| insert 8 | 34.69 ms | **4.79 ms** | ~7.2× |
+| insert 64 | 315.14 ms | **5.43 ms** | ~58× |
+
+64 个新子项原本是 7.7M 次折叠比较（构建/下载批量新建时会在 Qt 线程卡住 315 ms）；现在与替换路径同为数毫秒（多次运行 5.4–7.6 ms）。加 core 的 0.6 ms 后，整次补丁规划仍远低于 12 万行重读（80 ms）加 reset/delegate 重建。
+
+#### 14.2.2 标签补丁
+
+12 万行、18 个流式批（512 头批 + 翻倍到 8192），`reports_the_cost_of_tag_patching` 7 次中位：
+
+| 场景 | 改动前 | 改动后 | 变化 |
+|---|---:|---:|---:|
+| 空缓存，每批 | 0.190 ms | **0.000 ms**（函数内早退） | 模型本就在空缓存时跳过调用 |
+| 可见 512 缓存，每批 | 5.123 ms | 4.133 ms | 同量级 |
+| 全量 120k 缓存，每批 | 608.033 ms | **50.251 ms** | ~12× |
+| 可见 512 缓存，单遍 | 2.874 ms | 3.365 ms | 同量级（运行噪声） |
+| 全量 120k 缓存，单遍 | 70.292 ms | **45.473 ms** | ~1.6× |
+
+全量缓存遇到 18 个批时，原先每次调用都重扫 12 万条缓存建 `by_name`（额外约 540 ms），现在每批只处理自己的行；每批与单遍的差距从 608 vs 70 ms 收敛到 50 vs 45 ms。剩余约 45 ms 是给 12 万条匹配行逐行 `set_row_tags` 克隆 `tag_ids`/`tag_sort` 的成本；全量标签读取后的过滤 worker 在后台线程做这件事，不在 Qt 线程，当前不动。
+
+#### 14.2.3 PTY 读缓冲
+
+`reports_the_cost_of_streaming_terminal_output`：真实 shell（PowerShell 7，`1..100000 | ForEach-Object`）跑 3 轮，每轮从写出命令到哨兵行出现；CPU 取当前进程 `GetProcessTimes`（含 16 ms 轮询快照），唤醒数为 `TerminalSession` 每次 PTY 读取的回调次数：
+
+| 读缓冲 | 3 轮 CPU | 中位 CPU | wall 中位 | 输出唤醒中位 |
+|---|---:|---:|---:|---:|
+| 16 KiB（原值） | 250.0 / 328.1 / 187.5 ms | 250.0 ms | 6684.4 ms | 100,091 |
+| 64 KiB（试） | 218.8 / 312.5 / 312.5 ms | 312.5 ms | 6601.7 ms | 100,088 |
+
+- 两档都是约 10 万次 output 唤醒对应 10 万行（约每行一次读），说明本负载下 ConPTY/壳按行交付；增大缓冲不减少 `read` 次数，也不改变 `vt.write` 的网格解析量。wall 差 1.2% 在 PowerShell 子进程产出速度波动内，CPU 无下降。
+- 决定：保留 16 KiB，不改读循环、不做批读；没有生产行为变化，输入/回显路径未改，因此没有单独的输入延迟改动需要验收。注意上表约 0.25–0.31 s 是 core 读取+解析+轮询的进程 CPU，与 [`listing-shell-costs.md`](listing-shell-costs.md) §10.5 的 app 全链路 2.30 s（含 Qt 解码/绘制/提交）不同口径，不直接比较。
+
+### 14.3 测试与检查
+
+- `QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test -p dae-qt --lib --release`：**298 passed / 0 failed / 5 ignored**（5 ignored 含 2 个新增基准与 3 个既有 ignored）。
+- `QMAKE=... cargo test -p dae-qt --lib --release -- --ignored --nocapture reports_the_cost_of_tag_patching reports_the_cost_of_planning_a_watcher_patch`：**2 passed**；`-- decorate_tags a_patch a_batch_with_new_children a_case_folded_duplicate`：**7 passed**（含新增的 `decorate_tags` 兄弟前缀/子目录不误配、批量大小写折叠与 `İ` 折叠测试）。
+- `cargo test -p dae-core --release --test terminal_smoke`：**5 passed / 0 failed / 1 ignored**。
+- `DAE_WATCH_PATCH_BENCH=K:/dae-listing-bench/huge|big|K:/code/dae/target/release/build cargo test -p dae-core --lib --release -- --ignored --nocapture reports_the_cost_of_patching_watched_children`：三组均通过并输出上表数字。
+- `cargo test -p dae-core --release --test terminal_smoke -- --ignored --nocapture reports_the_cost_of_streaming_terminal_output`：16 KiB 与临时 64 KiB 两次运行均通过，输出见 14.2。
+
+### 14.4 边界与后续
+
+- watcher 补丁规划仍为一次 `O(行数)` 精确扫描（替换/删除约 3–4 ms）+ 有未命中名时的一次 `O(行数)` 折叠确认（当前约 5–8 ms / 12 万行）；没有为行名维护常驻哈希索引，补丁频率远低于重读且已有 150 ms 防抖，先保持行数组为唯一真相。
+- 标签全量缓存命中整表时的 `set_row_tags` 逐行克隆（约 45 ms / 12 万行）保留；如果未来 instant filter 在 Qt 线程整表重贴标签成为帧瓶颈，再考虑共享标签 id 存储或按 `tag_ids` 相等的行跳过重写。
+- PTY：只验证了读缓冲大小（16 vs 64 KiB），未改批读/唤醒合并；本机负载按行交付，若后续换成大块 `cat`/日志流再复测。§6 其余三项（`layoutChanged`、`data()` 格式化、`NtQueryDirectoryFileEx`）维持“暂不做/再评估”的原判断。

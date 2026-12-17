@@ -4,6 +4,7 @@
 //! actually takes: spawn a shell, parse its output, read styled snapshots and
 //! move the viewport — all without Qt.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -230,6 +231,124 @@ fn snapshots_stay_consistent_while_output_streams() {
     assert!(full > 0, "the first frame was never full");
     assert!(partial > 0, "idle/partial snapshots never emitted Rows");
     assert!(!events.lock().unwrap().is_empty());
+}
+
+/// Prints process CPU, wall time and output wakes for 100,000 shell lines
+/// across three passes, with the reader's actual chunk buffer. Used to price a
+/// larger PTY read buffer against this machine's ConPTY delivery sizes:
+///
+/// ```text
+/// cargo test -p dae-core --release --test terminal_smoke -- --ignored --nocapture \
+///   reports_the_cost_of_streaming_terminal_output
+/// ```
+#[test]
+#[ignore = "prints the cost of streaming 100,000 shell lines; run with --release --ignored --nocapture"]
+fn reports_the_cost_of_streaming_terminal_output() {
+    let output_events = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&output_events);
+    let session = TerminalSession::spawn(
+        None,
+        80,
+        24,
+        Arc::new(move |event| {
+            if matches!(event, TerminalEvent::Output) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+        None,
+        None,
+    )
+    .expect("spawn a shell");
+    answered(&session, "vt-bench-ready");
+
+    for pass in 0..3 {
+        let sentinel = format!("vt-bench-done-{pass}");
+        #[cfg(windows)]
+        let command = format!(
+            "1..100000 | ForEach-Object {{ \"line-$_\" }}; Write-Output '{sentinel}'\r"
+        );
+        #[cfg(not(windows))]
+        let command = format!("seq 1 100000; echo {sentinel}\r");
+
+        let mut grid = ShadowGrid::new();
+        if let Some(snapshot) = session.snapshot_full(true) {
+            grid.apply(&snapshot);
+        }
+        let events_before = output_events.load(Ordering::Relaxed);
+        let cpu_before = process_cpu_seconds();
+        let started = Instant::now();
+        session.write(command.as_bytes()).expect("write");
+        loop {
+            if let Some(snapshot) = session.snapshot(true) {
+                grid.apply(&snapshot);
+            }
+            let text = grid.text();
+            if text.lines().any(|line| line.trim() == sentinel) {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(90) {
+                panic!("100k lines never finished; last viewport:\n{text}");
+            }
+            thread::sleep(Duration::from_millis(16));
+        }
+        let wall_ms = started.elapsed().as_secs_f64() * 1e3;
+        let cpu_ms = process_cpu_seconds()
+            .zip(cpu_before)
+            .map(|(after, before)| (after - before) * 1e3);
+        let events = output_events.load(Ordering::Relaxed) - events_before;
+        println!(
+            "pass {pass}: wall {wall_ms:.1} ms, cpu {}, output events {events}",
+            cpu_ms
+                .map(|ms| format!("{ms:.1} ms"))
+                .unwrap_or_else(|| "n/a".to_owned())
+        );
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn process_cpu_seconds() -> Option<f64> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessTimes(
+                process: *mut std::ffi::c_void,
+                creation: *mut FileTime,
+                exit: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+        }
+        let mut creation = FileTime { low: 0, high: 0 };
+        let mut exit = FileTime { low: 0, high: 0 };
+        let mut kernel = FileTime { low: 0, high: 0 };
+        let mut user = FileTime { low: 0, high: 0 };
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let seconds = |time: FileTime| {
+            ((u64::from(time.high) << 32) | u64::from(time.low)) as f64 / 10_000_000.0
+        };
+        Some(seconds(kernel) + seconds(user))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
 }
 
 #[test]

@@ -1357,24 +1357,41 @@ fn set_row_tags(
         .join(", ");
 }
 
-/// Stamps the tags already read onto a batch, without building any row's path:
-/// a row under `base` is matched by name, and only a row that spells its own
-/// path pays that lookup. A refresh keeps the cache, so a per-row `full_path`
-/// here would charge a 120,000-entry re-listing one allocation per entry.
+/// Stamps the tags already read onto a batch. A row under `base` is matched
+/// either through a by-name map built over the cache (when the cache is smaller
+/// than the batch) or through a `base + name` lookup in one reused buffer (when
+/// a full cache would make rebuilding that map cost more than scanning the
+/// batch). The second path keeps decorating a batch proportional to its own
+/// rows: a 120k cache no longer charges every streamed batch a fresh map build.
+/// Rows that spell their own path look that path up directly.
 fn decorate_tags(
     rows: &mut [StoredRow],
     cache: &HashMap<String, Vec<String>>,
     definitions: &[dae_core::fs::tags::TagDefinition],
     base: &str,
 ) {
-    let by_name: HashMap<&str, &[String]> = cache
-        .iter()
-        .filter_map(|(path, ids)| path.strip_prefix(base).map(|name| (name, ids.as_slice())))
-        .collect();
+    if cache.is_empty() {
+        return;
+    }
+    let by_name: Option<HashMap<&str, &[String]>> = (cache.len() < rows.len()).then(|| {
+        cache
+            .iter()
+            .filter_map(|(path, ids)| path.strip_prefix(base).map(|name| (name, ids.as_slice())))
+            .collect()
+    });
+    let mut key = String::new();
     for row in rows.iter_mut() {
         let ids = match &row.path {
             Some(path) => cache.get(path).map(Vec::as_slice),
-            None => by_name.get(row.name.as_str()).copied(),
+            None => match &by_name {
+                Some(by_name) => by_name.get(row.name.as_str()).copied(),
+                None => {
+                    key.clear();
+                    key.push_str(base);
+                    key.push_str(&row.name);
+                    cache.get(key.as_str()).map(Vec::as_slice)
+                }
+            },
         };
         if let Some(ids) = ids {
             set_row_tags(row, ids, definitions);
@@ -5358,10 +5375,11 @@ impl Change {
     }
 }
 
-/// How many children one burst may patch before the re-read wins. Every patched
-/// name is resolved against the rows with a linear scan, so this keeps the work
-/// bounded at roughly `names × rows` comparisons; a big copy or extraction is
-/// cheaper to answer with the streamed reader than with a row edit per name.
+/// How many children one burst may patch before the re-read wins. `plan_patch`
+/// resolves every requested name in one pass over the rows; keeping the burst
+/// small bounds the row edits and the single folded-name confirmation pass, so
+/// a big copy or extraction is cheaper to answer with the streamed reader than
+/// with a row edit per name.
 const PATCH_LIMIT: usize = 64;
 
 /// Listings below this size are re-sorted in place. The snapshot clone, the
@@ -5695,6 +5713,7 @@ fn plan_patch(
             found[slot] = Some(index);
         }
     }
+    let mut missing = Vec::new();
     for (slot, (name, entry)) in names.iter().zip(entries).enumerate() {
         match (found[slot], entry) {
             (Some(index), None) => patch.removals.push(index),
@@ -5708,12 +5727,35 @@ fn plan_patch(
                 }
             }
             (None, entry) => {
-                if rows.iter().any(|row| folded_eq(&row.name, name)) {
-                    return None;
-                }
+                missing.push(name.as_str());
                 if let Some(entry) = entry {
                     patch.insertions.push(StoredRow::from_entry(entry, base));
                 }
+            }
+        }
+    }
+    // A requested name the rows do not spell exactly may still name a row
+    // that differs only by case. Confirming that used to scan every row once
+    // per missing name (64 new children over 120k rows was 7.7M folded
+    // comparisons on the Qt thread); fold the missing names once and scan the
+    // rows once with a reused buffer instead.
+    if !missing.is_empty() {
+        let mut folded_names: HashSet<String> = HashSet::with_capacity(missing.len());
+        for name in missing {
+            folded_names.insert(folded_name(name));
+        }
+        let folded_lengths: HashSet<usize> =
+            folded_names.iter().map(String::len).collect();
+        let mut row_name = String::new();
+        for row in rows {
+            // ASCII folds byte for byte, so a row whose name length no
+            // requested name shares cannot match without folding it.
+            if row.name.is_ascii() && !folded_lengths.contains(&row.name.len()) {
+                continue;
+            }
+            folded_into(&row.name, &mut row_name);
+            if folded_names.contains(row_name.as_str()) {
+                return None;
             }
         }
     }
@@ -5725,18 +5767,23 @@ fn index_after_removals(index: usize, removals: &[usize]) -> usize {
     index - removals.partition_point(|&removed| removed < index)
 }
 
-/// Whether two names are equal after case folding. A plain `==` miss is not
-/// enough to call a child new: the watcher may spell the name differently from
-/// the listing and still mean the same file.
-fn folded_eq(left: &str, right: &str) -> bool {
-    let mut left = Folded::new(left);
-    let mut right = Folded::new(right);
-    loop {
-        match (left.next(), right.next()) {
-            (None, None) => return true,
-            (Some(left_char), Some(right_char)) if left_char == right_char => {}
-            _ => return false,
-        }
+/// The lowercase spelling of `name`, matching [`Folded`] character for
+/// character.
+fn folded_name(name: &str) -> String {
+    let mut folded = String::with_capacity(name.len());
+    folded_into(name, &mut folded);
+    folded
+}
+
+/// Writes [`folded_name`] into a reused buffer, for scanning many row names
+/// without allocating each one. ASCII takes a byte-wise fast path.
+fn folded_into(name: &str, out: &mut String) {
+    out.clear();
+    if name.is_ascii() {
+        out.push_str(name);
+        out.make_ascii_lowercase();
+    } else {
+        out.extend(name.chars().flat_map(char::to_lowercase));
     }
 }
 
@@ -6509,6 +6556,45 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_with_new_children_checks_case_folded_names_once() {
+        let rows = rows(&["a.txt", "readme.md"]);
+        let names = [
+            "new-1.txt".to_owned(),
+            "README.md".to_owned(),
+            "new-2.txt".to_owned(),
+        ];
+        let entries = [
+            Some(entry("K:/dae/new-1.txt")),
+            Some(entry("K:/dae/README.md")),
+            Some(entry("K:/dae/new-2.txt")),
+        ];
+        assert!(
+            plan_patch(&rows, "K:/dae/", &names, &entries).is_none(),
+            "a spelling that differs only by case still needs a re-read"
+        );
+
+        let names = ["new-1.txt".to_owned(), "new-2.txt".to_owned()];
+        let entries = [
+            Some(entry("K:/dae/new-1.txt")),
+            Some(entry("K:/dae/new-2.txt")),
+        ];
+        let patch = plan_patch(&rows, "K:/dae/", &names, &entries)
+            .expect("genuinely new children patch in place");
+        assert_eq!(patch.insertions.len(), 2);
+    }
+
+    #[test]
+    fn a_case_folded_duplicate_still_matches_non_ascii_names() {
+        let rows = rows(&["i\u{307}.txt"]);
+        let names = ["\u{130}.txt".to_owned()];
+        let entries = [Some(entry("K:/dae/\u{130}.txt"))];
+        assert!(
+            plan_patch(&rows, "K:/dae/", &names, &entries).is_none(),
+            "İ folds to i + U+0307 and must still be treated as the existing row"
+        );
+    }
+
+    #[test]
     fn a_full_tag_load_asks_once_per_spelling() {
         let mut rows = rows(&["a.txt", "b.txt"]);
         // Two rows that spell the same outside path ask for it once.
@@ -6771,6 +6857,25 @@ mod tests {
         assert_eq!(rows[0].tag_sort, "Work");
         assert_eq!(rows[1].tag_ids, ["work"], "rows with a path match on it");
         assert!(rows[2].tag_ids.is_empty());
+    }
+
+    #[test]
+    fn decorate_tags_does_not_match_a_sibling_prefix_or_a_subdirectory() {
+        use dae_core::fs::tags::TagDefinition;
+        let definitions = vec![TagDefinition {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#111111".into(),
+        }];
+        let mut rows = vec![stored("a.txt", EntryKind::File, 1, 1, false)];
+        let cache = HashMap::from([
+            ("C:/dir2/a.txt".to_owned(), vec!["work".to_owned()]),
+            ("C:/dir/sub/a.txt".to_owned(), vec!["work".to_owned()]),
+        ]);
+
+        decorate_tags(&mut rows, &cache, &definitions, "C:/dir/");
+
+        assert!(rows[0].tag_ids.is_empty());
     }
 
     #[test]
@@ -7368,6 +7473,170 @@ mod tests {
 
         fn probe_len(path: &std::path::Path) -> usize {
             std::fs::read_dir(path).map(|it| it.count()).unwrap_or(0)
+        }
+    }
+
+    /// Prices `decorate_tags` when a warm tag cache meets streamed batches:
+    /// `decorate_rows` calls it once per batch and each call rebuilds the
+    /// by-name map from the whole cache. Compares the empty cache, the visible
+    /// screen's 512 cached paths, and a full 120,000-path cache, both over the
+    /// real head + doubling batch sequence and in one whole-list pass.
+    ///
+    /// ```text
+    /// cargo test -p dae-qt --lib --release -- --ignored --nocapture \
+    ///   reports_the_cost_of_tag_patching
+    /// ```
+    #[test]
+    #[ignore = "prints the tag decoration cost; run with --release --ignored --nocapture"]
+    fn reports_the_cost_of_tag_patching() {
+        use dae_core::fs::tags::TagDefinition;
+        use std::time::{Duration, Instant};
+
+        const COUNT: usize = 120_000;
+        let base = "K:/bench/";
+        let definitions = vec![TagDefinition {
+            id: "work".to_owned(),
+            name: "Work".to_owned(),
+            color: "#111111".to_owned(),
+        }];
+        let names: Vec<String> = (0..COUNT)
+            .map(|index| format!("file-{index:06}.txt"))
+            .collect();
+        let mut rows: Vec<StoredRow> = names
+            .iter()
+            .map(|name| {
+                StoredRow::from_entry(&entry(&format!("{base}{name}")), base)
+            })
+            .collect();
+        let cache = |count: usize| -> HashMap<String, Vec<String>> {
+            names[..count]
+                .iter()
+                .map(|name| (format!("{base}{name}"), vec!["work".to_owned()]))
+                .collect()
+        };
+        let empty: HashMap<String, Vec<String>> = HashMap::new();
+        let visible = cache(512);
+        let full = cache(COUNT);
+
+        // The model receives the 512-row head, then doubling batches up to 8192.
+        let mut spans = Vec::new();
+        let mut start = 0usize;
+        let mut size = 512usize;
+        while start < COUNT {
+            let end = (start + size).min(COUNT);
+            spans.push((start, end));
+            start = end;
+            size = (size * 2).min(8192);
+        }
+        let run = |rows: &mut [StoredRow],
+                   cache: &HashMap<String, Vec<String>>,
+                   per_batch: bool| {
+            if per_batch {
+                for &(start, end) in &spans {
+                    decorate_tags(&mut rows[start..end], cache, &definitions, base);
+                }
+            } else {
+                decorate_tags(rows, cache, &definitions, base);
+            }
+        };
+        fn median(mut body: impl FnMut()) -> f64 {
+            body();
+            let mut samples: Vec<Duration> = Vec::new();
+            for _ in 0..7 {
+                let started = Instant::now();
+                body();
+                samples.push(started.elapsed());
+            }
+            samples.sort();
+            samples[samples.len() / 2].as_secs_f64() * 1e3
+        }
+
+        println!("\n{COUNT} rows, {} batches:", spans.len());
+        for (label, cache, per_batch) in [
+            ("empty cache, per batch", &empty, true),
+            ("visible 512 cache, per batch", &visible, true),
+            ("full 120k cache, per batch", &full, true),
+            ("visible 512 cache, one pass", &visible, false),
+            ("full 120k cache, one pass", &full, false),
+        ] {
+            let ms = median(|| {
+                run(&mut rows, cache, per_batch);
+                std::hint::black_box(&rows);
+            });
+            println!("  {label:<32} {ms:>8.3} ms");
+        }
+    }
+
+    /// Prices the Qt-side half of a watcher patch: resolving 1/8/64 requested
+    /// children against a 120,000-row listing with `plan_patch`, after the core
+    /// has stat'ed the names. `replace` changes metadata on existing rows and
+    /// `insert` asks for children the listing does not have yet.
+    ///
+    /// ```text
+    /// cargo test -p dae-qt --lib --release -- --ignored --nocapture \
+    ///   reports_the_cost_of_planning_a_watcher_patch
+    /// ```
+    #[test]
+    #[ignore = "prints the watcher patch plan cost; run with --release --ignored --nocapture"]
+    fn reports_the_cost_of_planning_a_watcher_patch() {
+        use std::time::{Duration, Instant};
+
+        const COUNT: usize = 120_000;
+        let base = "K:/bench/";
+        let rows: Vec<StoredRow> = (0..COUNT)
+            .map(|index| {
+                StoredRow::from_entry(
+                    &entry(&format!("{base}file-{index:06}.txt")),
+                    base,
+                )
+            })
+            .collect();
+        let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        fn median(mut body: impl FnMut()) -> f64 {
+            body();
+            let mut samples: Vec<Duration> = Vec::new();
+            for _ in 0..7 {
+                let started = Instant::now();
+                body();
+                samples.push(started.elapsed());
+            }
+            samples.sort();
+            samples[samples.len() / 2].as_secs_f64() * 1e3
+        }
+
+        println!("\n{COUNT} rows:");
+        for count in [1usize, 8, 64] {
+            let requested: Vec<String> = (0..count)
+                .map(|index| names[index * names.len() / count].clone())
+                .collect();
+            let entries: Vec<Option<DirectoryEntry>> = requested
+                .iter()
+                .map(|name| {
+                    let mut changed = entry(&format!("{base}{name}"));
+                    changed.size = Some(4_096);
+                    Some(changed)
+                })
+                .collect();
+            let ms = median(|| {
+                let patch = plan_patch(&rows, base, &requested, &entries)
+                    .expect("a metadata change patches in place");
+                std::hint::black_box(patch);
+            });
+            println!("  replace {count:>2}  {ms:>8.3} ms");
+
+            let requested: Vec<String> = (0..count)
+                .map(|index| format!("new-{index:06}.txt"))
+                .collect();
+            let entries: Vec<Option<DirectoryEntry>> = requested
+                .iter()
+                .map(|name| Some(entry(&format!("{base}{name}"))))
+                .collect();
+            let ms = median(|| {
+                let patch = plan_patch(&rows, base, &requested, &entries)
+                    .expect("new children patch in place");
+                std::hint::black_box(patch);
+            });
+            println!("  insert  {count:>2}  {ms:>8.3} ms");
         }
     }
 }

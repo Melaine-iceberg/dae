@@ -29,6 +29,10 @@ use crate::ghostty_vt::{
 
 const SCROLLBACK_LINES: usize = 10_000;
 
+/// Bytes read from the PTY master per call. The reader parses one chunk under
+/// the terminal lock before waking the UI.
+const READ_BUFFER_BYTES: usize = 16 * 1024;
+
 /// Cell attribute bits, mirrored by the Qt painter.
 pub const FLAG_BOLD: u8 = 1 << 0;
 pub const FLAG_ITALIC: u8 = 1 << 1;
@@ -403,7 +407,7 @@ impl TerminalSession {
             let notify = Arc::clone(&notify);
             let render_held = Arc::clone(&render_held);
             move || {
-                let mut buffer = [0u8; 16 * 1024];
+                let mut buffer = [0u8; READ_BUFFER_BYTES];
                 let mut hold_since: Option<Instant> = None;
                 loop {
                     match reader.read(&mut buffer) {

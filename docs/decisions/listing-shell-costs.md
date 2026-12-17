@@ -214,7 +214,10 @@ n 次比较，**结构推断**，未单独计时）。
   `a.txt / b-renamed.txt / d-new.txt`，滚动位置与选中未动。
 - 没有测时间：省掉的是一次整目录枚举（12 万条 ≈55 ms，仓库 bench）加 §2 的重排，
   这是结构上的结论，不是这一轮量出来的——§9 量的是“打开 12 万条目录”，不是
-  watcher 刷新；后者的整段仍未单独计时，延后条件记在 §9.1。
+  watcher 刷新；后者的整段仍未单独计时，延后条件记在 §9.1。2026-12-17 已在
+  [`backend-performance-opportunities.md`](backend-performance-opportunities.md)
+  §14 补测：12 万条目目录 `stat_named_children` 64 名 0.60 ms、全量重读 80.3 ms；
+  同时修掉 `plan_patch` 对每个新子项扫全表的残留开销（64 新子项 315 → 5.4 ms）。
 
 ### 4.4 仍然重读的情况
 
@@ -482,7 +485,7 @@ n 次比较，**结构推断**，未单独计时）。
 
 | 路径 | 已知的 | 为什么现在不测 | 回来测的条件 |
 |---|---|---|---|
-| watcher 补丁（§4.3） | 省掉一次整目录枚举（12 万条 ≈55 ms，仓库 bench）加 §2 的完成重排；`plan_patch` 的单测与 app 冒烟已覆盖行为 | 需要可重复的外部事件流（批量改名/下载）才能定时；这条路径的风险是正确性（退回重读）而不是单次成本，正确性已有测试 | 大目录的改名/下载仍卡顿；150 ms 防抖或 `PATCH_LIMIT` 改动；watcher 后端换实现 |
+| watcher 补丁（§4.3） | 省掉一次整目录枚举（12 万条 ≈55 ms，仓库 bench）加 §2 的完成重排；`plan_patch` 的单测与 app 冒烟已覆盖行为；2026-12-17 已补测（[`backend-performance-opportunities.md`](backend-performance-opportunities.md) §14）：12 万条目 `stat_named_children` 64 名 0.60 ms vs 重读 80.3 ms，`plan_patch` 64 个新子项修复后 5.4 ms | 需要可重复的外部事件流（批量改名/下载）才能定时；这条路径的风险是正确性（退回重读）而不是单次成本，正确性已有测试 | 大目录的改名/下载仍卡顿；150 ms 防抖或 `PATCH_LIMIT` 改动；watcher 后端换实现 |
 | `Glyph` 重绘（§7） | 创建期 Canvas→Rectangle 的 A/B 无差异（`qml-aot.md` §7）；悬停/选中改 tint 会 `requestPaint`，`onPaint` 里 `d.match(...)` 每次重新分词 | 只有 `themed` 图标的悬停/选中会触发，没有为它造过悬停/框选的计时场景；qmlprofiler 需要单独开 `painting` 场景 | 悬停或框选整屏时掉帧；准备把 Glyph 换成 Rectangle 或缓存绘制前要基线 |
 
 > §5.3 的“没有计时”不在这张表里：它省的是逐行跨 FFI，量级按行数线性，
@@ -596,7 +599,7 @@ app 内实测（release，100 000 行 `1..100000`，同样是 4 s 完成）：
 - **列表视图在 grid/column 模式下也常驻**：那两种模式下 list 的 165 个 delegate
   仍随 reset 重建。要等 `list.` 的引用面收窄（滚动恢复、框选、前缀都直接读它）
   才能同样 `LazySurface` 化。留在 §7。
-- **watcher 刷新**：§4.3 的整段仍未计时（§9.1）；§10 量的是打开路径。
+- **watcher 刷新**：§4.3 的整段已于 2026-12-17 补测（[`backend-performance-opportunities.md`](backend-performance-opportunities.md) §14）；§10 量的是打开路径。
 - **预览去抖**：`PreviewPanel.showPaths` 只在恰好 1 项时 `open`，多选是 `clear`；
   grid 方向键只移动光标、不改选区，连按 3 s 的 CPU 增量约 0.03 s。没有量到
   帧成本，不做。
@@ -674,7 +677,8 @@ Qt 线程：标签排序/分组触发时 12 万条会冻住数秒。改为 `tag_
 ### 11.7 没动的
 
 `data()` 逐次格式化（§7 已量过、两头都亏）、`set_filters` 全量重读（过滤在
-插入期丢行，内存重过滤是另一套架构）、`decorate_tags` 每批重建 by_name
-（仅标签缓存非空时，M1 已验收）、行内 TextMetrics 链与 transferSet（量级小
-或瞬态）。时间列 tooltip 被行级 MouseArea 抢 hover 是**既有行为**（ToolTip
-声明在 MouseArea 之下），本轮未改其层级。
+插入期丢行，内存重过滤是另一套架构）、行内 TextMetrics 链与 transferSet
+（量级小或瞬态）。`decorate_tags` 已不再每批重建 `by_name`（2026-12-17，
+[`backend-performance-opportunities.md`](backend-performance-opportunities.md) §14：
+12 万全缓存 × 18 批 608 → 50 ms）。时间列 tooltip 被行级 MouseArea 抢 hover
+是**既有行为**（ToolTip 声明在 MouseArea 之下），本轮未改其层级。
