@@ -2179,6 +2179,114 @@
     </message>
 </context>
 <context>
+    <name>FilePicker</name>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>覆盖</source>
+        <translation>覆蓋</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>保存</source>
+        <translation>儲存</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>选择</source>
+        <translation>選擇</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件夹不存在</source>
+        <translation>資料夾不存在</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请选择文件夹</source>
+        <translation>請選擇資料夾</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>正在读取文件夹…</source>
+        <translation>正在讀取資料夾…</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请选择一个文件</source>
+        <translation>請選擇一個檔案</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请输入文件名</source>
+        <translation>請輸入檔名</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件名无效</source>
+        <translation>檔名無效</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>已存在同名文件夹</source>
+        <translation>已存在同名資料夾</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>“%1”已存在，再次点击“覆盖”替换它</source>
+        <translation>「%1」已存在，再次點擊「覆蓋」即可取代</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>读取中…</source>
+        <translation>讀取中…</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>这个文件夹是空的</source>
+        <translation>這個資料夾是空的</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>没有匹配的项目</source>
+        <translation>沒有相符的項目</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件名</source>
+        <translation>檔名</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>主目录</source>
+        <translation>主目錄</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>根目录</source>
+        <translation>根目錄</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>隐藏文件</source>
+        <translation>隱藏檔案</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>上一级</source>
+        <translation>上一級</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>当前文件夹</source>
+        <translation>當前資料夾</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>取消</source>
+        <translation>取消</translation>
+    </message>
+</context>
+<context>
     <name>FilterMenu</name>
     <message>
         <location filename="../FilterMenu.qml" line="38"/>

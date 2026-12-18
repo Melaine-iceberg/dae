@@ -29,6 +29,12 @@ FocusScope {
     /// Whether this session can blur a window behind it (Wayland only). The
     /// Windows materials are resolved per build by the native side.
     property bool blurSupported: true
+    /// Linux's in-shell picker, supplied by ShellWindow. The native dialogs at
+    /// the bottom of this file remain the Windows implementation; a standalone
+    /// host that leaves this null falls back to them.
+    property var filePicker: null
+    readonly property bool customFilePicker: Qt.platform.os === "linux"
+        && root.filePicker !== null
 
     Keys.onTabPressed: function (event) {
         event.accepted = DialogFocus.cycle(root, true)
@@ -2420,7 +2426,7 @@ FocusScope {
                                     Accessible.name: qsTr("选择背景图片")
                                     anchors.fill: parent
                                     hoverEnabled: true
-                                    onClicked: backgroundDialog.open()
+                                    onClicked: root.chooseBackgroundImage()
                                 }
                             }
 
@@ -4084,11 +4090,11 @@ FocusScope {
 
                     SecondaryButton {
                         label: qsTr("导出…")
-                        onClicked: tagExportDialog.open()
+                        onClicked: root.chooseTagExport()
                     }
                     SecondaryButton {
                         label: qsTr("导入…")
-                        onClicked: tagImportDialog.open()
+                        onClicked: root.chooseTagImport()
                     }
                     SecondaryButton {
                         label: qsTr("重建索引")
@@ -4566,6 +4572,61 @@ FocusScope {
         else if (text.startsWith("file://"))
             text = text.substring(7)
         return decodeURIComponent(text)
+    }
+
+    /// Starts the image picker where people keep images: XDG's `Pictures`
+    /// when it exists, otherwise the home folder. Localized user-dirs names
+    /// are not guessed; the home fallback covers them.
+    function picturesFolder(): string {
+        const home = String(Workspace.homeDirectory || "").replace(/[\\/]+$/, "")
+        if (home === "")
+            return ""
+        const pictures = home + "/Pictures"
+        return Workspace.pathIsDirectory(pictures) ? pictures : home
+    }
+
+    function chooseBackgroundImage(): void {
+        if (!root.customFilePicker) {
+            backgroundDialog.open()
+            return
+        }
+        root.filePicker.pick({
+            title: qsTr("选择背景图片"),
+            mode: "open",
+            nameFilters: [qsTr("图片") + " (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"],
+            startFolder: root.picturesFolder()
+        }, function (path) {
+            ExplorerPrefs.setString("backgroundImage", path)
+        })
+    }
+
+    function chooseTagImport(): void {
+        if (!root.customFilePicker) {
+            tagImportDialog.open()
+            return
+        }
+        root.filePicker.pick({
+            title: qsTr("导入标签定义"),
+            mode: "open",
+            nameFilters: [qsTr("标签定义") + " (*.toml)"]
+        }, function (path) {
+            root.importTags(path)
+        })
+    }
+
+    function chooseTagExport(): void {
+        if (!root.customFilePicker) {
+            tagExportDialog.open()
+            return
+        }
+        root.filePicker.pick({
+            title: qsTr("导出标签定义"),
+            mode: "save",
+            defaultSuffix: "toml",
+            nameFilters: [qsTr("标签定义") + " (*.toml)"]
+        }, function (path) {
+            root.exportTags(path)
+        })
     }
 
     FileDialog {

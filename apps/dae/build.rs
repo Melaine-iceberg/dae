@@ -97,6 +97,7 @@ const QML_FILES: &[(&str, &str)] = &[
     // `Shimmer.qml` loads this baked shader by relative URL.
     ("../../qml/shaders/shimmer.frag.qsb", "qml/shaders/shimmer.frag.qsb"),
     ("../../qml/MoveToDialog.qml", "qml/MoveToDialog.qml"),
+    ("../../qml/FilePicker.qml", "qml/FilePicker.qml"),
     ("../../qml/LocksmithDialog.qml", "qml/LocksmithDialog.qml"),
     ("../../qml/OpenWithDialog.qml", "qml/OpenWithDialog.qml"),
     ("../../qml/SettingsPanel.qml", "qml/SettingsPanel.qml"),

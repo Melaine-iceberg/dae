@@ -2179,6 +2179,114 @@
     </message>
 </context>
 <context>
+    <name>FilePicker</name>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>覆盖</source>
+        <translation>Overwrite</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>保存</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>选择</source>
+        <translation>Select</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件夹不存在</source>
+        <translation>The folder does not exist</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请选择文件夹</source>
+        <translation>Choose a folder</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>正在读取文件夹…</source>
+        <translation>Reading folder…</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请选择一个文件</source>
+        <translation>Choose a file</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>请输入文件名</source>
+        <translation>Enter a file name</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件名无效</source>
+        <translation>Invalid file name</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>已存在同名文件夹</source>
+        <translation>A folder with that name already exists</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>“%1”已存在，再次点击“覆盖”替换它</source>
+        <translation>“%1” already exists. Click “Overwrite” again to replace it.</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>读取中…</source>
+        <translation>Loading…</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>这个文件夹是空的</source>
+        <translation>This folder is empty</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>没有匹配的项目</source>
+        <translation>No matching items</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件名</source>
+        <translation>File name</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>主目录</source>
+        <translation>Home</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>根目录</source>
+        <translation>Root</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>隐藏文件</source>
+        <translation>Hidden files</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>上一级</source>
+        <translation>Go up</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>当前文件夹</source>
+        <translation>Current folder</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+</context>
+<context>
     <name>FilterMenu</name>
     <message>
         <location filename="../FilterMenu.qml" line="38"/>

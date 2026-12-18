@@ -576,6 +576,7 @@ Window {
         || updateDialog.shown || transferConflict.shown || transferQueue.shown
         || statusCenter.shown || gitPanel.shown || quickPreview.open
         || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
+        || filePickerLayer.shown
         || locksmithDialog.shown || duplicateFinderDialog.shown || checksumDialog.shown
         || spaceAnalyzerDialog.shown || workspaceManagerDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
@@ -2718,6 +2719,30 @@ Window {
         return decodeURIComponent(text)
     }
 
+    function applyTemplatesDirectory(path: string): void {
+        Workspace.setTemplatesDirectory(path)
+        if (Workspace.lastError !== "")
+            toast.show(qsTr("无法更新模板文件夹：%1")
+                       .arg(root.localizeBackend(Workspace.lastError)), true)
+        else
+            toast.show(qsTr("模板文件夹已更新"), false)
+    }
+
+    /// Linux draws its own picker; the native FolderDialog stays for platforms
+    /// that ship a system file manager.
+    function chooseTemplatesFolder(): void {
+        if (Qt.platform.os === "linux") {
+            filePickerLayer.pick({
+                title: qsTr("选择模板文件夹"),
+                mode: "folder"
+            }, function (path) {
+                root.applyTemplatesDirectory(path)
+            })
+            return
+        }
+        templateFolderDialog.open()
+    }
+
     function startCompress(format, encrypted) {
         const paths = root.currentSelection()
         const destination = root.contextDirectory()
@@ -4660,8 +4685,8 @@ Window {
             return
         }
         if (id === "chooseTemplates") {
-            templateFolderDialog.open()
             root.clearContext()
+            root.chooseTemplatesFolder()
             return
         }
         if (id === "templateNone") {
@@ -7452,6 +7477,7 @@ Window {
                                 isMac: root.isMac
                                 shortcutMap: root.shortcutMap
                                 blurSupported: chrome.blurSupported
+                                filePicker: filePickerLayer
                             }
                         }
 
@@ -8707,6 +8733,30 @@ Window {
     }
 
     LazySurface {
+        id: filePickerLayer
+        anchors.fill: parent
+        z: 1008
+        surface: Component {
+            FilePicker {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+
+                onClosed: root.modalClosed()
+            }
+        }
+        function pick(options: var, onAccepted: var): void {
+            const picker = instantiate()
+            if (picker !== null)
+                picker.pick(options, onAccepted)
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
         id: locksmithDialog
         anchors.fill: parent
         z: 1008
@@ -9584,6 +9634,8 @@ Window {
                 bulkRenameDialog.close()
             else if (moveToDialog.shown)
                 moveToDialog.close()
+            else if (filePickerLayer.shown)
+                filePickerLayer.close()
             else if (locksmithDialog.shown)
                 locksmithDialog.close()
             else if (duplicateFinderDialog.shown)
@@ -9747,15 +9799,7 @@ Window {
         id: templateFolderDialog
         title: qsTr("选择模板文件夹")
 
-        onAccepted: {
-            const path = root.localPath(selectedFolder)
-            Workspace.setTemplatesDirectory(path)
-            if (Workspace.lastError !== "")
-                toast.show(qsTr("无法更新模板文件夹：%1")
-                           .arg(root.localizeBackend(Workspace.lastError)), true)
-            else
-                toast.show(qsTr("模板文件夹已更新"), false)
-        }
+        onAccepted: root.applyTemplatesDirectory(root.localPath(selectedFolder))
     }
 
     Connections {
