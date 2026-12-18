@@ -3,3 +3,12 @@
 # endings, which bash reads as part of the command (`set: pipefail:
 # invalid option name`). Keep them LF everywhere.
 *.sh text eol=lf
+
+# Third-party tree-sitter grammars: generated C parser tables and upstream
+# highlight queries, compiled by build.rs but not project source. Keep them
+# in the repo; only keep them out of GitHub's language statistics.
+crates/dae-qt/assets/grammars/** linguist-vendored=true
+# Vendored ghostty-vt C API headers and prebuilt library.
+crates/dae-core/ghostty-vt/** linguist-vendored=true
+# Generated Wayland protocol glue.
+crates/dae-qt/cpp/wayland/ext-background-effect-v1-protocol.c linguist-generated=true
