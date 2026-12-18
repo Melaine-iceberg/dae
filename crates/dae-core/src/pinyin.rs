@@ -196,6 +196,38 @@ fn push_syllables(ch: char, out: &mut Vec<&'static str>) -> bool {
     !out.is_empty()
 }
 
+/// Whether `ch` can consume the first byte of an ASCII needle at the start
+/// of a match. Cheap rejection avoids allocating the DP tables for the many
+/// starts whose first character cannot possibly match.
+fn first_char_can_start(ch: char, first: u8) -> bool {
+    if ch.is_ascii() {
+        return ch.to_ascii_lowercase() as u8 == first;
+    }
+    let mut has_syllable = false;
+    if let Ok(pos) = POLYPHONIC.binary_search_by_key(&ch, |(key, _)| *key) {
+        has_syllable = true;
+        if POLYPHONIC[pos]
+            .1
+            .iter()
+            .any(|syl| syl.as_bytes()[0] == first)
+        {
+            return true;
+        }
+    }
+    if let Some(primary) = primary_syllable(ch) {
+        has_syllable = true;
+        if primary.as_bytes()[0] == first {
+            return true;
+        }
+    }
+    if has_syllable {
+        return false;
+    }
+    // Non-Hanzi non-ASCII literal: only a lowercase expansion that starts with
+    // an ASCII byte can match the ASCII needle.
+    matches!(ch.to_lowercase().next(), Some(lower) if lower.is_ascii() && lower as u8 == first)
+}
+
 /// Core DP/backtracking matcher over `chars[ci..]` matching `needle[ni..]`.
 ///
 /// Each Hanzi may consume either:
@@ -211,6 +243,9 @@ fn match_chars_from(chars: &[char], start_char: usize, needle: &[u8]) -> bool {
         return true;
     }
     if n == 0 {
+        return false;
+    }
+    if !first_char_can_start(chars[start_char], needle[0]) {
         return false;
     }
 
@@ -308,9 +343,7 @@ fn literal_contains(haystack: &str, needle: &str) -> bool {
         if h.len() < ned.len() {
             return false;
         }
-        return h
-            .windows(ned.len())
-            .any(|w| w.eq_ignore_ascii_case(ned));
+        return h.windows(ned.len()).any(|w| w.eq_ignore_ascii_case(ned));
     }
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
@@ -324,6 +357,16 @@ pub fn matches_prefix(name: &str, needle: &str) -> bool {
     let needle = needle.trim_matches('\0');
     if needle.is_empty() {
         return true;
+    }
+    if name.is_ascii() && needle.is_ascii() {
+        if name.len() < needle.len() {
+            return false;
+        }
+        if name.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes()) {
+            return true;
+        }
+        // An all-ASCII name has no Hanzi for the Pinyin matcher to match.
+        return false;
     }
     let lowered_needle = needle.to_lowercase();
     if name.to_lowercase().starts_with(&lowered_needle) {
@@ -344,15 +387,15 @@ pub fn matches_query(haystack: &str, query: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    if tokens.is_empty() {
-        return true;
-    }
-
     let mut chars_cache: Option<Vec<char>> = None;
-    for token in tokens {
+    for token in trimmed.split_whitespace() {
         if literal_contains(haystack, token) {
             continue;
+        }
+        // An all-ASCII haystack has no Hanzi. Every token can then only match
+        // literally, which `literal_contains` already ruled out.
+        if haystack.is_ascii() {
+            return false;
         }
         let lowered = token.to_ascii_lowercase();
         if !lowered.is_ascii() || lowered.is_empty() {
@@ -468,6 +511,13 @@ mod tests {
         assert!(matches_query("2026_项目总结_final.pdf", "2026 xmzj"));
         assert!(matches_query("2026_项目总结_final.pdf", "pdf"));
         assert!(!matches_query("个人文档.docx", "gr xm"));
+        // ASCII haystacks cannot gain a Pinyin match after the literal miss,
+        // while non-ASCII literal folding still works.
+        assert!(!matches_query("Bundle-00001.txt", "asset-"));
+        assert!(matches_query("README.md", "readme"));
+        assert!(matches_query("Éclair.txt", "éclair"));
+        assert!(matches_query("重命名", "cmm"));
+        assert!(matches_query("重命名", "zmm"));
     }
 
     #[test]

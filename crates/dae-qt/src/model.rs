@@ -623,8 +623,7 @@ impl RowFilter {
             return false;
         }
         if let Some(needle) = &self.name
-            && !(ascii_fold_contains(&row.name, needle)
-                || dae_core::pinyin::matches_query(&row.name, needle))
+            && !row_name_matches_needle(&row.name, needle)
         {
             return false;
         }
@@ -889,6 +888,27 @@ fn ascii_fold_contains(haystack: &str, needle: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Name-chip predicate. The needle is folded by [`set_filters`]; an all-ASCII
+/// name/needle pair has no Hanzi for the Pinyin matcher to match, so every
+/// whitespace-separated token is just an ASCII-folded substring. Skipping
+/// `matches_query` avoids repeating that scan and the Pinyin bookkeeping for
+/// every non-matching row.
+fn row_name_matches_needle(name: &str, needle: &str) -> bool {
+    if name.is_ascii() && needle.is_ascii() {
+        if !needle
+            .as_bytes()
+            .iter()
+            .any(|byte| byte.is_ascii_whitespace())
+        {
+            return ascii_fold_contains(name, needle);
+        }
+        return needle
+            .split_whitespace()
+            .all(|token| ascii_fold_contains(name, token));
+    }
+    ascii_fold_contains(name, needle) || dae_core::pinyin::matches_query(name, needle)
 }
 
 /// The fields the ordering rules read. Implemented by [`StoredRow`] and by the
@@ -6392,6 +6412,52 @@ mod tests {
                 "{count:>7} names: allocating {:>7.1} ms, folded {:>7.1} ms",
                 allocating / 5.0,
                 folding / 5.0
+            );
+        }
+    }
+
+    /// Where the in-memory name filter spends its time over a large listing.
+    /// Ignored by default; the documented 120,000-row listing is the "huge"
+    /// fixture shape (ASCII `Bundle-…` names, no `asset-` hits). Run with:
+    ///
+    /// ```text
+    /// cargo test -p dae-qt --lib --release -- --ignored --nocapture \
+    ///   reports_the_cost_of_filtering_rows_by_name
+    /// ```
+    #[test]
+    #[ignore = "prints the name filter cost; run with --release --ignored --nocapture"]
+    fn reports_the_cost_of_filtering_rows_by_name() {
+        let count = 120_000usize;
+        let raw: Vec<StoredRow> = (0..count)
+            .map(|index| {
+                stored(
+                    &format!("Bundle-{index:05}.txt"),
+                    EntryKind::File,
+                    1024,
+                    1_794_000_000_000,
+                    false,
+                )
+            })
+            .collect();
+        let order = ViewOrder::default();
+        let decorate = FilterDecorate::default();
+        for needle in ["asset-", "bundle-", "bd"] {
+            let filter = RowFilter {
+                name: Some(needle.to_owned()),
+                ..RowFilter::default()
+            };
+            let mut times = Vec::with_capacity(5);
+            let mut kept = 0usize;
+            for _ in 0..5 {
+                let started = std::time::Instant::now();
+                kept = filter_rows_for_listing(&raw, &filter, order, &decorate, true).len();
+                times.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|left, right| left.total_cmp(right));
+            println!(
+                "name filter {needle:?}: {kept} kept, median {:.2} ms, max {:.2} ms",
+                times[times.len() / 2],
+                times[times.len() - 1]
             );
         }
     }

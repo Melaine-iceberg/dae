@@ -429,7 +429,7 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 | name → `asset-` | 123.3 ms | **78.6 ms** | −36% | 68.1 ms |
 | name → 清空 | 67.8 ms | **24.0 ms** | −65% | 21.6 ms |
 
-名称筛选的内部 worker 时间较高（约 68 ms），因为 12 万行逐行走拼音/ASCII 匹配；仍比整目录重读 + 路径解析 + 模型更新更快。
+名称筛选的内部 worker 时间较高（约 68 ms），因为 12 万行逐行走拼音/ASCII 匹配；仍比整目录重读 + 路径解析 + 模型更新更快（2026-12-18 已优化纯 ASCII 名称的未命中路径，见 §12.5）。
 
 **SFTP 目录**（本机临时 asyncssh SFTP 服务器，chroot `K:/dae-listing-bench/sftp-mixed`，8,000 文件 + 80 目录；应用通过保存的 `sftp://127.0.0.1:2222` 连接真实浏览）：
 
@@ -459,6 +459,25 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 - 平铺（flattened）、树模式（tree mode）和对比 diff-only 视图不走内存筛选缓存，仍用既有 reload；有筛选启动时流式收集的原始行缓存按完成时的顺序标记为未知（首次/后续切换由 worker 排序）；若以后需要降低带筛选启动的排序成本，可在完成时对缓存做一次后台排序。
 - watcher 事件在筛选激活时仍走原有 reload（刷新会重建缓存）；补丁路径只覆盖默认筛选/无即时筛选视图，本次未改变。远程轮询 watcher 本身仍按既有 4 s→30 s 退避请求后端，不属于筛选切换请求。
 - 缓存预算按行数与结构估算字节限制；大数据集超过上限会回退重读（保持有界），未实现 LRU 或按行数动态扩容。
+
+### 12.5 名称筛选：ASCII 行不再进入拼音 DP（2026-12-18）
+
+- **改动**（[`pinyin.rs`](../../crates/dae-core/src/pinyin.rs)、[`model.rs`](../../crates/dae-qt/src/model.rs)）：
+  - `matches_query` 不再为每次调用收集 `tokens: Vec`；某个 token 的 `literal_contains` 已失败且 haystack 全 ASCII 时直接返回 `false`（没有汉字，拼音匹配不可能补出命中）。进入 DP 前先做首字符可行性检查（ASCII 比小写字节、汉字按主/多音音节首字母），不再为不可能匹配的起点分配 `visited`/stack 表。
+  - `matches_prefix` 对全 ASCII 的 name/needle 用 `eq_ignore_ascii_case` 做前缀比较，失败直接返回 `false`，不构建小写字符串与 `chars` 数组。
+  - `RowFilter::keeps` 抽出 `row_name_matches_needle`：全 ASCII 的 name/needle 直接按空白 token 做 `ascii_fold_contains`（先判是否含空白，避免每行构造迭代器），不再为每个未命中行进拼音 matcher；混合/非 ASCII 名称保持原 `ascii_fold_contains || pinyin::matches_query` 语义。即时筛选 `/` 与名称筛选共用 `matches_query`，一并受益。
+  - 新增可复测基准 `model::tests::reports_the_cost_of_filtering_rows_by_name`（12 万行 `Bundle-…`，5 次中位）。
+- **实测**：
+  - 同一基准 debug 二进制（改动前/后，`QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib reports_the_cost_of_filtering_rows_by_name -- --ignored --nocapture`）：
+
+    | 名称筛选 | 改动前 | 改动后 | 变化 |
+    |---|---:|---:|---:|
+    | `asset-`（0 命中） | 982.76 ms | **37.00 ms** | **−96%** |
+    | `bd`（0 命中） | 997.71 ms | **42.25 ms** | **−96%** |
+    | `bundle-`（全命中） | 43.38 ms | 58.34 ms | +15 ms（debug 下每行 ASCII/空白判断的未优化开销） |
+
+  - release 当前构建（`--release` 同上）：`asset-` **2.86 ms**、`bd` **3.08 ms**、`bundle-` **19.10 ms**。§12.2 改动前应用内 release worker 基线为 **68.1 ms**（120k 行真实 fixture，名称 `asset-`）；合成基准的 `asset-` 2.86 ms 与该基线同量级，约 **24×** 下降（harness 不同，绝对值供参考）。
+- **检查**：`cargo test -p dae-core --lib pinyin:: -- --test-threads=1`：5 passed；`QMAKE=... cargo test --offline -p dae-qt --lib -- --test-threads=1`：**298 passed / 0 failed / 6 ignored**；`rustfmt --edition 2024 --check crates/dae-core/src/pinyin.rs` 通过。
 
 ---
 
