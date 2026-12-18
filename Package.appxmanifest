@@ -84,10 +84,22 @@
               <desktop4:Verb Id="OpenWithDae"
                              Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
             </desktop4:ItemType>
-            <!-- Folders, drives and the desktop background need desktop10
-                 (Windows 11 22H2); the toolbar-style `*` entry above covers
-                 files on older builds. -->
+            <!-- Folders, folder backgrounds, drives and the desktop background
+                 need desktop10 (Windows 11 22H2); the toolbar-style `*` entry
+                 above covers files on older builds. -->
             <desktop10:ItemType Type="Directory">
+              <desktop10:Verb Id="OpenWithDae"
+                              Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
+            </desktop10:ItemType>
+            <desktop10:ItemType Type="Directory\Background">
+              <desktop10:Verb Id="OpenWithDae"
+                              Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
+            </desktop10:ItemType>
+            <desktop10:ItemType Type="Drive">
+              <desktop10:Verb Id="OpenWithDae"
+                              Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
+            </desktop10:ItemType>
+            <desktop10:ItemType Type="DesktopBackground">
               <desktop10:Verb Id="OpenWithDae"
                               Clsid="B6B3F5F3-7C3B-4A1E-9A3E-2F0C7D1B8E42" />
             </desktop10:ItemType>

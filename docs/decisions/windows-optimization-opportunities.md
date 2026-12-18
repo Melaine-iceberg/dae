@@ -1,6 +1,6 @@
 # Windows 平台专项优化机会清单（性能、文件系统与 Shell 生态）
 
-> **日期：2026-12-07 · 基线：`17e650c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/` + `Package.appxmanifest`） · 状态：审计与规划稿（待按优先级拆项实测落地）**
+> **日期：2026-12-07 · 基线：`17e650c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/` + `Package.appxmanifest`） · 状态：P0–P3 已实施（2026-12-08，`774be92`/`7b3513d`/`d85ac2c`/`7110021`）；功能/安全项复核见 §6（2026-12-18）**
 > 本文延续 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)（2026-12-02，`af49438` 基线）的调研成果，基于当前 `main` 代码走查，梳理 Windows 端在**索引与回收站性能短板、Cloud Files 按需文件安全边界、Windows Shell / Win11 生态集成、系统监听与工程分发**方面仍可开展的专项优化机会。
 >
 > 与 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`completion-io.md`](completion-io.md)、[`windows-directory-enumeration.md`](windows-directory-enumeration.md)、[`search-index.md`](search-index.md)、[`permission-failures.md`](permission-failures.md)、[`../product-audit-and-roadmap.md`](../product-audit-and-roadmap.md) 保持分工一致：已落地基线和已实测否决项不再重复投入，下文每一项均列明当前代码位置、具体根因、改造思路与验收标准。
@@ -213,3 +213,27 @@
    - UAC 命名管道改造、MSIX 清单增强与 Minidump / PDB 诊断闭环。
 
 > 每项性能改造前均建议按 `bench/` 既有规范补设微基准与真机 A/B 对照（覆盖 NTFS 与 ReFS / OneDrive 场景），避免引入类似 [`completion-io.md`](completion-io.md) 或 `COPY_FILE_NO_BUFFERING` 的负优化。
+
+---
+
+## 6. 功能与安全项落地复核（2026-12-18）
+
+§2–§4 的 P1–P3 已在 2026-12-08 的四个提交中落地，不再作为待拆项；复核时补齐的缺口与验证边界如下。
+
+### 6.1 Shell 扩展与 MSIX 右键菜单
+
+- `crates/dae-core/src/fs/shell_commands/windows.rs`：Packaged `IExplorerCommand` 的 `EnumSubCommands()` 递归展开、静态 `SubCommands` / `ExtendedSubCommandsKey`、传统 `IContextMenu`（`HKCR\...\shellex\ContextMenuHandlers`，专属 STA 线程 + `catch_unwind`）、`Directory\Background`、UTF-16LE manifest 解码、`install_roots()` 每次扫描刷新；单元测试覆盖 manifest 解析、item type 匹配与嵌套结构。
+- 打包侧 `crates/dae-qt/src/explorer_command.rs` + `Package.appxmanifest` 提供 `-ExplorerCommand` ExeServer；本次复核补齐 `desktop10:ItemType` 的 `Directory\Background`、`Drive`、`DesktopBackground`（Win11 22H2+，其余系统忽略该命名空间），与 `*` / `Directory` 共用同一个 `OpenWithDae` CLSID。
+- 边界：传统 `IContextMenu` 与 Explorer 契约一致，在 dae 进程内加载第三方 DLL；Rust panic 由 `catch_unwind` 隔离，原生崩溃会结束进程并留下 §6.3 的 minidump。未提供单独关闭传统扩展的设置开关。
+
+### 6.2 UAC 提权命名管道
+
+- `crates/dae-core/src/fs/elevated.rs` 的 `pipe` 模块：由提权子进程创建命名管道（DACL 仅 SYSTEM / Administrators / 当前用户 SID，`PIPE_REJECT_REMOTE_CLIENTS`）；作业结果文件保留为崩溃安全答案，启动改 `SW_HIDE`，`cleanup()` 覆盖 `.json` / `.result.json` / `.progress.json` / `.cancel` / `.pause`。
+- 本次复核补齐：管道名改为 `BCryptGenRandom` 随机后缀（不再使用可预测的 pid + 时间戳）；`CreateNamedPipeW` 增加 `FILE_FLAG_FIRST_PIPE_INSTANCE` 防同名抢占；启动参数对 job 路径与管道名按 `CommandLineToArgvW` 规则转义，并补单测。
+- 边界：Windows 正常路径不再读写磁盘进度/控制文件，但管道读取仍为 25 ms 轮询；管道创建/连接失败时回退原有文件通道。`--elevated-job` 的 job 文件仍写在用户配置目录，沿用 [`permission-failures.md`](permission-failures.md) 的「一次操作」提权边界。
+
+### 6.3 内置终端、MSIX 清单与崩溃转储
+
+- 终端：`crates/dae-core/src/pty.rs` 缓存首次探测的 PowerShell / Windows PowerShell / cmd / Git Bash / WSL 发行版 Profile；`install_shell_integration()` 将内嵌 `powershell.ps1` 幂等写入 `$PROFILE`（带标记块、UTF-8 BOM 与原文件备份），设置页提供入口。
+- 崩溃转储：`crates/dae-qt/src/crash.rs` 通过 `SetUnhandledExceptionFilter` + `MiniDumpWriteDump`（`MiniDumpNormal | MiniDumpWithUnloadedModules`）写入 `%LOCALAPPDATA%\dae\logs\crashes`，`logging` 的 panic hook 在 `panic = "abort"` 前也写一份；`apps/dae/src/main.rs` 在 Qt 初始化前调用 `crash::install()`，设置页可显示并打开目录；已有单测实际生成本进程 dump。
+- 打包：`scripts/pack-msix.ps1` 与 `.github/workflows/release.yml` 归档 `dae.pdb` 符号；`pack-msix.ps1` 裁掉 `qpdf` / `qwbmp` / `qicns` 三个未使用的图片插件；MSIX 同时声明 `.zip` / `.7z` 文件关联。

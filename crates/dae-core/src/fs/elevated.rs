@@ -1028,6 +1028,35 @@ fn wait_blocking(mut waiter: Waiter) -> Result<(), FileSystemError> {
     waiter.finish()
 }
 
+/// Quotes one argument for `ShellExecuteExW`'s parameter string the way
+/// `CommandLineToArgvW` parses it: backslashes are doubled only before a
+/// quote, and a trailing backslash must be doubled so it cannot escape the
+/// closing quote.
+#[cfg(windows)]
+fn quote_argument(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0usize;
+    for character in value.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(character);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
 #[cfg(windows)]
 fn launch(job_path: &Path, pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     use std::os::windows::ffi::OsStrExt;
@@ -1042,9 +1071,12 @@ fn launch(job_path: &Path, pipe_name: Option<&str>) -> Result<Waiter, FileSystem
     let mut file: Vec<u16> = executable.as_os_str().encode_wide().collect();
     file.push(0);
 
-    let mut parameters = format!("{JOB_FLAG} \"{}\"", job_path.display());
+    let mut parameters = format!(
+        "{JOB_FLAG} {}",
+        quote_argument(job_path.to_string_lossy().as_ref())
+    );
     if let Some(pipe_name) = pipe_name {
-        parameters.push_str(&format!(" {} \"{pipe_name}\"", pipe::ARG));
+        parameters.push_str(&format!(" {} {}", pipe::ARG, quote_argument(pipe_name)));
     }
     let mut parameters: Vec<u16> = parameters.encode_utf16().collect();
     parameters.push(0);
@@ -1185,13 +1217,18 @@ mod pipe {
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     };
     #[cfg(windows)]
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    #[cfg(windows)]
     use windows::Win32::Security::{
         GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
         TokenUser,
     };
     #[cfg(windows)]
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     #[cfg(windows)]
     use windows::Win32::System::Pipes::{
@@ -1205,15 +1242,29 @@ mod pipe {
 
     /// A private name; the parent passes it on the elevated child's command
     /// line and the child is the one that listens.
+    ///
+    /// The suffix is random rather than derived from the pid and clock: a
+    /// same-user process that guesses the name could create the pipe first and
+    /// pose as the elevated server.
     pub(super) fn unique_name() -> Option<String> {
         #[cfg(windows)]
         {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_millis())
-                .unwrap_or(0);
+            use std::fmt::Write as _;
+
+            let mut token = [0u8; 16];
+            // SAFETY: `token` is a valid writable buffer and the system-
+            // preferred RNG needs no algorithm handle.
+            let status =
+                unsafe { BCryptGenRandom(None, &mut token, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+            if status.is_err() {
+                return None;
+            }
+            let mut suffix = String::with_capacity(token.len() * 2);
+            for byte in token {
+                let _ = write!(suffix, "{byte:02x}");
+            }
             Some(format!(
-                r"\\.\pipe\dae-elevated-{}-{stamp}",
+                r"\\.\pipe\dae-elevated-{}-{suffix}",
                 std::process::id()
             ))
         }
@@ -1285,7 +1336,7 @@ mod pipe {
             let path = wide(name);
             let pipe = CreateNamedPipeW(
                 PCWSTR(path.as_ptr()),
-                PIPE_ACCESS_DUPLEX,
+                FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_ACCESS_DUPLEX,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 64 * 1024,
@@ -1575,6 +1626,24 @@ mod tests {
     fn a_job_outside_the_dae_directory_is_refused() {
         let outside = std::env::temp_dir().join("dae-elevated-outsider.json");
         assert!(!is_own_job(&outside));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_arguments_are_quoted_for_command_line_to_argv() {
+        assert_eq!(
+            quote_argument(r"C:\plain\job.json"),
+            r#""C:\plain\job.json""#
+        );
+        assert_eq!(
+            quote_argument(r"C:\dir with space\a.json"),
+            r#""C:\dir with space\a.json""#
+        );
+        assert_eq!(quote_argument(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(
+            quote_argument(r"C:\dir with trailing\"),
+            r#""C:\dir with trailing\\""#
+        );
     }
 
     #[test]
