@@ -310,6 +310,7 @@ Linux 在 [`linux-icon-pipeline.md`](linux-icon-pipeline.md) 中已经把 SVG �
 - 规则验证（本机，Win11 26340，`IShellItemImageFactory` 36 px，与临时普通目录逐像素比较）：`C:\Windows`、`System32`、`Users`、`ProgramData`、`Program Files` 均为通用文件夹图标；`Desktop`、`Downloads`、`Documents`、`Pictures` 不同，且这四者都带 DOS READONLY 位。该属性由枚举阶段直接给出，判定零额外 `stat`。
 - 验证：`cargo test -p dae-core --lib fs::windows_image` 4 passed（新增原始位图用例）；`fs::icons` 20 passed；`fs::thumbnails` 17 passed；`cargo test -p dae-qt --lib` 272 passed（含新增的“plain folder 不物化路径”用例）；`cargo build -p dae-qt --lib` 通过（C++ 桥与 `icon_image.h` 一起编译）。
 - 未做：含 1,000 个普通子目录的连续滚动 miss 数需要在 GUI 会话里用统计计数器采集；本次只固定了 URL 与缓存类的契约。
+- 2026-12-18 补：类型图标与通用文件夹图标在请求超过 32 设备像素（150%–200%+ DPI）时，不再放大 `SHGetFileInfoW` 的 32 px 大图标——同一 `SHGFI_SYSICONINDEX` 改走 `SHGetImageList(SHIL_EXTRALARGE=48 / SHIL_JUMBO=256)` 拿原生帧（`icons/windows.rs::image_list_icon`，`Win32_UI_Controls` feature），16/32 px 及 image list 不可用时保持原回退。验证：`cargo test -p dae-core --lib windows_tests` 2 passed（新增 36/64 px 源帧尺寸与像素非空断言）。
 
 ## 12. P2 实施记录（2026-12-02）
 

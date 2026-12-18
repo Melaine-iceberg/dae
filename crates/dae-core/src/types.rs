@@ -332,11 +332,42 @@ pub fn entry_kind_rank(kind: &EntryKind) -> u8 {
     }
 }
 
-/// The display order of one entry: kind first, then the name case-insensitively,
-/// then the name itself so two names that fold to the same key still have one
-/// order regardless of the order the directory was read in.
-pub fn name_sort_key(kind: EntryKind, name: &str) -> (u8, String, String) {
-    (entry_kind_rank(&kind), name.to_lowercase(), name.to_owned())
+/// The display order of one entry: kind first, then the name case-insensitively
+/// with digit runs compared by value (so `file2` precedes `file10`, as Explorer
+/// orders them), then the name itself so two names that fold to the same key
+/// still have one order regardless of the order the directory was read in.
+pub fn name_sort_key(kind: EntryKind, name: &str) -> NameSortKey {
+    NameSortKey {
+        rank: entry_kind_rank(&kind),
+        folded: name.to_lowercase(),
+        name: name.to_owned(),
+    }
+}
+
+/// The cached key behind [`name_sort_key`]. It keeps the same two strings the
+/// caller would otherwise build (folded and raw) and compares the folded pair
+/// naturally instead of lexicographically, so every backend that sorts through
+/// `entry_sort_key` gets the same order as the local listing's [`name_order`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameSortKey {
+    rank: u8,
+    folded: String,
+    name: String,
+}
+
+impl Ord for NameSortKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then_with(|| cmp_natural(&self.folded, &other.folded))
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+impl PartialOrd for NameSortKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The same order as [`name_sort_key`], compared instead of built.
@@ -344,10 +375,11 @@ pub fn name_sort_key(kind: EntryKind, name: &str) -> (u8, String, String) {
 /// The key is two `String`s per row — the lowercase form and a copy of the name —
 /// both cached for the whole sort, so a 120,000 entry listing allocates 240,000
 /// strings to answer a question two `&str`s already answer. `cmp_lowercase` is
-/// exactly `str::to_lowercase()`, so this is the same total order with nothing to
-/// allocate; `bench/listing-pipeline` measures the ordering at 3.9 ms -> 2.3 ms
-/// for 120,000 entries and checks the two orders are identical on real listings
-/// (`sorts_the_cached_key_and_the_comparator_identically` below holds the same
+/// exactly `str::to_lowercase()` followed by [`cmp_natural`], so this is the
+/// same total order with nothing to allocate; `bench/listing-pipeline` measures
+/// the ordering at 3.9 ms -> 2.3 ms for 120,000 entries and checks the two
+/// orders are identical on real listings
+/// (`the_cached_key_and_the_comparator_agree_on_order` below holds the same
 /// line for the cases the fixture cannot reach).
 pub fn name_order(
     left_kind: EntryKind,
@@ -361,7 +393,17 @@ pub fn name_order(
         .then_with(|| left_name.cmp(right_name))
 }
 
-/// `left.to_lowercase().cmp(&right.to_lowercase())`, without building either.
+/// Natural order on already-folded strings: digit runs compare by numeric
+/// value (leading zeros ignored), everything else by code point.
+fn cmp_natural(left: &str, right: &str) -> Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        return cmp_natural_ascii(left.as_bytes(), right.as_bytes());
+    }
+    cmp_natural_chars(left.chars(), right.chars())
+}
+
+/// `cmp_natural(left.to_lowercase(), right.to_lowercase())`, without building
+/// either string.
 ///
 /// The ASCII fast path is exact rather than approximate: for an ASCII input,
 /// `str::to_lowercase()` is `to_ascii_lowercase()` byte for byte, so comparing
@@ -372,41 +414,178 @@ pub fn name_order(
 /// because UTF-8 preserves code point order.
 fn cmp_lowercase(left: &str, right: &str) -> Ordering {
     if left.is_ascii() && right.is_ascii() {
-        let left = left.as_bytes();
-        let right = right.as_bytes();
-        let shared = left.len().min(right.len());
-
-        for index in 0..shared {
-            let ordering = left[index]
-                .to_ascii_lowercase()
-                .cmp(&right[index].to_ascii_lowercase());
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-        }
-
-        return left.len().cmp(&right.len());
+        return cmp_natural_ascii(left.as_bytes(), right.as_bytes());
     }
+    cmp_natural_chars(
+        left.chars().flat_map(char::to_lowercase),
+        right.chars().flat_map(char::to_lowercase),
+    )
+}
 
-    let mut left = left.chars().flat_map(char::to_lowercase);
-    let mut right = right.chars().flat_map(char::to_lowercase);
+fn cmp_natural_ascii(left: &[u8], right: &[u8]) -> Ordering {
+    let mut left_index = 0;
+    let mut right_index = 0;
 
     loop {
-        match (left.next(), right.next()) {
-            (Some(left), Some(right)) => {
-                let ordering = left.cmp(&right);
-                if ordering != Ordering::Equal {
-                    return ordering;
-                }
-            }
+        match (left.get(left_index), right.get(right_index)) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
+            (Some(left_byte), Some(right_byte)) => {
+                let left_byte = left_byte.to_ascii_lowercase();
+                let right_byte = right_byte.to_ascii_lowercase();
+                if left_byte.is_ascii_digit() && right_byte.is_ascii_digit() {
+                    let left_start = left_index;
+                    while left_index < left.len() && left[left_index].is_ascii_digit() {
+                        left_index += 1;
+                    }
+                    let right_start = right_index;
+                    while right_index < right.len() && right[right_index].is_ascii_digit() {
+                        right_index += 1;
+                    }
+                    let left_run = &left[left_start..left_index];
+                    let right_run = &right[right_start..right_index];
+                    let left_significant = left_run
+                        .iter()
+                        .position(|&digit| digit != b'0')
+                        .unwrap_or(left_run.len());
+                    let right_significant = right_run
+                        .iter()
+                        .position(|&digit| digit != b'0')
+                        .unwrap_or(right_run.len());
+                    let ordering = (left_run.len() - left_significant)
+                        .cmp(&(right_run.len() - right_significant));
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    let ordering =
+                        left_run[left_significant..].cmp(&right_run[right_significant..]);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    let ordering = left_byte.cmp(&right_byte);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    left_index += 1;
+                    right_index += 1;
+                }
+            }
         }
     }
 }
 
-pub fn entry_sort_key(entry: &DirectoryEntry) -> (u8, String, String) {
+fn cmp_natural_chars<L, R>(left: L, right: R) -> Ordering
+where
+    L: Iterator<Item = char>,
+    R: Iterator<Item = char>,
+{
+    let mut left = left.peekable();
+    let mut right = right.peekable();
+    let mut left_digits = DigitRun::new();
+    let mut right_digits = DigitRun::new();
+
+    loop {
+        match (left.peek().copied(), right.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_char), Some(right_char)) => {
+                if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
+                    left_digits.clear();
+                    right_digits.clear();
+                    while let Some(digit) = left.next_if(|value| value.is_ascii_digit()) {
+                        left_digits.push(digit as u8);
+                    }
+                    while let Some(digit) = right.next_if(|value| value.is_ascii_digit()) {
+                        right_digits.push(digit as u8);
+                    }
+                    let ordering = cmp_digit_runs(&left_digits, &right_digits);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    left.next();
+                    right.next();
+                    let ordering = left_char.cmp(&right_char);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A digit run without an allocation for the ordinary short case. Runs past
+/// the inline capacity spill to the heap, so a hostile 40-digit name still
+/// compares numerically.
+const INLINE_DIGITS: usize = 32;
+
+struct DigitRun {
+    inline: [u8; INLINE_DIGITS],
+    len: usize,
+    overflow: Vec<u8>,
+}
+
+impl DigitRun {
+    fn new() -> Self {
+        Self {
+            inline: [0; INLINE_DIGITS],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.overflow.clear();
+    }
+
+    fn push(&mut self, digit: u8) {
+        if self.len < INLINE_DIGITS {
+            self.inline[self.len] = digit;
+        } else {
+            self.overflow.push(digit);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, index: usize) -> u8 {
+        if index < INLINE_DIGITS {
+            self.inline[index]
+        } else {
+            self.overflow[index - INLINE_DIGITS]
+        }
+    }
+}
+
+fn cmp_digit_runs(left: &DigitRun, right: &DigitRun) -> Ordering {
+    let left_start = (0..left.len)
+        .find(|&index| left.get(index) != b'0')
+        .unwrap_or(left.len);
+    let right_start = (0..right.len)
+        .find(|&index| right.get(index) != b'0')
+        .unwrap_or(right.len);
+    let left_len = left.len - left_start;
+    let right_len = right.len - right_start;
+    let ordering = left_len.cmp(&right_len);
+    if ordering != Ordering::Equal {
+        return ordering;
+    }
+    for offset in 0..left_len {
+        let ordering = left
+            .get(left_start + offset)
+            .cmp(&right.get(right_start + offset));
+        if ordering != Ordering::Equal {
+            return ordering;
+        }
+    }
+    Ordering::Equal
+}
+
+pub fn entry_sort_key(entry: &DirectoryEntry) -> NameSortKey {
     name_sort_key(entry.kind, &entry.name)
 }
 
@@ -714,6 +893,59 @@ mod tests {
         assert_eq!(keyed[1], (EntryKind::Directory, "Beta"));
         // `Other` ranks last, after every file.
         assert_eq!(keyed.last(), Some(&(EntryKind::Other, "device")));
+    }
+
+    #[test]
+    fn digit_runs_compare_by_value_in_both_orderings() {
+        let long_2 = format!("f{}2", "0".repeat(40));
+        let long_2_a = format!("{long_2}a");
+        let long_10 = format!("f{}10", "0".repeat(40));
+        let fixture = vec![
+            (EntryKind::File, "file10a"),
+            (EntryKind::File, "file10"),
+            (EntryKind::File, "file2b"),
+            (EntryKind::File, "file2"),
+            (EntryKind::File, "file1"),
+            (EntryKind::File, "file01"),
+            (EntryKind::File, "file001"),
+            (EntryKind::File, "a10"),
+            (EntryKind::File, "a9"),
+            (EntryKind::File, "a1"),
+            (EntryKind::File, "a01"),
+            (EntryKind::File, "报告 10.txt"),
+            (EntryKind::File, "报告 2.txt"),
+            (EntryKind::File, long_10.as_str()),
+            (EntryKind::File, long_2_a.as_str()),
+            (EntryKind::File, long_2.as_str()),
+        ];
+
+        let mut keyed = fixture.clone();
+        keyed.sort_by_cached_key(|(kind, name)| name_sort_key(*kind, name));
+        let mut compared = fixture;
+        compared.sort_unstable_by(|(left_kind, left), (right_kind, right)| {
+            name_order(*left_kind, left, *right_kind, right)
+        });
+        assert_eq!(keyed, compared, "key and comparator must agree");
+
+        let position = |name: &str| {
+            keyed
+                .iter()
+                .position(|(_, candidate)| *candidate == name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        assert!(position("file2") < position("file10"));
+        assert!(position("file1") < position("file2"));
+        assert!(position("file001") < position("file01"));
+        assert!(position("file01") < position("file1"));
+        assert!(position("file2") < position("file2b"));
+        assert!(position("file2b") < position("file10"));
+        assert!(position("file10") < position("file10a"));
+        assert!(position("a01") < position("a1"));
+        assert!(position("a1") < position("a9"));
+        assert!(position("a9") < position("a10"));
+        assert!(position("报告 2.txt") < position("报告 10.txt"));
+        assert!(position(long_2.as_str()) < position(long_2_a.as_str()));
+        assert!(position(long_2_a.as_str()) < position(long_10.as_str()));
     }
 
     #[test]

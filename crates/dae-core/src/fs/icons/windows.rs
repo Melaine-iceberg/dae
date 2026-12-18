@@ -21,9 +21,10 @@ use super::{BitmapLayout, FileIcon};
 use crate::fs::windows_image::{ShellBitmap, ShellImage, shell_image_bitmap, shell_image_png};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
-    SHGetFileInfoW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
+    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::PCWSTR;
@@ -56,9 +57,12 @@ pub(super) fn extract_decoded(path: &str, size: u32, _is_dir: bool) -> Option<Fi
 /// file behind it — measured on build 26340 — while this path still returns the
 /// registered icon, and the generic document icon for a type nothing claims.
 ///
-/// The shell's large icon is 32 px; a row asks in device pixels (18 dp at 1.5
-/// scale is 27), so that fits without upscaling. `size` only chooses between the
-/// two system sizes, because the large/small pair is all this API offers.
+/// `SHGetFileInfoW` answers the icon handle at 16 or 32 px (`SHGFI_SMALLICON`
+/// vs `SHGFI_LARGEICON`). At 200% scaling a row asks for 36 device pixels or
+/// more, so above 32 px the same system-image-list index is resolved through
+/// `SHGetImageList(SHIL_EXTRALARGE)` (48 px) or `SHIL_JUMBO` (256 px) instead
+/// of upscaling the 32 px frame. Fallback stays on the 32/16 pair when the
+/// image list is unavailable.
 pub(super) fn extract_type(extension: &str, size: u32) -> Option<FileIcon> {
     let png = registered_icon(&format!("type.{extension}"), FILE_ATTRIBUTE_NORMAL.0, size)
         .and_then(icon_to_bitmap)
@@ -107,6 +111,11 @@ fn raw_icon(bitmap: ShellBitmap) -> FileIcon {
 /// The `HICON` `SHGetFileInfoW` resolves for `name` and the given attributes,
 /// destroyed before this returns.
 fn registered_icon(name: &str, attributes: u32, size: u32) -> Option<HICON> {
+    if size > 32
+        && let Some(icon) = image_list_icon(name, attributes, size)
+    {
+        return Some(icon);
+    }
     let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
 
     let mut info = SHFILEINFOW::default();
@@ -133,6 +142,42 @@ fn registered_icon(name: &str, attributes: u32, size: u32) -> Option<HICON> {
     }
 
     Some(info.hIcon)
+}
+
+/// The registered type/class icon at the next system image-list size above
+/// `size`: 48 px (`SHIL_EXTRALARGE`) up to 48, then 256 px (`SHIL_JUMBO`).
+/// The index comes from the same `SHGetFileInfoW(SHGFI_USEFILEATTRIBUTES)`
+/// lookup, so nothing is opened on disk.
+fn image_list_icon(name: &str, attributes: u32, size: u32) -> Option<HICON> {
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: `name` is a null-terminated buffer that outlives the call, and
+    // `info` is a valid out-parameter.
+    let result = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(name.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attributes),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+        )
+    };
+    if result == 0 {
+        return None;
+    }
+
+    let list = if size <= 48 {
+        SHIL_EXTRALARGE
+    } else {
+        SHIL_JUMBO
+    };
+    // SAFETY: `SHGetImageList` hands back a live shell image list for the
+    // requested system size and the returned interface releases it on drop.
+    let list: IImageList = unsafe { SHGetImageList(list as i32) }.ok()?;
+    // SAFETY: the index came from the system image list query above and the
+    // flags ask for the alpha-blended icon the caller owns.
+    let icon = unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }.ok()?;
+    (!icon.is_invalid()).then_some(icon)
 }
 
 /// An `HICON` as raw pixels, through the colour bitmap inside it.

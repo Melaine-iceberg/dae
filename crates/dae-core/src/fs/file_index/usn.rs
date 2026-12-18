@@ -2080,6 +2080,81 @@ mod tests {
         );
     }
 
+    /// End-to-end parallel crawl of a directory tree on a real ReFS volume,
+    /// the path `populate_volume` takes when `FSCTL_ENUM_USN_DATA` refuses a
+    /// ReFS volume. Needs no elevation and does not touch the journal: the
+    /// crawl uses `FindFirstFileExW`, so it exercises the non-admin half of
+    /// ReFS coverage on the real file system.
+    ///
+    /// ```text
+    /// DAE_USN_TEST_ROOT=K:\\ cargo test -p dae-core crawls_a_real_refs_volume_with_parallel_workers -- --ignored --nocapture
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires DAE_USN_TEST_ROOT pointing at a directory on a ReFS volume"]
+    fn crawls_a_real_refs_volume_with_parallel_workers() {
+        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+        let Some(root) = std::env::var_os("DAE_USN_TEST_ROOT") else {
+            eprintln!("DAE_USN_TEST_ROOT is not set; skipping");
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tree = root.join(format!("dae-refs-crawl-{}-{stamp}", std::process::id()));
+        let mut files = Vec::new();
+        for outer in 0..4 {
+            let directory = tree.join(format!("dir{outer}"));
+            for inner in 0..4 {
+                let sub = directory.join(format!("sub{inner}"));
+                std::fs::create_dir_all(&sub).expect("create probe directory");
+                let file = sub.join(format!("file{inner}.txt"));
+                std::fs::write(&file, b"probe").expect("write probe file");
+                files.push(file.to_string_lossy().into_owned());
+            }
+        }
+
+        let store_dir = tempfile::TempDir::new().expect("temp store dir");
+        let store = Store::open(store_dir.path()).expect("open store");
+        let root_string = tree.to_string_lossy().into_owned();
+        let started = Instant::now();
+        crawl_volume(&store, &root_string).expect("crawl the ReFS tree");
+        eprintln!(
+            "ReFS crawl: indexed {} probe files under {root_string} in {:?}",
+            files.len(),
+            started.elapsed()
+        );
+
+        let roots = [root_string];
+        for file in &files {
+            let name = std::path::Path::new(file)
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                store.query(&name, &roots, 10).contains(file),
+                "the crawl missed {file}"
+            );
+        }
+        assert_eq!(
+            store.query("dir0", &roots, 10),
+            vec![
+                std::path::Path::new(&files[0])
+                    .ancestors()
+                    .nth(2)
+                    .expect("dir0 path")
+                    .to_string_lossy()
+                    .into_owned()
+            ]
+        );
+
+        std::fs::remove_dir_all(&tree).expect("remove probe tree");
+    }
+
     #[cfg(windows)]
     #[test]
     fn crawl_volume_indexes_a_nested_tree_with_parallel_workers() {

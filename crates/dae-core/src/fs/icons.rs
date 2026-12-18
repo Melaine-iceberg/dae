@@ -235,4 +235,31 @@ mod windows_tests {
         let folder = folder_decoded(36).expect("the generic folder icon exists");
         assert!(folder.bitmap.is_some(), "the shared folder icon is decoded");
     }
+
+    /// High-DPI rows ask for more device pixels than `SHGetFileInfoW`'s 32 px
+    /// large icon holds; the type/folder paths must hand back a source frame
+    /// at least that large instead of an upscaled 32 px one.
+    #[test]
+    fn high_dpi_type_icons_use_a_larger_system_frame() {
+        for (size, source) in [
+            (36, extract_type_decoded("txt", 36)),
+            (64, extract_type_decoded("txt", 64)),
+        ] {
+            let icon = source.unwrap_or_else(|| panic!("txt icon at {size}px"));
+            let bitmap = icon.bitmap.expect("raw pixels");
+            assert!(
+                bitmap.width >= size && bitmap.height >= size,
+                "requested {size}px, got {}x{}",
+                bitmap.width,
+                bitmap.height
+            );
+            assert_eq!(bitmap.stride, bitmap.width * 4);
+            assert!(icon.bytes.iter().any(|byte| *byte != 0));
+        }
+        let folder = folder_decoded(36)
+            .expect("generic folder icon")
+            .bitmap
+            .expect("raw pixels");
+        assert!(folder.width >= 36 && folder.height >= 36);
+    }
 }

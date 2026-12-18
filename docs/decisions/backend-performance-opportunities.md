@@ -1,6 +1,6 @@
 # 后端性能机会清单（dae-core 与 Qt 桥接层）
 
-> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§5 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 待补；§4 于 2026-12-17 见 §12；§5 于 2026-12-17 见 §13）；§6 已实测与收口（2026-12-17 见 §14）**
+> **日期：2026-12-16 · 基线：`8e39e74` · 状态：§1–§5 已实施并验证（§1 见 §9，§2 于 2026-12-17 见 §10，§3 于 2026-12-17 见 §11，真实 C: release 提权 USN 首扫与 K: ReFS journal 已通过，真实 ReFS 并行 crawl 已补测；§4 于 2026-12-17 见 §12；§5 于 2026-12-17 见 §13）；§6 已实测与收口（2026-12-17 见 §14）**
 >
 > 范围：`crates/dae-core`、`crates/dae-qt` 的模型/桥接热路径与平台后端；`qml/` 视图层不在此列（见 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)）。
 > 与 [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)、[`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md) 互补：已落地基线与已实测否决的方向不再重复；每一项先量出同机基线，再决定是否实施。
@@ -77,7 +77,7 @@
 
 ## 3. USN 首次建库 / 日志重置仍是单线程全盘 MFT 扫
 
-> **状态：已实施并验证（2026-12-17）；真实 C: release 首扫与 K: ReFS journal 提权实测通过，真实 ReFS 并行 crawl 仍待专项补测；实施与实测记录见 §11。**
+> **状态：已实施并验证（2026-12-17；2026-12-18 补测真实 ReFS 并行 crawl）；真实 C: release 首扫、K: ReFS journal 提权实测与 K: ReFS 临时子树并行 crawl 均通过；实施与实测记录见 §11。**
 
 ### 现状与根因
 
@@ -285,7 +285,7 @@
   - `sweep_with_pages` 返回首次开始前的 `replay_from`（原始 `NextUsn`），`cover_volume()` / `resweep()` 用它写卷游标并作为 watcher 起点，因此跨进程中断期间发生的创建/重命名/删除会由 journal 重放，不丢事件。
   - 从暂存恢复进入 Pass 2 时按暂存目录幂等重写目录行，避免中断期间 feeder 回退或 watcher 重扫把目录行的 FRN 覆盖掉。
 - **ReFS 并行 crawl**：`crawl_volume` 改用 `FindEntries` + 共享 `DirQueue`（`Mutex`/`Condvar`，最多 12 个 worker）+ 5,000 行共享 upsert 批；worker 出错会清空队列并通知其余 worker 停止，保持跳过不可读目录与符号链接的语义。
-- 未做：Windows Search 初始种子（§3 方向 4）未实施；非提权路径仍走既有并行 feeder。
+- 未做：Windows Search 初始种子（§3 方向 4）经评估不实施——平台索引只覆盖已被 Windows 索引的位置（本地磁盘上的非索引目录与用户排除项不在行集里），无法提供整卷完备性，而并行 feeder 的 5,000 行批量 upsert 已经让搜索在 crawl 期间可用；非提权路径仍走既有并行 feeder（2026-12-18 在 K: ReFS 临时子树上补了 `crawl_volume` 端到端用例，见下）。
 
 ### 11.2 实测
 
@@ -321,7 +321,20 @@ DAE_USN_TEST_ROOT=K:\ dae_core-bf4ee17bb6e31cd6.exe watches_a_real_refs_journal_
 
 - 退出码 **0**，`1 passed / 0 failed`，测试耗时 **0.17 s**，进程墙钟 0.194 s，峰值工作集 **14.4 MB**。
 - 观察到 128 位 V3 记录（例：`frn=00000000000006000000000000000513 parent=00000000000006000000000000000000`），create / rename / delete 三条增量事件均被 watcher 送达（`usn-refs-release.{out,err}`）。
-- 说明：`#[ignore]` 的 `watches_a_real_refs_journal_with_128_bit_ids` 现在已通过；真实 ReFS 卷上的并行 `crawl_volume`（走 `sweeps_a_real_ntfs_journal` 的 ReFS 分支）仍没有对应的可执行端到端测试，保留为后续补测项。
+- 说明：`#[ignore]` 的 `watches_a_real_refs_journal_with_128_bit_ids` 现在已通过。
+
+**真实 K: ReFS 并行 crawl（2026-12-18，非提权）**：
+
+真实 ReFS 卷上并行 `crawl_volume` 的端到端补测新增为非提权 `#[ignore]` 用例（`FSCTL_ENUM_USN_DATA` 在 ReFS 上不可用后走的就是这条路径；`FindFirstFileExW` 不需要卷句柄权限）：
+
+```text
+DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_parallel_workers -- --ignored --nocapture
+```
+
+- 在 `K:\`（ReFS）下创建 4×4 嵌套目录树与 16 个 `file*.txt` 探针，调用 `crawl_volume` 并断言每个探针路径与 `dir0` 都能从 SQLite 索引查出。
+- 结果：`1 passed / 0 failed`，`ReFS crawl: indexed 16 probe files under K:\dae-refs-crawl-17904-1797569514030961000 in 2.6151ms`（2026-12-18，本机非提权环境，test 进程 0.02 s）。
+- 限制：整卷 `cover_volume` 的 ReFS 分支仍需要管理员权限打开 `\\.\K:` 读取 journal；本次在非提权下覆盖的是它调用的并行 crawl 半段。非提权整卷回退仍由 `feeder`（同一 `FindEntries` 遍历 + `notify` 递归监听）承担，单测 `fs::file_index::feeder` 覆盖 crawl/arm/watch 路径。
+- 非提权 feeder 回退也在同一类真实 ReFS 临时子树上补测：`DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core feeder_crawl_indexes_a_real_refs_subtree -- --ignored` → **1 passed / 0 failed**（`ReFS feeder crawl: K:\dae-feeder-refs-… in 1.96 ms`，`crawl(.., None)` 标记 root covered 且 `probe.txt` 可查）。
 
 **合成扫描回放（无需提权，同机 debug 测试二进制）**
 
@@ -345,18 +358,19 @@ DAE_USN_TEST_ROOT=K:\ dae_core-bf4ee17bb6e31cd6.exe watches_a_real_refs_journal_
 
 ### 11.3 测试与检查
 
-- `cargo test -p dae-core --lib -- --test-threads=1`：**628 passed / 0 failed / 26 ignored**（其中 `fs::file_index` 57 passed / 6 ignored，包含新增的暂存往返、两阶段中断续扫、journal 失效重扫、并行 ReFS crawl 单测及 1 个手动合成基准）。
-- `cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：57 passed / 6 ignored。
+- `cargo test -p dae-core --lib -- --test-threads=1`：**633 passed / 0 failed / 28 ignored**（含新增的真实 ReFS 并行 crawl 与 feeder 回退两个忽略用例）。
 - `QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo build --offline --release -p dae-app`：通过。
 - `sweeps_a_real_ntfs_journal`（C: 提权）：debug 通过（72.09 s，1,091,419 行，warm resume 0 ms，exit 0）；release 通过（**39.24 s，1,008,793 行，warm resume 0 ms，峰值工作集 105.2 MB，exit 0**；见 11.2）。
 - `watches_a_real_refs_journal_with_128_bit_ids`（K: ReFS）：提权通过 **1 passed / 0 failed**（0.17 s，128 位 V3 FRN，create/rename/delete 均送达，exit 0；见 11.2）。
+- `crawls_a_real_refs_volume_with_parallel_workers`（K: ReFS，非提权）：通过 **1 passed / 0 failed**（16 个探针文件，2.04–2.62 ms，exit 0；见 11.2）。
+- `feeder_crawl_indexes_a_real_refs_subtree`（K: ReFS，非提权）：通过 **1 passed / 0 failed**（1.96 ms，exit 0；见 11.2）。
 
 ### 11.4 边界与后续
 
-- 真实 C: 已通过 UAC 提权在 debug（71.97 s / 1,091,419 行 / warm 0 ms）与 release（39.14 s 首扫 / 1,008,793 行 / warm 0 ms / 峰值工作集 105.2 MB）构建上跑通；真实 K: ReFS journal 128 位 V3 FRN 增量路径也已提权通过（0.17 s）。旧基线 78.1 s / 788,664 节点来自 64 KiB 缓冲和不同卷快照，仍不据此宣称同口径加速比；真实 ReFS 并行 `crawl_volume` 仍待专项补测。
+- 真实 C: 已通过 UAC 提权在 debug（71.97 s / 1,091,419 行 / warm 0 ms）与 release（39.14 s 首扫 / 1,008,793 行 / warm 0 ms / 峰值工作集 105.2 MB）构建上跑通；真实 K: ReFS journal 128 位 V3 FRN 增量路径也已提权通过（0.17 s）；真实 ReFS 卷上的并行 `crawl_volume` 已于 2026-12-18 在非提权 `K:\` 临时子树上补测通过（见 11.2）。旧基线 78.1 s / 788,664 节点来自 64 KiB 缓冲和不同卷快照，仍不据此宣称同口径加速比。
 - 两遍扫描会多枚举一遍 MFT（Pass 1 只保留目录、仍解码整页记录并丢弃文件名；Pass 2 流式处理文件）。合成测试中结构收益覆盖了这次额外回放；若真实卷上 `DeviceIoControl` 占主导，下一步可让 Pass 1 在解码阶段就按 `FILE_ATTRIBUTE_DIRECTORY` 跳过文件名分配，或改为把节点分批落盘只枚举一遍。
 - 暂存表位于主 `file-index.db`，扫描完成或失效时删除行；SQLite 释放页会留在数据库文件中复用（不主动 `VACUUM`）。中断后长期不再访问该卷时，暂存行会保留到下一次 `cover_volume` 处理。
-- Windows Search 初始种子未做；非提权卷仍交给既有的并行 feeder，不在本次改动内。
+- Windows Search 初始种子经评估不实施：本地磁盘未被索引的目录不在行集内，无法作为整卷完备种子；非提权卷仍交给既有的并行 feeder。
 
 ---
 

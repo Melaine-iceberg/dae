@@ -86,11 +86,38 @@ pub fn entry_kind_rank(kind: &EntryKind) -> u8 {
     }
 }
 
-/// The display order of one entry: kind first, then the name case-insensitively,
-/// then the name itself so two names that fold to the same key still have one
-/// order regardless of the order the directory was read in.
-pub fn name_sort_key(kind: EntryKind, name: &str) -> (u8, String, String) {
-    (entry_kind_rank(&kind), name.to_lowercase(), name.to_owned())
+/// The display order of one entry: kind first, then the name case-insensitively
+/// with digit runs compared by value, then the name itself so two names that
+/// fold to the same key still have one order regardless of the order the
+/// directory was read in.
+pub fn name_sort_key(kind: EntryKind, name: &str) -> NameSortKey {
+    NameSortKey {
+        rank: entry_kind_rank(&kind),
+        folded: name.to_lowercase(),
+        name: name.to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameSortKey {
+    rank: u8,
+    folded: String,
+    name: String,
+}
+
+impl Ord for NameSortKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then_with(|| cmp_natural(&self.folded, &other.folded))
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+impl PartialOrd for NameSortKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 pub fn entry_kind(file_type: fs::FileType) -> EntryKind {
@@ -169,48 +196,183 @@ pub const FIRST_BATCH_SIZE: usize = 512;
 
 // ------------------------------------------------------------ the orderings
 
-/// Case-insensitive comparison matching `str::to_lowercase()` exactly, without
-/// building either lowercase string.
-///
-/// The fast path is exact rather than approximate: for an ASCII input,
-/// `str::to_lowercase()` is `to_ascii_lowercase()` byte for byte, so a bytewise
-/// compare of the two lowers is the same comparison the app's cached key makes.
-/// Anything non-ASCII falls through to the `char::to_lowercase()` streams, whose
-/// concatenation is what `str::to_lowercase()` returns; comparing those streams
-/// code point by code point is the same order as comparing the two `String`s
-/// (UTF-8 preserves code point order).
+fn cmp_natural(left: &str, right: &str) -> Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        return cmp_natural_ascii(left.as_bytes(), right.as_bytes());
+    }
+    cmp_natural_chars(left.chars(), right.chars())
+}
+
+/// Case-insensitive natural comparison matching `str::to_lowercase()` exactly,
+/// without building either lowercase string.
 fn cmp_lowercase(left: &str, right: &str) -> Ordering {
     if left.is_ascii() && right.is_ascii() {
-        let left = left.as_bytes();
-        let right = right.as_bytes();
-        let shared = left.len().min(right.len());
-
-        for index in 0..shared {
-            let ordering = left[index].to_ascii_lowercase().cmp(&right[index].to_ascii_lowercase());
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-        }
-
-        return left.len().cmp(&right.len());
+        return cmp_natural_ascii(left.as_bytes(), right.as_bytes());
     }
+    cmp_natural_chars(
+        left.chars().flat_map(char::to_lowercase),
+        right.chars().flat_map(char::to_lowercase),
+    )
+}
 
-    let mut left = left.chars().flat_map(char::to_lowercase);
-    let mut right = right.chars().flat_map(char::to_lowercase);
+fn cmp_natural_ascii(left: &[u8], right: &[u8]) -> Ordering {
+    let mut left_index = 0;
+    let mut right_index = 0;
 
     loop {
-        match (left.next(), right.next()) {
-            (Some(left), Some(right)) => {
-                let ordering = left.cmp(&right);
-                if ordering != Ordering::Equal {
-                    return ordering;
-                }
-            }
+        match (left.get(left_index), right.get(right_index)) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
+            (Some(left_byte), Some(right_byte)) => {
+                let left_byte = left_byte.to_ascii_lowercase();
+                let right_byte = right_byte.to_ascii_lowercase();
+                if left_byte.is_ascii_digit() && right_byte.is_ascii_digit() {
+                    let left_start = left_index;
+                    while left_index < left.len() && left[left_index].is_ascii_digit() {
+                        left_index += 1;
+                    }
+                    let right_start = right_index;
+                    while right_index < right.len() && right[right_index].is_ascii_digit() {
+                        right_index += 1;
+                    }
+                    let left_run = &left[left_start..left_index];
+                    let right_run = &right[right_start..right_index];
+                    let left_significant = left_run
+                        .iter()
+                        .position(|&digit| digit != b'0')
+                        .unwrap_or(left_run.len());
+                    let right_significant = right_run
+                        .iter()
+                        .position(|&digit| digit != b'0')
+                        .unwrap_or(right_run.len());
+                    let ordering = (left_run.len() - left_significant)
+                        .cmp(&(right_run.len() - right_significant));
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    let ordering =
+                        left_run[left_significant..].cmp(&right_run[right_significant..]);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    let ordering = left_byte.cmp(&right_byte);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    left_index += 1;
+                    right_index += 1;
+                }
+            }
         }
     }
+}
+
+fn cmp_natural_chars<L, R>(left: L, right: R) -> Ordering
+where
+    L: Iterator<Item = char>,
+    R: Iterator<Item = char>,
+{
+    let mut left = left.peekable();
+    let mut right = right.peekable();
+    let mut left_digits = DigitRun::new();
+    let mut right_digits = DigitRun::new();
+
+    loop {
+        match (left.peek().copied(), right.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_char), Some(right_char)) => {
+                if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
+                    left_digits.clear();
+                    right_digits.clear();
+                    while let Some(digit) = left.next_if(|value| value.is_ascii_digit()) {
+                        left_digits.push(digit as u8);
+                    }
+                    while let Some(digit) = right.next_if(|value| value.is_ascii_digit()) {
+                        right_digits.push(digit as u8);
+                    }
+                    let ordering = cmp_digit_runs(&left_digits, &right_digits);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    left.next();
+                    right.next();
+                    let ordering = left_char.cmp(&right_char);
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                }
+            }
+        }
+    }
+}
+
+const INLINE_DIGITS: usize = 32;
+
+struct DigitRun {
+    inline: [u8; INLINE_DIGITS],
+    len: usize,
+    overflow: Vec<u8>,
+}
+
+impl DigitRun {
+    fn new() -> Self {
+        Self {
+            inline: [0; INLINE_DIGITS],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.overflow.clear();
+    }
+
+    fn push(&mut self, digit: u8) {
+        if self.len < INLINE_DIGITS {
+            self.inline[self.len] = digit;
+        } else {
+            self.overflow.push(digit);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, index: usize) -> u8 {
+        if index < INLINE_DIGITS {
+            self.inline[index]
+        } else {
+            self.overflow[index - INLINE_DIGITS]
+        }
+    }
+}
+
+fn cmp_digit_runs(left: &DigitRun, right: &DigitRun) -> Ordering {
+    let left_start = (0..left.len)
+        .find(|&index| left.get(index) != b'0')
+        .unwrap_or(left.len);
+    let right_start = (0..right.len)
+        .find(|&index| right.get(index) != b'0')
+        .unwrap_or(right.len);
+    let left_len = left.len - left_start;
+    let right_len = right.len - right_start;
+    let ordering = left_len.cmp(&right_len);
+    if ordering != Ordering::Equal {
+        return ordering;
+    }
+    for offset in 0..left_len {
+        let ordering = left
+            .get(left_start + offset)
+            .cmp(&right.get(right_start + offset));
+        if ordering != Ordering::Equal {
+            return ordering;
+        }
+    }
+    Ordering::Equal
 }
 
 /// The same ordering, expressed as a comparator instead of a cached key.

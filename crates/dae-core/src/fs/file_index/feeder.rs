@@ -1080,6 +1080,54 @@ mod tests {
         println!("crawl {root}: {elapsed:?}");
     }
 
+    /// The non-elevated fallback for a ReFS volume without a readable USN
+    /// journal: the feeder's parallel crawl over a real ReFS subtree. No
+    /// elevation is involved; `FindFirstFileExW` reads the tree and the root
+    /// is marked covered like any other feeder run.
+    ///
+    /// ```text
+    /// DAE_USN_TEST_ROOT=K:\\ cargo test -p dae-core feeder_crawl_indexes_a_real_refs_subtree -- --ignored --nocapture
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires DAE_USN_TEST_ROOT pointing at a directory on a ReFS volume"]
+    fn feeder_crawl_indexes_a_real_refs_subtree() {
+        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+        let Some(root) = std::env::var_os("DAE_USN_TEST_ROOT") else {
+            eprintln!("DAE_USN_TEST_ROOT is not set; skipping");
+            return;
+        };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tree = std::path::PathBuf::from(root)
+            .join(format!("dae-feeder-refs-{}-{stamp}", std::process::id()));
+        let sub = tree.join("sub");
+        fs::create_dir_all(&sub).expect("create probe directory");
+        let probe = sub.join("probe.txt");
+        fs::write(&probe, b"probe").expect("write probe file");
+
+        let root_path = dunce::canonicalize(&tree).expect("canonicalize the ReFS probe tree");
+        let root = path_to_string(&root_path);
+        let db = tempfile::tempdir().expect("create the db dir");
+        let store = super::Store::open(db.path()).expect("open the store");
+        let started = Instant::now();
+        assert!(
+            crawl(&store, &root, None).is_none(),
+            "the feeder crawl aborted"
+        );
+        eprintln!("ReFS feeder crawl: {root} in {:?}", started.elapsed());
+        assert!(store.covered_roots().contains(&root));
+        assert_eq!(
+            store.query("probe.txt", std::slice::from_ref(&root), 10),
+            vec![path_to_string(&root_path.join("sub").join("probe.txt"))]
+        );
+
+        fs::remove_dir_all(&tree).expect("remove probe tree");
+    }
+
     #[test]
     fn crawl_populates_entries_and_marks_the_root_covered() {
         let db = tempfile::tempdir().expect("create the db dir");

@@ -44,7 +44,7 @@ and the ordering vary:
 | ordering | what it is |
 |---|---|
 | *(none)* | stop after the rows are built, so the walk's own cost is visible |
-| `+key` | `name_sort_key` — the app's cached `(rank, lowercase, name)` key |
+| `+key` | `name_sort_key` — the app's cached `(rank, natural-lowercase, name)` key |
 | `+cmp` | `name_order` — the same total order, compared instead of built |
 
 So `std+key` is the pipeline as it shipped, and `win32+cmp` is the pipeline with
