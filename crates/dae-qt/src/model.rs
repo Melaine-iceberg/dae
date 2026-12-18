@@ -1907,6 +1907,11 @@ mod rows {
         /// Raw rows collected while a filtered listing streams in; promoted to
         /// `filter_cache` at completion when within budget.
         filter_build: Option<FilterCacheBuild>,
+        /// Whether the raw filter cache covers rows inside hidden directories.
+        /// A flattened crawl with hidden excluded never visited those
+        /// directories, so turning hidden rows on has to re-read instead of
+        /// filtering an incomplete cache.
+        filter_cache_hidden: bool,
         /// Lets a newer filter request, load or order change supersede a
         /// worker's result without touching the rows.
         filter_request: u64,
@@ -2025,6 +2030,7 @@ mod rows {
                 filter_cache: None,
                 filter_cache_order: None,
                 filter_build: None,
+                filter_cache_hidden: false,
                 filter_request: 0,
                 filtering: false,
                 flattened: false,
@@ -2498,6 +2504,7 @@ mod rows {
                 rust.filter_cache = None;
                 rust.filter_cache_order = None;
                 rust.filter_build = None;
+                rust.filter_cache_hidden = false;
             }
             if let Some(stream_id) = self.stream_id.take() {
                 listing::cancel_directory_listing(stream_id);
@@ -2610,6 +2617,7 @@ mod rows {
             let watcher_id = self.watcher_id.clone();
             let flattened = self.flattened && !remote;
             let show_hidden = self.filter.show_hidden;
+            self.filter_cache_hidden = !flattened || show_hidden;
 
             std::thread::spawn(move || {
                 if remote {
@@ -3908,14 +3916,12 @@ mod rows {
         }
 
         /// Whether the current listing shape can be filtered from an unfiltered
-        /// in-memory row cache. Flat listings already discard hidden rows while
-        /// enumerating, tree rows carry expanded children, and comparison
-        /// diff-only views have their own snapshot. Those keep the reload path.
+        /// in-memory row cache. Flat listings stream every descendant (hidden
+        /// ancestors marked on their rows) so the raw cache covers hidden
+        /// toggles too; tree rows carry expanded children and comparison
+        /// diff-only views have their own snapshot, so those keep the reload path.
         fn filter_cache_eligible(&self) -> bool {
-            !self.flattened
-                && !self.tree_mode
-                && !self.compare_diff_only
-                && self.compare_unfiltered.is_none()
+            !self.tree_mode && !self.compare_diff_only && self.compare_unfiltered.is_none()
         }
 
         /// A filter-aware view keeps its unfiltered rows; the plain listing
@@ -3985,6 +3991,9 @@ mod rows {
         /// bounded source is available, in which case the caller reloads.
         fn try_start_memory_filter(&mut self, previous: &RowFilter) -> bool {
             if !self.can_memory_filter() {
+                return false;
+            }
+            if self.flattened && self.filter.show_hidden && !self.filter_cache_hidden {
                 return false;
             }
             let cache = if let Some(cache) = self.filter_cache.clone() {
@@ -4711,8 +4720,10 @@ mod rows {
                     && self.filter_cache_eligible()
                     && self.wants_filter_cache()
                 {
+                    let order = self.order;
+                    let sorted = rows_are_sorted(&build.rows, &order);
                     self.filter_cache = Some(Arc::new(build.rows));
-                    self.filter_cache_order = None;
+                    self.filter_cache_order = sorted.then_some(order);
                 }
                 // Streamed chunks arrive in enumeration order, so each one is
                 // sorted on its own but the sequence as a whole is not. Sorting
@@ -4886,6 +4897,7 @@ mod rows {
             {
                 self.filter_cache = Some(Arc::new(rows.clone()));
                 self.filter_cache_order = None;
+                self.filter_cache_hidden = !self.flattened;
             } else {
                 self.filter_cache = None;
                 self.filter_cache_order = None;
@@ -5138,6 +5150,15 @@ mod rows {
                     );
                     self.patch_rows(names);
                 }
+                Some(names) if self.can_patch_filtered_cache(&names) => {
+                    log::debug!(
+                        target: "dae::listing",
+                        "watcher: patching filtered cache for {} child(ren) of {}",
+                        names.len(),
+                        change.path
+                    );
+                    self.patch_filter_cache(names);
+                }
                 _ => {
                     log::debug!(target: "dae::listing", "watcher: re-reading {}", change.path);
                     self.reload();
@@ -5145,9 +5166,10 @@ mod rows {
             }
         }
 
-        /// Whether a burst can be applied to the rows on screen instead of re-reading
-        /// the directory. See [`plan_patch`] for what a patch is allowed to do.
-        fn can_patch(&self, names: &[String]) -> bool {
+        /// The state checks shared by both watcher patch destinations: a local
+        /// finished view with no stream, sort, filter job or burst too large to
+        /// resolve against the current rows.
+        fn can_resolve_patch(&self, names: &[String]) -> bool {
             !self.remote
                 && self.finished
                 && !self.sorting
@@ -5156,6 +5178,12 @@ mod rows {
                 && self.refresh.is_none()
                 && !names.is_empty()
                 && names.len() <= PATCH_LIMIT
+        }
+
+        /// Whether a burst can be applied to the rows on screen instead of re-reading
+        /// the directory. See [`plan_patch`] for what a patch is allowed to do.
+        fn can_patch(&self, names: &[String]) -> bool {
+            self.can_resolve_patch(names)
                 // Only the plain name order is stable under a metadata change: any
                 // other key or an active grouping would have to move the patched
                 // row (and re-sort the listing).
@@ -5166,6 +5194,21 @@ mod rows {
                 && self.filter == RowFilter::default()
                 && self.instant_filter.is_empty()
                 && !self.flattened
+        }
+
+        /// Whether a burst can update the raw-filter cache and re-run the memory
+        /// filter. The cache must already be in the current plain name order so
+        /// a changed row stays where the patch resolved it and a new child can
+        /// be inserted at its sorted position without a full sort.
+        fn can_patch_filtered_cache(&self, names: &[String]) -> bool {
+            !self.flattened
+                && self.wants_filter_cache()
+                && self.filter_cache_eligible()
+                && self.filter_cache.is_some()
+                && self.filter_cache_order == Some(self.order)
+                && self.order.key == SortKey::Name
+                && !self.order.grouping.active()
+                && self.can_resolve_patch(names)
         }
 
         /// Reads the changed children off the GUI thread; `apply_patch` lands on the
@@ -5180,6 +5223,82 @@ mod rows {
                 let _ = thread
                     .invoke_mut(move |model| model.apply_patch(generation, names, result));
             });
+        }
+
+        /// Reads the changed children for a filtered view whose raw cache can
+        /// absorb them; the worker then re-filters from the patched cache.
+        fn patch_filter_cache(&mut self, names: Vec<String>) {
+            let directory = self.path.to_string();
+            let generation = self.generation;
+            let thread = self.get_thread_handle();
+            crate::runtime::spawn(async move {
+                let requested = names.clone();
+                let result = dae_core::fs::service::read_directory_changes(directory, requested).await;
+                let _ = thread
+                    .invoke_mut(move |model| model.apply_filter_cache_patch(generation, names, result));
+            });
+        }
+
+        fn apply_filter_cache_patch(
+            &mut self,
+            generation: u64,
+            names: Vec<String>,
+            result: Result<Vec<Option<DirectoryEntry>>, dae_core::fs::error::FileSystemError>,
+        ) {
+            if self.closed || self.generation != generation {
+                return;
+            }
+            if self.stream_id.is_some() {
+                self.reload_pending = true;
+                return;
+            }
+            if !self.can_patch_filtered_cache(&names) {
+                log::debug!(
+                    target: "dae::listing",
+                    "watcher: filtered cache state moved on, re-reading {}",
+                    self.path
+                );
+                self.reload();
+                return;
+            }
+            let Ok(entries) = result else {
+                log::debug!(
+                    target: "dae::listing",
+                    "watcher: filtered cache read failed, re-reading {}",
+                    self.path
+                );
+                self.reload();
+                return;
+            };
+            let patch = self
+                .filter_cache
+                .as_deref()
+                .and_then(|rows| plan_patch(rows, &self.base, &names, &entries));
+            let Some(patch) = patch else {
+                log::debug!(
+                    target: "dae::listing",
+                    "watcher: filtered cache patch cannot apply, re-reading {}",
+                    self.path
+                );
+                self.reload();
+                return;
+            };
+            if patch.is_empty() {
+                return;
+            }
+            let mut rows = Arc::unwrap_or_clone(
+                self.filter_cache
+                    .take()
+                    .expect("checked filter cache presence above"),
+            );
+            apply_patch_to_rows(&mut rows, patch, &self.order);
+            let cache = Arc::new(rows);
+            self.filter_cache = Some(Arc::clone(&cache));
+            self.filter_cache_order = Some(self.order);
+            self.start_filter_worker(cache);
+            // A new or changed child can alter its Git state and visible tags;
+            // the filter worker re-decorates from the current cache snapshot.
+            self.begin_git_load(false);
         }
 
         fn apply_patch(
@@ -5726,6 +5845,31 @@ struct RowPatch {
 impl RowPatch {
     fn is_empty(&self) -> bool {
         self.removals.is_empty() && self.replacements.is_empty() && self.insertions.is_empty()
+    }
+}
+
+/// Applies a watcher patch to a raw cache sorted under `order` without model
+/// signals. The cache keeps the plain name order, so a changed row stays at
+/// its index and a new child lands at its sorted position.
+fn apply_patch_to_rows(rows: &mut Vec<StoredRow>, patch: RowPatch, order: &ViewOrder) {
+    let RowPatch {
+        mut removals,
+        replacements,
+        mut insertions,
+    } = patch;
+    removals.sort_unstable();
+    for &index in removals.iter().rev() {
+        rows.remove(index);
+    }
+    for (index, row) in replacements {
+        rows[index_after_removals(index, &removals)] = row;
+    }
+    insertions.sort_by(|left, right| compare_rows(left, right, order));
+    for row in insertions {
+        let at = rows.partition_point(|existing| {
+            compare_rows(existing, &row, order) != Ordering::Greater
+        });
+        rows.insert(at, row);
     }
 }
 
@@ -6622,6 +6766,105 @@ mod tests {
         assert_eq!(patch.removals, vec![1]);
         assert!(patch.replacements.is_empty());
         assert!(patch.insertions.is_empty());
+    }
+
+    #[test]
+    fn applying_a_patch_to_the_raw_cache_keeps_name_order() {
+        let base = "K:/dae/";
+        let mut rows = rows(&["b.txt", "c.txt"]);
+        let mut changed = entry("K:/dae/c.txt");
+        changed.size = Some(4_096);
+        let names = [
+            "b.txt".to_owned(),
+            "c.txt".to_owned(),
+            "a.txt".to_owned(),
+            "d.txt".to_owned(),
+        ];
+        let entries = [
+            None,
+            Some(changed),
+            Some(entry("K:/dae/a.txt")),
+            Some(entry("K:/dae/d.txt")),
+        ];
+        let patch = plan_patch(&rows, base, &names, &entries).expect("the patch applies in place");
+        apply_patch_to_rows(&mut rows, patch, &ViewOrder::default());
+
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, vec!["a.txt", "c.txt", "d.txt"]);
+        let c = rows.iter().find(|row| row.name == "c.txt").unwrap();
+        assert_eq!(c.size, Some(4_096));
+    }
+
+    /// Prices the watcher path while a filter is active: resolving one metadata
+    /// change, one removal and one new child against a 120k raw cache, applying
+    /// the patch in name order, then filtering the patched cache with the same
+    /// name predicate as the filter benchmark. Run with:
+    ///
+    /// ```text
+    /// cargo test -p dae-qt --lib --release -- --ignored --nocapture \
+    ///   reports_the_cost_of_patching_the_filtered_cache
+    /// ```
+    #[test]
+    #[ignore = "prints the filtered cache patch cost; run with --release --ignored --nocapture"]
+    fn reports_the_cost_of_patching_the_filtered_cache() {
+        let count = 120_000usize;
+        let base = "K:/dae/";
+        let raw: Vec<StoredRow> = (0..count)
+            .map(|index| {
+                stored(
+                    &format!("Bundle-{index:05}.txt"),
+                    EntryKind::File,
+                    1024,
+                    1_794_000_000_000,
+                    false,
+                )
+            })
+            .collect();
+        let names = [
+            "Bundle-00001.txt".to_owned(),
+            "Bundle-00002.txt".to_owned(),
+            "Bundle-00017a.txt".to_owned(),
+        ];
+        let mut changed = entry("K:/dae/Bundle-00001.txt");
+        changed.size = Some(4_096);
+        let entries = [
+            Some(changed),
+            None,
+            Some(entry("K:/dae/Bundle-00017a.txt")),
+        ];
+        let order = ViewOrder::default();
+        let decorate = FilterDecorate::default();
+        let filter = RowFilter {
+            name: Some("asset-".to_owned()),
+            ..RowFilter::default()
+        };
+        let mut plan_times = Vec::with_capacity(7);
+        let mut apply_times = Vec::with_capacity(7);
+        let mut filter_times = Vec::with_capacity(7);
+        let mut kept = 0usize;
+        for _ in 0..7 {
+            let mut work = raw.clone();
+            let started = std::time::Instant::now();
+            let patch = plan_patch(&work, base, &names, &entries).expect("the patch applies");
+            plan_times.push(started.elapsed().as_secs_f64() * 1000.0);
+            let started = std::time::Instant::now();
+            apply_patch_to_rows(&mut work, patch, &order);
+            apply_times.push(started.elapsed().as_secs_f64() * 1000.0);
+            let started = std::time::Instant::now();
+            kept = filter_rows_for_listing(&work, &filter, order, &decorate, true).len();
+            filter_times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let median = |times: &mut Vec<f64>| {
+            times.sort_by(|left, right| left.total_cmp(right));
+            times[times.len() / 2]
+        };
+        println!(
+            "filtered cache patch (120k raw, {} kept): plan {:.3} ms, apply {:.3} ms, filter {:.3} ms",
+            kept,
+            median(&mut plan_times),
+            median(&mut apply_times),
+            median(&mut filter_times)
+        );
     }
 
     #[test]

@@ -456,8 +456,8 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 
 ### 12.4 边界与后续
 
-- 平铺（flattened）、树模式（tree mode）和对比 diff-only 视图不走内存筛选缓存，仍用既有 reload；有筛选启动时流式收集的原始行缓存按完成时的顺序标记为未知（首次/后续切换由 worker 排序）；若以后需要降低带筛选启动的排序成本，可在完成时对缓存做一次后台排序。
-- watcher 事件在筛选激活时仍走原有 reload（刷新会重建缓存）；补丁路径只覆盖默认筛选/无即时筛选视图，本次未改变。远程轮询 watcher 本身仍按既有 4 s→30 s 退避请求后端，不属于筛选切换请求。
+- 树模式（tree mode）和对比 diff-only 视图不走内存筛选缓存，仍用既有 reload；平铺（flattened）已纳入（2026-12-18，§12.6），但以隐藏排除方式启动的平铺缓存不含隐藏目录子树，打开“显示隐藏”仍需 reload。有筛选启动时流式收集的原始行缓存在完成时若已按当前顺序排好则记录 `filter_cache_order`，否则仍需 worker 排序。
+- watcher 事件在筛选激活时：缓存可用、处于当前名称顺序且事件为可规划小批量时，读取变化子项并 patch 原始缓存后在 worker 重跑筛选（2026-12-18，§12.6）；其余情况（缓存无序、分组或非 Name 排序、超 `PATCH_LIMIT`、树/diff 等）仍 reload。远程轮询 watcher 本身仍按既有 4 s→30 s 退避请求后端，不属于筛选切换请求。
 - 缓存预算按行数与结构估算字节限制；大数据集超过上限会回退重读（保持有界），未实现 LRU 或按行数动态扩容。
 
 ### 12.5 名称筛选：ASCII 行不再进入拼音 DP（2026-12-18）
@@ -478,6 +478,23 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 
   - release 当前构建（`--release` 同上）：`asset-` **2.86 ms**、`bd` **3.08 ms**、`bundle-` **19.10 ms**。§12.2 改动前应用内 release worker 基线为 **68.1 ms**（120k 行真实 fixture，名称 `asset-`）；合成基准的 `asset-` 2.86 ms 与该基线同量级，约 **24×** 下降（harness 不同，绝对值供参考）。
 - **检查**：`cargo test -p dae-core --lib pinyin:: -- --test-threads=1`：5 passed；`QMAKE=... cargo test --offline -p dae-qt --lib -- --test-threads=1`：**298 passed / 0 failed / 6 ignored**；`rustfmt --edition 2024 --check crates/dae-core/src/pinyin.rs` 通过。
+
+### 12.6 筛选缓存覆盖：平铺缓存、筛选期 watcher patch 与完成顺序（2026-12-18）
+
+- **改动**（[`model.rs`](../../crates/dae-qt/src/model.rs)、[`flatten.rs`](../../crates/dae-core/src/fs/flatten.rs)）：
+  - **平铺（flattened）纳入内存筛选缓存**：`filter_cache_eligible()` 不再排除 `flattened`；平铺启动按当前 `show_hidden` 决定是否在核心枚举隐藏子树（保持默认隐藏目录不遍历的成本），隐藏目录的子文件在 `flatten.rs` 通过 `FlattenCursor` 的祖先隐藏标志继承为 `hidden`，供模型逐行筛选和缓存切换；模型新增 `filter_cache_hidden` 标记缓存是否覆盖隐藏目录子树，排除隐藏启动后打开“显示隐藏”仍回退 reload。
+  - **筛选激活时的 watcher patch**：抽出 `can_resolve_patch()`；新增 `can_patch_filtered_cache()`（本地、已完成、缓存存在且已按当前 Name 顺序排好、无分组、非平铺、小批量）与 `patch_filter_cache()` / `apply_filter_cache_patch()`。读取变化子项后对原始缓存执行 `plan_patch` + `apply_patch_to_rows()`，再调用现有筛选 worker 重新过滤/装饰并刷新 Git 状态；不重建模型、不重新枚举目录。分组、非 Name 排序、缓存未知顺序、事件过大或不满足缓存条件时保持 reload 回退。
+  - **完成时缓存顺序**：流式筛选启动完成时用 `rows_are_sorted(&build.rows, &order)` 判断原始缓存是否已按当前顺序承载；是则记录 `filter_cache_order = Some(order)`，首次切换筛选由 worker 直接复用顺序，否则仍标未知。
+- **实测**（同机 release，`QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib --release reports_the_cost_of_patching_the_filtered_cache -- --ignored --nocapture`，7 次中位；120k raw 行，1 条元数据修改 + 1 条删除 + 1 条新子项；不含变化子项的 `stat` 读取与端到端 Qt 应用）：
+
+  | 阶段 | debug | release |
+  |---|---:|---:|
+  | `plan_patch`（解析 3 个请求名） | 65.794 ms | **6.309 ms** |
+  | `apply_patch_to_rows`（120k 缓存按名序插入/删除/替换） | 1.940 ms | **2.096 ms** |
+  | `filter_rows_for_listing`（worker 重新筛选，`asset-` 名称谓词，0 kept） | 41.097 ms | **4.201 ms** |
+
+  同文档 §14 watcher 基准中 12 万行目录全量重读为 80.28 ms；这里 `plan+apply+filter` 合计约 **12.6 ms**（各阶段在不同线程，供量级参考），加 3 个子项的异步 stat 读取后仍远小于重读并重建缓存。
+- **测试**：`cargo test -p dae-core --lib fs::flatten -- --test-threads=1`：**2 passed**（新增隐藏祖先对子文件 `hidden` 继承断言）；`QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib -- --test-threads=1`：**300 passed / 0 failed / 7 ignored**（新增 `applying_a_patch_to_the_raw_cache_keeps_name_order` 与忽略基准 `reports_the_cost_of_patching_the_filtered_cache`）；`QMAKE=... DAE_QML_LINT=1 cargo build --offline -p dae-app` 通过（含修改后的 `Inspector.qml` / `ShellWindow.qml` 的 QML 静态检查）。未在本次非交互环境重跑 12 万行真实目录的筛选切换端到端墙钟；交互防抖未手测 GUI，缓存 patch 回退路径与既有行为一致。
 
 ---
 

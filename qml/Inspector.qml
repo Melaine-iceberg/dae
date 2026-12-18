@@ -244,14 +244,38 @@ Item {
     /// be attributed wrongly — and queues the neighbours for preload. The
     /// trigger lives here rather than in `showPaths` because the Space
     /// overlay binds `paths` directly instead of calling the function.
+    /// Rapid selection changes (holding an arrow key, dragging a box) settle
+    /// for one debounce interval instead of launching a read per row; an
+    /// unchanged row does not reopen a preview that is already showing it.
+    property string previewPath: ""
+    property string pendingPreviewPath: ""
+    Timer {
+        id: previewOpenTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            const target = root.pendingPreviewPath
+            root.pendingPreviewPath = ""
+            if (target === "" || root.paths.length !== 1 || root.paths[0] !== target)
+                return
+            if (root.previewPath === target)
+                return
+            root.previewPath = target
+            detailsController.open(target)
+            controller.open(target)
+        }
+    }
     onPathsChanged: {
         root.expectedHash = ""
         root.copiedAlgorithm = ""
         if (root.paths.length === 1) {
-            detailsController.open(root.paths[0])
-            controller.open(root.paths[0])
+            root.pendingPreviewPath = root.paths[0]
             controller.preload(root.neighbors)
+            previewOpenTimer.restart()
         } else {
+            previewOpenTimer.stop()
+            root.pendingPreviewPath = ""
+            root.previewPath = ""
             detailsController.cancelHashing()
             controller.clear()
         }
@@ -276,11 +300,41 @@ Item {
         scroller.forceActiveFocus()
     }
 
+    function samePathList(left, right): bool {
+        if (left.length !== right.length)
+            return false
+        for (let index = 0; index < left.length; index += 1) {
+            if (String(left[index]) !== String(right[index]))
+                return false
+        }
+        return true
+    }
+
     function showPaths(next, breakdownJson, neighborPaths) {
+        const nextPaths = next || []
+        const nextBreakdown = breakdownJson !== undefined ? breakdownJson : ""
+        const nextNeighbors = neighborPaths || []
+        const wasTrash = trashItem !== null
+        if (!wasTrash
+                && samePathList(paths, nextPaths)
+                && breakdown === nextBreakdown
+                && samePathList(neighbors, nextNeighbors))
+            return
         trashItem = null
-        breakdown = breakdownJson !== undefined ? breakdownJson : ""
-        neighbors = (neighborPaths || []).slice()
-        paths = (next || []).slice()
+        breakdown = nextBreakdown
+        const neighborsChanged = !samePathList(neighbors, nextNeighbors)
+        if (neighborsChanged)
+            neighbors = nextNeighbors.slice()
+        if (!samePathList(paths, nextPaths))
+            paths = nextPaths.slice()
+        else if (wasTrash) {
+            // Leaving a recycle-bin row for the same empty folder selection
+            // does not change `paths`, so clear the trash view here.
+            controller.clear()
+            detailsController.cancelHashing()
+        } else if (neighborsChanged && paths.length === 1) {
+            controller.preload(neighbors)
+        }
     }
 
     /// A one-line permission read-out. Unix keeps the mode in the low bits and
@@ -376,6 +430,9 @@ Item {
     }
 
     function showTrash(item: var): void {
+        previewOpenTimer.stop()
+        pendingPreviewPath = ""
+        previewPath = ""
         paths = []
         breakdown = ""
         trashItem = item && item.name !== undefined && item.name !== "" ? item : null

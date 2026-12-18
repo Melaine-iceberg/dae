@@ -7605,11 +7605,28 @@ Window {
                 Component.onCompleted: if (visible)
                     onceShown = true
 
+                function samePathList(left, right): bool {
+                    if (left.length !== right.length)
+                        return false
+                    for (let index = 0; index < left.length; index += 1) {
+                        if (String(left[index]) !== String(right[index]))
+                            return false
+                    }
+                    return true
+                }
+
                 function showPaths(next, breakdownJson, neighborPaths) {
-                    inspector.pendingPaths = (next || []).slice()
-                    inspector.pendingBreakdown =
-                        breakdownJson !== undefined ? breakdownJson : ""
-                    inspector.pendingNeighbors = (neighborPaths || []).slice()
+                    const nextPaths = next || []
+                    const nextBreakdown = breakdownJson !== undefined ? breakdownJson : ""
+                    const nextNeighbors = neighborPaths || []
+                    if (inspector.pendingTrash === null
+                            && samePathList(inspector.pendingPaths, nextPaths)
+                            && inspector.pendingBreakdown === nextBreakdown
+                            && samePathList(inspector.pendingNeighbors, nextNeighbors))
+                        return
+                    inspector.pendingPaths = nextPaths.slice()
+                    inspector.pendingBreakdown = nextBreakdown
+                    inspector.pendingNeighbors = nextNeighbors.slice()
                     inspector.pendingTrash = null
                     if (loader.item !== null) {
                         // qmllint disable missing-property

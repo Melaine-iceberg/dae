@@ -25,10 +25,15 @@ const FLATTEN_PIPELINE_DEPTH: usize = 2;
 /// State of a breadth-first subdirectory walk so reading can yield the head
 /// batch immediately and stream the remainder off the caller's thread.
 struct FlattenCursor {
-    queue: VecDeque<PathBuf>,
+    /// Each queued directory plus whether an ancestor directory is hidden.
+    /// A hidden child row must carry that state too: files inside a hidden
+    /// folder do not repeat the directory attribute, and the model filters
+    /// hidden rows without re-walking the tree.
+    queue: VecDeque<(PathBuf, bool)>,
     visited: HashSet<PathBuf>,
     include_hidden: bool,
     pending_entries: Vec<fs::DirEntry>,
+    pending_hidden: bool,
 }
 
 impl FlattenCursor {
@@ -36,12 +41,13 @@ impl FlattenCursor {
         let mut queue = VecDeque::new();
         let mut visited = HashSet::new();
         visited.insert(root.clone());
-        queue.push_back(root);
+        queue.push_back((root, false));
         Self {
             queue,
             visited,
             include_hidden,
             pending_entries: Vec::new(),
+            pending_hidden: false,
         }
     }
 
@@ -53,13 +59,14 @@ impl FlattenCursor {
             }
 
             if let Some(entry) = self.pending_entries.pop() {
-                if let Some(row) = self.process_entry(entry) {
+                let ancestor_hidden = self.pending_hidden;
+                if let Some(row) = self.process_entry(entry, ancestor_hidden) {
                     out.push(row);
                 }
                 continue;
             }
 
-            let Some(dir) = self.queue.pop_front() else {
+            let Some((dir, ancestor_hidden)) = self.queue.pop_front() else {
                 return (out, true);
             };
             let Ok(iter) = fs::read_dir(&dir) else {
@@ -69,25 +76,27 @@ impl FlattenCursor {
             // Popping reverses vector order, so reverse once to preserve dir order cleanly.
             batch.reverse();
             self.pending_entries = batch;
+            self.pending_hidden = ancestor_hidden;
         }
         let exhausted = self.pending_entries.is_empty() && self.queue.is_empty();
         (out, exhausted)
     }
 
-    fn process_entry(&mut self, entry: fs::DirEntry) -> Option<ListingRow> {
+    fn process_entry(&mut self, entry: fs::DirEntry, ancestor_hidden: bool) -> Option<ListingRow> {
         let file_type = entry.file_type().ok()?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if file_type.is_dir() && !file_type.is_symlink() {
             let metadata = fs::symlink_metadata(&path).ok()?;
             let (hidden, _) = entry_state_flags(&metadata, &name);
-            if !self.include_hidden && hidden {
+            let row_hidden = ancestor_hidden || hidden;
+            if !self.include_hidden && row_hidden {
                 return None;
             }
             if let Ok(canonical) = fs::canonicalize(&path)
                 && self.visited.insert(canonical)
             {
-                self.queue.push_back(path);
+                self.queue.push_back((path, row_hidden));
             }
             return None;
         }
@@ -99,6 +108,9 @@ impl FlattenCursor {
         let mut row = row_from(name, metadata);
         if row.kind == EntryKind::Directory {
             return None;
+        }
+        if ancestor_hidden {
+            row.hidden = true;
         }
         row.path = Some(path_to_string(&path));
         Some(row)
@@ -346,6 +358,33 @@ mod tests {
         .expect("flatten succeeds");
         let names: Vec<&str> = view.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["keep.txt"]);
+
+        // The model keeps hidden descendants in its raw cache and filters rows
+        // itself; a file inside the hidden directory must carry the ancestor's
+        // hidden state even though its own attribute bits do not.
+        let host = Arc::new(RecordingHost::default());
+        let target = Arc::new(CollectingTarget::new());
+        let view = open_flattened_listing(
+            host,
+            root.clone(),
+            "flat-2-all".into(),
+            None,
+            true,
+            target,
+        )
+        .expect("flatten succeeds");
+        let skip = view
+            .entries
+            .iter()
+            .find(|entry| entry.name == "skip.txt")
+            .expect("hidden descendant stays in the raw flattened rows");
+        assert!(skip.hidden);
+        let keep = view
+            .entries
+            .iter()
+            .find(|entry| entry.name == "keep.txt")
+            .expect("visible child is present");
+        assert!(!keep.hidden);
 
         let _ = fs::remove_dir_all(&root);
     }
