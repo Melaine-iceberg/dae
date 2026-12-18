@@ -117,6 +117,63 @@ const ROLE_ATTRIBUTES: i32 = 0x011E;
 /// empty for a local file. The `cloud` status mark is painted from it.
 const ROLE_CLOUD_STATE: i32 = 0x011F;
 
+/// Shared tag decoration for one row. Rows tagged from the same cache entry
+/// clone two `Arc` handles; no id strings or joined sort key are rebuilt per
+/// row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TagAssignment {
+    ids: Option<Arc<[String]>>,
+    sort: Option<Arc<str>>,
+}
+
+impl TagAssignment {
+    fn new(ids: Vec<String>, definitions: &[dae_core::fs::tags::TagDefinition]) -> Self {
+        if ids.is_empty() {
+            return Self::default();
+        }
+        let sort = sorted_tag_names(&ids, definitions);
+        Self {
+            ids: Some(Arc::from(ids)),
+            sort,
+        }
+    }
+
+    fn with_definitions(&self, definitions: &[dae_core::fs::tags::TagDefinition]) -> Self {
+        Self {
+            ids: self.ids.clone(),
+            sort: sorted_tag_names(self.ids(), definitions),
+        }
+    }
+
+    fn ids(&self) -> &[String] {
+        self.ids.as_deref().unwrap_or(&[])
+    }
+
+    fn sort(&self) -> &str {
+        self.sort.as_deref().unwrap_or("")
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ids().is_empty()
+    }
+}
+
+fn sorted_tag_names(
+    ids: &[String],
+    definitions: &[dae_core::fs::tags::TagDefinition],
+) -> Option<Arc<str>> {
+    let mut sort = String::new();
+    for definition in definitions {
+        if ids.iter().any(|id| id == &definition.id) {
+            if !sort.is_empty() {
+                sort.push_str(", ");
+            }
+            sort.push_str(&definition.name);
+        }
+    }
+    (!sort.is_empty()).then(|| Arc::from(sort))
+}
+
 /// `PartialEq` is what lets a refresh keep the rows it already has: the diff
 /// compares old and new entries field by field, so an unchanged row costs no
 /// model signal at all. `selected` is deliberately outside that comparison —
@@ -151,11 +208,9 @@ struct StoredRow {
     /// Empty when grouping is off.
     group_label: String,
     group_rank: i64,
-    /// Tag ids on this row, read from the tag index in a batch after the
-    /// listing lands. Empty until then.
-    tag_ids: Vec<String>,
-    /// Tag names joined in definition order, kept for the tag sort.
-    tag_sort: String,
+    /// Tag ids and the definition-ordered sort key, shared with the tag cache
+    /// entry that produced them. Empty until the tag index answers.
+    tags: TagAssignment,
     /// Nesting level in Tree-in-List mode (`0` for root children).
     tree_depth: i32,
     /// Parent directory path for nested Tree-in-List rows (`""` when `tree_depth == 0`).
@@ -308,8 +363,7 @@ impl StoredRow {
             selected: false,
             group_label: String::new(),
             group_rank: 0,
-            tag_ids: Vec::new(),
-            tag_sort: String::new(),
+            tags: TagAssignment::default(),
             tree_depth: 0,
             tree_parent_path: String::new(),
             tree_expanded: false,
@@ -339,8 +393,7 @@ impl StoredRow {
             selected: false,
             group_label: String::new(),
             group_rank: 0,
-            tag_ids: Vec::new(),
-            tag_sort: String::new(),
+            tags: TagAssignment::default(),
             tree_depth: 0,
             tree_parent_path: String::new(),
             tree_expanded: false,
@@ -721,8 +774,8 @@ fn stored_row_bytes(row: &StoredRow) -> usize {
         + row.name.capacity()
         + row.path.as_ref().map_or(0, String::capacity)
         + row.group_label.capacity()
-        + row.tag_sort.capacity()
-        + row.tag_ids.iter().map(String::capacity).sum::<usize>()
+        + row.tags.sort().len()
+        + row.tags.ids().iter().map(String::capacity).sum::<usize>()
         + row.tree_parent_path.capacity()
 }
 
@@ -803,23 +856,21 @@ struct FilterTicket {
 #[derive(Clone, Default)]
 struct FilterDecorate {
     grouping: Grouping,
-    tags_cache: HashMap<String, Vec<String>>,
-    tag_definitions: Vec<dae_core::fs::tags::TagDefinition>,
+    tags_cache: HashMap<String, TagAssignment>,
     base: String,
 }
 
 fn decorate_rows_snapshot(
     rows: &mut [StoredRow],
     grouping: Grouping,
-    tags_cache: &HashMap<String, Vec<String>>,
-    tag_definitions: &[dae_core::fs::tags::TagDefinition],
+    tags_cache: &HashMap<String, TagAssignment>,
     base: &str,
 ) {
     if grouping.active() {
         assign_groups(rows, grouping);
     }
     if !tags_cache.is_empty() {
-        decorate_tags(rows, tags_cache, tag_definitions, base);
+        decorate_tags(rows, tags_cache, base);
         if grouping.active() {
             assign_groups(rows, grouping);
         }
@@ -848,15 +899,13 @@ fn filter_rows_for_listing(
         kept.selected = false;
         kept.group_label.clear();
         kept.group_rank = 0;
-        kept.tag_ids.clear();
-        kept.tag_sort.clear();
+        kept.tags = TagAssignment::default();
         rows.push(kept);
     }
     decorate_rows_snapshot(
         &mut rows,
         decorate.grouping,
         &decorate.tags_cache,
-        &decorate.tag_definitions,
         &decorate.base,
     );
     if !presorted {
@@ -955,7 +1004,7 @@ impl SortFields for StoredRow {
     }
 
     fn sort_tag(&self) -> &str {
-        &self.tag_sort
+        self.tags.sort()
     }
 
     fn sort_group(&self) -> (i64, &str) {
@@ -1111,7 +1160,7 @@ struct SortEntry {
     size: Option<u64>,
     modified_at: Option<u64>,
     created_at: Option<u64>,
-    tag_sort: String,
+    tags: TagAssignment,
     group_label: String,
     group_rank: i64,
 }
@@ -1142,7 +1191,7 @@ impl SortFields for SortEntry {
     }
 
     fn sort_tag(&self) -> &str {
-        &self.tag_sort
+        self.tags.sort()
     }
 
     fn sort_group(&self) -> (i64, &str) {
@@ -1159,7 +1208,7 @@ fn sort_snapshot(rows: &[StoredRow]) -> Vec<SortEntry> {
             size: row.size,
             modified_at: row.modified_at,
             created_at: row.created_at,
-            tag_sort: row.tag_sort.clone(),
+            tags: row.tags.clone(),
             group_label: row.group_label.clone(),
             group_rank: row.group_rank,
         })
@@ -1327,11 +1376,12 @@ fn group_of(
             (i64::from(category_rank(category)), category.to_owned())
         }
         GroupKey::Tag => {
-            if row.tag_ids.is_empty() {
+            if row.tags.is_empty() {
                 return (GROUP_TAG_LESS, String::new());
             }
             let mut ordered: Vec<(usize, &str)> = row
-                .tag_ids
+                .tags
+                .ids()
                 .iter()
                 .filter_map(|id| {
                     definitions
@@ -1347,7 +1397,8 @@ fn group_of(
                 .collect::<Vec<_>>()
                 .join(", ");
             let rank = row
-                .tag_ids
+                .tags
+                .ids()
                 .iter()
                 .filter_map(|id| {
                     definitions
@@ -1362,21 +1413,6 @@ fn group_of(
     }
 }
 
-/// Writes one row's tag ids and the derived sort key from `definitions`.
-fn set_row_tags(
-    row: &mut StoredRow,
-    ids: &[String],
-    definitions: &[dae_core::fs::tags::TagDefinition],
-) {
-    row.tag_ids = ids.to_vec();
-    row.tag_sort = definitions
-        .iter()
-        .filter(|definition| ids.contains(&definition.id))
-        .map(|definition| definition.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-}
-
 /// Stamps the tags already read onto a batch. A row under `base` is matched
 /// either through a by-name map built over the cache (when the cache is smaller
 /// than the batch) or through a `base + name` lookup in one reused buffer (when
@@ -1386,35 +1422,36 @@ fn set_row_tags(
 /// Rows that spell their own path look that path up directly.
 fn decorate_tags(
     rows: &mut [StoredRow],
-    cache: &HashMap<String, Vec<String>>,
-    definitions: &[dae_core::fs::tags::TagDefinition],
+    cache: &HashMap<String, TagAssignment>,
     base: &str,
 ) {
     if cache.is_empty() {
         return;
     }
-    let by_name: Option<HashMap<&str, &[String]>> = (cache.len() < rows.len()).then(|| {
+    let by_name: Option<HashMap<&str, &TagAssignment>> = (cache.len() < rows.len()).then(|| {
         cache
             .iter()
-            .filter_map(|(path, ids)| path.strip_prefix(base).map(|name| (name, ids.as_slice())))
+            .filter_map(|(path, tags)| path.strip_prefix(base).map(|name| (name, tags)))
             .collect()
     });
     let mut key = String::new();
     for row in rows.iter_mut() {
-        let ids = match &row.path {
-            Some(path) => cache.get(path).map(Vec::as_slice),
+        let tags = match &row.path {
+            Some(path) => cache.get(path),
             None => match &by_name {
                 Some(by_name) => by_name.get(row.name.as_str()).copied(),
                 None => {
                     key.clear();
                     key.push_str(base);
                     key.push_str(&row.name);
-                    cache.get(key.as_str()).map(Vec::as_slice)
+                    cache.get(key.as_str())
                 }
             },
         };
-        if let Some(ids) = ids {
-            set_row_tags(row, ids, definitions);
+        if let Some(tags) = tags
+            && row.tags != *tags
+        {
+            row.tags = tags.clone();
         }
     }
 }
@@ -1929,7 +1966,7 @@ mod rows {
         /// Tag ids per full path, filled in batches after the listing lands.
         /// Keyed by path rather than stored on the row so a refresh can carry the
         /// ids over when a row's metadata changed but its path did not.
-        tags_cache: HashMap<String, Vec<String>>,
+        tags_cache: HashMap<String, TagAssignment>,
         /// Drops a tag read that lands after a load or a newer read.
         tag_generation: u64,
         /// Every row's tags have been read, so a tag sort does not have to start
@@ -2171,24 +2208,24 @@ mod rows {
                 }
                 ROLE_CREATED_FALLBACK => QVariant::from(&row.created_fallback),
                 ROLE_TAGS => {
-                    if row.tag_ids.is_empty() {
+                    if row.tags.is_empty() {
                         QVariant::from(&QString::default())
                     } else {
-                        QVariant::from(&QString::from(self.tag_names(&row.tag_ids).as_str()))
+                        QVariant::from(&QString::from(self.tag_names(row.tags.ids()).as_str()))
                     }
                 }
                 ROLE_TAG_IDS => {
-                    if row.tag_ids.is_empty() {
+                    if row.tags.is_empty() {
                         QVariant::from(&QString::default())
                     } else {
-                        QVariant::from(&QString::from(row.tag_ids.join(",").as_str()))
+                        QVariant::from(&QString::from(row.tags.ids().join(",").as_str()))
                     }
                 }
                 ROLE_TAG_COLORS => {
-                    if row.tag_ids.is_empty() {
+                    if row.tags.is_empty() {
                         QVariant::from(&QString::default())
                     } else {
-                        QVariant::from(&QString::from(self.tag_colors(&row.tag_ids).as_str()))
+                        QVariant::from(&QString::from(self.tag_colors(row.tags.ids()).as_str()))
                     }
                 }
                 ROLE_GROUP => QVariant::from(&QString::from(row.group_label.as_str())),
@@ -3225,44 +3262,44 @@ mod rows {
                     ..
                 } = self;
                 for (index, entry) in indices.into_iter().zip(entries) {
-                    tags_cache.insert(entry.path.clone(), entry.tag_ids.clone());
+                    let tags = TagAssignment::new(entry.tag_ids, tag_definitions);
+                    tags_cache.insert(entry.path, tags.clone());
                     let row = &mut rows[index];
-                    if row.tag_ids != entry.tag_ids {
-                        set_row_tags(row, &entry.tag_ids, tag_definitions);
+                    if row.tags != tags {
+                        row.tags = tags;
                     }
                 }
             } else {
-                let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-                let mut by_path: HashMap<String, Vec<String>> = HashMap::new();
+                let mut by_name: HashMap<String, TagAssignment> = HashMap::new();
+                let mut by_path: HashMap<String, TagAssignment> = HashMap::new();
                 for entry in entries {
-                    self.tags_cache
-                        .insert(entry.path.clone(), entry.tag_ids.clone());
+                    let tags = TagAssignment::new(entry.tag_ids, &self.tag_definitions);
+                    self.tags_cache.insert(entry.path.clone(), tags.clone());
                     match entry.path.strip_prefix(base.as_str()) {
                         Some(name) if !name.contains(['/', '\\']) => {
-                            by_name.insert(name.to_owned(), entry.tag_ids);
+                            by_name.insert(name.to_owned(), tags);
                         }
                         _ => {
-                            by_path.insert(entry.path, entry.tag_ids);
+                            by_path.insert(entry.path, tags);
                         }
                     }
                 }
-                let definitions = self.tag_definitions.clone();
                 {
                     let Self {
                         rows, tags_cache, ..
                     } = self;
                     for row in rows.iter_mut() {
-                        let ids = match by_name.get(row.name.as_str()) {
-                            Some(ids) => Some(ids),
+                        let tags = match by_name.get(row.name.as_str()) {
+                            Some(tags) => Some(tags),
                             None => {
                                 let path = row.full_path(&base);
                                 by_path.get(&path).or_else(|| tags_cache.get(&path))
                             }
                         };
-                        if let Some(ids) = ids
-                            && row.tag_ids != *ids
+                        if let Some(tags) = tags
+                            && row.tags != *tags
                         {
-                            set_row_tags(row, ids, &definitions);
+                            row.tags = tags.clone();
                         }
                     }
                 }
@@ -3336,10 +3373,19 @@ mod rows {
                 let order = rust.order;
                 let base = rust.base.clone();
                 let definitions = rust.tag_definitions.clone();
-                let mut cache = rust.tags_cache.clone();
-                for row in rust.rows.iter_mut() {
-                    if let Some(ids) = cache.remove(&row.full_path(&base)) {
-                        set_row_tags(row, &ids, &definitions);
+                let cache = std::mem::take(&mut rust.tags_cache);
+                rust.tags_cache = cache
+                    .into_iter()
+                    .map(|(path, tags)| (path, tags.with_definitions(&definitions)))
+                    .collect();
+                {
+                    let Self {
+                        rows, tags_cache, ..
+                    } = &mut *rust;
+                    for row in rows.iter_mut() {
+                        if let Some(tags) = tags_cache.get(&row.full_path(&base)) {
+                            row.tags = tags.clone();
+                        }
                     }
                 }
                 assign_groups(&mut rust.rows, order.grouping);
@@ -3921,11 +3967,6 @@ mod rows {
                     HashMap::new()
                 } else {
                     self.tags_cache.clone()
-                },
-                tag_definitions: if self.tags_cache.is_empty() {
-                    Vec::new()
-                } else {
-                    self.tag_definitions.clone()
                 },
                 base: self.base.clone(),
             };
@@ -4596,13 +4637,7 @@ mod rows {
         /// is about to be inserted. Batch-local so an active section header is
         /// right before the completion sort, not only after it.
         fn decorate_rows(&self, rows: &mut [StoredRow]) {
-            decorate_rows_snapshot(
-                rows,
-                self.order.grouping,
-                &self.tags_cache,
-                &self.tag_definitions,
-                &self.base,
-            );
+            decorate_rows_snapshot(rows, self.order.grouping, &self.tags_cache, &self.base);
         }
 
         pub(super) fn append_rows(&mut self, generation: u64, rows: Vec<StoredRow>, done: bool) {
@@ -5264,8 +5299,7 @@ mod rows {
                 // The same file with new metadata: the selection is view state and
                 // survives the replacement, and so do the tags already read.
                 row.selected = self.rows[index].selected;
-                row.tag_ids = self.rows[index].tag_ids.clone();
-                row.tag_sort = self.rows[index].tag_sort.clone();
+                row.tags = self.rows[index].tags.clone();
                 row.group_label = self.rows[index].group_label.clone();
                 row.group_rank = self.rows[index].group_rank;
                 self.rows[index] = row;
@@ -6060,13 +6094,16 @@ mod tests {
             selected: false,
             group_label: String::new(),
             group_rank: 0,
-            tag_ids: Vec::new(),
-            tag_sort: String::new(),
+            tags: TagAssignment::default(),
             tree_depth: 0,
             tree_parent_path: String::new(),
             tree_expanded: false,
             tree_loading: false,
         }
+    }
+
+    fn row_tag_ids(row: &StoredRow) -> Vec<&str> {
+        row.tags.ids().iter().map(String::as_str).collect()
     }
 
     fn names(rows: &[StoredRow]) -> Vec<&str> {
@@ -6788,9 +6825,14 @@ mod tests {
 
     #[test]
     fn tag_sort_reads_the_precomputed_key_and_puts_untagged_last() {
+        use dae_core::fs::tags::TagDefinition;
+        let definitions = vec![TagDefinition {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#111111".into(),
+        }];
         let mut tagged = stored("b.txt", EntryKind::File, 1, 1, false);
-        tagged.tag_ids = vec!["work".to_owned()];
-        tagged.tag_sort = "Work".to_owned();
+        tagged.tags = TagAssignment::new(vec!["work".to_owned()], &definitions);
         let untagged = stored("a.txt", EntryKind::File, 1, 1, false);
         let mut rows = vec![untagged, tagged];
 
@@ -6870,6 +6912,48 @@ mod tests {
     }
 
     #[test]
+    fn tag_assignment_shares_ids_and_recomputes_sort_on_definition_change() {
+        use dae_core::fs::tags::TagDefinition;
+        let first = vec![
+            TagDefinition {
+                id: "work".into(),
+                name: "Work".into(),
+                color: "#111111".into(),
+            },
+            TagDefinition {
+                id: "home".into(),
+                name: "Home".into(),
+                color: "#222222".into(),
+            },
+        ];
+        let tags = TagAssignment::new(vec!["home".to_owned(), "work".to_owned()], &first);
+        assert_eq!(tags.sort(), "Work, Home");
+        assert_eq!(tags.ids(), ["home".to_owned(), "work".to_owned()]);
+
+        let renamed = vec![
+            TagDefinition {
+                id: "work".into(),
+                name: "Job".into(),
+                color: "#111111".into(),
+            },
+            TagDefinition {
+                id: "home".into(),
+                name: "Home".into(),
+                color: "#222222".into(),
+            },
+        ];
+        let updated = tags.with_definitions(&renamed);
+        assert_eq!(updated.sort(), "Job, Home");
+        assert_eq!(updated.ids(), tags.ids());
+        assert!(Arc::ptr_eq(
+            tags.ids.as_ref().unwrap(),
+            updated.ids.as_ref().unwrap()
+        ));
+
+        assert_eq!(TagAssignment::new(Vec::new(), &first), TagAssignment::default());
+    }
+
+    #[test]
     fn tag_groups_order_by_definition_and_untagged_last() {
         use dae_core::fs::tags::TagDefinition;
         let definitions = vec![
@@ -6885,7 +6969,10 @@ mod tests {
             },
         ];
         let mut tagged = stored("a.txt", EntryKind::File, 1, 1, false);
-        tagged.tag_ids = vec!["home".to_owned(), "work".to_owned()];
+        tagged.tags = TagAssignment::new(
+            vec!["home".to_owned(), "work".to_owned()],
+            &definitions,
+        );
         let untagged = stored("b.txt", EntryKind::File, 1, 1, false);
         let grouping = Grouping {
             key: GroupKey::Tag,
@@ -6913,16 +7000,22 @@ mod tests {
         let untagged = stored("c.txt", EntryKind::File, 1, 1, false);
         let mut rows = vec![relative, outside, untagged];
         let cache = HashMap::from([
-            ("C:/dir/a.txt".to_owned(), vec!["work".to_owned()]),
-            ("D:/other/b.txt".to_owned(), vec!["work".to_owned()]),
+            (
+                "C:/dir/a.txt".to_owned(),
+                TagAssignment::new(vec!["work".to_owned()], &definitions),
+            ),
+            (
+                "D:/other/b.txt".to_owned(),
+                TagAssignment::new(vec!["work".to_owned()], &definitions),
+            ),
         ]);
 
-        decorate_tags(&mut rows, &cache, &definitions, "C:/dir/");
+        decorate_tags(&mut rows, &cache, "C:/dir/");
 
-        assert_eq!(rows[0].tag_ids, ["work"], "rows under the base match by name");
-        assert_eq!(rows[0].tag_sort, "Work");
-        assert_eq!(rows[1].tag_ids, ["work"], "rows with a path match on it");
-        assert!(rows[2].tag_ids.is_empty());
+        assert_eq!(row_tag_ids(&rows[0]), ["work"], "rows under the base match by name");
+        assert_eq!(rows[0].tags.sort(), "Work");
+        assert_eq!(row_tag_ids(&rows[1]), ["work"], "rows with a path match on it");
+        assert!(rows[2].tags.is_empty());
     }
 
     #[test]
@@ -6935,13 +7028,19 @@ mod tests {
         }];
         let mut rows = vec![stored("a.txt", EntryKind::File, 1, 1, false)];
         let cache = HashMap::from([
-            ("C:/dir2/a.txt".to_owned(), vec!["work".to_owned()]),
-            ("C:/dir/sub/a.txt".to_owned(), vec!["work".to_owned()]),
+            (
+                "C:/dir2/a.txt".to_owned(),
+                TagAssignment::new(vec!["work".to_owned()], &definitions),
+            ),
+            (
+                "C:/dir/sub/a.txt".to_owned(),
+                TagAssignment::new(vec!["work".to_owned()], &definitions),
+            ),
         ]);
 
-        decorate_tags(&mut rows, &cache, &definitions, "C:/dir/");
+        decorate_tags(&mut rows, &cache, "C:/dir/");
 
-        assert!(rows[0].tag_ids.is_empty());
+        assert!(rows[0].tags.is_empty());
     }
 
     #[test]
@@ -7195,8 +7294,10 @@ mod tests {
         report.selected = true;
         report.group_label = "Old".to_owned();
         report.group_rank = 7;
-        report.tag_ids = vec!["stale".to_owned()];
-        report.tag_sort = "Stale".to_owned();
+        report.tags = TagAssignment {
+            ids: Some(Arc::from(vec!["stale".to_owned()])),
+            sort: Some(Arc::from("Stale")),
+        };
         let raw = vec![
             report,
             stored("Report-Hidden.png", EntryKind::File, 2 * 1024 * 1024, now, true),
@@ -7228,8 +7329,8 @@ mod tests {
         assert!(!kept[0].selected, "selection is not carried by the cache");
         assert!(kept[0].group_label.is_empty());
         assert_eq!(kept[0].group_rank, 0);
-        assert!(kept[0].tag_ids.is_empty());
-        assert!(kept[0].tag_sort.is_empty());
+        assert!(kept[0].tags.is_empty());
+        assert!(kept[0].tags.sort().is_empty());
     }
 
     #[test]
@@ -7254,11 +7355,17 @@ mod tests {
 
     #[test]
     fn filter_rows_for_listing_decorates_groups_and_tags_from_the_snapshot() {
-        use dae_core::fs::tags::TagDefinition;
-
+        let definitions = vec![dae_core::fs::tags::TagDefinition {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#111111".into(),
+        }];
         let mut alpha = stored("alpha.txt", EntryKind::File, 1, 1, false);
         alpha.selected = true;
-        alpha.tag_ids = vec!["stale".to_owned()];
+        alpha.tags = TagAssignment {
+            ids: Some(Arc::from(vec!["stale".to_owned()])),
+            sort: None,
+        };
         let raw = vec![
             alpha,
             stored("beta.txt", EntryKind::File, 1, 1, false),
@@ -7277,24 +7384,19 @@ mod tests {
             grouping,
             tags_cache: HashMap::from([(
                 "K:/dae/alpha.txt".to_owned(),
-                vec!["work".to_owned()],
+                TagAssignment::new(vec!["work".to_owned()], &definitions),
             )]),
-            tag_definitions: vec![TagDefinition {
-                id: "work".into(),
-                name: "Work".into(),
-                color: "#111111".into(),
-            }],
             base: "K:/dae/".to_owned(),
         };
         let kept = filter_rows_for_listing(&raw, &RowFilter::default(), order, &decorate, false);
         let alpha = kept.iter().find(|row| row.name == "alpha.txt").unwrap();
         assert_eq!(alpha.group_label, "A");
-        assert_eq!(alpha.tag_ids, ["work"]);
-        assert_eq!(alpha.tag_sort, "Work");
+        assert_eq!(row_tag_ids(alpha), ["work"]);
+        assert_eq!(alpha.tags.sort(), "Work");
         assert!(!alpha.selected);
         let beta = kept.iter().find(|row| row.name == "beta.txt").unwrap();
         assert_eq!(beta.group_label, "B");
-        assert!(beta.tag_ids.is_empty());
+        assert!(beta.tags.is_empty());
         let numeric = kept.iter().find(|row| row.name == "1.txt").unwrap();
         assert_eq!(numeric.group_label, "#");
     }
@@ -7421,9 +7523,10 @@ mod tests {
             .first()
             .map(|definition| definition.id.clone())
             .unwrap_or_else(|| "smoke".to_owned());
-        let cache: HashMap<String, Vec<String>> = visible_paths
+        let tags = TagAssignment::new(vec![stamp], &definitions);
+        let cache: HashMap<String, TagAssignment> = visible_paths
             .iter()
-            .map(|path| (path.clone(), vec![stamp.clone()]))
+            .map(|path| (path.clone(), tags.clone()))
             .collect();
 
         let plain = ViewOrder::default();
@@ -7459,7 +7562,7 @@ mod tests {
                     // A re-listing with the first screen's tags cached.
                     1 => {
                         // `decorate_rows` runs this exact pass per batch.
-                        decorate_tags(&mut rows, &cache, &definitions, &base_now);
+                        decorate_tags(&mut rows, &cache, &base_now);
                         rows = worker_sort(rows, &plain);
                     }
                     2 => {
@@ -7574,13 +7677,14 @@ mod tests {
                 StoredRow::from_entry(&entry(&format!("{base}{name}")), base)
             })
             .collect();
-        let cache = |count: usize| -> HashMap<String, Vec<String>> {
+        let assignment = TagAssignment::new(vec!["work".to_owned()], &definitions);
+        let cache = |count: usize| -> HashMap<String, TagAssignment> {
             names[..count]
                 .iter()
-                .map(|name| (format!("{base}{name}"), vec!["work".to_owned()]))
+                .map(|name| (format!("{base}{name}"), assignment.clone()))
                 .collect()
         };
-        let empty: HashMap<String, Vec<String>> = HashMap::new();
+        let empty: HashMap<String, TagAssignment> = HashMap::new();
         let visible = cache(512);
         let full = cache(COUNT);
 
@@ -7595,14 +7699,14 @@ mod tests {
             size = (size * 2).min(8192);
         }
         let run = |rows: &mut [StoredRow],
-                   cache: &HashMap<String, Vec<String>>,
+                   cache: &HashMap<String, TagAssignment>,
                    per_batch: bool| {
             if per_batch {
                 for &(start, end) in &spans {
-                    decorate_tags(&mut rows[start..end], cache, &definitions, base);
+                    decorate_tags(&mut rows[start..end], cache, base);
                 }
             } else {
-                decorate_tags(rows, cache, &definitions, base);
+                decorate_tags(rows, cache, base);
             }
         };
         fn median(mut body: impl FnMut()) -> f64 {

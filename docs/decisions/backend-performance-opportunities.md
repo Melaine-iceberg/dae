@@ -565,7 +565,7 @@ Qt 侧 `plan_patch`（12 万行，7 次中位；替换路径未改，小幅波�
 | 可见 512 缓存，单遍 | 2.874 ms | 3.365 ms | 同量级（运行噪声） |
 | 全量 120k 缓存，单遍 | 70.292 ms | **45.473 ms** | ~1.6× |
 
-全量缓存遇到 18 个批时，原先每次调用都重扫 12 万条缓存建 `by_name`（额外约 540 ms），现在每批只处理自己的行；每批与单遍的差距从 608 vs 70 ms 收敛到 50 vs 45 ms。剩余约 45 ms 是给 12 万条匹配行逐行 `set_row_tags` 克隆 `tag_ids`/`tag_sort` 的成本；全量标签读取后的过滤 worker 在后台线程做这件事，不在 Qt 线程，当前不动。
+全量缓存遇到 18 个批时，原先每次调用都重扫 12 万条缓存建 `by_name`（额外约 540 ms），现在每批只处理自己的行；每批与单遍的差距从 608 vs 70 ms 收敛到 50 vs 45 ms。剩余约 45 ms 是给 12 万条匹配行逐行 `set_row_tags` 克隆 `tag_ids`/`tag_sort` 的成本；全量标签读取后的过滤 worker 在后台线程做这件事，不在 Qt 线程（2026-12-18 已改为共享 `TagAssignment`，同基准 60.5 → 19.5 ms，见 §14.5）。
 
 #### 14.2.3 PTY 读缓冲
 
@@ -590,5 +590,23 @@ Qt 侧 `plan_patch`（12 万行，7 次中位；替换路径未改，小幅波�
 ### 14.4 边界与后续
 
 - watcher 补丁规划仍为一次 `O(行数)` 精确扫描（替换/删除约 3–4 ms）+ 有未命中名时的一次 `O(行数)` 折叠确认（当前约 5–8 ms / 12 万行）；没有为行名维护常驻哈希索引，补丁频率远低于重读且已有 150 ms 防抖，先保持行数组为唯一真相。
-- 标签全量缓存命中整表时的 `set_row_tags` 逐行克隆（约 45 ms / 12 万行）保留；如果未来 instant filter 在 Qt 线程整表重贴标签成为帧瓶颈，再考虑共享标签 id 存储或按 `tag_ids` 相等的行跳过重写。
+- 标签装饰已改为共享 `TagAssignment`（2026-12-18，§14.5）：全量 120k 缓存单遍 60.5 → 19.5 ms，剩余约 19 ms 是 12 万次路径/名称哈希查找；按 `tag_ids` 相等的行已跳过重写。
 - PTY：只验证了读缓冲大小（16 vs 64 KiB），未改批读/唤醒合并；本机负载按行交付，若后续换成大块 `cat`/日志流再复测。§6 其余三项（`layoutChanged`、`data()` 格式化、`NtQueryDirectoryFileEx`）维持“暂不做/再评估”的原判断。
+
+### 14.5 标签装饰共享 `TagAssignment`（2026-12-18）
+
+- **改动**（[`model.rs`](../../crates/dae-qt/src/model.rs)）：
+  - `StoredRow.tag_ids`/`tag_sort` 合并为 `tags: TagAssignment`（`Option<Arc<[String]>>` + `Option<Arc<str>>`，空时两字段为 `None` 不分配）。`TagAssignment::new` 只在标签读取时按定义生成一次 id 列表与 definition 顺序的 sort key；`decorate_tags` 改为把缓存里的共享 assignment 克隆到行（两次引用计数），并按内容相等跳过已是同一标签集的行；`FilterDecorate` 不再克隆 `tag_definitions`。
+  - `adopt_tags` 每条结果构造一次 assignment 后同时写入 `tags_cache`（按路径共享）和匹配行；`refresh_tag_definitions` 用 `with_definitions` 复用旧 id Arc 只重算 sort。UI 标签角色读 `row.tags.ids()`；`stored_row_bytes`、`SortEntry` 与分组逻辑同步改用共享结构。新增 `tag_assignment_shares_ids_and_recomputes_sort_on_definition_change` 单测固定定义顺序、id Arc 复用与空值不分配。
+- **实测**（同机 release，`QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib --release reports_the_cost_of_tag_patching -- --ignored --nocapture`，7 次中位；改动前为本轮修改前构建的 release 二进制重跑同一基准）：
+
+  | 场景 | 改动前 | 改动后 | 变化 |
+  |---|---:|---:|---:|
+  | 空缓存，每批 | 0.000 ms | 0.000 ms | 同 |
+  | 可见 512 缓存，每批 | 6.192 ms | **3.327 ms** | −46% |
+  | 全量 120k 缓存，每批 | 58.516 ms | **19.202 ms** | −67% |
+  | 可见 512 缓存，单遍 | 3.236 ms | **2.838 ms** | −12% |
+  | 全量 120k 缓存，单遍 | 60.517 ms | **19.546 ms** | −68% |
+
+  全量缓存下剩余约 19 ms 主要是 12 万次路径/名称哈希查找，逐行克隆已不再按行分配字符串。
+- **检查**：`QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib -- --test-threads=1`：**299 passed / 0 failed / 6 ignored**。
