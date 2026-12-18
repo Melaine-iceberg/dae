@@ -66,7 +66,7 @@
 
 1. 把现有 `DAE1` 私有缓存格式扩展到 WIC/EXIF 图片图块：键至少含 `path + source mtime + source size + 目标框`（必要时加解码器版本）；写入沿用原子替换，读命中直接返回像素。
 2. 图片与视频分开限并发（或按任务类型选线程数）：MF 视频维持实测最优的 2；小图解码单独测 2/4/N 的进入与滚动 CPU/掉帧，再定上限。
-3. 可选：视频缓存目前无容量上限（[`thumbnail-video-windows.md`](thumbnail-video-windows.md) 末尾），加 LRU/上限属于磁盘卫生，顺带纳入缓存层；HEVC/AV1/>4096 视频仍走 Shell（同文档），需先探测 GPU 解码器能力再放开。
+3. 视频/图片持久缓存现共用 512 MiB 容量上限（§10.5）；HEVC/AV1 在 D3D11 视频设备报告对应硬解 profile 时走 MF 硬解（§10.6），超过 4096 px 或缺少硬解 profile 的视频仍回退 Shell。
 
 ### 实测与验收门槛
 
@@ -244,7 +244,7 @@
 - **provider**（[`image_provider.cpp`](../../crates/dae-qt/cpp/image_provider.cpp)）：
   - 本地进程内解码分支（WIC PNG、EXIF JPEG、Qt `QImageReader` 回退）在内存 `QCache` miss 后先查磁盘缓存；解码/缩放完成后回写最终图。常见的 `Format_RGB32` / `Format_ARGB32` 直接按 BGRA 落盘，不做 RGBA 转换（其他格式才转换）。
   - 线程池拆分：后缀属于 `QImageReader::supportedImageFormats` 的图片请求（含远程图片）走独立 `imagePool`（6 线程）；Media Foundation 视频、Shell 等系统缩略图及无后缀/不可声明后缀留在 2 线程 `systemPool`，沿用 4K H.264 实测最优值。
-- 未做可选项：图片/视频缓存仍无容量上限（与既有视频缓存一致，留给磁盘卫生单独处理）；HEVC/AV1/>4096 视频仍走 Shell。
+- 图片与视频共用 §10.5 的 512 MiB DAE1 缓存上限；HEVC/AV1 ≤4096 px 在 D3D11 硬解 profile 可用时走 §10.6 的 MF 路径，>4096 或缺少对应硬解 profile 的编码仍走 Shell。
 
 ### 10.2 实测（同机 release，1,200 张图片）
 
@@ -284,7 +284,7 @@
 
 - 本地进程内解码的图片走 DAE1 持久缓存；远程图片（见 §10.5）在 URL revision 可拆出 `mtime-size` 时也走同一 DAE1 缓存（独立 `remote-image-v1` 版本），重启/重进无需重新拉取远程字节；缺少数值 revision 仍只走进程内 `QCache`。系统缩略图（MF 视频、Shell、Linux freedesktop 共享缓存、macOS QuickLook）保留各自缓存。
 - 改动缩略图像素输出（解码器、缩放算法或方向处理）时递增 `kThumbnailCacheVersion`（远程路径为 `kRemoteThumbnailCacheVersion`）；改 mtime 后旧缓存文件可能留在目录，直到容量淘汰。当前上限 512 MiB，超过时按 mtime 淘汰到 90%（§10.5）。
-- 如需进一步降冷进入 CPU，需继续优化单张解码本身（当前 1024² PNG WIC 约 7 ms、无 EXIF 2048² JPEG 约 12 ms）；并发只会缩短就绪时间，不改变总解码 CPU。
+- 如需进一步降冷进入 CPU，需继续优化单张解码本身（当前 1024² PNG WIC 约 7 ms、无 EXIF 2048² JPEG 约 12 ms）；并发只会缩短就绪时间，不改变总解码 CPU。2026-12-18 复核 WIC JPEG 缩放（`IWICBitmapSourceTransform::GetClosestSize(228)` 返回 256×256，`CopyPixels` 14.4–16.7 ms，24bpp/32bpp 相同、`OnDemand` 亦无改善）比 Qt DCT 缩放 11.6 ms 慢，结论是保留当前 PNG→WIC、JPEG→Qt/EXIF 路径，不切换解码器。
 
 ### 10.5 缩略图缓存容量上限与远程图片持久缓存（2026-12-18）
 
@@ -295,6 +295,13 @@
   - `cargo test --offline -p dae-core --lib fs::thumbnails -- --test-threads=1`：**26 passed**（新增 `cache_eviction_trims_oldest_files_and_keeps_the_new_write`，验证按 mtime 淘汰、保留当前写入与容量计数）。
   - `QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib -- --test-threads=1`：**300 passed / 0 failed / 7 ignored**（C++ provider 随构建编译通过）。
   - 本会话未启动 SMB/SFTP 服务，远程磁盘命中端到端墙钟未重测；实现复用既有 DAE1 键/读写的版本与尺寸校验，revision 不完整时保持原内存路径。
+
+### 10.6 视频缩略图 HEVC/AV1 硬件解码探测（2026-12-18）
+
+- **改动**（[`windows.rs`](../../crates/dae-core/src/fs/thumbnails/windows.rs)）：`Hardware` 创建 D3D11 设备时通过 `ID3D11VideoDevice::GetVideoDecoderProfileCount/GetVideoDecoderProfile` 收集 GPU 解码 profile；`decoder_support()` 对 `HEVC_VLD_MAIN/MAIN10` 与 `AV1_VLD_PROFILE0/1/2` 置位。`decode()` 继续无条件路由 `MFVideoFormat_H264`，仅当 `HEVC`/`HEVC_ES` 或 `AV1` 对应 profile 存在时才走 MF，仍限制双边 ≤4096 px、旋转为 0；不满足时保持 Shell 回退，避免无硬解时 MF 静默落到高 CPU 软件解码。
+- **验证**：
+  - 新增 `decoder_support_tracks_only_matching_gpu_profiles` 单测与 `DAE_VIDEO_FIXTURE=... cargo test -p dae-core --lib fs::thumbnails::windows::media_foundation::tests -- --ignored --nocapture`：本机（D3D11 profile 含 HEVC Main/Main10 与 AV1 Profile0）对 360p H.264、HEVC、AV1 Big Buck Bunny 10s 样本均成功解出 228 px 首帧（3 次各 1 passed）；下载样本仅用于临时验证，不进入仓库。
+  - 未对 >4096 px 或非 Main/Profile 规格的 HEVC/AV1 做放量；这些仍按设计回退 Shell。
 
 ---
 
@@ -409,7 +416,7 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 | 改动后 `All × 2` | 21.82 ms | −63%（`decode_name` 去掉临时 `Vec<u16>`） |
 | 改动后 `DirectoriesOnly + FilesOnly` | **11.35 ms** | **−81%**（相对改动前；其中目录遍 1.51 ms、文件遍 9.87 ms） |
 
-  这是单次扫描的纯解码 CPU，不含真实卷 `DeviceIoControl` 与 SQLite 写入；本会话非提权，未重新运行 `sweeps_a_real_ntfs_journal`（真实 C: 卷扫盘墙钟仍以前述 39.14 s 记录为准，不把解码差值外推为端到端加速）。
+  这是单次扫描的纯解码 CPU，不含真实卷 `DeviceIoControl` 与 SQLite 写入。2026-12-18 又经 UAC 提权在本机 release 构建重跑 `sweeps_a_real_ntfs_journal`：`covered C:\ in 41.010s`、`1,033,501 rows indexed`、`warm resume 0 ms`、`1 passed / exit 0`，与 39.14 s 记录同量级（卷快照已变化），确认两遍扫描端到端仍通过；不把解码差值外推为端到端加速。
 - **测试与检查**：`cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：**60 passed / 0 failed / 9 ignored**（含新增的 3 个解码作用域/解码名等价用例）；`cargo test -p dae-core --lib fs::search:: -- --test-threads=1`：8 passed；`rustfmt --edition 2024 --check crates/dae-core/src/fs/file_index/usn.rs` 通过。
 
 ---
@@ -529,7 +536,7 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 
 - **SFTP 取消后续传重复字节数**（本机 asyncssh SFTP 服务器 + 8,388,608 字节源文件 + 3,145,728 字节半成品）：经 `service::copy_entries` 以 `Merge` 续传，读取服务端 `WRITE` 日志汇总，续传阶段只写了 **5,242,880 字节，最小 offset = 3,145,728**；最终文件逐字节等于源文件，**重复发送前缀 0 字节**。
 - **remote smoke 实机验证**（本地 asyncssh SFTP 2231 与 pyftpdlib FTP 2121）：`remote_smoke` 的 SFTP、FTP 流程（连接/浏览/预览/复制/改名/删除 + 新增的 1 MiB 文件 384 KiB 半成品 `open_write_at` 续写断言）均通过；FTP APPE 与 SFTP seek 写入后的内容完全一致。
-- **SMB**：本机 `DevelopmentFiles` 共享拒绝 guest `SessionSetup`（`STATUS_ACCESS_DENIED`），未能在本会话做真实 SMB 写入 sniff；`SmbBackend::open_write_at`/`finish` 通过编译与现有会话池测试，保留 remote smoke 环境补跑。
+- **SMB**：本机 `DevelopmentFiles` 共享拒绝 guest `SessionSetup`（`STATUS_ACCESS_DENIED`）；2026-12-18 改用本机临时 `impacket SimpleSMBServer`（SMB2，`127.0.0.1:1445`，匿名/临时 share，仅模拟用且已清理）运行 `remote_smoke smb --ignored --nocapture`：**1 passed**，连接/浏览/写入/预览/本地搜索拒绝/复制/重命名/删除以及 1 MiB 半成品 `open_write_at` 续传全部通过。临时服务器自身有两处非标准响应（CreateAction 返回 5、打开文件重命名被自身句柄占用），仅为本轮模拟副本打补丁，不进入仓库；真实 Windows SMB NTLM/ACL 服务器仍未验证，保留 remote smoke 环境补跑。
 - **`dae-core` 库测试**：`cargo test --offline -p dae-core --lib -- --test-threads=1` **631 passed / 0 failed / 26 ignored**（新增 3 个调度分组单测；既有 transfer resume、backend、jobs 测试全部通过）。
 - 另：真实 ReFS 并行 `crawl_volume`、SMB remote smoke 仍需在对应环境补测；WebDAV/cloud 续传按 13.1 的回退策略工作，不受影响。
 

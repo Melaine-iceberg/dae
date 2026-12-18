@@ -10,9 +10,11 @@
 //! ~10-20 ms with almost no CPU; the RGBA frame is kept in
 //! `%LOCALAPPDATA%\<app>\thumbnail-cache` so revisits skip decoding entirely.
 //!
-//! Only H.264/AVC up to 4096 px is routed through this path. Larger frames
-//! (the 4500×3000 Windows OOBE clip is one) and codecs a GPU may decode in
-//! software fall back to the shell rather than burning ten cores.
+//! H.264/AVC is always routed here up to 4096 px. HEVC and AV1 are routed only
+//! when the D3D11 video device advertises the matching hardware decoder profile
+//! (and still within 4096 px); larger frames (the 4500×3000 Windows OOBE clip
+//! is one) and codecs without a hardware profile fall back to the shell rather
+//! than letting Media Foundation silently decode in software on every core.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -124,8 +126,11 @@ mod media_foundation {
         D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
     };
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, ID3D11Device,
-        ID3D11Multithread,
+        D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+        D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE1,
+        D3D11_DECODER_PROFILE_AV1_VLD_PROFILE2, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+        D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10, ID3D11Device, ID3D11Multithread,
+        ID3D11VideoDevice,
     };
     use windows::Win32::Media::MediaFoundation::{
         IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
@@ -133,19 +138,61 @@ mod media_foundation {
         MF_MT_VIDEO_ROTATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
         MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
         MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFMediaType_Video,
-        MFStartup, MFSTARTUP_FULL, MFVideoFormat_H264, MFVideoFormat_RGB32,
-        MFVideoInterlace_Progressive, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
-        MFCreateMediaType, MFCreateSourceReaderFromURL,
+        MFStartup, MFSTARTUP_FULL, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
+        MFVideoFormat_HEVC_ES, MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MF_VERSION,
+        MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType,
+        MFCreateSourceReaderFromURL,
     };
+    use windows::core::GUID;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
     use super::thumbnail_size;
     use crate::fs::icons::BitmapLayout;
     use crate::fs::thumbnails::Thumbnail;
 
-    /// Hardware H.264 decoders top out at 4096 px; asking for more makes Media
+    /// Hardware decoders top out at 4096 px here; asking for more makes Media
     /// Foundation silently use a software decoder that burns every core.
     const MAX_HARDWARE_EDGE: u32 = 4096;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct HardwareDecoders {
+        hevc: bool,
+        av1: bool,
+    }
+
+    /// Which optional codecs the GPU advertises as hardware decodable. The
+    /// decoder MFT for HEVC/AV1 can exist as a software extension even when the
+    /// GPU cannot decode it, so ask the D3D11 video device's actual profiles.
+    fn decoder_support(profiles: &[GUID]) -> HardwareDecoders {
+        let mut support = HardwareDecoders::default();
+        for &profile in profiles {
+            if profile == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN
+                || profile == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10
+            {
+                support.hevc = true;
+            } else if profile == D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0
+                || profile == D3D11_DECODER_PROFILE_AV1_VLD_PROFILE1
+                || profile == D3D11_DECODER_PROFILE_AV1_VLD_PROFILE2
+            {
+                support.av1 = true;
+            }
+        }
+        support
+    }
+
+    fn probe_decoders(device: &ID3D11Device) -> HardwareDecoders {
+        let Ok(video) = device.cast::<ID3D11VideoDevice>() else {
+            return HardwareDecoders::default();
+        };
+        let count = unsafe { video.GetVideoDecoderProfileCount() };
+        let mut profiles = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            if let Ok(profile) = unsafe { video.GetVideoDecoderProfile(index) } {
+                profiles.push(profile);
+            }
+        }
+        decoder_support(&profiles)
+    }
 
     thread_local! {
         static COM_READY: () = {
@@ -165,6 +212,7 @@ mod media_foundation {
     struct Hardware {
         _device: ID3D11Device,
         manager: IMFDXGIDeviceManager,
+        decoders: HardwareDecoders,
     }
 
     thread_local! {
@@ -198,9 +246,11 @@ mod media_foundation {
             MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
             let manager = manager?;
             manager.ResetDevice(&device, token).ok()?;
+            let decoders = probe_decoders(&device);
             Some(Hardware {
                 _device: device,
                 manager,
+                decoders,
             })
         }
     }
@@ -253,7 +303,16 @@ mod media_foundation {
 
         let native = unsafe { reader.GetNativeMediaType(stream, 0).ok()? };
         let subtype = unsafe { native.GetGUID(&MF_MT_SUBTYPE).ok()? };
-        if subtype != MFVideoFormat_H264 {
+        let supported = if subtype == MFVideoFormat_H264 {
+            true
+        } else if subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES {
+            hardware.decoders.hevc
+        } else if subtype == MFVideoFormat_AV1 {
+            hardware.decoders.av1
+        } else {
+            false
+        };
+        if !supported {
             return None;
         }
         let packed = unsafe { native.GetUINT64(&MF_MT_FRAME_SIZE).ok()? };
@@ -363,6 +422,40 @@ mod media_foundation {
             return result;
         }
         None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn decoder_support_tracks_only_matching_gpu_profiles() {
+            assert_eq!(decoder_support(&[]), HardwareDecoders::default());
+            assert_eq!(
+                decoder_support(&[D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10]),
+                HardwareDecoders {
+                    hevc: true,
+                    av1: false,
+                }
+            );
+            assert_eq!(
+                decoder_support(&[D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0]),
+                HardwareDecoders {
+                    hevc: false,
+                    av1: true,
+                }
+            );
+        }
+
+        #[test]
+        #[ignore = "set DAE_VIDEO_FIXTURE to an HEVC/AV1 clip to verify hardware first-frame decode"]
+        fn decodes_a_hardware_video_fixture() {
+            let path = std::env::var("DAE_VIDEO_FIXTURE")
+                .expect("DAE_VIDEO_FIXTURE names an HEVC or AV1 video");
+            let thumb = first_frame(&path, 228).expect("hardware first frame decodes");
+            let bitmap = thumb.bitmap.expect("raw RGBA bitmap");
+            assert_eq!(bitmap.width.max(bitmap.height), 228);
+        }
     }
 }
 

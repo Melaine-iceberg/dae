@@ -1,7 +1,7 @@
 # Windows 视频缩略图：D3D11 硬解 + 本地缓存 + 异步双线程
 
-> **日期：2026-12-15 · 基线：`704a759` · 状态：已实施并验证（Windows 本机）**
-> Windows 视频缩略图之前全部走 Shell `IShellItemImageFactory`：首次生成 1080p 约 82 ms、4K 约 155 ms，且由 Qt 单个图像线程串行执行；进入视频目录要等 30 张缩略图约 4.6 s。现在 H.264/AVC（≤4096 px、无旋转）走进程内 D3D11 硬解 `IMFSourceReader`，结果落到 `%LOCALAPPDATA%\com.melaine.dae\thumbnail-cache`，provider 改成 2 线程异步 worker；30 个 4K 视频冷生成 **1704 ms（CPU 1203 ms）**，1080p **569 ms（CPU 766 ms）**，缓存命中 **0.05–0.14 ms**。其余编码/分辨率/旋转视频、无硬解机器仍回退 Shell 原路径。
+> **日期：2026-12-15 · 基线：`704a759` · 状态：已实施并验证（Windows 本机）；2026-12-18 补 HEVC/AV1 硬解 profile 探测（§2/§5）**
+> Windows 视频缩略图之前全部走 Shell `IShellItemImageFactory`：首次生成 1080p 约 82 ms、4K 约 155 ms，且由 Qt 单个图像线程串行执行；进入视频目录要等 30 张缩略图约 4.6 s。现在 H.264/AVC（≤4096 px、无旋转）以及 D3D11 硬解 profile 可用的 HEVC/AV1（≤4096 px、无旋转）走进程内 D3D11 硬解 `IMFSourceReader`，结果落到 `%LOCALAPPDATA%\com.melaine.dae\thumbnail-cache`，provider 改成 2 线程异步 worker；30 个 4K 视频冷生成 **1704 ms（CPU 1203 ms）**，1080p **569 ms（CPU 766 ms）**，缓存命中 **0.05–0.14 ms**。其余编码/分辨率/旋转视频、无硬解机器仍回退 Shell 原路径。
 
 ---
 
@@ -29,7 +29,7 @@ Windows 的 `crates/dae-core/src/fs/thumbnails.rs` 的 Windows backend 调 `shel
 - `crates/dae-core/src/fs/thumbnails/windows.rs`（替换 `thumbnails.rs` 里的内联 Windows backend）：
   - 顺序：私有磁盘缓存 → `SIIGBF_INCACHEONLY` 查 Shell 已有缓存（Explorer 已生成过就直接用，miss 0.1–1 ms）→ 视频走硬解 MF → 其余/失败回退 Shell `GetImage`。
   - 硬解：每 worker 线程 lazily 创建 `ID3D11Device`（`D3D11_CREATE_DEVICE_VIDEO_SUPPORT` + `SetMultithreadProtected`）和 `IMFDXGIDeviceManager`，通过 `MF_SOURCE_READER_D3D_MANAGER` + `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS` 交给 `IMFSourceReader`；输出 `MFVideoFormat_RGB32` 直接按目标框缩放（保持宽高比，向上取整），BGRA→RGBA 并把 X 字节写成 255（硬解输出来的是 0，不写则 `QImage::Format_RGBA8888` 全透明）。
-  - 仅路由 `MFVideoFormat_H264`、双边 ≤ 4096 px、`MF_MT_VIDEO_ROTATION == 0` 的视频。旋转视频回退 Shell（Shell 的处理器会按 tkhd 旋转）；超 4K/HEVC/VP9/AV1/无 GPU 也回退 Shell，避免 MF 静默落到高 CPU 的软件解码。
+  - 路由 `MFVideoFormat_H264`（双边 ≤ 4096 px、`MF_MT_VIDEO_ROTATION == 0`）；HEVC（`MFVideoFormat_HEVC`/`HEVC_ES`）与 AV1 仅当 D3D11 `ID3D11VideoDevice` 报告对应硬解 profile（HEVC Main/Main10、AV1 Profile0/1/2）且双边 ≤ 4096 px 时进入 MF，旋转视频、超 4K、VP9 或无对应硬解 profile 的编码回退 Shell，避免 MF 静默落到高 CPU 的软件解码。
   - 磁盘缓存：`%LOCALAPPDATA%\com.melaine.dae\thumbnail-cache\<md5(path|size|mtime)>.rgba`，20 字节头（`DAE1` + width/height/stride/flags）+ 原始 RGBA；先写同目录临时文件再 rename；读取时校验头和长度，损坏/截断/宽度异常直接当 miss。缓存键使用调用方已经拿到的 mtime，不新增 stat。
   - `crates/dae-core/Cargo.toml` 增加 `Win32_Graphics_Direct3D` / `Direct3D11` / `Dxgi` / `Dxgi_Common` / `Win32_Media_MediaFoundation` features。
 - `crates/dae-qt/cpp/image_provider.cpp/.h`：
@@ -70,6 +70,11 @@ Windows 的 `crates/dae-core/src/fs/thumbnails.rs` 的 Windows backend 调 `shel
 
 ## 5. 何时重新考虑
 
-- 如果后续需要 HEVC/AV1 或 >4096 视频也享受硬解，可先探测 GPU 解码器能力（`MFTEnumEx` 或 `IMFTransform` 属性）再放开，而不是直接给 `IMFSourceReader` 设置 D3D11 manager——OOBE 4500×3000 的实测表明不支持的尺寸会被 MF 静默降级到 1.5 s CPU/张的软件解码。
-- 私有缓存目前没有容量上限（与 Linux 共享缩略图缓存同样交给用户/系统清理）；若视频目录特别大，后续可按目录/时间加 LRU 清理。
+- HEVC/AV1 已在 2026-12-18 通过 D3D11 `ID3D11VideoDevice` profile 探测放开（≤4096 px、无旋转）；本机 360p H.264/HEVC/AV1 样本均可解出首帧。>4096 px 仍未放开（OOBE 4500×3000 实测表明不支持的尺寸会被 MF 静默降级到 1.5 s CPU/张软件解码）；若要支持需按 profile/分辨率做更细的 GPU 能力探测。
+- 图片与视频缓存已共用 512 MiB DAE1 容量上限并按 mtime 淘汰到 90%（见 `backend-performance-opportunities.md` §10.5）。
+
+### 2026-12-18 补充：HEVC/AV1 硬解探测
+
+- `crates/dae-core/src/fs/thumbnails/windows.rs` 在创建 D3D11 设备时查询 `ID3D11VideoDevice` 解码 profile，缓存 `HardwareDecoders { hevc, av1 }`；`decode()` 对 `MFVideoFormat_HEVC`/`HEVC_ES` 与 `MFVideoFormat_AV1` 仅在 profile 可用时放行，H.264 行为不变。
+- 验证：`DAE_VIDEO_FIXTURE=<360p 样本>` 的忽略测试对本机 H.264/HEVC/AV1 三个 10s 1 MB Big Buck Bunny 样本均解出 228 px 首帧；下载样本只用于验证后删除。
 - 若硬解设备创建失败（无 GPU 的远程会话/虚拟机），会回退 Shell，行为与基线一致；若要支持这种环境需要另行评估软件 MF 的 CPU 成本。
