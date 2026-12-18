@@ -368,9 +368,23 @@ DAE_USN_TEST_ROOT=K:\ cargo test -p dae-core crawls_a_real_refs_volume_with_para
 ### 11.4 边界与后续
 
 - 真实 C: 已通过 UAC 提权在 debug（71.97 s / 1,091,419 行 / warm 0 ms）与 release（39.14 s 首扫 / 1,008,793 行 / warm 0 ms / 峰值工作集 105.2 MB）构建上跑通；真实 K: ReFS journal 128 位 V3 FRN 增量路径也已提权通过（0.17 s）；真实 ReFS 卷上的并行 `crawl_volume` 已于 2026-12-18 在非提权 `K:\` 临时子树上补测通过（见 11.2）。旧基线 78.1 s / 788,664 节点来自 64 KiB 缓冲和不同卷快照，仍不据此宣称同口径加速比。
-- 两遍扫描会多枚举一遍 MFT（Pass 1 只保留目录、仍解码整页记录并丢弃文件名；Pass 2 流式处理文件）。合成测试中结构收益覆盖了这次额外回放；若真实卷上 `DeviceIoControl` 占主导，下一步可让 Pass 1 在解码阶段就按 `FILE_ATTRIBUTE_DIRECTORY` 跳过文件名分配，或改为把节点分批落盘只枚举一遍。
+- 两遍扫描会多枚举一遍 MFT。已让两遍在解码阶段按 `FILE_ATTRIBUTE_DIRECTORY` 跳过另一类记录的文件名分配（Pass 1 只要目录、Pass 2 只要文件，见 §11.5）；若真实卷上 `DeviceIoControl` 仍占主导，剩余方向是改为把节点分批落盘只枚举一遍。
 - 暂存表位于主 `file-index.db`，扫描完成或失效时删除行；SQLite 释放页会留在数据库文件中复用（不主动 `VACUUM`）。中断后长期不再访问该卷时，暂存行会保留到下一次 `cover_volume` 处理。
 - Windows Search 初始种子经评估不实施：本地磁盘未被索引的目录不在行集内，无法作为整卷完备种子；非提权卷仍交给既有的并行 feeder。
+
+### 11.5 后续优化：扫描解码按记录类型跳过文件名（2026-12-18）
+
+- **改动**（[`usn.rs`](../../crates/dae-core/src/fs/file_index/usn.rs)）：`MftEnumerator::page` / `decode_records` 增加 `DecodeScope::{All, DirectoriesOnly, FilesOnly}`。扫描 Pass 1 只取目录记录、Pass 2 只取文件记录；另一类记录仍校验长度、版本与文件名字节范围并推进 stride，但跳过 UTF-16 解码与 `String` 分配。增量 watcher 保持 `All`。`decode_name` 改为用 `char::decode_utf16` 直接写入 `String`，去掉每条记录的临时 `Vec<u16>`；单测固定了它与 `String::from_utf16_lossy` 在代理对与孤立代理项上的等价结果。
+- **实测**（同机 release，合成 200,000 条记录、10% 目录 / 90% 文件、25 个约 1 MiB 页，7 轮中位；`cargo test -p dae-core --lib --release reports_the_cost_of_decoding_sweep_pages -- --ignored --nocapture`）：
+
+| 解码形态 | 中位耗时 | 变化 |
+|---|---:|---:|
+| 改动前 `All × 2` | 59.02 ms | 基线 |
+| 改动后 `All × 2` | 21.82 ms | −63%（`decode_name` 去掉临时 `Vec<u16>`） |
+| 改动后 `DirectoriesOnly + FilesOnly` | **11.35 ms** | **−81%**（相对改动前；其中目录遍 1.51 ms、文件遍 9.87 ms） |
+
+  这是单次扫描的纯解码 CPU，不含真实卷 `DeviceIoControl` 与 SQLite 写入；本会话非提权，未重新运行 `sweeps_a_real_ntfs_journal`（真实 C: 卷扫盘墙钟仍以前述 39.14 s 记录为准，不把解码差值外推为端到端加速）。
+- **测试与检查**：`cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：**60 passed / 0 failed / 9 ignored**（含新增的 3 个解码作用域/解码名等价用例）；`cargo test -p dae-core --lib fs::search:: -- --test-threads=1`：8 passed；`rustfmt --edition 2024 --check crates/dae-core/src/fs/file_index/usn.rs` 通过。
 
 ---
 

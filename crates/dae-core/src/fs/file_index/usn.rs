@@ -139,6 +139,26 @@ struct Record {
     reason: u32,
 }
 
+/// Which record kinds a decode pass keeps. Sweep pass 1 only needs
+/// directories and pass 2 only files; records of the other kind still
+/// advance the stride but skip name decoding and allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DecodeScope {
+    All,
+    DirectoriesOnly,
+    FilesOnly,
+}
+
+impl DecodeScope {
+    fn keeps(self, is_dir: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::DirectoriesOnly => is_dir,
+            Self::FilesOnly => !is_dir,
+        }
+    }
+}
+
 /// Where a volume's journal stands: its identity and the ends of its
 /// record range. `lowest_valid_usn` is the oldest position still readable,
 /// which is what gates a warm resume — a persisted position below it names
@@ -679,6 +699,7 @@ impl MftEnumerator {
         &mut self,
         start_frn: u64,
         high_usn: i64,
+        scope: DecodeScope,
     ) -> windows::core::Result<Option<(u64, Vec<Record>)>> {
         let input = MFT_ENUM_DATA_V1 {
             StartFileReferenceNumber: start_frn,
@@ -711,7 +732,7 @@ impl MftEnumerator {
                 }
                 // The first 8 bytes name the record to continue from.
                 let next = u64::from_le_bytes(self.buffer[..8].try_into().unwrap());
-                let records = decode_records(&self.buffer[8..bytes as usize]);
+                let records = decode_records(&self.buffer[8..bytes as usize], scope);
                 Ok(Some((next, records)))
             }
         }
@@ -774,9 +795,13 @@ fn sweep_volume(
     root_hint: Option<u128>,
 ) -> Result<(u128, i64), SweepError> {
     let mut enumerator = MftEnumerator::new(handle);
-    sweep_with_pages(store, root, root_hint, journal, |start_frn, high_usn| {
-        enumerator.page(start_frn, high_usn)
-    })
+    sweep_with_pages(
+        store,
+        root,
+        root_hint,
+        journal,
+        |start_frn, high_usn, scope| enumerator.page(start_frn, high_usn, scope),
+    )
 }
 
 /// Two-pass, resumable MFT sweep.
@@ -786,16 +811,18 @@ fn sweep_volume(
 /// resolves and upserts the directory rows. Pass 2 enumerates again and
 /// streams files straight into batched upserts, resolving each file's parent
 /// through the resolved directory map instead of keeping every node and path
-/// in memory. Every completed page advances the persisted continuation; an
-/// interrupted run resumes from it with the original pre-scan journal
-/// position, so the watcher replays all changes made while the scan was in
-/// progress.
+/// in memory. Each pass decodes only the names it keeps (directories in pass
+/// 1, files in pass 2), so the other kind skips UTF-16 decoding and its
+/// allocation while still advancing the record stride. Every completed page
+/// advances the persisted continuation; an interrupted run resumes from it
+/// with the original pre-scan journal position, so the watcher replays all
+/// changes made while the scan was in progress.
 fn sweep_with_pages(
     store: &Store,
     root: &str,
     root_hint: Option<u128>,
     journal: &Journal,
-    mut page: impl FnMut(u64, i64) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
+    mut page: impl FnMut(u64, i64, DecodeScope) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
 ) -> Result<(u128, i64), SweepError> {
     let mut scan = match store.sweep_scan(root) {
         Some(existing) if resumable_scan(&existing, journal) => existing,
@@ -823,7 +850,7 @@ fn sweep_with_pages(
     let (root_frn, paths) = if scan.phase == SweepPhase::Dirs {
         let mut dirs = staged_dirs(store, root)?;
         loop {
-            match page(scan.next_frn, scan.max_usn) {
+            match page(scan.next_frn, scan.max_usn, DecodeScope::DirectoriesOnly) {
                 Ok(None) => break,
                 Ok(Some((next, records))) => {
                     let mut page_dirs = Vec::new();
@@ -877,7 +904,7 @@ fn sweep_with_pages(
     };
 
     loop {
-        match page(scan.next_frn, scan.max_usn) {
+        match page(scan.next_frn, scan.max_usn, DecodeScope::FilesOnly) {
             Ok(None) => break,
             Ok(Some((next, records))) => {
                 let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
@@ -1101,7 +1128,7 @@ fn watch_volume(store: Store, root: String, mut root_frn: u128, journal_id: u64,
                 }
                 // The first 8 bytes are where the next read continues.
                 read.StartUsn = i64::from_le_bytes(buffer[..8].try_into().unwrap());
-                for record in decode_records(&buffer[8..bytes as usize]) {
+                for record in decode_records(&buffer[8..bytes as usize], DecodeScope::All) {
                     apply_record(&store, &root, handle.0, &mut pending_renames, record);
                 }
                 dirty = true;
@@ -1396,8 +1423,9 @@ fn upsert_tree(
 
 /// Decodes the packed record run that follows a CTL's 8-byte position field.
 /// Stops at the first record it cannot vouch for — a zero length, a truncated
-/// tail, an unknown version — rather than guessing the stride.
-fn decode_records(payload: &[u8]) -> Vec<Record> {
+/// tail, an unknown version — rather than guessing the stride. Records the
+/// scope does not keep still validate and advance, but skip the name decode.
+fn decode_records(payload: &[u8], scope: DecodeScope) -> Vec<Record> {
     let mut records = Vec::new();
     let mut offset = 0;
     while payload.len() - offset >= size_of::<USN_RECORD_V2>() {
@@ -1407,23 +1435,30 @@ fn decode_records(payload: &[u8]) -> Vec<Record> {
         }
         let major = u16::from_le_bytes(payload[offset + 4..offset + 6].try_into().unwrap());
         let decoded = match major {
-            3 => decode_v3(payload, offset, length),
-            2 => decode_v2(payload, offset, length),
-            _ => None,
+            3 => decode_v3(payload, offset, length, scope),
+            2 => decode_v2(payload, offset, length, scope),
+            _ => Decoded::Invalid,
         };
-        let Some(record) = decoded else {
-            break;
-        };
-        records.push(record);
+        match decoded {
+            Decoded::Record(record) => records.push(record),
+            Decoded::Skipped => {}
+            Decoded::Invalid => break,
+        }
         offset += length;
     }
     records
 }
 
+enum Decoded {
+    Record(Record),
+    Skipped,
+    Invalid,
+}
+
 /// One V2 record: 64-bit FRNs, the shape NTFS answers with.
-fn decode_v2(payload: &[u8], offset: usize, length: usize) -> Option<Record> {
+fn decode_v2(payload: &[u8], offset: usize, length: usize, scope: DecodeScope) -> Decoded {
     if length < size_of::<USN_RECORD_V2>() {
-        return None;
+        return Decoded::Invalid;
     }
     // SAFETY: `offset` was bounds-checked against the payload, and the
     // reads are unaligned because records are byte-packed.
@@ -1432,25 +1467,29 @@ fn decode_v2(payload: &[u8], offset: usize, length: usize) -> Option<Record> {
     let name_offset = record.FileNameOffset as usize;
     let name_length = record.FileNameLength as usize;
     if name_offset + name_length > length {
-        return None;
+        return Decoded::Invalid;
+    }
+    let is_dir = record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    if !scope.keeps(is_dir) {
+        return Decoded::Skipped;
     }
     let name = decode_name(unsafe { base.add(name_offset) }, name_length);
-    Some(Record {
+    Decoded::Record(Record {
         // NTFS only uses the low 64 bits; ReFS V2 never appears, and the zero
         // extension keeps both spellings in one key space.
         frn: u128::from(record.FileReferenceNumber),
         parent: u128::from(record.ParentFileReferenceNumber),
         name,
-        is_dir: record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        is_dir,
         reason: record.Reason,
     })
 }
 
 /// One V3 record: the full 128-bit file ID ReFS assigns. NTFS may answer V3
 /// too, with the high half zero, which reads the same as V2's number.
-fn decode_v3(payload: &[u8], offset: usize, length: usize) -> Option<Record> {
+fn decode_v3(payload: &[u8], offset: usize, length: usize, scope: DecodeScope) -> Decoded {
     if length < size_of::<USN_RECORD_V3>() {
-        return None;
+        return Decoded::Invalid;
     }
     // SAFETY: `offset` was bounds-checked against the payload; the read is
     // unaligned because records are byte-packed.
@@ -1459,14 +1498,18 @@ fn decode_v3(payload: &[u8], offset: usize, length: usize) -> Option<Record> {
     let name_offset = record.FileNameOffset as usize;
     let name_length = record.FileNameLength as usize;
     if name_offset + name_length > length {
-        return None;
+        return Decoded::Invalid;
+    }
+    let is_dir = record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    if !scope.keeps(is_dir) {
+        return Decoded::Skipped;
     }
     let name = decode_name(unsafe { base.add(name_offset) }, name_length);
-    Some(Record {
+    Decoded::Record(Record {
         frn: u128::from_le_bytes(record.FileReferenceNumber.Identifier),
         parent: u128::from_le_bytes(record.ParentFileReferenceNumber.Identifier),
         name,
-        is_dir: record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        is_dir,
         reason: record.Reason,
     })
 }
@@ -1476,12 +1519,17 @@ fn decode_v3(payload: &[u8], offset: usize, length: usize) -> Option<Record> {
 fn decode_name(base: *const u8, length: usize) -> String {
     // SAFETY: `length` bytes at `base` were bounds-checked by the caller.
     let bytes = unsafe { slice::from_raw_parts(base, length) };
-    String::from_utf16_lossy(
-        &bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<u16>>(),
-    )
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    let mut name = String::with_capacity(length / 2);
+    for character in char::decode_utf16(units) {
+        match character {
+            Ok(character) => name.push(character),
+            Err(_) => name.push(char::REPLACEMENT_CHARACTER),
+        }
+    }
+    name
 }
 
 #[cfg(test)]
@@ -1748,7 +1796,7 @@ mod tests {
         let mut payload = first;
         payload.extend_from_slice(&second);
 
-        let records = decode_records(&payload);
+        let records = decode_records(&payload, DecodeScope::All);
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].frn, 0x5000_0000_0000_0011);
         assert_eq!(records[0].parent, ROOT);
@@ -1768,7 +1816,7 @@ mod tests {
             USN_REASON_RENAME_NEW_NAME,
             "moved.txt",
         );
-        let records = decode_records(&payload);
+        let records = decode_records(&payload, DecodeScope::All);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].frn, 0x5000_0000_0000_0011);
         assert_eq!(records[0].parent, ROOT);
@@ -1798,7 +1846,7 @@ mod tests {
         let mut payload = first;
         payload.extend_from_slice(&second);
 
-        let records = decode_records(&payload);
+        let records = decode_records(&payload, DecodeScope::All);
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].frn, 0x0000_0000_0000_0600_0000_0000_0000_0011,);
         assert_eq!(records[1].frn, 0x0000_0000_0000_0700_0000_0000_0000_0011,);
@@ -1827,7 +1875,9 @@ mod tests {
             "notes.txt",
         );
         payload.truncate(payload.len() - 1);
-        assert!(decode_records(&payload).is_empty());
+        assert!(decode_records(&payload, DecodeScope::All).is_empty());
+        assert!(decode_records(&payload, DecodeScope::DirectoriesOnly).is_empty());
+        assert!(decode_records(&payload, DecodeScope::FilesOnly).is_empty());
     }
 
     #[test]
@@ -1840,7 +1890,114 @@ mod tests {
             "notes.txt",
         );
         put_u16(&mut payload, 4, 9);
-        assert!(decode_records(&payload).is_empty());
+        assert!(decode_records(&payload, DecodeScope::All).is_empty());
+        assert!(decode_records(&payload, DecodeScope::DirectoriesOnly).is_empty());
+    }
+
+    #[test]
+    fn scopes_keep_only_their_record_kind_without_losing_the_stride() {
+        let mut payload = pack_v2(
+            0x5000_0000_0000_0011,
+            ROOT,
+            FILE_ATTRIBUTE_DIRECTORY.0,
+            USN_REASON_FILE_CREATE,
+            "Users",
+        );
+        payload.extend_from_slice(&pack_v2(
+            0x5000_0000_0000_0012,
+            ROOT,
+            0,
+            USN_REASON_FILE_CREATE,
+            "notes.txt",
+        ));
+        payload.extend_from_slice(&pack_v3(
+            0x0000_0000_0000_0600_0000_0000_0000_0021,
+            REFS_ROOT,
+            FILE_ATTRIBUTE_DIRECTORY.0,
+            USN_REASON_FILE_CREATE,
+            "文档",
+        ));
+        payload.extend_from_slice(&pack_v3(
+            0x0000_0000_0000_0600_0000_0000_0000_0022,
+            REFS_ROOT,
+            0,
+            USN_REASON_FILE_CREATE,
+            "😀.txt",
+        ));
+
+        let all = decode_records(&payload, DecodeScope::All);
+        assert_eq!(
+            all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Users", "notes.txt", "文档", "😀.txt"]
+        );
+        let dirs = decode_records(&payload, DecodeScope::DirectoriesOnly);
+        assert_eq!(
+            dirs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Users", "文档"]
+        );
+        assert!(dirs.iter().all(|r| r.is_dir));
+        let files = decode_records(&payload, DecodeScope::FilesOnly);
+        assert_eq!(
+            files.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["notes.txt", "😀.txt"]
+        );
+        assert!(files.iter().all(|r| !r.is_dir));
+    }
+
+    #[test]
+    fn a_skipped_record_still_has_to_be_well_formed() {
+        let dir = pack_v2(
+            0x5000_0000_0000_0011,
+            ROOT,
+            FILE_ATTRIBUTE_DIRECTORY.0,
+            USN_REASON_FILE_CREATE,
+            "Users",
+        );
+        let mut file = pack_v2(
+            0x5000_0000_0000_0012,
+            ROOT,
+            0,
+            USN_REASON_FILE_CREATE,
+            "notes.txt",
+        );
+        // The name runs past the record: even a pass that does not want file
+        // names must stop here instead of trusting the stride.
+        put_u16(&mut file, 56, 0xFFFF);
+        let mut payload = dir;
+        payload.extend_from_slice(&file);
+
+        for scope in [DecodeScope::All, DecodeScope::DirectoriesOnly] {
+            assert_eq!(
+                decode_records(&payload, scope)
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["Users"],
+                "{scope:?} must stop before the malformed record"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_name_matches_std_lossy_for_unicode_and_unpaired_surrogates() {
+        let units = [
+            0xD83D, 0xDE00, // 😀 surrogate pair
+            0x4E2D, 0x6587, // 文档
+            0xD800, // lone high surrogate
+            0x0062, // 'b'
+            0xDC00, // lone low surrogate
+        ];
+        let expected: String = char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        assert_eq!(
+            expected,
+            String::from_utf16_lossy(&units),
+            "the test reference itself agrees with std"
+        );
+        let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        let decoded = decode_name(bytes.as_ptr(), bytes.len());
+        assert_eq!(decoded, expected);
     }
 
     #[test]
@@ -1877,24 +2034,30 @@ mod tests {
         // Pass 1 is interrupted after its first directory page; pass 2 is
         // interrupted after its first file page.
         let mut pass = 0;
-        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
-            pass += 1;
-            match pass {
-                1 => {
-                    assert_eq!(start, 0, "first pass starts at the MFT beginning");
-                    Ok(Some((
-                        100,
-                        vec![
-                            record(ROOT, ROOT, "", true),
-                            record(a, ROOT, "A", true),
-                            record(f2, ROOT, "root.txt", false),
-                        ],
-                    )))
+        let interrupted =
+            sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _, scope| {
+                assert_eq!(
+                    scope,
+                    DecodeScope::DirectoriesOnly,
+                    "pass 1 keeps directories"
+                );
+                pass += 1;
+                match pass {
+                    1 => {
+                        assert_eq!(start, 0, "first pass starts at the MFT beginning");
+                        Ok(Some((
+                            100,
+                            vec![
+                                record(ROOT, ROOT, "", true),
+                                record(a, ROOT, "A", true),
+                                record(f2, ROOT, "root.txt", false),
+                            ],
+                        )))
+                    }
+                    2 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
+                    _ => unreachable!("no page after the simulated interruption"),
                 }
-                2 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
-                _ => unreachable!("no page after the simulated interruption"),
-            }
-        });
+            });
         assert!(matches!(interrupted, Err(SweepError::Device(_))));
         let half = store.sweep_scan(root).expect("pass-1 progress");
         assert_eq!(half.phase, SweepPhase::Dirs);
@@ -1905,35 +2068,38 @@ mod tests {
         // A new process continues pass 1 from the saved continuation, then
         // pass 2 from its own saved continuation.
         let mut pass = 0;
-        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
-            pass += 1;
-            match pass {
-                1 => {
-                    assert_eq!(start, 100, "resumed pass 1 must not reread page 1");
-                    Ok(Some((
-                        200,
-                        vec![record(b, a, "B", true), record(f1, b, "deep.txt", false)],
-                    )))
+        let interrupted =
+            sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _, scope| {
+                pass += 1;
+                match pass {
+                    1 => {
+                        assert_eq!(start, 100, "resumed pass 1 must not reread page 1");
+                        assert_eq!(scope, DecodeScope::DirectoriesOnly);
+                        Ok(Some((
+                            200,
+                            vec![record(b, a, "B", true), record(f1, b, "deep.txt", false)],
+                        )))
+                    }
+                    2 => Ok(None),
+                    3 => {
+                        assert_eq!(start, 0, "fresh pass 2 rewinds to the MFT start");
+                        assert_eq!(scope, DecodeScope::FilesOnly, "pass 2 keeps files");
+                        Ok(Some((
+                            300,
+                            vec![
+                                record(ROOT, ROOT, "", true),
+                                record(a, ROOT, "A", true),
+                                record(b, a, "B", true),
+                                record(f1, b, "deep.txt", false),
+                                record(f2, ROOT, "root.txt", false),
+                                record(orphan, 0x5000_0000_0000_9999, "ghost.txt", false),
+                            ],
+                        )))
+                    }
+                    4 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
+                    _ => unreachable!("no page after the simulated interruption"),
                 }
-                2 => Ok(None),
-                3 => {
-                    assert_eq!(start, 0, "fresh pass 2 rewinds to the MFT start");
-                    Ok(Some((
-                        300,
-                        vec![
-                            record(ROOT, ROOT, "", true),
-                            record(a, ROOT, "A", true),
-                            record(b, a, "B", true),
-                            record(f1, b, "deep.txt", false),
-                            record(f2, ROOT, "root.txt", false),
-                            record(orphan, 0x5000_0000_0000_9999, "ghost.txt", false),
-                        ],
-                    )))
-                }
-                4 => Err(windows::core::Error::from(ERROR_HANDLE_EOF)),
-                _ => unreachable!("no page after the simulated interruption"),
-            }
-        });
+            });
         assert!(matches!(interrupted, Err(SweepError::Device(_))));
         let files = store.sweep_scan(root).expect("pass-2 progress");
         assert_eq!(files.phase, SweepPhase::Files);
@@ -1950,7 +2116,8 @@ mod tests {
         // Third process resumes pass 2 at start 300 and finishes.
         let mut calls = Vec::new();
         let (root_frn, replay_from) =
-            sweep_with_pages(&store, root, Some(ROOT), &journal, |start, high| {
+            sweep_with_pages(&store, root, Some(ROOT), &journal, |start, high, scope| {
+                assert_eq!(scope, DecodeScope::FilesOnly);
                 calls.push((start, high));
                 match start {
                     300 => Ok(Some((400, vec![record(f3, b, "last.txt", false)]))),
@@ -1996,7 +2163,8 @@ mod tests {
         };
         let stale = 0x5000_0000_0000_0011u128;
         let fresh = 0x5000_0000_0000_0012u128;
-        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &first, |start, _| {
+        let interrupted = sweep_with_pages(&store, root, Some(ROOT), &first, |start, _, scope| {
+            assert_eq!(scope, DecodeScope::DirectoriesOnly);
             if start == 0 {
                 Ok(Some((
                     50,
@@ -2022,10 +2190,11 @@ mod tests {
         };
         let mut call = 0;
         let (root_frn, replay_from) =
-            sweep_with_pages(&store, root, Some(ROOT), &wrapped, |start, _| {
+            sweep_with_pages(&store, root, Some(ROOT), &wrapped, |start, _, scope| {
                 call += 1;
                 match call {
                     1 => {
+                        assert_eq!(scope, DecodeScope::DirectoriesOnly);
                         assert_eq!(
                             start, 0,
                             "invalidated staging restarts at the MFT beginning"
@@ -2044,6 +2213,7 @@ mod tests {
                     }
                     3 => {
                         assert_eq!(start, 0, "file pass rewinds to the MFT beginning");
+                        assert_eq!(scope, DecodeScope::FilesOnly);
                         Ok(None)
                     }
                     _ => unreachable!("no page after pass 2 EOF"),
@@ -2503,7 +2673,7 @@ mod tests {
             .expect("read journal");
             if (bytes as usize) > 8 {
                 read.StartUsn = i64::from_le_bytes(buffer[..8].try_into().unwrap());
-                if let Some(record) = decode_records(&buffer[8..bytes as usize])
+                if let Some(record) = decode_records(&buffer[8..bytes as usize], DecodeScope::All)
                     .into_iter()
                     .find(|record| record.name == probe_name)
                 {
@@ -2727,7 +2897,7 @@ mod tests {
                     max_usn: 20,
                     lowest_valid_usn: 0,
                 };
-                let result = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _| {
+                let result = sweep_with_pages(&store, root, Some(ROOT), &journal, |start, _, _| {
                     let page_start = start as usize;
                     if page_start >= total {
                         return Ok(None);
@@ -2772,5 +2942,95 @@ mod tests {
             }
             other => panic!("unknown mode {other}"),
         }
+    }
+
+    /// Decode cost of a synthetic whole-volume MFT sweep: 10% directories,
+    /// 90% files, v2 records, ~1 MiB pages.
+    ///
+    /// ```text
+    /// cargo test -p dae-core --lib --release reports_the_cost_of_decoding_sweep_pages -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "manual decode benchmark"]
+    fn reports_the_cost_of_decoding_sweep_pages() {
+        let total: usize = std::env::var("DAE_SWEEP_DECODE_BENCH_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200_000);
+        let dirs = (total / 10).max(1);
+        let page_records = 8_000usize;
+        let mut pages: Vec<Vec<u8>> = Vec::new();
+        let mut payload = Vec::new();
+        let mut in_page = 0usize;
+        for idx in 0..total {
+            let is_dir = idx < dirs;
+            let frn = 0x5000_0000_0000_1000u128 + idx as u128;
+            let name = if is_dir {
+                format!("directory-{idx}")
+            } else {
+                format!("file-{idx}.txt")
+            };
+            let attributes = if is_dir {
+                FILE_ATTRIBUTE_DIRECTORY.0
+            } else {
+                0
+            };
+            let record = pack_v2(frn, ROOT, attributes, USN_REASON_FILE_CREATE, &name);
+            payload.extend_from_slice(&record);
+            in_page += 1;
+            if in_page == page_records {
+                pages.push(std::mem::take(&mut payload));
+                in_page = 0;
+            }
+        }
+        if !payload.is_empty() {
+            pages.push(payload);
+        }
+        let pass = |scope: DecodeScope| -> usize {
+            let mut count = 0;
+            for page in &pages {
+                count += decode_records(page, scope).len();
+            }
+            count
+        };
+        let mut all_samples = Vec::new();
+        let mut scoped_samples = Vec::new();
+        let mut dir_only_samples = Vec::new();
+        let mut file_only_samples = Vec::new();
+        std::hint::black_box(pass(DecodeScope::All));
+        for _ in 0..7 {
+            let started = Instant::now();
+            let decoded = pass(DecodeScope::All) + pass(DecodeScope::All);
+            all_samples.push(started.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box(decoded);
+            let started = Instant::now();
+            let decoded = pass(DecodeScope::DirectoriesOnly) + pass(DecodeScope::FilesOnly);
+            scoped_samples.push(started.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box(decoded);
+            let started = Instant::now();
+            let decoded = pass(DecodeScope::DirectoriesOnly);
+            dir_only_samples.push(started.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box(decoded);
+            let started = Instant::now();
+            let decoded = pass(DecodeScope::FilesOnly);
+            file_only_samples.push(started.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box(decoded);
+        }
+        for samples in [
+            &mut all_samples,
+            &mut scoped_samples,
+            &mut dir_only_samples,
+            &mut file_only_samples,
+        ] {
+            samples.sort_by(f64::total_cmp);
+        }
+        eprintln!(
+            "decode sweep: records={total} pages={} all_x2_median={:.2}ms scoped_median={:.2}ms dir_only_median={:.2}ms file_only_median={:.2}ms",
+            pages.len(),
+            all_samples[all_samples.len() / 2],
+            scoped_samples[scoped_samples.len() / 2],
+            dir_only_samples[dir_only_samples.len() / 2],
+            file_only_samples[file_only_samples.len() / 2],
+        );
     }
 }
