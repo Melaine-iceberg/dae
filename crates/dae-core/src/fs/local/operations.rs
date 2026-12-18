@@ -28,7 +28,9 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, Mutex};
+use std::sync::OnceLock;
 
 /// Buffer used when a rate limit forces the copy through this crate instead of
 /// `fs::copy`. Same 256 KiB the cross-backend stream uses.
@@ -1496,7 +1498,10 @@ pub(crate) fn copy_entries_with_metadata(
     journal: &mut Vec<TransferPair>,
     preserve_metadata: bool,
 ) -> Result<(), FileSystemError> {
+    #[cfg(target_os = "linux")]
     let mut context = CopyContext::new();
+    #[cfg(not(target_os = "linux"))]
+    let context = CopyContext::new();
     #[cfg(target_os = "linux")]
     {
         context.preserve_metadata = preserve_metadata;
@@ -2488,6 +2493,8 @@ fn copy_directory(
         Err(error) if merge && error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(annotate_path_lock(destination, error.into())),
     };
+    #[cfg(not(target_os = "linux"))]
+    let _ = created;
     #[cfg(target_os = "linux")]
     let snapshot = if created && context.preserve_metadata {
         capture_source_metadata(source, &context.metadata_fallbacks)

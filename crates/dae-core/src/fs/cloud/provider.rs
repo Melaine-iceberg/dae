@@ -194,7 +194,7 @@ const MAX_RETRY_AFTER_SECS: u64 = 10;
 /// Builds the HTTP client shared by all cloud traffic. Installs the
 /// process-wide rustls provider (ring) on first use.
 pub fn http_client() -> Result<reqwest::Client, FileSystemError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls::install_provider();
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(READ_TIMEOUT)

@@ -524,7 +524,7 @@ impl FileSystemBackend for WebDavBackend {
 /// an async context; every caller here is a dedicated upload thread.
 fn blocking_client() -> Result<&'static reqwest::blocking::Client, FileSystemError> {
     static CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_provider();
         reqwest::blocking::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             // `reqwest::blocking` defaults to a 30-second total timeout, which
@@ -731,7 +731,7 @@ impl Drop for WebDavWriteAdapter {
 fn http_client() -> Result<&'static reqwest::Client, FileSystemError> {
     static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
         // Fails harmlessly when another module already installed a provider.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_provider();
         reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)

@@ -199,17 +199,17 @@ QImage applyExifOrientation(QImage image, int orientation)
 {
     switch (orientation) {
     case 2:
-        return image.mirrored(true, false);
+        return image.flipped(Qt::Horizontal);
     case 3:
         return image.transformed(QTransform().rotate(180));
     case 4:
-        return image.mirrored(false, true);
+        return image.flipped(Qt::Vertical);
     case 5:
-        return image.transformed(QTransform().rotate(90)).mirrored(true, false);
+        return image.transformed(QTransform().rotate(90)).flipped(Qt::Horizontal);
     case 6:
         return image.transformed(QTransform().rotate(90));
     case 7:
-        return image.mirrored(true, false).transformed(QTransform().rotate(90));
+        return image.flipped(Qt::Horizontal).transformed(QTransform().rotate(90));
     case 8:
         return image.transformed(QTransform().rotate(270));
     default:

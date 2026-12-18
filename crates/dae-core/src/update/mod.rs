@@ -385,9 +385,7 @@ fn select_update(
 
 fn http_client() -> Result<reqwest::Client, UpdateError> {
     static PROVIDER: Once = Once::new();
-    PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+    PROVIDER.call_once(crate::tls::install_provider);
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))

@@ -122,6 +122,7 @@ pub(crate) fn default_app_icon_names(path: &Path) -> Option<String> {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn default_app_icon_names(_path: &Path) -> Option<String> {
     None
 }

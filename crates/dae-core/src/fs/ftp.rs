@@ -377,9 +377,17 @@ fn tls_client_config() -> Result<ClientConfig, FileSystemError> {
                 .into(),
         ));
     }
-    Ok(ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    Ok(
+        ClientConfig::builder_with_provider(crate::tls::provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| {
+                FileSystemError::Internal(format!(
+                    "Could not configure FTPS TLS protocol versions: {error}"
+                ))
+            })?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 fn tls_connector(config: &ServerConfig) -> Result<RustlsConnector, FileSystemError> {

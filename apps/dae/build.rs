@@ -1098,7 +1098,7 @@ fn main() {
 
     let mut cc = cc::Build::new();
     cc.cpp(true)
-        .std("c++17")
+        .std("c++23")
         .flag_if_supported("/Zc:__cplusplus")
         .flag_if_supported("/permissive-");
     if cfg!(target_env = "msvc") {

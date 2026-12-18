@@ -255,7 +255,7 @@ fn main() {
 
     let mut build = cxx_build::bridges(bridges);
     build
-        .std("c++17")
+        .std("c++23")
         .flag_if_supported("/Zc:__cplusplus")
         .flag_if_supported("/permissive-")
         .include("cpp");
@@ -353,6 +353,13 @@ fn main() {
         }
         if cfg!(target_env = "msvc") {
             ts_build.flag("-utf-8");
+            // MSVC has no `-Wno-*` switches, so the flags above do not quiet
+            // the generated scanners' C4244/C4267 conversions and C4100/C4102
+            // unused parameters/labels. These are vendored generated C files;
+            // turn warnings off for those translation units only.
+            if !ts_build.get_compiler().is_like_clang_cl() {
+                ts_build.warnings(false);
+            }
         }
         let scanner = dir.join("scanner.c");
         if scanner.exists() {

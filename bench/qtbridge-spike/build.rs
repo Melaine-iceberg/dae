@@ -45,7 +45,7 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true)
-        .std("c++17")
+        .std("c++23")
         .flag_if_supported("/Zc:__cplusplus")
         .flag_if_supported("/permissive-")
         .file("cpp/spike.cpp")

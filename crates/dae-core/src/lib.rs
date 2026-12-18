@@ -33,6 +33,7 @@ mod pinyin_data;
 pub mod progress;
 pub mod pty;
 pub mod settings;
+mod tls;
 pub mod types;
 pub mod update;
 pub mod xdg;

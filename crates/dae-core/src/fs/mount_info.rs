@@ -19,6 +19,12 @@
 //! validated — config name, snapshot number, description — before any
 //! process is forked, and the config governing a path is resolved here from
 //! `/etc/snapper/configs`, never trusted from the caller.
+//!
+//! The module is compiled on every platform so the property page and sidebar
+//! can query it; only Linux has a runtime implementation. Tests still exercise
+//! the parsers on the other hosts, hence the allowance is scoped to non-test
+//! builds off Linux.
+#![cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 

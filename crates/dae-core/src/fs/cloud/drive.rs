@@ -24,7 +24,7 @@ const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,parents";
 fn upload_client() -> Result<reqwest::Client, FileSystemError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     let built = CLIENT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_provider();
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(30))
