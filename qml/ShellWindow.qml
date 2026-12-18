@@ -4181,6 +4181,17 @@ Window {
         toast.show(qsTr("已切换到工作区“%1”").arg(name), false)
     }
 
+    /// The one path for the "属性" verb. The built-in sheet is the default;
+    /// the native Windows property sheet is opt-in from settings and falls
+    /// back to the built-in sheet when the shell has nothing to show.
+    function openProperties(path) {
+        if (path === undefined || path === null || path === "")
+            return
+        if (ExplorerPrefs.nativeProperties && Workspace.showNativeProperties(path))
+            return
+        propertiesDialog.open(path)
+    }
+
     function openGenerateChecksums(paths, directory) {
         const list = paths !== undefined ? paths : root.shortcutSelection()
         if (list.length === 0) {
@@ -4828,10 +4839,7 @@ Window {
             locksmithDialog.open(root.currentSelection())
             break
         case "properties":
-            // Windows has the real sheet; elsewhere the in-app dialog is the
-            // only one there is.
-            if (!Workspace.showNativeProperties(path))
-                propertiesDialog.open(path)
+            root.openProperties(path)
             break
         case "copy":
             Workspace.setClipboard("copy", root.currentSelection())
@@ -7658,7 +7666,7 @@ Window {
                                 root.acceptPreview(path, isDir)
                             }
                             onPropertiesRequested: function (path) {
-                                propertiesDialog.open(path)
+                                root.openProperties(path)
                             }
                         }
                     }
@@ -8588,8 +8596,8 @@ Window {
             const list = root.splitActive && root.splitFocused && root.splitList !== null
                 ? root.splitList : fileList
             const path = list.currentPath()
-            if (path !== "" && !Workspace.showNativeProperties(path))
-                propertiesDialog.open(path)
+            if (path !== "")
+                root.openProperties(path)
         }
     }
 

@@ -182,7 +182,7 @@ FocusScope {
     /// preference names, because those are the words a user remembers.
     readonly property var settingsIndex: [
         { page: "general", title: qsTr("浏览与交互"),
-          keywords: "单击打开 双击打开 打开方式 直接键入 跳行定位 即时过滤 时间显示 大小单位 新建标签页 启动时恢复标签页 会话 singleClickOpen typingAction timestampFormat sizeUnits newTabTarget restoreSession" },
+          keywords: "单击打开 双击打开 打开方式 直接键入 跳行定位 即时过滤 时间显示 大小单位 新建标签页 属性对话框 系统原生属性 启动时恢复标签页 会话 singleClickOpen typingAction timestampFormat sizeUnits newTabTarget nativeProperties restoreSession" },
         { page: "general", title: qsTr("复制与移动"),
           keywords: "复制 移动 元数据 权限 ACL 保留完整元数据 preserveCopyMetadata" },
         { page: "general", title: qsTr("图形渲染"),
@@ -1299,6 +1299,27 @@ FocusScope {
                                 label: qsTr("概览页")
                                 selected: ExplorerPrefs.newTabTarget === "overview"
                                 onClicked: ExplorerPrefs.setString("newTabTarget", "overview")
+                            }
+                        }
+                    }
+
+                    SettingsRow {
+                        visible: Qt.platform.os === "windows"
+                        label: qsTr("属性对话框")
+                        description: qsTr("点击“属性”时弹出 Windows 系统原生的属性对话框；默认关闭，使用内置属性页。")
+                        onReset: ExplorerPrefs.setBool("nativeProperties", false)
+
+                        Row {
+                            spacing: 6
+                            ChoiceChip {
+                                label: qsTr("内置属性页")
+                                selected: !ExplorerPrefs.nativeProperties
+                                onClicked: ExplorerPrefs.setBool("nativeProperties", false)
+                            }
+                            ChoiceChip {
+                                label: qsTr("系统原生")
+                                selected: ExplorerPrefs.nativeProperties
+                                onClicked: ExplorerPrefs.setBool("nativeProperties", true)
                             }
                         }
                     }

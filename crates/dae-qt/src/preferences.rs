@@ -123,6 +123,10 @@ struct StoredPrefs {
     background_image: String,
     background_dim: i32,
     single_click_open: bool,
+    /// Use the OS property sheet instead of the in-app dialog when the user
+    /// opens "Properties". Windows only; off by default so the built-in sheet
+    /// (hashes, signature, ACL) stays the default path.
+    native_properties: bool,
     confirm_trash: bool,
     confirm_delete: bool,
     timestamp_format: String,
@@ -187,6 +191,7 @@ impl Default for StoredPrefs {
             background_image: String::new(),
             background_dim: 70,
             single_click_open: false,
+            native_properties: false,
             confirm_trash: false,
             confirm_delete: true,
             timestamp_format: "relative".to_owned(),
@@ -327,6 +332,7 @@ impl StoredPrefs {
             self.background_dim = parsed.clamp(0, 90);
         }
         boolean("singleClickOpen", &mut self.single_click_open);
+        boolean("nativeProperties", &mut self.native_properties);
         boolean("confirmTrash", &mut self.confirm_trash);
         boolean("confirmDelete", &mut self.confirm_delete);
         string("timestampFormat", TIMESTAMP_FORMATS, &mut self.timestamp_format);
@@ -410,6 +416,11 @@ impl StoredPrefs {
             &mut out,
             "singleClickOpen",
             bool_text(self.single_click_open),
+        );
+        write(
+            &mut out,
+            "nativeProperties",
+            bool_text(self.native_properties),
         );
         write(&mut out, "confirmTrash", bool_text(self.confirm_trash));
         write(&mut out, "confirmDelete", bool_text(self.confirm_delete));
@@ -710,6 +721,7 @@ pub struct ExplorerPrefs {
     background_image: String,
     background_dim: i32,
     single_click_open: bool,
+    native_properties: bool,
     confirm_trash: bool,
     confirm_delete: bool,
     timestamp_format: String,
@@ -777,6 +789,7 @@ impl ExplorerPrefs {
             background_image: String::from(prefs.background_image.as_str()),
             background_dim: prefs.background_dim,
             single_click_open: prefs.single_click_open,
+            native_properties: prefs.native_properties,
             confirm_trash: prefs.confirm_trash,
             confirm_delete: prefs.confirm_delete,
             timestamp_format: String::from(prefs.timestamp_format.as_str()),
@@ -841,6 +854,7 @@ impl ExplorerPrefs {
             background_image: self.background_image.clone(),
             background_dim: self.background_dim,
             single_click_open: self.single_click_open,
+            native_properties: self.native_properties,
             confirm_trash: self.confirm_trash,
             confirm_delete: self.confirm_delete,
             timestamp_format: self.timestamp_format.clone(),
@@ -1008,6 +1022,7 @@ impl ExplorerPrefs {
         set_background_image(String) => background_image, background_image_changed;
         set_background_dim(i32) => background_dim, background_dim_changed;
         set_single_click_open(bool) => single_click_open, single_click_open_changed;
+        set_native_properties(bool) => native_properties, native_properties_changed;
         set_confirm_trash(bool) => confirm_trash, confirm_trash_changed;
         set_confirm_delete(bool) => confirm_delete, confirm_delete_changed;
         set_timestamp_format(String) => timestamp_format, timestamp_format_changed;
@@ -1201,6 +1216,11 @@ impl ExplorerPrefs {
         Notify = single_click_open_changed
     );
     qproperty!(
+        "nativeProperties",
+        Member = native_properties,
+        Notify = native_properties_changed
+    );
+    qproperty!(
         "confirmTrash",
         Member = confirm_trash,
         Notify = confirm_trash_changed
@@ -1318,6 +1338,8 @@ impl ExplorerPrefs {
     fn background_dim_changed(&mut self);
     #[qsignal]
     fn single_click_open_changed(&mut self);
+    #[qsignal]
+    fn native_properties_changed(&mut self);
     #[qsignal]
     fn confirm_trash_changed(&mut self);
     #[qsignal]
@@ -1841,6 +1863,13 @@ impl ExplorerPrefs {
                 self.set_single_click_open(value);
                 true
             }
+            "nativeProperties" => {
+                if self.native_properties == value {
+                    return;
+                }
+                self.set_native_properties(value);
+                true
+            }
             "confirmTrash" => {
                 if self.confirm_trash == value {
                     return;
@@ -2238,6 +2267,7 @@ mod tests {
     fn behavior_preferences_round_trip_and_validate() {
         let mut prefs = StoredPrefs::default();
         assert!(!prefs.single_click_open);
+        assert!(!prefs.native_properties);
         assert!(!prefs.confirm_trash);
         assert!(prefs.confirm_delete);
         assert_eq!(prefs.timestamp_format, "relative");
@@ -2246,11 +2276,12 @@ mod tests {
         assert_eq!(prefs.toolbar_extras, "");
 
         prefs.apply_document(
-            "singleClickOpen=true\nconfirmTrash=true\nconfirmDelete=false\n\
+            "singleClickOpen=true\nnativeProperties=true\nconfirmTrash=true\nconfirmDelete=false\n\
              timestampFormat=absolute\nnewTabTarget=overview\ntypingAction=filter\n\
              toolbarExtras=split,bogus,terminal\n",
         );
         assert!(prefs.single_click_open);
+        assert!(prefs.native_properties);
         assert!(prefs.confirm_trash);
         assert!(!prefs.confirm_delete);
         assert_eq!(prefs.timestamp_format, "absolute");

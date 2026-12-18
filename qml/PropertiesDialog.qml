@@ -4,8 +4,9 @@ import dae 1.0
 import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
 
-// One entry's metadata: identity and timestamps, the platform's permission
-// editor, and an on-demand checksum pass.
+// One entry's property sheet, laid out like the Win32 native dialog: General
+// (identity, timestamps, attributes), Permissions (POSIX), Security (ACL) and
+// Details (the platform's extra facts), with OK / Cancel / Apply at the bottom.
 //
 // The state lives in `PropertiesController` (crates/dae-qt/src/properties.rs);
 // this file draws it and owns only the draft — what the user has typed but not
@@ -17,8 +18,13 @@ FocusScope {
     property bool dark: true
     property color accent: Theme.accent
 
-    /// `general`, `permissions` (unix), `attributes` (windows) or `checksum`.
+    /// `general`, `permissions` (unix), `security` or `details`.
     property string tab: "general"
+    /// OK closes after the write; Apply keeps the sheet open. When both the
+    /// attribute and ACL pages have pending edits, the ACL write follows the
+    /// attribute write so the two never race the controller's `saving` flag.
+    property bool closeAfterSave: false
+    property bool saveAclAfterAttributes: false
     /// The entry being inspected. The controller owns the metadata; this copy
     /// is for the glyph, which needs the path to recognise a known folder.
     property string path: ""
@@ -88,10 +94,35 @@ FocusScope {
     readonly property color fieldColor: Theme.field
     readonly property color hairline: Theme.hairline
     readonly property color dangerColor: Theme.danger
-    readonly property bool canSave: !controller.saving && controller.error === ""
+    readonly property var controllerAclEntries: {
+        try {
+            return JSON.parse(controller.aclEntriesJson || "[]")
+        } catch (error) {
+            return []
+        }
+    }
+    /// Whether any page has something the user may write back.
+    readonly property bool canEditSomething: controller.editable
+        || (controller.aclSupported && !controller.remote && controller.aclEditable)
+    readonly property bool attributesDirty: controller.editable && (
+        root.draftMode !== controller.mode
+        || root.draftUser !== controller.userName
+        || root.draftGroup !== controller.groupName
+        || root.draftReadOnly !== controller.readOnly
+        || root.draftHidden !== controller.hidden
+        || root.draftArchive !== controller.archive
+        || root.draftSystem !== controller.system)
+    readonly property bool aclDirty: controller.aclSupported && !controller.remote
+        && controller.aclEditable
+        && (root.draftInheritance !== controller.aclInheritance
+            || root.aclFingerprint(root.aclDraft)
+               !== root.aclFingerprint(root.controllerAclEntries))
+    readonly property bool dirty: root.attributesDirty || root.aclDirty
+    readonly property bool canSave: !controller.saving && !controller.loading
+                                     && controller.error === ""
                                      && !controller.fsReadOnly && !controller.fsInSnapshot
-                                     && (root.tab === "security"
-                                         ? controller.aclEditable : controller.editable)
+                                     && root.canEditSomething
+    readonly property bool canApply: root.canSave && root.dirty
 
     signal closed()
     /// The write went through. The window reloads the listing so an attribute
@@ -120,6 +151,8 @@ FocusScope {
         root.aclNewAllow = true
         root.aclNewRights = "read"
         root.aclNewKind = "user"
+        root.closeAfterSave = false
+        root.saveAclAfterAttributes = false
         controller.open(path)
         root.visible = true
         modalFrame.activateModal()
@@ -289,20 +322,63 @@ FocusScope {
 
     function close(): void {
         controller.close()
+        root.closeAfterSave = false
+        root.saveAclAfterAttributes = false
         root.visible = false
         root.closed()
     }
 
-    function save(): void {
+    /// Stable comparison for ACL drafts: fields the save writes only.
+    function aclFingerprint(entries): string {
+        try {
+            return JSON.stringify((entries || []).map(function (entry) {
+                return [String(entry.principal || ""), String(entry.id || ""),
+                        entry.allow ? true : false, String(entry.rights || "")]
+            }))
+        } catch (error) {
+            return ""
+        }
+    }
+
+    function syncDraftFromController(): void {
+        root.draftMode = controller.mode
+        root.draftUser = controller.userName
+        root.draftGroup = controller.groupName
+        root.draftReadOnly = controller.readOnly
+        root.draftHidden = controller.hidden
+        root.draftArchive = controller.archive
+        root.draftSystem = controller.system
+        userField.reset(controller.userName)
+        groupField.reset(controller.groupName)
+    }
+
+    /// One commit path for OK and Apply. Every dirty page is written; only OK
+    /// closes the sheet once the last write lands.
+    function commit(closeAfter: bool): void {
         if (!root.canSave)
             return
-        if (root.tab === "security") {
-            root.saveAcl()
+        if (!root.dirty) {
+            if (closeAfter)
+                root.close()
             return
         }
-        controller.save(root.draftMode, root.draftUser, root.draftGroup,
-                        root.draftReadOnly, root.draftHidden, root.draftArchive,
-                        root.draftSystem, root.recursive)
+        root.closeAfterSave = closeAfter
+        root.saveAclAfterAttributes = root.attributesDirty && root.aclDirty
+        if (root.attributesDirty) {
+            controller.save(root.draftMode, root.draftUser, root.draftGroup,
+                            root.draftReadOnly, root.draftHidden, root.draftArchive,
+                            root.draftSystem, root.recursive)
+        } else {
+            root.saveAcl()
+        }
+    }
+
+    function save(): void {
+        root.commit(true)
+    }
+
+    function apply(): void {
+        root.commit(false)
     }
 
     function copyValue(text: string): void {
@@ -329,15 +405,7 @@ FocusScope {
         function onLoadingChanged() {
             if (controller.loading)
                 return
-            root.draftMode = controller.mode
-            root.draftUser = controller.userName
-            root.draftGroup = controller.groupName
-            root.draftReadOnly = controller.readOnly
-            root.draftHidden = controller.hidden
-            root.draftArchive = controller.archive
-            root.draftSystem = controller.system
-            userField.reset(controller.userName)
-            groupField.reset(controller.groupName)
+            root.syncDraftFromController()
         }
 
         function onAclEntriesJsonChanged() {
@@ -346,7 +414,21 @@ FocusScope {
 
         function onSaved() {
             root.changed()
-            root.close()
+            if (root.saveAclAfterAttributes) {
+                root.saveAclAfterAttributes = false
+                root.saveAcl()
+                return
+            }
+            root.syncDraftFromController()
+            if (root.closeAfterSave) {
+                root.closeAfterSave = false
+                root.close()
+            }
+        }
+
+        function onSaveFailed(message) {
+            root.closeAfterSave = false
+            root.saveAclAfterAttributes = false
         }
     }
 
@@ -371,16 +453,19 @@ FocusScope {
 
             DialogHeader {
                 width: parent.width
-                title: qsTr("属性")
-                subtitle: controller.loading ? qsTr("正在读取…") : controller.name
+                title: controller.name !== ""
+                    ? qsTr("%1 属性").arg(controller.name) : qsTr("属性")
+                subtitle: controller.loading ? qsTr("正在读取…")
+                    : Localize.message(controller.kindText)
+                      + (controller.location !== "" ? " · " + controller.location : "")
                 onCloseRequested: root.close()
             }
 
             Item { width: 1; height: 12 }
 
-            // Tabs. The set depends on what the entry can actually do: a file
-            // has no enclosed items, a remote path has no attributes to edit,
-            // and a folder has no checksum of its own.
+            // Win32 property-sheet order: General, (POSIX) Permissions,
+            // Security, then Details. Extra platform facts live inside Details
+            // as sections rather than as their own tabs.
             Row {
                 id: tabBar
                 width: parent.width
@@ -392,17 +477,9 @@ FocusScope {
                         const tabs = [{ key: "general", label: qsTr("常规") }]
                         if (controller.platformKind === "unix" && controller.editable)
                             tabs.push({ key: "permissions", label: qsTr("权限") })
-                        if (controller.platformKind === "windows" && controller.editable)
-                            tabs.push({ key: "attributes", label: qsTr("属性") })
                         if (controller.aclSupported && !controller.remote)
                             tabs.push({ key: "security", label: qsTr("安全") })
-                        if (controller.signatureSupported && !controller.remote
-                                && !controller.isDirectory)
-                            tabs.push({ key: "signature", label: qsTr("签名") })
-                        if (!controller.isDirectory && !controller.remote)
-                            tabs.push({ key: "checksum", label: qsTr("校验和") })
-                        if (controller.fsAvailable)
-                            tabs.push({ key: "filesystem", label: qsTr("文件系统") })
+                        tabs.push({ key: "details", label: qsTr("详细信息") })
                         return tabs
                     }
 
@@ -470,58 +547,51 @@ FocusScope {
                 clip: true
 
                 // ---- General -------------------------------------------------
-                // §7.5: the sheet reads as two columns — identity on the left
-                // (glyph, name, kind), the metadata table on the right. Name
-                // and kind stay out of the table so the same fact is not
-                // printed twice.
-                Row {
-                    id: generalRow
+                // Win32 property-sheet shape: icon and name at the top, the
+                // file's facts in a two-column table below, and the DOS
+                // attributes on this page instead of under a separate tab.
+                Flickable {
+                    id: generalFlick
                     width: parent.width
                     height: parent.height
-                    spacing: 24
                     visible: root.tab === "general"
+                    contentWidth: width
+                    contentHeight: generalColumn.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
 
                     Column {
-                        id: identityColumn
-                        width: 180
+                        id: generalColumn
+                        width: generalFlick.width
                         spacing: 0
 
-                        FileIcon {
-                            edge: 64
-                            category: controller.category
-                            path: root.path
-                            outline: Theme.inkSecondary
+                        Row {
+                            width: parent.width
+                            spacing: 14
+
+                            FileIcon {
+                                edge: 56
+                                category: controller.category
+                                path: root.path
+                                outline: Theme.inkSecondary
+                            }
+
+                            Text {
+                                width: parent.width - 70
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: controller.name
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Font.Medium
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
                         }
 
                         Item { width: 1; height: 12 }
 
-                        Text {
-                            width: parent.width
-                            text: controller.name
-                            color: root.textColor
-                            font.pixelSize: Theme.typeBody
-                            font.weight: Font.Medium
-                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                        }
-
-                        Item { width: 1; height: 4 }
-
-                        Text {
-                            width: parent.width
-                            text: Localize.message(controller.kindText)
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeMicro
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    Column {
-                        id: metadataColumn
-                        width: parent.width - identityColumn.width - generalRow.spacing
-                        spacing: 0
-
+                        InfoRow { label: qsTr("类型"); value: Localize.message(controller.kindText) }
                         InfoRow { label: qsTr("位置"); value: controller.location }
                         InfoRow {
                             label: qsTr("大小")
@@ -531,7 +601,7 @@ FocusScope {
                                 : controller.sizeText
                         }
                         InfoRow {
-                            label: qsTr("实际占用")
+                            label: qsTr("占用空间")
                             numeric: true
                             visible: controller.isDirectory
                                 && controller.sizeScanAllocatedText !== ""
@@ -605,6 +675,79 @@ FocusScope {
                             value: controller.targetText
                             visible: controller.isSymlink && controller.targetText !== ""
                         }
+
+                        // Win32 keeps the DOS attribute checkboxes on General.
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                            visible: controller.platformKind === "windows" && controller.editable
+                        }
+
+                        Item {
+                            width: 1
+                            height: 10
+                            visible: controller.platformKind === "windows" && controller.editable
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: controller.platformKind === "windows" && controller.editable
+                            text: qsTr("属性")
+                            color: root.textColor
+                            font.pixelSize: Theme.typeBody
+                            font.weight: Font.Medium
+                        }
+
+                        Item {
+                            width: 1
+                            height: 6
+                            visible: controller.platformKind === "windows" && controller.editable
+                        }
+
+                        Row {
+                            width: parent.width
+                            height: Theme.controlSm
+                            spacing: 28
+                            visible: controller.platformKind === "windows" && controller.editable
+
+                            Toggle {
+                                label: qsTr("只读")
+                                checked: root.draftReadOnly
+                                onToggled: root.draftReadOnly = !root.draftReadOnly
+                            }
+                            Toggle {
+                                label: qsTr("隐藏")
+                                checked: root.draftHidden
+                                onToggled: root.draftHidden = !root.draftHidden
+                            }
+                        }
+
+                        Item {
+                            width: 1
+                            height: 6
+                            visible: controller.platformKind === "windows" && controller.editable
+                        }
+
+                        Row {
+                            width: parent.width
+                            height: Theme.controlSm
+                            spacing: 28
+                            visible: controller.platformKind === "windows" && controller.editable
+
+                            Toggle {
+                                label: qsTr("存档")
+                                checked: root.draftArchive
+                                onToggled: root.draftArchive = !root.draftArchive
+                            }
+                            Toggle {
+                                label: qsTr("系统")
+                                checked: root.draftSystem
+                                onToggled: root.draftSystem = !root.draftSystem
+                            }
+                        }
+
+                        Item { width: 1; height: 4 }
                     }
                 }
 
@@ -689,34 +832,6 @@ FocusScope {
                             placeholder: qsTr("组名或 gid")
                             onEdited: function (value) { root.draftGroup = value }
                         }
-                    }
-                }
-
-                // ---- DOS attributes ------------------------------------------
-                Column {
-                    width: parent.width
-                    visible: root.tab === "attributes"
-                    spacing: 8
-
-                    Toggle {
-                        label: qsTr("只读")
-                        checked: root.draftReadOnly
-                        onToggled: root.draftReadOnly = !root.draftReadOnly
-                    }
-                    Toggle {
-                        label: qsTr("隐藏")
-                        checked: root.draftHidden
-                        onToggled: root.draftHidden = !root.draftHidden
-                    }
-                    Toggle {
-                        label: qsTr("存档")
-                        checked: root.draftArchive
-                        onToggled: root.draftArchive = !root.draftArchive
-                    }
-                    Toggle {
-                        label: qsTr("系统")
-                        checked: root.draftSystem
-                        onToggled: root.draftSystem = !root.draftSystem
                     }
                 }
 
@@ -904,56 +1019,148 @@ FocusScope {
                     }
                 }
 
-                // ---- Authenticode -------------------------------------------
-                Column {
-                    width: parent.width
-                    visible: root.tab === "signature"
-                    spacing: 8
-
-                    InfoRow {
-                        label: qsTr("状态")
-                        value: root.signatureStatusText()
-                    }
-                    InfoRow {
-                        label: qsTr("签名者")
-                        value: controller.signatureSigner
-                        visible: controller.signatureSigner !== ""
-                    }
-                    InfoRow {
-                        label: qsTr("颁发者")
-                        value: controller.signatureIssuer
-                        visible: controller.signatureIssuer !== ""
-                    }
-                    Text {
-                        width: parent.width
-                        visible: controller.signatureDetail !== ""
-                        text: Localize.message(controller.signatureDetail)
-                        color: controller.signatureStatus === "valid"
-                            ? root.mutedColor : root.dangerColor
-                        font.pixelSize: Theme.typeMicro
-                        wrapMode: Text.WordWrap
-                    }
-                }
-
-                // ---- Filesystem ----------------------------------------------
-                // Linux mount facts (round 3 step 3): read from mountinfo +
-                // statvfs by the controller. Snapshot writes go through the
-                // controller's Snapper actions; every destructive one is a
-                // two-step confirm and Snapper itself asks for authorization.
+                // ---- Details -------------------------------------------------
+                // Win32's Details page: one scrollable property table. The
+                // file's core facts sit on top; platform-specific extras
+                // (Authenticode, checksums, Linux mount facts) follow as
+                // sections and disappear where the platform has no data.
                 Flickable {
-                    id: fsFlick
+                    id: detailsFlick
                     width: parent.width
                     height: parent.height
-                    visible: root.tab === "filesystem"
+                    visible: root.tab === "details"
                     contentWidth: width
-                    contentHeight: fsColumn.height
+                    contentHeight: detailsColumn.height
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
 
-                Column {
-                    id: fsColumn
-                    width: fsFlick.width
-                    spacing: 0
+                    Column {
+                        id: detailsColumn
+                        width: detailsFlick.width
+                        spacing: 8
+
+                        Text {
+                            width: parent.width
+                            text: qsTr("文件")
+                            color: root.textColor
+                            font.pixelSize: Theme.typeBody
+                            font.weight: Font.Medium
+                        }
+
+                        InfoRow { label: qsTr("名称"); value: controller.name }
+                        InfoRow { label: qsTr("类型"); value: Localize.message(controller.kindText) }
+                        InfoRow { label: qsTr("位置"); value: controller.location }
+                        InfoRow { label: qsTr("完整路径"); value: controller.path }
+                        InfoRow {
+                            label: qsTr("大小")
+                            numeric: true
+                            value: controller.isDirectory
+                                ? (controller.sizeScanText === "" ? "—" : controller.sizeScanText)
+                                : controller.sizeText
+                        }
+                        InfoRow {
+                            label: qsTr("占用空间")
+                            numeric: true
+                            visible: controller.isDirectory
+                                && controller.sizeScanAllocatedText !== ""
+                            value: controller.sizeScanAllocatedText
+                        }
+                        InfoRow { label: qsTr("创建时间"); value: controller.createdText; numeric: true }
+                        InfoRow { label: qsTr("修改时间"); value: controller.modifiedText; numeric: true }
+                        InfoRow { label: qsTr("访问时间"); value: controller.accessedText; numeric: true }
+                        InfoRow {
+                            label: qsTr("链接目标")
+                            value: controller.targetText
+                            visible: controller.isSymlink && controller.targetText !== ""
+                        }
+                        InfoRow {
+                            label: qsTr("所有者")
+                            value: controller.aclOwner
+                            visible: controller.aclOwner !== ""
+                        }
+                        InfoRow {
+                            label: qsTr("组")
+                            value: controller.aclGroup
+                            visible: controller.aclGroup !== ""
+                        }
+
+                        // ---- Authenticode ------------------------------------
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                            visible: controller.signatureSupported && !controller.remote
+                                && !controller.isDirectory
+                        }
+
+                        Column {
+                            width: parent.width
+                            visible: controller.signatureSupported && !controller.remote
+                                && !controller.isDirectory
+                            spacing: 0
+
+                            Text {
+                                width: parent.width
+                                text: qsTr("数字签名")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Font.Medium
+                            }
+
+                            Item { width: 1; height: 4 }
+
+                            InfoRow {
+                                label: qsTr("状态")
+                                value: root.signatureStatusText()
+                            }
+                            InfoRow {
+                                label: qsTr("签名者")
+                                value: controller.signatureSigner
+                                visible: controller.signatureSigner !== ""
+                            }
+                            InfoRow {
+                                label: qsTr("颁发者")
+                                value: controller.signatureIssuer
+                                visible: controller.signatureIssuer !== ""
+                            }
+                            Text {
+                                width: parent.width
+                                visible: controller.signatureDetail !== ""
+                                text: Localize.message(controller.signatureDetail)
+                                color: controller.signatureStatus === "valid"
+                                    ? root.mutedColor : root.dangerColor
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        // ---- Filesystem --------------------------------------
+                        // Linux mount facts (round 3 step 3): read from mountinfo +
+                        // statvfs by the controller. Snapshot writes go through the
+                        // controller's Snapper actions; every destructive one is a
+                        // two-step confirm and Snapper itself asks for authorization.
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                            visible: controller.fsAvailable
+                        }
+
+                        Column {
+                            id: fsColumn
+                            width: parent.width
+                            visible: controller.fsAvailable
+                            spacing: 0
+
+                            Text {
+                                width: parent.width
+                                text: qsTr("文件系统")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Font.Medium
+                            }
+
+                            Item { width: 1; height: 4 }
 
                     InfoRow { label: qsTr("挂载点"); value: controller.fsMountPoint }
                     InfoRow {
@@ -1205,14 +1412,28 @@ FocusScope {
                         font.pixelSize: Theme.typeMicro
                         wrapMode: Text.WordWrap
                     }
-                }
-                }
+                        }
 
-                // ---- Checksum -------------------------------------------------
-                Column {
-                    width: parent.width
-                    visible: root.tab === "checksum"
-                    spacing: 12
+                        // ---- Checksum ----------------------------------------
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                            visible: !controller.isDirectory && !controller.remote
+                        }
+
+                        Column {
+                            width: parent.width
+                            visible: !controller.isDirectory && !controller.remote
+                            spacing: 8
+
+                            Text {
+                                width: parent.width
+                                text: qsTr("校验和")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Font.Medium
+                            }
 
                     Text {
                         width: parent.width
@@ -1358,6 +1579,8 @@ FocusScope {
                             font.pixelSize: Theme.typeMicro
                         }
                     }
+                        }
+                    }
                 }
             }
 
@@ -1376,71 +1599,49 @@ FocusScope {
                     // The ACL write is per-entry; recursion belongs to the
                     // mode and attribute editors only.
                     visible: controller.isDirectory && controller.editable
-                             && root.tab !== "security"
+                             && (root.tab === "permissions"
+                                 || (root.tab === "general"
+                                     && controller.platformKind === "windows"))
                     enabled: visible
                     onToggled: root.recursive = !root.recursive
                 }
 
                 Item {
-                    width: Math.max(0, parent.width - (recursiveToggle.visible ? 180 : 0) - 76 - 84 - 16)
+                    width: Math.max(0, parent.width
+                        - (recursiveToggle.visible ? recursiveToggle.width + 8 : 0)
+                        - (root.canEditSomething ? 3 * 84 + 16 : 84)
+                        - 8)
                     height: 1
                 }
 
-                Rectangle {
-                    width: 76
-                    height: Theme.controlMd
+                // Win32 order: OK, Cancel, Apply. A read-only entry has nothing
+                // to write and offers only Close.
+                SheetButton {
+                    visible: root.canEditSomething
                     anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: cancelMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        anchors.centerIn: parent
-                        // A read-only entry has nothing to write, so the button
-                        // that is always available is a plain close.
-                        text: controller.editable ? qsTr("取消") : qsTr("关闭")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: cancelMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: controller.editable ? qsTr("取消") : qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.close()
-                    }
+                    label: controller.saving ? qsTr("保存中…") : qsTr("确定")
+                    primary: true
+                    enabled: root.canSave
+                    onClicked: root.save()
                 }
-
-                Rectangle {
-                    width: 84
-                    height: Theme.controlMd
+                SheetButton {
+                    visible: root.canEditSomething
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: controller.editable
-                             || (root.tab === "security" && controller.aclEditable)
-                    radius: Theme.radiusSm
-                    color: !root.canSave ? Theme.inset
-                        : (saveMouse.containsMouse ? Theme.accentHover : Theme.accent)
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: controller.saving ? qsTr("保存中…") : qsTr("确定")
-                        color: root.canSave ? Theme.inkOnAccent : root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: saveMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("确定")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: root.canSave
-                        onClicked: root.save()
-                    }
+                    label: qsTr("取消")
+                    onClicked: root.close()
+                }
+                SheetButton {
+                    visible: root.canEditSomething
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: qsTr("应用")
+                    enabled: root.canApply
+                    onClicked: root.apply()
+                }
+                SheetButton {
+                    visible: !root.canEditSomething
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: qsTr("关闭")
+                    onClicked: root.close()
                 }
             }
 
@@ -1463,6 +1664,49 @@ FocusScope {
         ? Localize.message(controller.error) : Localize.message(controller.saveError)
 
     // ---- Inline components ------------------------------------------------
+
+    /// One button of the Win32-style property-sheet footer: a flat rectangle
+    /// with a hairline edge, highlighted only for the default OK action.
+    component SheetButton: Rectangle {
+        id: button
+
+        property string label: ""
+        property bool primary: false
+
+        signal clicked()
+
+        width: 84
+        height: Theme.controlMd
+        radius: Theme.radiusSm
+        opacity: enabled ? 1 : 0.55
+        color: !button.enabled ? Theme.inset
+            : button.primary
+                ? (buttonMouse.containsMouse ? Theme.accentHover : Theme.accent)
+                : (buttonMouse.containsMouse ? Theme.hover : "transparent")
+        border.width: button.primary ? 0 : 1
+        border.color: root.hairline
+
+        Text {
+            anchors.centerIn: parent
+            text: button.label
+            color: !button.enabled ? root.mutedColor
+                : (button.primary ? Theme.inkOnAccent : root.textColor)
+            font.pixelSize: Theme.typeCaption
+            font.weight: button.primary ? Theme.weightStrong : Font.Normal
+        }
+
+        MouseArea {
+            id: buttonMouse
+            anchors.fill: parent
+            enabled: button.enabled
+            hoverEnabled: true
+            cursorShape: button.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            Accessible.role: Accessible.Button
+            Accessible.name: button.label
+            Accessible.onPressAction: if (button.enabled) button.clicked()
+            onClicked: button.clicked()
+        }
+    }
 
     /// `标签   值`, one row of the metadata table.
     component InfoRow: Item {

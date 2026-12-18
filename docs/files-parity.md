@@ -55,7 +55,7 @@ P0、P1 与 §12.1 的 R-1…R-6 落地后，上表四类只剩验证尾巴：�
 | 后端 | 本地、SFTP、SMB、压缩包、WSL、回收站、云盘（Google Drive/OneDrive/Dropbox） | `crates/dae-core/src/fs/`、`fs/cloud/` |
 | 搜索 | 名称搜索（covered 根走增量索引即时应答，未覆盖根递归遍历并暖索引）、ripgrep 内容搜索、类型过滤 | `fs/search.rs`、`fs/file_index/`、`qml/SearchFilterBar.qml` |
 | 预览 | 文本/Markdown/图片/PDF/音视频、缩略图 | `crates/dae-qt/src/preview.rs`、`qml/PreviewPanel.qml` |
-| 属性 | 常规、POSIX 权限、DOS 属性、MD5/SHA1/SHA256 | `crates/dae-qt/src/properties.rs`、`qml/PropertiesDialog.qml` |
+| 属性 | 常规（含 Windows 属性）、POSIX 权限 / ACL 安全、详细信息（MD5/SHA1/SHA256、签名、文件系统）；设置可选系统原生属性对话框（默认关闭） | `crates/dae-qt/src/properties.rs`、`qml/PropertiesDialog.qml` |
 | Git | 状态、分支、fetch/pull/push/sync | `fs/git.rs`、`qml/GitPanel.qml` |
 | 终端 | 内嵌 PTY 面板 | `crates/dae-qt/src/terminal.rs`、`qml/TerminalPanel.qml` |
 | 系统集成 | 默认文件管理器、深链、更新器、Windows Shell 扩展命令、任务栏跳转列表（已固定 + 常用文件夹） | `default_manager.rs`、`activation.rs`、`updater.rs`、`fs/shell_commands/windows.rs`、`jump_list.rs` |
