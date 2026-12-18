@@ -208,10 +208,26 @@
 
 ### 9.4 边界与后续
 
-- 少于 3 个 Unicode 字符的查询（如 2 字中文词「文档」、`zz`）无法使用 trigram，仍是 `name_folded` 全表扫描（比旧 `lower(name)` 扫描快约 26%）。
+- 少于 3 个 Unicode 字符的查询（如 2 字中文词「文档」、`zz`）无法使用 trigram，仍是 `name_folded` 全表扫描（比旧 `lower(name)` 扫描快约 26%；2026-12-18 起只读连接启用 SQLite mmap，再降约 56%–57%，见 §9.5）。
 - `query_advanced()` 的某个 OR 分支没有 >=3 字符字面量时不使用 FTS；这是正确性优先的回退。
 - 旧库升级首次打开需要回填 `name_folded`/`path_folded` 并 `rebuild` FTS；本次只有小样本单测验证正确性，未在真实大库计时，上线前应在本机索引上测一次首开耗时。
 - root 过滤是不带索引的 SQL 谓词（`path_folded` 前缀范围），FTS 命中集和短查询扫描都在行上求值。若未来短查询或超大索引的子目录搜索成为瓶颈，再评估覆盖索引或按 root 分表，而不是恢复 `entries_path_folded` 索引。
+
+### 9.5 短查询全表扫描：SQLite mmap（2026-12-18）
+
+- **改动**（[`store.rs`](../../crates/dae-core/src/fs/file_index/store.rs)）：`Store::open` 的写连接与 `open_reader` 的只读连接在打开后执行 `PRAGMA mmap_size = 1 GiB`（`enable_mmap`，失败只记 debug，不阻止打开）。短于 3 字符的 `query()` 回退扫描和无长字面量的 `query_advanced()` 全表扫描改为直接读取映射页，不再经 SQLite 默认小页缓存逐页拷贝；未改 schema、索引或写入路径。数据库文件仍由 SQLite 自己的 WAL/锁管理，不涉及内容搜索对用户文件 `mmap` 的文件锁定问题。
+- **实测**（同机 release，800,000 行，7 次中位；改动前为前一提交构建的 release 二进制，改动后为当前构建；`cargo test -p dae-core --lib --release reports_name_query_costs -- --ignored --nocapture`）：
+
+| 查询 | 改动前 | 改动后 | 变化 |
+|---|---:|---:|---:|
+| `query("文档")`（2 字，回退扫描，limit 1000） | 69.59 ms | **30.52 ms** | −56% |
+| `query("zz")`（2 字，0 命中，回退扫描） | 111.80 ms | **48.32 ms** | −57% |
+| `query("im")`（早停命中 1000） | 0.39 ms | 0.39 ms | 同量级 |
+| `query("report")` / `query_advanced("ext:png …")`（FTS 路径） | 0.44 / 0.33 ms | 0.50 / 0.35 ms | 噪声内 |
+| 无命中查询进行中的单行 upsert（median） | 0.21 ms | 0.23 ms | 写仍不被阻塞 |
+
+  seed 800k 行 15.90 s → 16.74 s（单次运行波动，写入路径未改，不据此宣称差异）。
+- **检查**：`cargo test -p dae-core --lib fs::file_index -- --test-threads=1`：60 passed / 0 failed / 9 ignored；`cargo test -p dae-core --lib fs::search:: -- --test-threads=1`：8 passed；`rustfmt --edition 2024 --check crates/dae-core/src/fs/file_index/store.rs` 通过。
 
 ---
 

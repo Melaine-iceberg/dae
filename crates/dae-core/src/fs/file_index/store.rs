@@ -41,6 +41,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Smallest substring length the FTS5 trigram tokenizer can index.
 const FTS_MIN_CHARS: usize = 3;
 
+/// Read-only database pages are mapped instead of copied through SQLite's
+/// small page cache. Short name queries (<3 characters, no trigram) and
+/// advanced queries without a long literal scan the whole table; a mapped
+/// file halves those scans and costs virtual address space, not heap.
+const MMAP_BYTES: i64 = 1024 * 1024 * 1024;
+
 /// One indexed filesystem object.
 ///
 /// `name` is the last path component; `parent` is the directory containing
@@ -156,6 +162,7 @@ impl Store {
         // The staging table is bounded by one upsert batch; keeping it in
         // memory avoids disk temporaries during a full crawl.
         conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        enable_mmap(&conn);
         // Per-writer staging table for batch upserts: the FTS index is
         // maintained set-wise from it instead of through per-row triggers.
         // WITHOUT ROWID avoids a second B-tree keyed by an integer rowid.
@@ -1103,7 +1110,17 @@ fn open_reader(database: &Path) -> rusqlite::Result<Connection> {
     let reader = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     reader.pragma_update(None, "case_sensitive_like", true)?;
     reader.busy_timeout(Duration::from_secs(5))?;
+    enable_mmap(&reader);
     Ok(reader)
+}
+
+/// Maps up to [`MMAP_BYTES`] of the database for reads. A filesystem or
+/// build without mmap support keeps the pager path; the pragma is only a
+/// read-side hint, so its failure must not stop the index from opening.
+fn enable_mmap(conn: &Connection) {
+    if let Err(error) = conn.pragma_update(None, "mmap_size", MMAP_BYTES) {
+        log::debug!("SQLite mmap unavailable: {error}");
+    }
 }
 
 /// Inserts/replaces `batch` inside the caller's transaction and keeps the
