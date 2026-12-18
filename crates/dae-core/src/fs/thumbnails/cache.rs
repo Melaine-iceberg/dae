@@ -15,8 +15,8 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CACHE_DIR: &str = "thumbnail-cache";
@@ -28,6 +28,18 @@ const FLAG_PREMULTIPLIED: u32 = 1;
 const FLAG_BGRA: u32 = 2;
 /// Matches the provider's maximum thumbnail edge (`kMaxSize`).
 const MAX_EDGE: u32 = 8192;
+/// Upper bound for the private thumbnail cache. Writes track an approximate
+/// directory byte count and evict the least recently modified entries down to
+/// 90% once the cache crosses it; cache reads remain pure.
+const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const CACHE_TRIM_PERCENT: u64 = 90;
+
+struct CacheUsage {
+    root: PathBuf,
+    bytes: u64,
+}
+
+static CACHE_USAGE: LazyLock<Mutex<Option<CacheUsage>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Raw RGBA8 (or BGRA8) pixels read back from the cache.
 pub struct CachedPixels {
@@ -160,6 +172,86 @@ pub(super) fn read_entry(root: &Path, key: &str) -> Option<CachedPixels> {
     })
 }
 
+fn cache_directory_bytes(root: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|metadata| metadata.is_file())
+        .fold(0u64, |total, metadata| total.saturating_add(metadata.len()))
+}
+
+/// Deletes the least recently modified regular files under `root` until at
+/// most `target_bytes` remain, never deleting `keep`. Returns remaining bytes.
+pub(super) fn trim_cache_to(root: &Path, target_bytes: u64, keep: Option<&Path>) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut files: Vec<(SystemTime, PathBuf, u64)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((
+                metadata.modified().unwrap_or(UNIX_EPOCH),
+                entry.path(),
+                metadata.len(),
+            ))
+        })
+        .collect();
+    let mut total: u64 = files
+        .iter()
+        .fold(0u64, |total, (_, _, bytes)| total.saturating_add(*bytes));
+    if total <= target_bytes {
+        return total;
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    for (_, path, bytes) in files {
+        if total <= target_bytes {
+            break;
+        }
+        if keep.is_some_and(|keep| keep == path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(bytes);
+        }
+    }
+    total
+}
+
+fn note_cache_write(root: &Path, old_len: u64, new_len: u64, written: &Path) {
+    let mut guard = CACHE_USAGE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let bytes = match guard.as_mut() {
+        Some(usage) if usage.root == root => {
+            usage.bytes = usage.bytes.saturating_sub(old_len).saturating_add(new_len);
+            usage.bytes
+        }
+        _ => {
+            let bytes = cache_directory_bytes(root);
+            *guard = Some(CacheUsage {
+                root: root.to_path_buf(),
+                bytes,
+            });
+            bytes
+        }
+    };
+    if bytes > CACHE_MAX_BYTES {
+        let target_bytes = CACHE_MAX_BYTES / 100 * CACHE_TRIM_PERCENT;
+        let remaining = trim_cache_to(root, target_bytes, Some(written));
+        *guard = Some(CacheUsage {
+            root: root.to_path_buf(),
+            bytes: remaining,
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_entry(
     root: Option<&Path>,
@@ -217,9 +309,15 @@ pub(super) fn write_entry(
         let _ = std::fs::remove_file(&temp);
         return;
     }
+    let old_len = std::fs::metadata(&target)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
     if std::fs::rename(&temp, &target).is_err() {
         let _ = std::fs::remove_file(&temp);
+        return;
     }
+    let new_len = (CACHE_HEADER_BYTES + expected) as u64;
+    note_cache_write(root, old_len, new_len, &target);
 }
 
 #[cfg(test)]
@@ -329,6 +427,29 @@ mod tests {
         assert!(!root.join(format!("{key}.rgba")).exists());
         write_entry(Some(root), &key, 2, 2, 9, false, false, &[0u8; 18]);
         assert!(!root.join(format!("{key}.rgba")).exists());
+    }
+
+    #[test]
+    fn cache_eviction_trims_oldest_files_and_keeps_the_new_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = root.join("old.rgba");
+        let keep = root.join("keep.rgba");
+        let new = root.join("new.rgba");
+        for (path, age) in [(&old, 100), (&keep, 200), (&new, 300)] {
+            std::fs::write(path, vec![0u8; 100]).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        let remaining = trim_cache_to(root, 150, Some(&keep));
+        assert_eq!(remaining, 100);
+        assert!(!old.exists());
+        assert!(keep.exists());
+        assert!(!new.exists());
     }
 
     #[test]

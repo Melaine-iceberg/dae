@@ -58,6 +58,9 @@ constexpr int kImageThumbnailThreads = 6;
 // Bump when the pixels a decoder produces for the same file and target box
 // change, so older cache entries are not served.
 constexpr const char* kThumbnailCacheVersion = "image-v1";
+// Remote thumbnail bytes are decoded by Qt's reader (no local EXIF shortcut),
+// so they carry their own version and never collide with local entries.
+constexpr const char* kRemoteThumbnailCacheVersion = "remote-image-v1";
 
 // Windows `FILE_ATTRIBUTE_*` bits that say reading the bytes will recall the
 // file from the cloud. `dae_qt_file_attributes` hands over the raw mask.
@@ -100,6 +103,26 @@ QString revisionOf(const QString& id)
         return QString();
     const QUrlQuery values(id.mid(query + 1));
     return values.queryItemValue(QStringLiteral("v"));
+}
+
+/// Splits the listing's `mtime-size` revision into the two values the DAE1
+/// image cache keys on. Older or hand-built URLs without both numbers skip
+/// the disk cache while keeping their in-memory entry.
+bool parseRevisionStamp(const QString& revision, qint64* modifiedMs, qint64* sourceSize)
+{
+    const int dash = revision.lastIndexOf(QLatin1Char('-'));
+    if (dash <= 0 || dash >= revision.size() - 1)
+        return false;
+    bool ok = false;
+    const qint64 modified = revision.left(dash).toLongLong(&ok);
+    if (!ok || modified < 0)
+        return false;
+    const qint64 size = revision.mid(dash + 1).toLongLong(&ok);
+    if (!ok || size <= 0)
+        return false;
+    *modifiedMs = modified;
+    *sourceSize = size;
+    return true;
 }
 int requestedDimension(const QString& id, const QSize& requestedSize)
 {
@@ -298,13 +321,13 @@ QImage cachedThumbnailImage(const ThumbnailImage& cached)
 /// The source mtime/size and decoder version are part of the key, so an
 /// edited file never serves the old frame.
 QImage loadCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
-                           qint64 sourceSize)
+                           qint64 sourceSize,
+                           const char* decoderVersion = kThumbnailCacheVersion)
 {
     if (modifiedMs < 0 || sourceSize <= 0)
         return {};
     const ThumbnailImage cached = dae_qt_load_cached_image(
-        path.toStdString(), dimension, modifiedMs, sourceSize,
-        kThumbnailCacheVersion);
+        path.toStdString(), dimension, modifiedMs, sourceSize, decoderVersion);
     return cachedThumbnailImage(cached);
 }
 
@@ -313,7 +336,8 @@ QImage loadCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs
 /// little-endian hosts, so the common case stores their bytes directly instead
 /// of converting every tile to RGBA8.
 void storeCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
-                          qint64 sourceSize, const QImage& image)
+                          qint64 sourceSize, const QImage& image,
+                          const char* decoderVersion = kThumbnailCacheVersion)
 {
     if (modifiedMs < 0 || sourceSize <= 0 || image.isNull())
         return;
@@ -352,7 +376,7 @@ void storeCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
         reinterpret_cast<const uint8_t*>(stored.constBits());
     dae_qt_store_cached_image(
         path.toStdString(), dimension, modifiedMs, sourceSize,
-        kThumbnailCacheVersion, quint32(stored.width()), quint32(stored.height()),
+        decoderVersion, quint32(stored.width()), quint32(stored.height()),
         quint32(stored.bytesPerLine()), premultiplied, bgra,
         rust::Slice<const uint8_t>(pixels, static_cast<size_t>(bytes)));
 }
@@ -382,14 +406,32 @@ namespace {
 QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& id,
                    const QString& path, int dimension)
 {
+    const QString revision = revisionOf(id);
     const QString key = QStringLiteral("%1|%2|%3|remote")
                             .arg(path)
                             .arg(dimension)
-                            .arg(revisionOf(id));
+                            .arg(revision);
     {
         QMutexLocker locker(&store->mutex);
         if (const QImage* cached = store->cache.object(key))
             return *cached;
+    }
+
+    // The listing's revision is `mtime-size`, so a remote image can reuse the
+    // same DAE1 disk cache as a local decode. A restart over SMB/SFTP serves
+    // the screen from disk without fetching the source bytes again.
+    qint64 modifiedMs = -1;
+    qint64 sourceSize = 0;
+    const bool diskCacheable =
+        parseRevisionStamp(revision, &modifiedMs, &sourceSize);
+    if (diskCacheable) {
+        const QImage cached = loadCachedThumbnail(
+            path, dimension, modifiedMs, sourceSize, kRemoteThumbnailCacheVersion);
+        if (!cached.isNull()) {
+            QMutexLocker locker(&store->mutex);
+            store->cache.insert(key, new QImage(cached));
+            return cached;
+        }
     }
 
     const rust::Vec<uint8_t> bytes =
@@ -417,6 +459,9 @@ QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& 
     }
     if (image.isNull())
         return {};
+    if (diskCacheable)
+        storeCachedThumbnail(path, dimension, modifiedMs, sourceSize, image,
+                             kRemoteThumbnailCacheVersion);
 
     {
         QMutexLocker locker(&store->mutex);

@@ -282,9 +282,19 @@
 
 ### 10.4 边界与后续
 
-- 只有本地进程内解码的图片走 DAE1 持久缓存；系统缩略图（MF 视频、Shell、Linux freedesktop 共享缓存、macOS QuickLook）保留各自缓存，远程图片仍只走进程内 `QCache`（URL 只有 revision，未拆分 mtime/size）。
-- 改动缩略图像素输出（解码器、缩放算法或方向处理）时递增 `kThumbnailCacheVersion`；改 mtime 后旧缓存文件留在目录中，容量上限/LRU 属于未做的可选项。
+- 本地进程内解码的图片走 DAE1 持久缓存；远程图片（见 §10.5）在 URL revision 可拆出 `mtime-size` 时也走同一 DAE1 缓存（独立 `remote-image-v1` 版本），重启/重进无需重新拉取远程字节；缺少数值 revision 仍只走进程内 `QCache`。系统缩略图（MF 视频、Shell、Linux freedesktop 共享缓存、macOS QuickLook）保留各自缓存。
+- 改动缩略图像素输出（解码器、缩放算法或方向处理）时递增 `kThumbnailCacheVersion`（远程路径为 `kRemoteThumbnailCacheVersion`）；改 mtime 后旧缓存文件可能留在目录，直到容量淘汰。当前上限 512 MiB，超过时按 mtime 淘汰到 90%（§10.5）。
 - 如需进一步降冷进入 CPU，需继续优化单张解码本身（当前 1024² PNG WIC 约 7 ms、无 EXIF 2048² JPEG 约 12 ms）；并发只会缩短就绪时间，不改变总解码 CPU。
+
+### 10.5 缩略图缓存容量上限与远程图片持久缓存（2026-12-18）
+
+- **改动**：
+  - [`cache.rs`](../../crates/dae-core/src/fs/thumbnails/cache.rs)：新增 512 MiB 的目录字节预算 `CACHE_MAX_BYTES`。首次写入扫描现有缓存，之后按每次写入增量维护；超过上限时删除最旧 mtime 的常规文件直到降到 90%，并保留刚写入的 key。只做一次目录扫描/淘汰，读路径不变。
+  - [`image_provider.cpp`](../../crates/dae-qt/cpp/image_provider.cpp)：`remoteImage` 在调用 `dae_qt_fetch_remote_thumbnail` 前，把 listing URL 的 revision（`mtime-size`）解析为 `modifiedMs`/`sourceSize`，用独立版本 `remote-image-v1` 查 DAE1 磁盘缓存；命中直接返回并填充内存 `QCache`，解码成功后再写入磁盘；revision 缺数值时跳过磁盘层。`loadCachedThumbnail`/`storeCachedThumbnail` 增加 decoder version 参数，本地路径保持 `image-v1`。
+- **验证**：
+  - `cargo test --offline -p dae-core --lib fs::thumbnails -- --test-threads=1`：**26 passed**（新增 `cache_eviction_trims_oldest_files_and_keeps_the_new_write`，验证按 mtime 淘汰、保留当前写入与容量计数）。
+  - `QMAKE=C:/Qt/6.12.1/msvc2022_64/bin/qmake.exe cargo test --offline -p dae-qt --lib -- --test-threads=1`：**300 passed / 0 failed / 7 ignored**（C++ provider 随构建编译通过）。
+  - 本会话未启动 SMB/SFTP 服务，远程磁盘命中端到端墙钟未重测；实现复用既有 DAE1 键/读写的版本与尺寸校验，revision 不完整时保持原内存路径。
 
 ---
 
