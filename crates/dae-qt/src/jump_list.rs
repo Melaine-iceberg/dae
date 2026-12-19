@@ -386,8 +386,9 @@ fn load_recents() -> Vec<RecentItem> {
 /// The two group titles, in the language the shell is being read in.
 ///
 /// A jump list is drawn by the taskbar, outside QML, so the titles cannot come
-/// from `qsTr()`. The stored language decides: English gets English, and both
-/// Chinese scripts get the source wording the rest of the interface uses.
+/// from `qsTr()`. The stored language decides: both Chinese scripts get the
+/// source wording the rest of the interface uses; every other language uses
+/// English until the taskbar menu has its own translations.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn titles() -> (&'static str, &'static str) {
     if uses_english() {
@@ -400,14 +401,14 @@ fn titles() -> (&'static str, &'static str) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn uses_english() -> bool {
     let stored = crate::appearance::stored_language();
-    if stored.eq_ignore_ascii_case("en") {
-        return true;
+    if stored.eq_ignore_ascii_case("zh-CN") || stored.eq_ignore_ascii_case("zh-TW") {
+        return false;
     }
     if stored.eq_ignore_ascii_case("system") {
         let system = crate::i18n::system_language().to_ascii_lowercase();
         return !system.starts_with("zh");
     }
-    false
+    true
 }
 
 #[cfg(windows)]

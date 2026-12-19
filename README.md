@@ -59,7 +59,8 @@ that shell; `git log` and the decision document are where it lives now.
   `crates/dae-qt/src/jump_list.rs`.
 - **Yours to configure.** A human-editable `settings.toml`, rebindable
   shortcuts, `dae://` deep links, and registering dae as the default file
-  manager. Interface in English, Simplified and Traditional Chinese.
+  manager. Interface in English, Simplified and Traditional Chinese, Japanese,
+  Korean, French, German, Spanish and Russian.
 
 ## Install
 

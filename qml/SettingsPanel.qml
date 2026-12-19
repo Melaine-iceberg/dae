@@ -273,7 +273,13 @@ FocusScope {
         { value: "system", label: qsTr("跟随系统") },
         { value: "zh-CN", label: qsTr("简体中文") },
         { value: "zh-TW", label: qsTr("繁體中文") },
-        { value: "en", label: "English" }
+        { value: "en", label: "English" },
+        { value: "ja", label: "日本語" },
+        { value: "ko", label: "한국어" },
+        { value: "fr", label: "Français" },
+        { value: "de", label: "Deutsch" },
+        { value: "es", label: "Español" },
+        { value: "ru", label: "Русский" }
     ]
     readonly property var materialOptions: [
         { value: "none", label: qsTr("不透明") },
@@ -2133,18 +2139,19 @@ FocusScope {
                         showSeparator: false
                         description: qsTr("切换后整个窗口立即重新翻译。")
                         onReset: Appearance.chooseLanguage("system")
+                    }
 
-                        Row {
-                            spacing: 8
+                    Flow {
+                        width: parent.width
+                        spacing: 8
 
-                            Repeater {
-                                model: root.languageOptions
-                                delegate: ChoiceChip {
-                                    required property var modelData
-                                    label: modelData.label
-                                    selected: Appearance.language === modelData.value
-                                    onClicked: Appearance.chooseLanguage(modelData.value)
-                                }
+                        Repeater {
+                            model: root.languageOptions
+                            delegate: ChoiceChip {
+                                required property var modelData
+                                label: modelData.label
+                                selected: Appearance.language === modelData.value
+                                onClicked: Appearance.chooseLanguage(modelData.value)
                             }
                         }
                     }

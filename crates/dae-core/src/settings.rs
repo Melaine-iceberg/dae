@@ -38,7 +38,9 @@ const ANSI_PALETTE_LEN: usize = 16;
 /// Language tags the settings document accepts. `Appearance` validates against
 /// this list, so a hand-edited `settings.toml` cannot leave the UI in a state
 /// the panel does not offer; the panel's own option list mirrors it.
-pub const LANGUAGES: &[&str] = &["system", "zh-CN", "zh-TW", "en"];
+pub const LANGUAGES: &[&str] = &[
+    "system", "zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "ru",
+];
 
 /// The full settings document, as persisted and exposed to the frontend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -828,7 +830,7 @@ mod tests {
         let dir = temp_config_dir();
         fs::write(
             settings_path(&dir),
-            "theme = \"sepia\"\naccent = \"brand\"\nlanguage = \"fr\"\nwindowMaterial = \"vibrancy\"\n",
+            "theme = \"sepia\"\naccent = \"brand\"\nlanguage = \"tlh\"\nwindowMaterial = \"vibrancy\"\n",
         )
         .expect("write appearance settings");
 

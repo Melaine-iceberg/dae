@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QLocale>
 #include <QQmlEngine>
+#include <QStringList>
 #include <QTimer>
 #include <QTranslator>
 #include <QXmlStreamReader>
@@ -107,6 +108,17 @@ QString resource_for(const QString &language) {
          QStringLiteral(".ts");
 }
 
+/// The language tags the settings panel offers, mirroring
+/// `dae_core::settings::LANGUAGES` minus `system`.
+bool is_supported_language(const QString &language) {
+  static const QStringList kLanguages = {
+      QStringLiteral("zh-CN"), QStringLiteral("zh-TW"), QStringLiteral("en"),
+      QStringLiteral("ja"),    QStringLiteral("ko"),    QStringLiteral("fr"),
+      QStringLiteral("de"),    QStringLiteral("es"),    QStringLiteral("ru"),
+  };
+  return kLanguages.contains(language);
+}
+
 void drop_translator(TsTranslator *&translator) {
   if (translator == nullptr)
     return;
@@ -127,8 +139,7 @@ bool install_translator(const QString &path, TsTranslator *&slot) {
 }
 
 QString resolve(const QString &preference) {
-  if (preference == QStringLiteral("en") || preference == QStringLiteral("zh-CN") ||
-      preference == QStringLiteral("zh-TW"))
+  if (is_supported_language(preference))
     return preference;
 
 #ifdef Q_OS_WIN
@@ -137,7 +148,8 @@ QString resolve(const QString &preference) {
   // "follow system" choice means the display language, so ask the same Win32
   // API that the UI-font fallback uses instead of inferring it from formats.
   const LANGID language = GetUserDefaultUILanguage();
-  if (PRIMARYLANGID(language) == LANG_CHINESE) {
+  switch (PRIMARYLANGID(language)) {
+  case LANG_CHINESE:
     switch (SUBLANGID(language)) {
     case SUBLANG_CHINESE_TRADITIONAL:
     case SUBLANG_CHINESE_HONGKONG:
@@ -146,16 +158,44 @@ QString resolve(const QString &preference) {
     default:
       return QStringLiteral("zh-CN");
     }
+  case LANG_JAPANESE:
+    return QStringLiteral("ja");
+  case LANG_KOREAN:
+    return QStringLiteral("ko");
+  case LANG_FRENCH:
+    return QStringLiteral("fr");
+  case LANG_GERMAN:
+    return QStringLiteral("de");
+  case LANG_SPANISH:
+    return QStringLiteral("es");
+  case LANG_RUSSIAN:
+    return QStringLiteral("ru");
+  default:
+    return QStringLiteral("en");
   }
-  return QStringLiteral("en");
 #else
   // Other platforms expose the UI locale directly through Qt.
   const QLocale locale = QLocale::system();
-  if (locale.script() == QLocale::TraditionalChineseScript)
-    return QStringLiteral("zh-TW");
-  if (locale.name().startsWith(QStringLiteral("zh"), Qt::CaseInsensitive))
-    return QStringLiteral("zh-CN");
-  return QStringLiteral("en");
+  switch (locale.language()) {
+  case QLocale::Chinese:
+    return locale.script() == QLocale::TraditionalChineseScript
+               ? QStringLiteral("zh-TW")
+               : QStringLiteral("zh-CN");
+  case QLocale::Japanese:
+    return QStringLiteral("ja");
+  case QLocale::Korean:
+    return QStringLiteral("ko");
+  case QLocale::French:
+    return QStringLiteral("fr");
+  case QLocale::German:
+    return QStringLiteral("de");
+  case QLocale::Spanish:
+    return QStringLiteral("es");
+  case QLocale::Russian:
+    return QStringLiteral("ru");
+  default:
+    return QStringLiteral("en");
+  }
 #endif
 }
 

@@ -2,7 +2,8 @@
 //! `settings.toml` document with shortcuts and terminal typography.
 //!
 //! `theme` is `system` / `light` / `dark`, `accent` is `system` / `brand`, and
-//! `language` is `system` / `zh-CN` / `zh-TW` / `en`. Values are validated on
+//! `language` is `system` / `zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `fr` /
+//! `de` / `es` / `ru`. Values are validated on
 //! load and on write, so a hand-edited file cannot leave the UI in a state the
 //! panel does not offer. The actual language install is done by
 //! [`crate::i18n`]; keeping the preference here means the startup path can read
@@ -456,7 +457,7 @@ mod tests {
     #[test]
     fn unknown_values_keep_the_default() {
         let stored = StoredAppearance::from_document(
-            "theme=sepia\naccent=rainbow\nlanguage=fr\nnonsense=1\n",
+            "theme=sepia\naccent=rainbow\nlanguage=tlh\nnonsense=1\n",
         );
         assert_eq!(stored, StoredAppearance::default());
     }

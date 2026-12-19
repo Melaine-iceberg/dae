@@ -976,6 +976,12 @@ fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
         ("../../qml/i18n/dae_en.ts", "dae_en.ts"),
         ("../../qml/i18n/dae_zh_CN.ts", "dae_zh_CN.ts"),
         ("../../qml/i18n/dae_zh_TW.ts", "dae_zh_TW.ts"),
+        ("../../qml/i18n/dae_ja.ts", "dae_ja.ts"),
+        ("../../qml/i18n/dae_ko.ts", "dae_ko.ts"),
+        ("../../qml/i18n/dae_fr.ts", "dae_fr.ts"),
+        ("../../qml/i18n/dae_de.ts", "dae_de.ts"),
+        ("../../qml/i18n/dae_es.ts", "dae_es.ts"),
+        ("../../qml/i18n/dae_ru.ts", "dae_ru.ts"),
     ];
     const FONTS: &[(&str, &str)] = &[
         ("../../Assets/fonts/GoogleSansFlex.ttf", "GoogleSansFlex.ttf"),

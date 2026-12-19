@@ -5795,7 +5795,9 @@ Window {
                 id: trashToolbarComponent
                 Rectangle {
                     id: trashClear
-                    width: visible ? 44 : 0
+                    // Longer translations (e.g. "Очистить", "空にする") widen
+                    // this text action instead of overflowing a fixed 44 dp.
+                    width: visible ? Math.max(44, trashClearLabel.implicitWidth + 20) : 0
                     height: Theme.controlSm
                     implicitWidth: width
                     implicitHeight: height
@@ -5804,6 +5806,7 @@ Window {
                     color: trashClearMouse.containsMouse ? Theme.hover : "transparent"
 
                     Text {
+                        id: trashClearLabel
                         anchors.centerIn: parent
                         text: qsTr("清空")
                         color: trashClearMouse.containsMouse ? Theme.danger : root.mutedColor

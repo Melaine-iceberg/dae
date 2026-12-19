@@ -13,9 +13,10 @@ namespace dae_qt {
 /// `QObject` type declaration.
 void dae_qt_i18n_attach_engine(std::size_t engine);
 
-/// Installs the translation for `language` (`system`, `zh-CN` or `en`).
-/// Returns true when a translator is active; Chinese is the source language,
-/// so it needs none.
+/// Installs the translation for `language` (`system`, or one of the supported
+/// tags `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `fr`, `de`, `es`, `ru`). Returns
+/// true when a translator is active; Simplified Chinese is the source
+/// language, so it needs none.
 bool dae_qt_i18n_apply(const QString &language);
 
 /// Applies a settings-panel choice after its Rust slot has returned. Running
@@ -23,7 +24,7 @@ bool dae_qt_i18n_apply(const QString &language);
 /// Appearance property getter while QtBridge still holds its mutable borrow.
 void dae_qt_i18n_apply_deferred(const QString &language);
 
-/// The OS UI language reduced to the two languages this shell ships.
+/// The OS UI language reduced to one of the language tags this shell ships.
 QString dae_qt_i18n_system_language();
 
 inline bool dae_qt_i18n_apply_rs(rust::Str language)

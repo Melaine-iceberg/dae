@@ -1,9 +1,9 @@
 //! The Qt shell's language switch.
 //!
 //! QML marks every user-visible sentence with `qsTr()`. The source strings are
-//! Simplified Chinese, matching the shipped shell; `qml/i18n/dae_en.ts` and
-//! `qml/i18n/dae_zh_TW.ts` carry the English and Traditional Chinese
-//! translations. All of them are embedded as Qt resources by
+//! Simplified Chinese, matching the shipped shell; `qml/i18n/dae_*.ts` carry
+//! the English, Traditional Chinese, Japanese, Korean, French, German, Spanish
+//! and Russian translations. All of them are embedded as Qt resources by
 //! `apps/dae/build.rs`, so a deployed binary needs no loose files.
 //!
 //! Every non-source language is installed as a chain: English first, then the
@@ -38,9 +38,9 @@ pub fn apply_stored() {
     apply(&language);
 }
 
-/// Applies one of `system`, `zh-CN`, `zh-TW` or `en`. Returns whether a
-/// translation was installed (`false` means the Simplified Chinese source
-/// strings are in use).
+/// Applies `system` or one of the supported language tags (`zh-CN`, `zh-TW`,
+/// `en`, `ja`, `ko`, `fr`, `de`, `es`, `ru`). Returns whether a translation was
+/// installed (`false` means the Simplified Chinese source strings are in use).
 pub fn apply(language: &str) -> bool {
     crate::appearance::ffi::dae_qt_i18n_apply(language)
 }
