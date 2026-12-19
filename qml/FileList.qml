@@ -593,10 +593,15 @@ Item {
     Timer {
         id: gridPrewarmTimer
         interval: 1000
-        repeat: true
+        // One-shot: a repeating Timer stopped from inside its own handler
+        // leaves QQmlAnimationTimer registered with an empty job list on
+        // Qt 6.12, and QSGRenderThread then ticks every vsync with nothing to
+        // draw. The idle condition restarts this timer when the list settles.
+        repeat: false
         running: root.visible && root.viewMode === "list" && root.searchModel === null
             && root.tab !== null && root.model !== null && !root.gridUsed
             && !root.gridPrewarm && !root.listingLoading
+            && !list.moving && !list.flicking
             && root.renamePath === "" && !root.dragArmed
         onTriggered: {
             if (list.moving || list.flicking)

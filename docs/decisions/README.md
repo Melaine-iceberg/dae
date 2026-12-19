@@ -5,6 +5,7 @@
 
 | 文档 | 状态 | 一句话 |
 |---|---|---|
+| [`idle-prewarm-timer.md`](idle-prewarm-timer.md) | **已实施并实测（2026-12-19），Linux 本机（Qt 6.12.1）** | 列表空闲 1 s 预热隐藏网格后 `QQmlAnimationTimer` 以空列表被 `QUnifiedTimer` 持续驱动，列表空闲 CPU 9.2%（`QSGRenderThread` 6.4%）—— `gridPrewarmTimer` 改为一次性并绑定 `!moving && !flicking` 后稳态 0.0%，隐藏网格仍照常预热（RSS +3.9 MB） |
 | [`gtk-stack-pinned-by-upstream.md`](gtk-stack-pinned-by-upstream.md) | **已定案，等上游** | gtk/gio 被上游锁在 0.18 —— gtk 0.19 连依赖解析都过不去，实测证据在案 |
 | [`completion-io.md`](completion-io.md) | **已实测否决，不改** | 文件 IO 换成 IOCP/io_uring —— 枚举无异步形态、小文件慢 12.6 倍、拷贝输给 `CopyFileExW`；harness 与原始数据在 `bench/io-backends/` |
 | [`windows-directory-enumeration.md`](windows-directory-enumeration.md) | **已实测，已实施** | Windows 目录枚举补上 `FIND_FIRST_EX_LARGE_FETCH` —— 35,803 条目 24.2ms → **13.7ms**（-43%）、120,000 条目 -42%；首次绘制不变；harness 与原始数据在 `bench/listing-pipeline/` |

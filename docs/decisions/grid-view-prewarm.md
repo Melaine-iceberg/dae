@@ -46,6 +46,8 @@ debug 构建里把 delegate 从完整版换成只保留 10 个 `required propert
 - 一旦真正切到网格，`gridUsed = true`，保留原先「网格加载后常驻并同步」的行为。
 - 启动即处于网格模式时 `Component.onCompleted` 直接把 `gridUsed` 置真，不会多余触发列表预热。
 
+> 2026-12-19 更新：`gridPrewarmTimer` 已改为一次性（`repeat: false`），`running` 同时要求 `!list.moving && !list.flicking`；Qt 6.12.1 下重复 Timer 在自身超时回调里停止，会让 `QQmlAnimationTimer` 以空动画列表被 `QUnifiedTimer` 持续驱动（列表空闲 CPU 9.2% → 0.0%）。原因与 Linux 实测见 [`idle-prewarm-timer.md`](idle-prewarm-timer.md)。
+
 ## 3. 实测结果
 
 ### 3.1 首次切换到网格的首帧延迟
