@@ -585,12 +585,19 @@ mod linux {
         // above so a build whose executable moved becomes the service again on
         // the next launch.
         if status_now().is_default {
+            crate::file_chooser::acquire();
             match current_exe() {
                 Ok(exe) => {
                     if let Err(error) = crate::file_manager1::install_activation(&exe) {
                         log::warn!(
                             target: "dae::default_manager",
                             "could not write the FileManager1 activation file: {error}"
+                        );
+                    }
+                    if let Err(error) = crate::file_chooser::install(&exe) {
+                        log::warn!(
+                            target: "dae::default_manager",
+                            "could not install the portal file chooser backend: {error}"
                         );
                     }
                 }
@@ -603,6 +610,12 @@ mod linux {
         } else {
             crate::file_manager1::remove_activation();
             crate::file_manager1::release();
+            if let Err(error) = crate::file_chooser::uninstall() {
+                log::warn!(
+                    target: "dae::default_manager",
+                    "could not remove the portal file chooser backend: {error}"
+                );
+            }
         }
     }
 
@@ -648,11 +661,18 @@ mod linux {
         // the activation file and the bus name cover `FileManager1` callers.
         // Neither is part of the set's success: a session without D-Bus still
         // has a working folder association.
+        crate::file_chooser::acquire();
         if let Ok(exe) = current_exe() {
             if let Err(error) = crate::file_manager1::install_activation(&exe) {
                 log::warn!(
                     target: "dae::default_manager",
                     "could not write the FileManager1 activation file: {error}"
+                );
+            }
+            if let Err(error) = crate::file_chooser::install(&exe) {
+                log::warn!(
+                    target: "dae::default_manager",
+                    "could not install the portal file chooser backend: {error}"
                 );
             }
         }
@@ -665,6 +685,12 @@ mod linux {
         strip_mimeapps_entry();
         crate::file_manager1::remove_activation();
         crate::file_manager1::release();
+        if let Err(error) = crate::file_chooser::uninstall() {
+            log::warn!(
+                target: "dae::default_manager",
+                "could not remove the portal file chooser backend: {error}"
+            );
+        }
         let _ = Command::new("update-desktop-database")
             .arg(applications_dir())
             .status();

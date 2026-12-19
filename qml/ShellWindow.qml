@@ -79,6 +79,11 @@ Window {
     /// Set after the first window has built its starting tab. An activation
     /// that arrives before this stays in the native pending list.
     property bool activationReady: false
+    /// The portal FileChooser request currently shown in `filePickerLayer`,
+    /// empty when none. `portalPickerAccepted` separates a confirm from a
+    /// cancel when the picker's `closed` arrives before its accept callback.
+    property string portalPickerId: ""
+    property bool portalPickerAccepted: false
     property bool terminalActive: false
     /// The terminal panel is built the first time the terminal is opened;
     /// nothing in the window needs it before that. This is not a startup win
@@ -1011,6 +1016,77 @@ Window {
         const newWindows = Activation.takePendingNewWindows()
         if (paths.length > 0 || reveals.length > 0 || newWindows.length > 0 || focusAlways)
             root.receiveActivation(paths, reveals, newWindows)
+    }
+
+    /// Shows the next waiting XDG portal FileChooser request (Linux only; the
+    /// Rust singleton returns an empty string elsewhere) in this window's
+    /// picker. The D-Bus call stays open until `FileChooser.respond` or
+    /// `FileChooser.cancel` answers it.
+    function servePortalRequest(): void {
+        if (!root.activationReady || ShellState.activationTarget() !== root)
+            return
+        if (root.portalPickerId !== "" || filePickerLayer.shown)
+            return
+        const raw = FileChooser.takeRequest()
+        if (!raw)
+            return
+        let request = null
+        try {
+            request = JSON.parse(raw)
+        } catch (error) {
+            return
+        }
+        if (!request || typeof request.id !== "string" || request.id === "")
+            return
+        const id = request.id
+        const mode = request.mode === "save" || request.mode === "folder"
+            ? request.mode : "open"
+        root.portalPickerId = id
+        root.portalPickerAccepted = false
+        if (!Shell.focusWindow(root.token)) {
+            if (root.visibility === Window.Minimized)
+                root.showNormal()
+            else if (!root.visible)
+                root.show()
+            root.raise()
+            root.requestActivate()
+        }
+        filePickerLayer.pick({
+            title: String(request.title || ""),
+            mode: mode,
+            multiple: request.multiple === true,
+            nameFilters: Array.isArray(request.nameFilters) ? request.nameFilters : [],
+            startFolder: String(request.currentFolder || ""),
+            fileName: String(request.currentName || ""),
+            filterIndex: typeof request.filterIndex === "number" ? request.filterIndex : 0,
+            acceptLabel: String(request.acceptLabel || "")
+        }, function (result) {
+            root.portalPickerAccepted = true
+            let paths = []
+            if (Array.isArray(result))
+                paths = result.map(function (value) { return String(value) })
+            else if (typeof result === "string" && result !== "")
+                paths = [String(result)]
+            FileChooser.respond(id, JSON.stringify(paths))
+        })
+    }
+
+    /// The file picker closed: either an in-window pick or a portal request.
+    /// `FilePicker.finish()` emits `closed` before running its accept
+    /// callback, so the portal decision waits one event-loop turn; by then an
+    /// accepted request has called `FileChooser.respond`.
+    function onFilePickerClosed(): void {
+        root.modalClosed()
+        Qt.callLater(function () {
+            if (root.portalPickerId !== "") {
+                const id = root.portalPickerId
+                root.portalPickerId = ""
+                if (!root.portalPickerAccepted)
+                    FileChooser.cancel(id)
+                root.portalPickerAccepted = false
+            }
+            root.servePortalRequest()
+        })
     }
 
     /// The part of a tab a session record carries. Selections are not stored:
@@ -8770,7 +8846,7 @@ Window {
                 dark: root.dark
                 accent: root.accent
 
-                onClosed: root.modalClosed()
+                onClosed: root.onFilePickerClosed()
             }
         }
         function pick(options: var, onAccepted: var): void {
@@ -9792,6 +9868,8 @@ Window {
         // been waiting in the native list; apply it now that the starting tab
         // exists, so the first target reuses that tab instead of duplicating it.
         root.consumePendingActivation(false)
+        FileChooser.ready()
+        root.servePortalRequest()
     }
 
     Component.onDestruction: {
@@ -9800,6 +9878,13 @@ Window {
     }
 
     onClosing: {
+        if (root.portalPickerId !== "") {
+            const id = root.portalPickerId
+            root.portalPickerId = ""
+            if (!root.portalPickerAccepted)
+                FileChooser.cancel(id)
+            root.portalPickerAccepted = false
+        }
         chrome.setTaskbarProgress("none", 0)
         // The record is built while the tabs still exist: `disposeTabs` below
         // kills their models, and a closed tab in the record would restore an
@@ -9820,6 +9905,25 @@ Window {
             if (!root.activationReady || ShellState.activationTarget() !== root)
                 return
             root.consumePendingActivation(true)
+        }
+    }
+
+    Connections {
+        target: FileChooser
+
+        function onRequested() {
+            if (!root.activationReady || ShellState.activationTarget() !== root)
+                return
+            root.servePortalRequest()
+        }
+
+        function onDismissRequested(id) {
+            if (root.portalPickerId === "" || root.portalPickerId !== String(id))
+                return
+            root.portalPickerId = ""
+            root.portalPickerAccepted = false
+            if (filePickerLayer.shown)
+                filePickerLayer.close()
         }
     }
 

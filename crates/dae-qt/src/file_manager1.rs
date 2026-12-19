@@ -195,7 +195,7 @@ fn activation_contents(exe: &Path) -> String {
 /// D-Bus parses service files with a shell-like splitter, so a path with a
 /// space has to be quoted and escaped, the same way a desktop entry's `Exec=`
 /// does. Unlike a desktop entry, `%` has no field-code meaning here.
-fn exec_program(exe: &Path) -> String {
+pub(crate) fn exec_program(exe: &Path) -> String {
     let text = exe.to_string_lossy();
     let needs_quotes = text
         .chars()
@@ -207,16 +207,19 @@ fn exec_program(exe: &Path) -> String {
     format!("\"{escaped}\"")
 }
 
-fn activation_path() -> Result<PathBuf, String> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
+pub(crate) fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|value| !value.is_empty())
                 .map(|home| PathBuf::from(home).join(".local/share"))
-        });
-    data_home
+        })
+}
+
+fn activation_path() -> Result<PathBuf, String> {
+    data_home()
         .map(|data| data.join("dbus-1/services").join(SERVICE_FILE))
         .ok_or_else(|| "neither XDG_DATA_HOME nor HOME is set".to_owned())
 }

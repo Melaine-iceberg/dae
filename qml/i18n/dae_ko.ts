@@ -2197,8 +2197,8 @@
     <name>FilePicker</name>
     <message>
         <location filename="../FilePicker.qml"/>
-        <source>覆盖</source>
-        <translation>덮어쓰기</translation>
+        <source>替换</source>
+        <translation>바꾸기</translation>
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
@@ -2247,8 +2247,8 @@
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
-        <source>“%1”已存在，再次点击“覆盖”替换它</source>
-        <translation>“%1”이(가) 이미 있습니다. 바꾸려면 “덮어쓰기”를 다시 클릭하세요.</translation>
+        <source>“%1”已存在。要替换它吗？</source>
+        <translation>“%1”이(가) 이미 있습니다. 바꾸시겠습니까?</translation>
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
@@ -2299,6 +2299,136 @@
         <location filename="../FilePicker.qml"/>
         <source>取消</source>
         <translation>취소</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>打开</source>
+        <translation>열기</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>新建文件夹</source>
+        <translation>새 폴더</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件已存在</source>
+        <translation>파일이 이미 있습니다</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>名称</source>
+        <translation>이름</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>大小</source>
+        <translation>크기</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>修改时间</source>
+        <translation>수정 시간</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>名称不能为空</source>
+        <translation>이름은 비워 둘 수 없습니다</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件夹名称无效</source>
+        <translation>잘못된 폴더 이름</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>创建</source>
+        <translation>생성</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>位置</source>
+        <translation>위치</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>磁盘</source>
+        <translation>드라이브</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>桌面</source>
+        <translation>데스크톱</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文档</source>
+        <translation>문서</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>下载</source>
+        <translation>다운로드</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>图片</source>
+        <translation>이미지</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>音乐</source>
+        <translation>음악</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>视频</source>
+        <translation>비디오</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>后退</source>
+        <translation>뒤로</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>前进</source>
+        <translation>앞으로</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>搜索</source>
+        <translation>검색</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>搜索当前文件夹</source>
+        <translation>현재 폴더 검색</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>清除搜索</source>
+        <translation>검색 지우기</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>编辑路径</source>
+        <translation>경로 편집</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>前往 %1</source>
+        <translation>%1로 이동</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>按 %1 排序</source>
+        <translation>%1순 정렬</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件不存在</source>
+        <translation>파일이 존재하지 않습니다</translation>
     </message>
 </context>
 <context>
@@ -7475,8 +7605,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml"/>
-        <source>把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。</source>
-        <translation>dae를 폴더를 열 기본 앱으로 시스템에 등록합니다. settings.toml이 아닌 OS 설정에 저장됩니다.</translation>
+        <source>把 dae 注册为系统打开文件夹的默认应用，并在 Linux 上让其他应用的文件选择器改用 dae。该项修改操作系统关联，不写入 settings.toml。</source>
+        <translation>dae를 폴더를 열 기본 앱으로 시스템에 등록하고, Linux에서는 다른 앱의 파일 선택기로 dae의 선택기를 사용하도록 설정합니다. settings.toml이 아닌 OS 설정에 저장됩니다.</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml"/>

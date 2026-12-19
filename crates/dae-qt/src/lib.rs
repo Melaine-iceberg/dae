@@ -51,6 +51,9 @@ pub mod duplicate_bridge;
 /// manager" callers (Zed, Chrome, the portal) land in dae on Linux.
 #[cfg(target_os = "linux")]
 mod file_manager1;
+/// The XDG desktop portal `FileChooser` backend that makes every Linux
+/// application's file picker the in-shell dialog.
+pub mod file_chooser;
 /// The elevated child's entry point, re-exported for `apps/dae`'s `main`:
 /// `dae-app` links this crate rather than the core, and the branch that runs an
 /// elevated job has to answer before Qt exists, so it cannot live in a QObject.
@@ -147,6 +150,7 @@ pub fn init() {
     preview::PreviewController::register();
     properties::PropertiesController::register();
     workspace::Workspace::register();
+    file_chooser::FileChooser::register();
     // First, so the settings/profile lines below and every `dae-core` warning
     // reach the file. Idempotent: the binary calls it before claiming the
     // instance lock, and this call is then a no-op.
@@ -184,6 +188,9 @@ pub fn init() {
     // window anyway, and on Linux the write can spawn `update-desktop-database`.
     terminal::register_item();
     window::startup_mark("terminal");
+    // Must precede the first QML portal call; see `acquire_if_configured`.
+    #[cfg(target_os = "linux")]
+    file_chooser::acquire_if_configured();
 }
 
 /// Loads the file-backed connection and cloud-account registries once. They

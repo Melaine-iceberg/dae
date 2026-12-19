@@ -1583,7 +1583,7 @@ FocusScope {
 
                     Text {
                         width: Math.min(parent.width, 620)
-                        text: qsTr("把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。")
+                        text: qsTr("把 dae 注册为系统打开文件夹的默认应用，并在 Linux 上让其他应用的文件选择器改用 dae。该项修改操作系统关联，不写入 settings.toml。")
                         color: root.faintColor
                         font.pixelSize: Theme.typeCaption
                         wrapMode: Text.WordWrap

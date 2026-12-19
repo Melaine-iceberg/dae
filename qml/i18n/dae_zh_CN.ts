@@ -2197,8 +2197,8 @@
     <name>FilePicker</name>
     <message>
         <location filename="../FilePicker.qml"/>
-        <source>覆盖</source>
-        <translation>覆盖</translation>
+        <source>替换</source>
+        <translation>替换</translation>
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
@@ -2247,8 +2247,8 @@
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
-        <source>“%1”已存在，再次点击“覆盖”替换它</source>
-        <translation>“%1”已存在，再次点击“覆盖”替换它</translation>
+        <source>“%1”已存在。要替换它吗？</source>
+        <translation>“%1”已存在。要替换它吗？</translation>
     </message>
     <message>
         <location filename="../FilePicker.qml"/>
@@ -2299,6 +2299,136 @@
         <location filename="../FilePicker.qml"/>
         <source>取消</source>
         <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>打开</source>
+        <translation>打开</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>新建文件夹</source>
+        <translation>新建文件夹</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件已存在</source>
+        <translation>文件已存在</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>名称</source>
+        <translation>名称</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>大小</source>
+        <translation>大小</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>修改时间</source>
+        <translation>修改时间</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>名称不能为空</source>
+        <translation>名称不能为空</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件夹名称无效</source>
+        <translation>文件夹名称无效</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>创建</source>
+        <translation>创建</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>位置</source>
+        <translation>位置</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>磁盘</source>
+        <translation>磁盘</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>桌面</source>
+        <translation>桌面</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文档</source>
+        <translation>文档</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>下载</source>
+        <translation>下载</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>图片</source>
+        <translation>图片</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>音乐</source>
+        <translation>音乐</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>视频</source>
+        <translation>视频</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>后退</source>
+        <translation>后退</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>前进</source>
+        <translation>前进</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>搜索</source>
+        <translation>搜索</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>搜索当前文件夹</source>
+        <translation>搜索当前文件夹</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>清除搜索</source>
+        <translation>清除搜索</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>编辑路径</source>
+        <translation>编辑路径</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>前往 %1</source>
+        <translation>前往 %1</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>按 %1 排序</source>
+        <translation>按 %1 排序</translation>
+    </message>
+    <message>
+        <location filename="../FilePicker.qml"/>
+        <source>文件不存在</source>
+        <translation>文件不存在</translation>
     </message>
 </context>
 <context>
@@ -7477,8 +7607,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml"/>
-        <source>把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。</source>
-        <translation>把 dae 注册为系统打开文件夹的默认应用。该项修改操作系统关联，不写入 settings.toml。</translation>
+        <source>把 dae 注册为系统打开文件夹的默认应用，并在 Linux 上让其他应用的文件选择器改用 dae。该项修改操作系统关联，不写入 settings.toml。</source>
+        <translation>把 dae 注册为系统打开文件夹的默认应用，并在 Linux 上让其他应用的文件选择器改用 dae。该项修改操作系统关联，不写入 settings.toml。</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml"/>

@@ -338,6 +338,11 @@ void Activation::enqueue(const QStringList& args, const QString& workingDirector
         if (arg == QLatin1String("--file-manager1")) {
             continue;
         }
+        // The portal FileChooser activation file starts dae with this marker.
+        // The queued D-Bus method call carries the picker request.
+        if (arg == QLatin1String("--portal-chooser")) {
+            continue;
+        }
         filtered.append(arg);
     }
     rest = filtered;

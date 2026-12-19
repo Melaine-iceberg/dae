@@ -880,6 +880,8 @@ jobs:
           install -D -m 0755 packaging/qt/dae-launcher "$pkg/usr/bin/dae"
           install -m 0644 packaging/qt/dae-installed.desktop \
             "$pkg/usr/share/applications/dae.desktop"
+          install -D -m 0644 packaging/qt/dae.portal \
+            "$pkg/usr/share/xdg-desktop-portal/portals/dae.portal"
           install -m 0644 Assets/AppList.targetsize-48.png \
             "$pkg/usr/share/icons/hicolor/48x48/apps/dae.png"
           install -m 0644 packaging/icons/128x128.png \
@@ -1049,6 +1051,8 @@ jobs:
           grep -q '^exec /usr/lib/dae/dae' %{buildroot}/usr/bin/dae
           install -D -m 0644 $PWD/packaging/qt/dae-installed.desktop \
             %{buildroot}/usr/share/applications/dae.desktop
+          install -D -m 0644 $PWD/packaging/qt/dae.portal \
+            %{buildroot}/usr/share/xdg-desktop-portal/portals/dae.portal
           install -D -m 0644 $PWD/Assets/AppList.targetsize-48.png \
             %{buildroot}/usr/share/icons/hicolor/48x48/apps/dae.png
           install -D -m 0644 $PWD/packaging/icons/128x128.png \

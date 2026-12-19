@@ -1,0 +1,7 @@
+# XDG desktop portal backend descriptor: makes dae's in-shell picker available
+# to xdg-desktop-portal as the "dae" backend for FileChooser. Selection happens
+# through the user's portals.conf (written by the "set as default" action);
+# this file only tells the portal frontend the backend exists.
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.dae
+Interfaces=org.freedesktop.impl.portal.FileChooser;
