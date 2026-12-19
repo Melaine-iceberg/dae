@@ -100,6 +100,9 @@
 #include <QHash>
 #include <qguiapplication_platform.h>
 #include <qpa/qplatformnativeinterface.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <qpa/qplatformwindow_p.h>
+#endif
 
 #include "wayland/ext-background-effect-v1-client-protocol.h"
 #endif
@@ -2124,6 +2127,85 @@ inline bool dae_qt_popup_uses_native_popup()
     return QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
 }
 
+/// Hands menu placement to Qt Wayland's `xdg_popup` positioner instead of
+/// guessing screen coordinates in QML.
+///
+/// `kind` is 0 for a menu below the pointer, 1 for a menu above it, and 2 for
+/// a submenu anchored to its row. `anchor_*` is a rectangle in the parent
+/// window's surface coordinates. `shadow_margin` is the transparent inset
+/// QML draws around the visible panel, so the positioner sizes the plate, not
+/// the shadow.
+inline bool dae_qt_set_wayland_popup_placement(
+    const QString& token,
+    int kind,
+    double anchor_x,
+    double anchor_y,
+    double anchor_width,
+    double anchor_height,
+    double full_width,
+    double full_height,
+    int shadow_margin)
+{
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window || !dae_qt_popup_uses_native_popup())
+        return false;
+    auto* wayland =
+        window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+    if (!wayland)
+        return false;
+
+    const auto type = kind == 2
+        ? QNativeInterface::Private::QWaylandWindow::SubMenu
+        : QNativeInterface::Private::QWaylandWindow::Menu;
+    wayland->setExtendedWindowType(type);
+
+    // The Menu defaults open below and to the right of the anchor; SubMenu
+    // defaults open beside its row. Menus explicitly anchored above a point
+    // invert the vertical anchor and gravity while keeping the Menu's
+    // slide_x / flip_y / slide_y constraints.
+    if (kind == 1) {
+        window->setProperty(
+            "_q_waylandPopupAnchor", QVariant::fromValue(Qt::TopEdge | Qt::LeftEdge));
+        window->setProperty(
+            "_q_waylandPopupGravity", QVariant::fromValue(Qt::TopEdge | Qt::RightEdge));
+    } else {
+        window->setProperty("_q_waylandPopupAnchor", QVariant());
+        window->setProperty("_q_waylandPopupGravity", QVariant());
+    }
+
+    const int margin = qMax(0, shadow_margin);
+    const QVariant storedMargin = window->property("_daeWaylandShadowMargin");
+    if (!storedMargin.isValid() || storedMargin.toInt() != margin) {
+        const bool hadMargin = storedMargin.isValid();
+        window->setProperty("_daeWaylandShadowMargin", margin);
+        if (margin > 0 || hadMargin) {
+            wayland->setCustomMargins(QMargins(margin, margin, margin, margin));
+            // setCustomMargins expands the geometry by the new margins; put
+            // the full surface back at the size QML binds the window to.
+            if (full_width > 0 && full_height > 0)
+                window->resize(qRound(full_width), qRound(full_height));
+        }
+    }
+
+    wayland->setParentControlGeometry(
+        QRect(qRound(anchor_x), qRound(anchor_y),
+              qRound(anchor_width), qRound(anchor_height)));
+    return true;
+#else
+    Q_UNUSED(token)
+    Q_UNUSED(kind)
+    Q_UNUSED(anchor_x)
+    Q_UNUSED(anchor_y)
+    Q_UNUSED(anchor_width)
+    Q_UNUSED(anchor_height)
+    Q_UNUSED(full_width)
+    Q_UNUSED(full_height)
+    Q_UNUSED(shadow_margin)
+    return false;
+#endif
+}
+
 inline QSet<const QQuickWindow*>& registered_popup_windows()
 {
     static QSet<const QQuickWindow*> set;
@@ -2242,6 +2324,29 @@ inline bool dae_qt_attach_overlay_rs(
 inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
 {
     return dae_qt_attach_overlay_rs(token, owner_token, true);
+}
+
+inline bool dae_qt_set_popup_placement_rs(
+    rust::Str token,
+    int kind,
+    double anchor_x,
+    double anchor_y,
+    double anchor_width,
+    double anchor_height,
+    double full_width,
+    double full_height,
+    int shadow_margin)
+{
+    return dae_qt_set_wayland_popup_placement(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
+        kind,
+        anchor_x,
+        anchor_y,
+        anchor_width,
+        anchor_height,
+        full_width,
+        full_height,
+        shadow_margin);
 }
 
 inline bool dae_qt_apply_backdrop_tone_rs(

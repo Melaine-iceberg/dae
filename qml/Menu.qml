@@ -47,10 +47,9 @@ Item {
     property real dismissedFromOutsideAt: 0
     property real dismissedFromOutsideX: 0
     property real dismissedFromOutsideY: 0
-    /// Wayland compositors constrain popups to their parent window (niri's
-    /// scrolling layout clamps them horizontally to the tile). When that
-    /// moves the requested panel, flip it beside the pointer instead of
-    /// leaving it pinned at the window edge.
+    /// Qt 6.12+ Wayland positions menus through the xdg_popup positioner
+    /// (`compositorPositioned`). These fields drive the fallback flip-on-clamp
+    /// path for older Qt Wayland builds, where the positioner API is missing.
     property bool flipX: false
     property bool flipY: false
     property bool flipXTried: false
@@ -59,6 +58,15 @@ Item {
     property bool submenuFlipYTried: false
     property bool submenuFlipY: false
     property real submenuRowHeight: Theme.rowDefault
+    property bool compositorPositioned: false
+    /// Anchor point in the host window's surface coordinates.
+    property real hostX: 0
+    property real hostY: 0
+    /// Submenu anchor rectangle in the parent popup's surface coordinates.
+    property real submenuAnchorX: 0
+    property real submenuAnchorY: 0
+    property real submenuAnchorWidth: 1
+    property real submenuAnchorHeight: 1
 
     property var anchorBounds: ({
         "gx": 0,
@@ -182,6 +190,8 @@ Item {
 
     function updateAnchorBounds(): void {
         const winPt = root.mapToItem(null, root.openX, root.openY)
+        root.hostX = winPt.x
+        root.hostY = winPt.y
         const raw = Shell.popupAnchorBounds(root.hostToken(), winPt.x, winPt.y)
         try {
             root.anchorBounds = JSON.parse(raw)
@@ -229,6 +239,7 @@ Item {
         root.submenuFlipXTried = false
         root.submenuFlipYTried = false
         root.submenuFlipY = false
+        root.compositorPositioned = false
         root.submenuFocused = false
         root.submenuIndex = -1
         root.submenuOpen = false
@@ -384,6 +395,16 @@ Item {
         if (row === null)
             return
         const pt = row.mapToItem(null, 0, 0)
+        const parentMargin = popupWindow.shadowMargin
+        const parentBottom = parentMargin + popupWindow.panelHeight
+        const rowTop = Math.max(parentMargin, Math.min(pt.y, parentBottom - 1))
+        // Inset the anchor by 4 px from the parent plate edges so the submenu
+        // keeps its slight overlap on both the right and flipped-left sides.
+        root.submenuAnchorX = parentMargin + 4
+        root.submenuAnchorY = rowTop
+        root.submenuAnchorWidth = Math.max(1, popupWindow.panelWidth - 8)
+        root.submenuAnchorHeight = Math.max(1,
+            Math.min(row.height, parentBottom - rowTop))
         const raw = Shell.popupAnchorBounds(popupWindow.token, pt.x, pt.y)
         let bounds = {
             "gx": popupWindow.x + pt.x,
@@ -416,10 +437,12 @@ Item {
         root.submenuIndex = index
         root.submenuActions = entry.submenu
         root.submenuFocused = false
-        root.submenuOpen = true
         submenuWindow.ensureAttached()
         submenuWindow.syncNativeBackdrop()
+        // Configure the positioner before the popup surface is mapped; Qt
+        // reads the extended window type when creating the xdg_popup.
         submenuWindow.applyWindowPosition()
+        root.submenuOpen = true
     }
 
     function enterSubmenuKeyboard(): void {
@@ -579,15 +602,36 @@ Item {
         /// Chrome anchors a menu below the point and flips it above when the
         /// monitor work area would clip it: the panel extends freely beyond the
         /// shell window while never overlapping the taskbar or screen edge.
-        /// On Wayland the compositor owns the popup geometry, so this first
-        /// requests the pointer position and reacts to the configure below.
-        /// Position is applied imperatively because a Wayland configure moves
-        /// the QWindow itself and would otherwise leave a declarative binding
-        /// stale when the compositor clamps the popup.
+        /// On Wayland Qt's xdg_popup positioner owns the popup geometry, so
+        /// menus flip and slide in the compositor. Older Qt Wayland builds
+        /// fall back to placing the window manually and reacting to configure.
         x: 0
         y: 0
 
         function applyWindowPosition(): void {
+            if (root.nativePopup) {
+                const margin = popupWindow.shadowMargin
+                // The Menu anchor is the rect's bottom-left, so lift the 1 px
+                // anchor rect by one pixel to land on the pointer. `above`
+                // menus invert the vertical anchor and keep the old 6 px gap.
+                const anchorY = root.above
+                    ? Math.max(0, root.hostY - 6)
+                    : Math.max(0, root.hostY - 1)
+                if (Shell.setPopupPlacement(
+                        popupWindow.token,
+                        root.above ? 1 : 0,
+                        root.hostX,
+                        anchorY,
+                        1,
+                        1,
+                        popupWindow.panelWidth + margin * 2,
+                        popupWindow.panelHeight + margin * 2,
+                        margin)) {
+                    root.compositorPositioned = true
+                    return
+                }
+                root.compositorPositioned = false
+            }
             x = desiredWindowX
             y = desiredWindowY
         }
@@ -597,7 +641,7 @@ Item {
         /// geometry has been quiet for a frame before treating a mismatch as
         /// a compositor clamp and flipping.
         function checkPlacement(): void {
-            if (!root.nativePopup || !root.shown || !visible)
+            if (!root.nativePopup || root.compositorPositioned || !root.shown || !visible)
                 return
             let reposition = false
             if (!root.flipXTried && Math.round(x) !== Math.round(desiredWindowX)
@@ -632,11 +676,11 @@ Item {
         onHeightChanged: if (root.shown) Qt.callLater(applyWindowPosition)
 
         onXChanged: {
-            if (root.nativePopup && root.shown && visible)
+            if (root.nativePopup && !root.compositorPositioned && root.shown && visible)
                 popupSettleTimer.restart()
         }
         onYChanged: {
-            if (root.nativePopup && root.shown && visible)
+            if (root.nativePopup && !root.compositorPositioned && root.shown && visible)
                 popupSettleTimer.restart()
         }
 
@@ -1170,12 +1214,29 @@ Item {
         y: 0
 
         function applyWindowPosition(): void {
+            if (root.nativePopup) {
+                const margin = submenuWindow.shadowMargin
+                if (Shell.setPopupPlacement(
+                        submenuWindow.token,
+                        2,
+                        root.submenuAnchorX,
+                        root.submenuAnchorY,
+                        root.submenuAnchorWidth,
+                        root.submenuAnchorHeight,
+                        submenuWindow.panelWidth + margin * 2,
+                        submenuWindow.panelHeight + margin * 2,
+                        margin)) {
+                    root.compositorPositioned = true
+                    return
+                }
+                root.compositorPositioned = false
+            }
             x = desiredWindowX
             y = desiredWindowY
         }
 
         function checkPlacement(): void {
-            if (!root.nativePopup || !root.submenuOpen || !visible)
+            if (!root.nativePopup || root.compositorPositioned || !root.submenuOpen || !visible)
                 return
             let reposition = false
             if (!root.submenuFlipXTried
@@ -1210,12 +1271,12 @@ Item {
         onHeightChanged: if (root.submenuOpen) Qt.callLater(applyWindowPosition)
 
         onXChanged: {
-            if (root.nativePopup && root.submenuOpen && visible)
+            if (root.nativePopup && !root.compositorPositioned && root.submenuOpen && visible)
                 submenuSettleTimer.restart()
         }
 
         onYChanged: {
-            if (root.nativePopup && root.submenuOpen && visible)
+            if (root.nativePopup && !root.compositorPositioned && root.submenuOpen && visible)
                 submenuSettleTimer.restart()
         }
         onActiveChanged: {

@@ -75,6 +75,20 @@ pub mod ffi {
         fn dae_qt_attach_popup_rs(token: &str, owner_token: &str) -> bool;
 
         #[namespace = "dae_qt"]
+        #[rust_name = "set_popup_placement"]
+        fn dae_qt_set_popup_placement_rs(
+            token: &str,
+            kind: i32,
+            anchor_x: f64,
+            anchor_y: f64,
+            anchor_width: f64,
+            anchor_height: f64,
+            full_width: f64,
+            full_height: f64,
+            shadow_margin: i32,
+        ) -> bool;
+
+        #[namespace = "dae_qt"]
         #[rust_name = "attach_overlay"]
         fn dae_qt_attach_overlay_rs(
             token: &str,
@@ -168,6 +182,32 @@ mod shell_impl {
         #[qslot]
         fn attach_popup(&self, token: String, owner_token: String) -> bool {
             ffi::attach_popup(&token, &owner_token)
+        }
+
+        #[qslot]
+        fn set_popup_placement(
+            &self,
+            token: String,
+            kind: i32,
+            anchor_x: f64,
+            anchor_y: f64,
+            anchor_width: f64,
+            anchor_height: f64,
+            full_width: f64,
+            full_height: f64,
+            shadow_margin: i32,
+        ) -> bool {
+            ffi::set_popup_placement(
+                &token,
+                kind,
+                anchor_x,
+                anchor_y,
+                anchor_width,
+                anchor_height,
+                full_width,
+                full_height,
+                shadow_margin,
+            )
         }
 
         #[qslot]

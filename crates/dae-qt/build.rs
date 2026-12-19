@@ -287,6 +287,18 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     if let Some(private_include) = qt_private_gui_include(&headers) {
+        if let Some(version_dir) = private_include.parent() {
+            // `qplatformwindow_p.h` pulls `<QtGui/private/...>` and
+            // `<QtCore/private/...>`, so those versioned roots must be on the
+            // include path alongside the QPA directory itself.
+            build.include(version_dir);
+            if let Some(version) = version_dir.file_name() {
+                let core_version = headers.join("QtCore").join(version);
+                if core_version.join("QtCore/private/qglobal_p.h").exists() {
+                    build.include(core_version);
+                }
+            }
+        }
         build.include(private_include);
     } else {
         panic!("Qt private QPA headers are required for Wayland background blur");
