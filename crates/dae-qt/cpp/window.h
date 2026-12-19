@@ -1380,8 +1380,16 @@ inline void update_blur_region(QQuickWindow* window)
         return;
     // Surface-local coordinates are logical pixels, which is what QWindow
     // reports. The compositor clips the region to the surface, so a resize
-    // only needs a fresh region at the new size.
-    wl_region_add(region, 0, 0, qMax(1, window->width()), qMax(1, window->height()));
+    // only needs a fresh region at the new size. Popup windows that paint a
+    // shadow inset the visible glass plate by `popupShadowMargin`, so blur
+    // must stay inside the plate instead of blurring the transparent margin.
+    const int margin = qMax(0, window->property("popupShadowMargin").toInt());
+    const int blur_width = window->width() - margin * 2;
+    const int blur_height = window->height() - margin * 2;
+    if (blur_width > 0 && blur_height > 0)
+        wl_region_add(region, margin, margin, blur_width, blur_height);
+    else
+        wl_region_add(region, 0, 0, qMax(1, window->width()), qMax(1, window->height()));
     ext_background_effect_surface_v1_set_blur_region(it->effect, region);
     wl_region_destroy(region);
 }
@@ -2277,7 +2285,13 @@ inline rust::String dae_qt_popup_anchor_bounds_rs(
     if (owner)
         global_pt = owner->mapToGlobal(global_pt);
 
-    QScreen* screen = QGuiApplication::screenAt(global_pt);
+    // Wayland has no global toplevel coordinates: mapToGlobal returns
+    // parent-local coordinates there, so screenAt() would test those against
+    // the primary monitor's origin and pick the wrong screen on multi-head
+    // setups. The window itself already knows which output it is on.
+    QScreen* screen = dae_qt_popup_uses_native_popup() && owner
+        ? owner->screen()
+        : QGuiApplication::screenAt(global_pt);
     if (!screen && owner)
         screen = owner->screen();
     if (!screen)
