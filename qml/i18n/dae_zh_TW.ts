@@ -1337,6 +1337,16 @@
         <source>取消</source>
         <translation>取消</translation>
     </message>
+    <message>
+        <location filename="../ConnectDialog.qml" line="230"/>
+        <source>SMB</source>
+        <translation>SMB</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml" line="210"/>
+        <source>连接 SMB、SFTP、FTP、FTPS 或 WebDAV 服务器。</source>
+        <translation>連線至 SMB、SFTP、FTP、FTPS 或 WebDAV 伺服器。</translation>
+    </message>
 </context>
 <context>
     <name>ContentResults</name>
@@ -2177,6 +2187,11 @@
         <source>展开文件夹 %1</source>
         <translation>展開資料夾 %1</translation>
     </message>
+    <message>
+        <location filename="../FileList.qml" line="3896"/>
+        <source>%1 项</source>
+        <translation>%1 項</translation>
+    </message>
 </context>
 <context>
     <name>FilePicker</name>
@@ -2890,6 +2905,11 @@
         <location filename="../Inspector.qml"/>
         <source>与任何校验值都不匹配</source>
         <translation>與任何校驗值都不相符</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml" line="797"/>
+        <source>实际占用</source>
+        <translation>實際佔用</translation>
     </message>
 </context>
 <context>
@@ -5282,6 +5302,175 @@
         <source>与任何校验值都不匹配</source>
         <translation>與任何校驗值都不符合</translation>
     </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1180"/>
+        <source> · 快照浏览</source>
+        <translation> · 快照瀏覽</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="457"/>
+        <source>%1 属性</source>
+        <translation>%1 屬性</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1212"/>
+        <source>Snapper 快照</source>
+        <translation>Snapper 快照</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1198"/>
+        <source>Snapper 配置</source>
+        <translation>Snapper 設定</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1190"/>
+        <source>inode</source>
+        <translation>inode</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1196"/>
+        <source>reflink</source>
+        <translation>reflink</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="197"/>
+        <source>不支持（已实际尝试失败）</source>
+        <translation>不支援（實際嘗試失敗）</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1257"/>
+        <location filename="../PropertiesDialog.qml" line="1262"/>
+        <source>创建快照</source>
+        <translation>建立快照</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1374"/>
+        <source>删除</source>
+        <translation>刪除</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1369"/>
+        <source>删除快照 #%1</source>
+        <translation>刪除快照 #%1</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="604"/>
+        <location filename="../PropertiesDialog.qml" line="1062"/>
+        <source>占用空间</source>
+        <translation>佔用空間</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1183"/>
+        <source>可用空间</source>
+        <translation>可用空間</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1053"/>
+        <source>完整路径</source>
+        <translation>完整路徑</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="614"/>
+        <source>已分配块之和（Linux）；reflink 共享 extent 会按文件重复计入，不等于唯一占用或可释放空间。</source>
+        <translation>已配置區塊總和（Linux）；reflink 共用的 extent 會按檔案重複計入，不等於唯一佔用或可釋放空間。</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1636"/>
+        <source>应用</source>
+        <translation>套用</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1236"/>
+        <source>快照说明（可选）</source>
+        <translation>快照說明（選填）</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1345"/>
+        <source>恢复</source>
+        <translation>還原</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1280"/>
+        <source>恢复会把该快照设为默认，重启后生效，不会覆盖当前系统。删除不可撤销。</source>
+        <translation>還原會將此快照設為預設，重新啟動後生效，不會覆蓋目前系統。刪除無法復原。</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1340"/>
+        <source>恢复快照 #%1</source>
+        <translation>還原快照 #%1</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1165"/>
+        <source>挂载点</source>
+        <translation>掛載點</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="196"/>
+        <source>支持（已实际克隆验证）</source>
+        <translation>支援（實際複製驗證）</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1104"/>
+        <source>数字签名</source>
+        <translation>數位簽章</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1044"/>
+        <source>文件</source>
+        <translation>檔案</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1157"/>
+        <location filename="../PropertiesDialog.qml" line="1167"/>
+        <source>文件系统</source>
+        <translation>檔案系統</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="199"/>
+        <source>未知（尚未在此挂载上尝试过）</source>
+        <translation>未知（尚未在此掛載上嘗試過）</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1173"/>
+        <source>来源</source>
+        <translation>來源</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1392"/>
+        <source>正在执行快照操作，系统可能会提示授权…</source>
+        <translation>正在執行快照操作，系統可能會要求授權…</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1304"/>
+        <location filename="../PropertiesDialog.qml" line="1313"/>
+        <source>浏览快照 #%1</source>
+        <translation>瀏覽快照 #%1</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1368"/>
+        <source>确认删除快照 #%1</source>
+        <translation>確認刪除快照 #%1</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1374"/>
+        <source>确认删除？</source>
+        <translation>確認刪除？</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1339"/>
+        <source>确认恢复快照 #%1</source>
+        <translation>確認還原快照 #%1</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="1345"/>
+        <source>确认恢复？</source>
+        <translation>確認還原？</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml" line="482"/>
+        <source>详细信息</source>
+        <translation>詳細資訊</translation>
+    </message>
 </context>
 <context>
     <name>SearchBar</name>
@@ -7454,6 +7643,127 @@
         <source>打开矩形树图与空间清理榜单统计磁盘占用</source>
         <translation>開啟矩形樹狀圖與空間清理排行榜統計磁碟佔用</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3774"/>
+        <source>Shell 集成</source>
+        <translation>Shell 整合</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1404"/>
+        <source>Vulkan 渲染后端</source>
+        <translation>Vulkan 渲染後端</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1317"/>
+        <source>内置属性页</source>
+        <translation>內建屬性頁</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3790"/>
+        <source>写入前备份，可重复执行</source>
+        <translation>寫入前備份，可重複執行</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1889"/>
+        <location filename="../SettingsPanel.qml" line="1996"/>
+        <source>品牌色</source>
+        <translation>品牌色</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="188"/>
+        <location filename="../SettingsPanel.qml" line="1392"/>
+        <source>图形渲染</source>
+        <translation>圖形渲染</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3783"/>
+        <source>安装到 PowerShell $PROFILE</source>
+        <translation>安裝到 PowerShell $PROFILE</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1310"/>
+        <source>属性对话框</source>
+        <translation>屬性對話框</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="4213"/>
+        <source>崩溃转储</source>
+        <translation>當機傾印</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3760"/>
+        <source>已安装的 Shell…</source>
+        <translation>已安裝的 Shell…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="686"/>
+        <source>已注册的文件管理器入口已失效，请重新设为默认。</source>
+        <translation>已註冊的檔案管理器項目已失效，請重新設為預設。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="548"/>
+        <location filename="../SettingsPanel.qml" line="550"/>
+        <source>已选择 %1</source>
+        <translation>已選擇 %1</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="4246"/>
+        <source>打开崩溃转储目录</source>
+        <translation>開啟當機傾印資料夾</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1021"/>
+        <location filename="../SettingsPanel.qml" line="1048"/>
+        <source>搜索设置</source>
+        <translation>搜尋設定</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1311"/>
+        <source>点击“属性”时弹出 Windows 系统原生的属性对话框；默认关闭，使用内置属性页。</source>
+        <translation>點選「屬性」時開啟 Windows 系統原生的屬性對話框；預設關閉，使用內建屬性頁。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3766"/>
+        <source>留空自动选择（Windows: PowerShell 7 / Windows PowerShell / cmd）；从菜单选中的 Shell 优先</source>
+        <translation>留空自動選擇（Windows: PowerShell 7 / Windows PowerShell / cmd）；從選單選取的 Shell 優先</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="4254"/>
+        <source>程序异常退出或发生未处理的异常时会在这里留下 .dmp 文件；反馈问题时请连同最近的 dae.log 一起附上。</source>
+        <translation>程式異常結束或發生未處理的例外時，會在這裡留下 .dmp 檔案；回報問題時請連同最近的 dae.log 一起附上。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1322"/>
+        <source>系统原生</source>
+        <translation>系統原生</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2021"/>
+        <location filename="../SettingsPanel.qml" line="2073"/>
+        <source>自定义颜色</source>
+        <translation>自訂顏色</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1406"/>
+        <source>让 Qt Quick 使用 Vulkan 后端（QSG_RHI_BACKEND=vulkan）绘制界面。修改后需要重启应用才生效；若环境中已设置 QSG_RHI_BACKEND，则以环境变量为准。</source>
+        <translation>讓 Qt Quick 使用 Vulkan 後端（QSG_RHI_BACKEND=vulkan）繪製介面。修改後需重新啟動應用程式才生效；若環境中已設定 QSG_RHI_BACKEND，則以環境變數為準。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="247"/>
+        <source>设备</source>
+        <translation>裝置</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="4279"/>
+        <source>设置快捷键</source>
+        <translation>設定快速鍵</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2100"/>
+        <location filename="../SettingsPanel.qml" line="2111"/>
+        <source>遵循设备强调色</source>
+        <translation>跟隨裝置強調色</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -9258,6 +9568,26 @@
         <source>已提交 %1 个同步复制任务</source>
         <translation>已提交 %1 個同步複製任務</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="347"/>
+        <source>%1 个文件 · %2 处匹配</source>
+        <translation>%1 個檔案 · %2 處符合</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5143"/>
+        <source>已挂载</source>
+        <translation>已掛載</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4447"/>
+        <source>挂载并打开</source>
+        <translation>掛載並開啟</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="7911"/>
+        <source>更改会立即生效</source>
+        <translation>更改會立即生效</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9432,6 +9762,37 @@
         <source>已折叠，点击展开</source>
         <translation>已收合，點擊展開</translation>
     </message>
+    <message>
+        <location filename="../Sidebar.qml" line="600"/>
+        <location filename="../Sidebar.qml" line="765"/>
+        <source> · 只读</source>
+        <translation> · 唯讀</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml" line="150"/>
+        <source>%1 卷</source>
+        <translation>%1 磁碟區</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml" line="159"/>
+        <source>已锁定</source>
+        <translation>已鎖定</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml" line="162"/>
+        <source>未挂载</source>
+        <translation>未掛載</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml" line="151"/>
+        <source>未挂载的卷</source>
+        <translation>未掛載的磁碟區</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml" line="161"/>
+        <source>未连接</source>
+        <translation>未連線</translation>
+    </message>
 </context>
 <context>
     <name>SidebarTree</name>
@@ -9528,6 +9889,11 @@
         <location filename="../Tab.qml"/>
         <source>新标签页</source>
         <translation>新分頁</translation>
+    </message>
+    <message>
+        <location filename="../Tab.qml" line="31"/>
+        <source>设置</source>
+        <translation>設定</translation>
     </message>
 </context>
 <context>
@@ -10676,6 +11042,14 @@
         <location filename="../WorkspaceManagerDialog.qml"/>
         <source>关闭</source>
         <translation>關閉</translation>
+    </message>
+</context>
+<context>
+    <name>QuickPreview</name>
+    <message>
+        <location filename="../QuickPreview.qml" line="75"/>
+        <source>快速预览</source>
+        <translation>快速預覽</translation>
     </message>
 </context>
 </TS>

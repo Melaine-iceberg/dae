@@ -810,6 +810,8 @@ FocusScope {
             id: cardColumn
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
             anchors.top: parent.top
             anchors.topMargin: 8
             spacing: card.contentSpacing
@@ -1744,12 +1746,12 @@ FocusScope {
                         Column {
                             id: appearancePicker
 
-                            x: 16
+                            x: 0
                             y: 10
                             /// Chrome's panel is a narrow column; in a wide
                             /// card the same grid would stretch its tiles to
                             /// banners, so the picker keeps a panel measure.
-                            width: Math.min(parent.width - 32, 560)
+                            width: Math.min(parent.width, 560)
                             spacing: 14
 
                             // ── 浅色 / 深色 / 设备 ──────────────────────
@@ -2120,8 +2122,8 @@ FocusScope {
                     }
 
                     Rectangle {
-                        x: 16
-                        width: Math.min(parent.width - 32, 560)
+                        x: 0
+                        width: Math.min(parent.width, 560)
                         height: Theme.ruleWidth(Screen.devicePixelRatio)
                         color: root.hairline
                     }

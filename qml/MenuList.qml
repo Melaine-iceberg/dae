@@ -509,8 +509,11 @@ FocusScope {
                             return entry.current ? Theme.selectionInk : Theme.ink
                         }
                         font.pixelSize: Theme.typeBody
-                        font.weight: entry.current ? Theme.weightEmphasis
-                                                   : Font.Normal
+                        // Pointer hover also sets `currentIndex`, but it must
+                        // not change the label weight; only keyboard selection
+                        // carries the emphasis.
+                        font.weight: entry.current && root.hoverIndex !== entry.index
+                            ? Theme.weightEmphasis : Font.Normal
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
