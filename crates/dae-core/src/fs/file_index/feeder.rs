@@ -65,6 +65,12 @@ pub fn start(store: Store, root: String) -> JoinHandle<()> {
         let should_clear = watch(&store, &root);
         if should_clear {
             super::clear_started(&root);
+        } else {
+            super::record_failure(&root, super::IndexFailure::WatchLimit);
+            log::warn!(
+                target: "dae::file_index",
+                "watch limit reached for {root}; searches will walk it until the mount table changes"
+            );
         }
     })
 }
@@ -435,7 +441,8 @@ fn arm_backend(
 /// Arms the watcher on `root`, performs the initial crawl, and applies
 /// subsequent filesystem events. Returns `true` when `STARTED` may be cleared
 /// (transient setup failure or channel disconnect) and `false` when the OS
-/// watch limit was hit so repeated searches do not immediately re-crawl.
+/// watch limit was hit; [`start`] records that as a visible index failure so
+/// repeated searches walk until the mount table changes or a retry clears it.
 fn watch(store: &Store, root: &str) -> bool {
     let root_path = match dunce::canonicalize(root) {
         Ok(path) => path,

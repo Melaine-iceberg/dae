@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 4 轮）：inotify 掩码、索引事件批处理与首次搜索
 
-> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3（去并发部分）与 P1-1～P1-4 已实施并实测；P0-3 的全卷索引边界留待产品取舍**
+> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3 与 P1-1～P1-4 均已实施并实测（全卷索引边界按数据根策略落地，见 §7）**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–3 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -17,7 +17,7 @@
 |---|---|---|---|
 | **P0-1** | inotify 默认掩码订阅 `IN_OPEN`/`IN_CLOSE_WRITE`，两处 watcher 都在接收并丢弃 Access 事件 | `crates/dae-core/src/fs/local/linux_watch.rs:95`、`crates/dae-core/src/fs/file_index/feeder.rs:345` | **已实施并实测**：目录 broker 改 `CORE`，索引 feeder 只订阅 `CREATE|REMOVE|MODIFY_NAME`；2,000 次 open 的 Access 事件 2,000 → 0，2,000 次写入 7,470 → 目录 2,309 / 索引 0 |
 | **P0-2** | 文件索引 watcher 每条事件一次 `stat` + 一个 SQLite 事务，且内容修改也 upsert | `crates/dae-core/src/fs/file_index/feeder.rs:768-857`、`crates/dae-core/src/fs/file_index/store.rs:201-209` | **已实施并实测**：Linux 忽略 Data/Metadata Modify；burst 内 upsert/remove 各一个事务；2,000 条 Create 138.15 ms → 7.75 ms（17.8×），Remove 412.01 ms → 349.88 ms（1.18×） |
-| **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | **并发部分已实施并实测**：`ensure` 移到前景遍历之后，60,001 文件首次搜索中位 18.23 ms → 16.18 ms（−11.3%）；全卷索引边界未改（产品取舍） |
+| **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | **并发部分已实施并实测**：`ensure` 移到前景遍历之后，60,001 文件首次搜索中位 18.23 ms → 16.18 ms（−11.3%）；全卷索引边界已按数据根策略落地（§7：Linux 搜索/索引仅 `$HOME`+可写数据卷，`/` 不索引，`.snapshots` 排除，watch 超限显式记录并在挂载变化/重试后恢复） |
 | P1-1 | Linux 名称搜索仍用通用 `ignore` walker，每访问项 3 次分配；Windows 已有 `FindEntries` 快走 | `crates/dae-core/src/fs/local/search.rs:92-170` | **已实施并实测**：Linux 纯名字搜索改 `getdents64`+`d_type`，命中才 `statx`，ASCII 名字不分配折叠；60,001 文件名字搜索 12.37 → 2.30 ms（5.4×），首次搜索中位 16.18 → 5.65 ms；默认纯名字索引查询先排序截断到 200 再补元数据 |
 | P1-2 | 侧栏每个卷调用完整 `mount_info::for_path`，只为了取 `read_only/in_snapshot` | `crates/dae-qt/src/sidebar_model.rs:229-231`、`crates/dae-core/src/fs/mount_info.rs:797-823` | **已实施并实测**：侧栏一次 refresh 解析一次 `MountTable`，逐卷只问 `path_is_read_only`；8 卷 1.594 ms → 0.154 ms（10.3×） |
 | P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | **已实施并实测**：Linux 系统缩略图池 2 → 8 线程；16×1080p MP4 + 16×QOI（256 px，32 张）2 线程 729 ms → 8 线程 230 ms（3.2×）；Windows 保持 2 |
@@ -294,9 +294,9 @@ Windows 路径断言，见下）/ 36 ignored**。
 方向与“去掉首次搜索期间并行的 12 线程 crawl + 逐目录 watch”一致。跨版本墙钟不是同一
 进程交替 A/B，绝对数受页面缓存/机器状态影响，只作为本轮保留该改动的依据。
 
-**后续测量（未改产品行为，留待取舍）**：全卷 `/` 的 crawl 目录数/watch 数、触发
-`MaxFilesWatch` 后的 `STARTED` 锁存行为与平台索引（tracker3/baloo）覆盖率；若决定
-自动索引只覆盖 home/可写数据卷，需要单独评审搜索范围与索引覆盖率契约。
+**后续（已在 §7 按数据根策略落地）**：原计划记录的全卷 `/` crawl 目录数/watch 数、
+触发 `MaxFilesWatch` 后的状态与平台索引（tracker3/baloo）覆盖率；§7 改为不默认
+索引 `/`，搜索范围与索引范围统一到数据根。
 
 ### 5.4 检查结果
 
@@ -466,3 +466,63 @@ XDG_CACHE_HOME=/tmp/dae-thumb-bench-cache DAE_THUMB_BENCH=/tmp/dae-thumb-corpus 
 DAE_CRAWL_BENCH=/tmp/dae-p1-tree "$BIN" --ignored --nocapture --test-threads=1 reports_crawl_row_building_cost
 "$BIN" --ignored --nocapture --test-threads=1 reports_single_pass_crawl
 ```
+
+## 7. 全卷索引边界：数据根策略（2026-12-20）
+
+**决定**：Linux 默认不索引 `/`，也不把系统树放进“所有位置”。搜索范围与索引范围共用
+同一组数据根：`$HOME` + 挂载的可写块设备数据卷，排除 `/`、`/usr`、`/var`、`/etc`、
+`/boot`、`/run`、`/proc`、`/sys`、`/dev`、`/tmp`、`/root`、整个 `/home` 挂载、
+`/snap`、`/nix`、`/lib*`、`/bin`、`/sbin`、只读挂载、网络/FUSE 伪文件系统与
+`.snapshots`；多个根按路径包含关系去重（父根吸收嵌套挂载）。`/run/media` 例外保留，
+因为 udisks2 把可移动盘挂在那里。系统路径仍可在所在目录里显式「此文件夹/子文件夹」
+搜索（前景 walk + 既有 tracker3/baloo 候选），但不会触发 crawl/watch 索引。
+
+**改动**：
+
+- 新增 `crates/dae-core/src/fs/search_roots.rs`：`data_roots()` 生成数据根（稳定排序、
+  父根优先去重）；`index_root_for(root)` 把任意查询/浏览路径归并到包含它的数据根，
+  系统路径返回 `None`。内部按组件边界比较（`/home/ada2` 不属于 `/home/ada`）。
+- `crates/dae-core/src/fs/sidebar.rs`：Linux `volume_roots()`（“所有位置” scope）改用
+  `search_roots::data_roots()`，不再按设备把 btrfs 的 `/` 和 `/home` 折叠成 `/`。
+- `crates/dae-core/src/fs/file_index/mod.rs`：Linux `ensure()` 先过 `index_root_for`，
+  非数据路径直接跳过；新增 `IndexStatus`、`IndexFailure::WatchLimit`、`index_status`、
+  `retry_failed`、`note_mount_change`。打开旧索引库时 `prune_non_data_roots`
+  删除旧的非数据根（如 `/`、`/home`、`/usr`），并把它覆盖的有效根标回未覆盖以便
+  下次搜索重建。`crates/dae-core/src/fs/mount_info.rs` 给 `MountTable` 增加只读
+  `entries()` 供策略模块读取已解析挂载表。
+- `crates/dae-core/src/fs/file_index/feeder.rs`：`start` 在 `MaxFilesWatch` 放弃时
+  记录 `IndexFailure::WatchLimit` 并打日志，不再只是无记录地锁存 `STARTED`。
+- `crates/dae-qt/src/system_watch.rs`：挂载表签名变化时调用
+  `file_index::note_mount_change()`，清掉 watch 超限失败与锁存，让下一次搜索重试一次。
+- `crates/dae-core/src/fs/local/ignores.rs`：`ALWAYS_IGNORED` 增加 `!**/.snapshots`
+  （名字快走同步识别 `.snapshots`），名称搜索、内容搜索、索引 crawl/watch 一起排除
+  Snapper 快照树。
+
+**行为变化**：
+
+- Linux“所有位置”现在搜索 `$HOME` 与可写数据卷（本机 btrfs 布局为 `/home/melaine`
+  与 `/srv`），不再遍历 `/`、`/usr`、`/var`、`/boot`；btrfs 多子卷不再折成 `/`。
+- 浏览或搜索 `/usr`、`/var` 等系统路径仍可用前景 walk；有 tracker3/baloo 时其候选
+  仍按根过滤后合并，但不会创建索引根或 inotify watch。
+- 旧索引库里已覆盖的 `/` 等非数据根会在下次打开时被删除；被其覆盖的其它有效根
+  标记为未覆盖，下次搜索重抓。
+- watch 超限不再只是进程内永久锁存：`index_status(root)` 可返回
+  `Failed(WatchLimit)`；挂载变化或显式 `retry_failed(root)` 后下一次 `ensure` 允许
+  重试一次。
+
+**正确性**：
+
+- `fs::search_roots::tests` 2 passed：btrfs `/`+`/home`+`/usr`+`/boot`+`/mnt/data`+
+  `/media`+`/run/media`+只读+`proc`+嵌套挂载+`.snapshots` 组合；路径归属
+  `$HOME`/数据卷、系统路径拒绝与组件边界（`/home/ada2` 不匹配 `/home/ada`）。
+- `fs::file_index::tests` 新增 `prunes_old_non_data_index_roots` 与
+  `watch_limit_failure_clears_on_mount_change_and_retry` 通过；
+  `fs::local::search::tests::skips_dependency_and_vcs_directories` 增加 `.snapshots`
+  覆盖通过。
+- `cargo test -p dae-core --lib --release`：**662 passed / 3 failed / 39 ignored**
+  （3 failed 仍为既有 Windows 路径断言）；`cargo test -p dae-qt --lib`：
+  **307 passed / 9 ignored**。
+- `cargo check -p dae-core --tests -p dae-qt` 通过；`git diff --check` 通过。
+
+**未做**：没有新增独立的「系统文件」UI scope——系统路径搜索仍从所在目录发起（并合并
+既有的 tracker3/baloo 候选）；用户显式选择的额外索引根也尚未加 UI。

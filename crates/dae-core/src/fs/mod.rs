@@ -60,6 +60,8 @@ pub mod recents;
 pub mod search;
 pub mod search_index;
 pub mod search_query;
+#[cfg(target_os = "linux")]
+pub(crate) mod search_roots;
 pub mod security;
 pub mod service;
 pub mod sftp;

@@ -782,7 +782,8 @@ impl QmlElement for SearchModel {
 fn build_request(args: &SearchArgs) -> Result<search::SearchRequest, String> {
     // The three scopes the bar offers (§10.7): 此文件夹 is a depth-one walk of
     // the directory on screen, 子文件夹 is the same root walked recursively,
-    // 所有位置 searches every mounted volume. `current` is what saved searches
+    // 所有位置 searches the user data roots (on Linux: `$HOME` plus writable
+    // data mounts, never the system tree). `current` is what saved searches
     // from before the redesign spell, and it meant the recursive walk the
     // 子文件夹 chip now names.
     let mut max_depth = None;

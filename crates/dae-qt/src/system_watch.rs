@@ -378,6 +378,7 @@ fn start_mount_watch() {
                 let changed = last.as_ref().is_some_and(|last| *last != now);
                 last = Some(now);
                 if changed {
+                    dae_core::fs::file_index::note_mount_change();
                     thread.invoke_mut(|workspace| workspace.notify_volumes_changed());
                 }
 

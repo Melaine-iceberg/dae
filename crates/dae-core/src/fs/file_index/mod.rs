@@ -32,7 +32,7 @@ pub mod store;
 #[cfg(windows)]
 pub mod usn;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -56,7 +56,11 @@ fn store() -> Option<&'static store::Store> {
         }
         let dir: PathBuf = paths::config_dir().ok()?;
         match store::Store::open(&dir) {
-            Ok(store) => Some(store),
+            Ok(store) => {
+                #[cfg(target_os = "linux")]
+                prune_non_data_roots(&store);
+                Some(store)
+            }
             // One warning per process: every search would repeat it, and
             // the walk's results still answer the query.
             Err(error) => {
@@ -66,6 +70,39 @@ fn store() -> Option<&'static store::Store> {
         }
     });
     STORE.as_ref()
+}
+
+/// Drops index roots from an older version that are not user data roots
+/// (`/`, `/usr`, a whole `/home` mount, ...). An old root that contains a
+/// current valid root had its rows deleted with the subtree, so remaining
+/// roots under it are marked uncovered and re-crawled on the next search.
+#[cfg(target_os = "linux")]
+fn prune_non_data_roots(store: &store::Store) {
+    let invalid: Vec<String> = store
+        .covered_roots()
+        .into_iter()
+        .filter(|root| {
+            crate::fs::search_roots::index_root_for(root).as_deref() != Some(root.as_str())
+        })
+        .collect();
+    if invalid.is_empty() {
+        return;
+    }
+    for root in &invalid {
+        log::info!(target: "dae::file_index", "dropping non-data index root {root}");
+        if let Err(error) = store.forget_root(root) {
+            log::warn!(target: "dae::file_index", "unable to drop index root {root}: {error}");
+        }
+    }
+    for root in store.covered_roots() {
+        if invalid
+            .iter()
+            .any(|dropped| store::is_under(&root, dropped))
+            && let Err(error) = store.mark_root(&root, false)
+        {
+            log::warn!(target: "dae::file_index", "unable to uncover {root}: {error}");
+        }
+    }
 }
 
 /// Where tests want the store, taking precedence over the real config dir.
@@ -96,6 +133,32 @@ static STARTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(H
 /// uncovered root still gets that root indexed.
 #[cfg(windows)]
 static USN_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Why a root's background indexer stopped in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexFailure {
+    /// The OS watch limit (`MaxFilesWatch`) was hit; the worker stopped and
+    /// removed the partial rows. Searches fall back to walking until the
+    /// mount table changes or the failure is explicitly cleared.
+    WatchLimit,
+}
+
+/// What the filename index currently knows about one root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStatus {
+    /// A finished crawl covers the root.
+    Covered,
+    /// A feeder worker was started and is still running.
+    Indexing,
+    /// The worker gave up; see [`IndexFailure`].
+    Failed(IndexFailure),
+    /// No worker has been started for this root.
+    Unindexed,
+}
+
+/// Roots whose feeder gave up, keyed by canonical root spelling.
+static FAILED: LazyLock<Mutex<HashMap<String, IndexFailure>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether the index can answer queries under `root` right now.
 ///
@@ -159,8 +222,89 @@ pub fn ensure(root: &str) {
 
     #[cfg(windows)]
     ensure_windows(store, root);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let Some(index_root) = crate::fs::search_roots::index_root_for(root) else {
+            log::debug!(target: "dae::file_index", "not indexing non-data path {root}");
+            return;
+        };
+        spawn_feeder_if_uncovered(store, &index_root);
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     spawn_feeder_if_uncovered(store, root);
+}
+
+/// What the filename index currently knows about `root`.
+pub fn index_status(root: &str) -> IndexStatus {
+    if covered(root) {
+        return IndexStatus::Covered;
+    }
+    let root = canonical_key(root);
+    if let Some(failure) = FAILED
+        .lock()
+        .ok()
+        .and_then(|failures| failures.get(&root).copied())
+    {
+        return IndexStatus::Failed(failure);
+    }
+    if STARTED
+        .lock()
+        .ok()
+        .is_some_and(|roots| roots.contains(&root))
+    {
+        return IndexStatus::Indexing;
+    }
+    IndexStatus::Unindexed
+}
+
+/// Clears watch-limit failures (and their attempt latches) after the mount
+/// table changes, so the next [`ensure`] retries a root once.
+pub fn note_mount_change() {
+    let failed: Vec<String> = match FAILED.lock() {
+        Ok(mut failures) => failures.drain().map(|(root, _)| root).collect(),
+        Err(_) => Vec::new(),
+    };
+    if failed.is_empty() {
+        return;
+    }
+    if let Ok(mut started) = STARTED.lock() {
+        for root in failed {
+            started.remove(&root);
+        }
+    }
+}
+
+/// Clears one recorded failure (and its attempt latch) so the next [`ensure`]
+/// retries `root`. Returns whether anything was cleared.
+pub fn retry_failed(root: &str) -> bool {
+    let root = canonical_key(root);
+    let cleared = FAILED
+        .lock()
+        .ok()
+        .is_some_and(|mut failures| failures.remove(&root).is_some());
+    if cleared {
+        clear_started(&root);
+    }
+    cleared
+}
+
+fn canonical_key(root: &str) -> String {
+    dunce::canonicalize(root)
+        .map(|path| crate::types::path_to_string(&path))
+        .unwrap_or_else(|_| root.to_owned())
+}
+
+fn claim_started(root: &str) -> bool {
+    STARTED
+        .lock()
+        .map(|mut roots| roots.insert(root.to_owned()))
+        .unwrap_or(false)
+}
+
+pub(crate) fn record_failure(root: &str, failure: IndexFailure) {
+    if let Ok(mut failures) = FAILED.lock() {
+        failures.insert(root.to_owned(), failure);
+    }
 }
 
 /// The Windows arm of [`ensure`]: claim the USN sweep once per process, and
@@ -206,11 +350,7 @@ fn spawn_feeder_if_uncovered(store: &store::Store, root: &str) {
         return;
     };
     let root = crate::types::path_to_string(&canonical);
-    if !STARTED
-        .lock()
-        .map(|mut roots| roots.insert(root.clone()))
-        .unwrap_or(false)
-    {
+    if !claim_started(&root) {
         return;
     }
     feeder::start(store.clone(), root);
@@ -234,5 +374,56 @@ mod tests {
         assert!(!store::is_under("C:\\Users", "C:\\Users2"));
         assert!(store::is_under("/home/user", "/home"));
         assert!(!store::is_under("/home/other", "/home/user"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prunes_old_non_data_index_roots() {
+        let db = tempfile::tempdir().expect("create the db dir");
+        let store = store::Store::open(db.path()).expect("open the store");
+        store.mark_root("/", true).expect("mark the old root");
+        store
+            .upsert(&[store::Entry {
+                path: "/usr/lib/old.txt".to_owned(),
+                name: "old.txt".to_owned(),
+                parent: "/usr/lib".to_owned(),
+                is_dir: false,
+                frn: None,
+            }])
+            .expect("seed an entry under the system tree");
+        assert!(store.covered_roots().contains(&"/".to_owned()));
+
+        prune_non_data_roots(&store);
+
+        assert!(
+            !store.covered_roots().contains(&"/".to_owned()),
+            "an old root filesystem index must be dropped"
+        );
+        assert!(store.query("old", &["/".to_owned()], 10).is_empty());
+    }
+
+    #[test]
+    fn watch_limit_failure_clears_on_mount_change_and_retry() {
+        let root = "/dae-test/watch-limit-root".to_owned();
+        clear_started(&root);
+        assert!(claim_started(&root));
+        record_failure(&root, IndexFailure::WatchLimit);
+        assert_eq!(
+            FAILED.lock().unwrap().get(&root).copied(),
+            Some(IndexFailure::WatchLimit)
+        );
+
+        note_mount_change();
+        assert!(!FAILED.lock().unwrap().contains_key(&root));
+        assert!(
+            claim_started(&root),
+            "a mount change must clear the latch so ensure can retry"
+        );
+
+        record_failure(&root, IndexFailure::WatchLimit);
+        assert!(retry_failed(&root));
+        assert!(!FAILED.lock().unwrap().contains_key(&root));
+        assert!(claim_started(&root), "an explicit retry clears the latch");
+        clear_started(&root);
     }
 }

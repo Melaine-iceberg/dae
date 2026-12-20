@@ -110,36 +110,19 @@ fn collect_system_places(candidates: [(PlaceKind, Option<PathBuf>); 7]) -> Vec<S
         .collect()
 }
 
-/// Root paths of the mounted local volumes, in the order the sidebar shows
-/// them. "Search all volumes" walks these; a remote backend is never included,
-/// because name search has no remote implementation.
+/// Root paths the "all locations" search walks. A remote backend is never
+/// included, because name search has no remote implementation.
 ///
-/// Linux answers from the mount table alone. It used to go through
-/// [`list_disks_sync`], which also asks UDisks2 for every unmounted device and
-/// resolves udev labels — work that cannot change the set of *mounted* roots.
-/// Only block-device-backed mounts count (`/dev/…` `fs_spec`): the document
-/// portal, gvfs and other FUSE mounts are not storage this shell searches.
-/// The filesystem is the unit, so the several subvolume mounts of one btrfs
-/// filesystem (`/`, `/home`, `/var/cache`, …) collapse to the shallowest one,
-/// exactly as [`collapse_duplicate_mounts`] does for the sidebar list.
+/// Linux returns the user data roots from [`super::search_roots`]: `$HOME`
+/// plus writable block-device data mounts outside the system tree, with nested
+/// roots deduplicated. The root filesystem `/` is deliberately excluded — its
+/// btrfs subvolumes share one device with `/home`, and searching it means
+/// walking `/usr` and `/var` rather than user data. Other platforms keep every
+/// mounted local volume.
 pub fn volume_roots() -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
-        let mut mounts: Vec<_> = super::mounts::table()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|mount| {
-                mount.device.starts_with("/dev/") && is_visible_file_system(&mount.file_system)
-            })
-            .collect();
-        mounts.sort_by_key(|mount| mount.mount_point.components().count());
-
-        let mut seen = std::collections::HashSet::with_capacity(mounts.len());
-        mounts
-            .into_iter()
-            .filter(|mount| seen.insert(mount.device.clone()))
-            .map(|mount| path_to_string(&mount.mount_point))
-            .collect()
+        super::search_roots::data_roots()
     }
 
     #[cfg(not(target_os = "linux"))]

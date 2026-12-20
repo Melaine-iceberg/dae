@@ -857,6 +857,12 @@ impl MountTable {
         }
     }
 
+    /// The parsed mount entries this snapshot holds, for the Linux data-root
+    /// policy (`search_roots`). Empty off Linux.
+    pub(crate) fn entries(&self) -> &[MountEntry] {
+        &self.mounts
+    }
+
     /// Whether writes under `path` are refused by the mount itself: the owning
     /// mount is read-only, or the path is inside a snapshot tree.
     pub fn path_is_read_only(&self, path: &Path) -> bool {

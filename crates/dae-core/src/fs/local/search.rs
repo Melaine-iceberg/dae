@@ -860,6 +860,8 @@ mod tests {
         fs::create_dir_all(directory.join("node_modules").join("dep")).expect("dependency tree");
         fs::create_dir_all(directory.join(".git")).expect("git directory");
         fs::create_dir_all(directory.join("target").join("debug")).expect("build directory");
+        fs::create_dir_all(directory.join(".snapshots").join("3").join("snapshot"))
+            .expect("snapshot tree");
         fs::create_dir_all(directory.join("src")).expect("source directory");
         fs::write(
             directory.join("node_modules").join("dep").join("index.js"),
@@ -868,6 +870,15 @@ mod tests {
         .expect("write");
         fs::write(directory.join(".git").join("index"), "").expect("write");
         fs::write(directory.join("target").join("debug").join("index.d"), "").expect("write");
+        fs::write(
+            directory
+                .join(".snapshots")
+                .join("3")
+                .join("snapshot")
+                .join("index.js"),
+            "",
+        )
+        .expect("write");
         fs::write(directory.join("src").join("index.js"), "").expect("write");
 
         let response = search_directory_sync(

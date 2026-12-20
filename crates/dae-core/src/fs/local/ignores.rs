@@ -24,15 +24,24 @@ use ignore::overrides::{Override, OverrideBuilder};
 use std::path::Path;
 
 /// Directories skipped wherever they appear below a search root.
-pub(crate) const ALWAYS_IGNORED: [&str; 4] =
-    ["!.git", "!**/.git", "!**/node_modules", "!**/target"];
+///
+/// `.snapshots` is the Snapper snapshot tree: read-only duplicates of the live
+/// subvolume, excluded from both search and indexing for the same reason as
+/// dependency trees.
+pub(crate) const ALWAYS_IGNORED: [&str; 5] = [
+    "!.git",
+    "!**/.git",
+    "!**/node_modules",
+    "!**/target",
+    "!**/.snapshots",
+];
 
-/// Whether one entry's raw name is excluded by [`ALWAYS_IGNORED`]. All four
-/// patterns resolve to these three basenames at any depth, so a walk that can
+/// Whether one entry's raw name is excluded by [`ALWAYS_IGNORED`]. All five
+/// patterns resolve to these four basenames at any depth, so a walk that can
 /// match on the name directly gets the same answer as `Override::matched`
 /// without building a path per entry.
 pub(crate) fn is_always_ignored_name(name: &[u8]) -> bool {
-    matches!(name, b".git" | b"node_modules" | b"target")
+    matches!(name, b".git" | b"node_modules" | b"target" | b".snapshots")
 }
 
 /// [`ALWAYS_IGNORED`] as a matcher for a walk rooted at `root`.
