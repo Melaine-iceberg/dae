@@ -132,8 +132,14 @@ pub(super) fn image_key(
     Some(md5_hex(&input))
 }
 
+/// Where one DAE1 entry lives under `root`. The key is already a hex
+/// digest, so the file name needs no escaping.
+pub(super) fn entry_path(root: &Path, key: &str) -> PathBuf {
+    root.join(format!("{key}.rgba"))
+}
+
 pub(super) fn read_entry(root: &Path, key: &str) -> Option<CachedPixels> {
-    let mut file = File::open(root.join(format!("{key}.rgba"))).ok()?;
+    let mut file = File::open(entry_path(root, key)).ok()?;
     let mut header = [0u8; CACHE_HEADER_BYTES];
     file.read_exact(&mut header).ok()?;
     if &header[..4] != CACHE_MAGIC {
@@ -298,7 +304,7 @@ pub(super) fn write_entry(
         std::process::id(),
         TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
-    let target = root.join(format!("{key}.rgba"));
+    let target = entry_path(root, key);
     let mut file = match File::create(&temp) {
         Ok(file) => file,
         Err(_) => return,

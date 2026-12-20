@@ -189,6 +189,33 @@ fn apply_cxx_profile(cc: &mut cc::Build) {
     }
 }
 
+/// Opt-in target CPU for the C++ QML resources and AOT units, matching
+/// `RUSTFLAGS="-C target-cpu=<cpu>"` for Rust. See `crates/dae-qt/build.rs`.
+fn apply_cxx_target_cpu(cc: &mut cc::Build) {
+    println!("cargo:rerun-if-env-changed=DAE_TARGET_CPU");
+    let Some(cpu) = std::env::var_os("DAE_TARGET_CPU").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let cpu = cpu.to_string_lossy();
+    let compiler = cc.get_compiler();
+    if compiler.is_like_msvc() && !compiler.is_like_clang_cl() {
+        println!(
+            "cargo:warning=DAE_TARGET_CPU={cpu} is ignored: MSVC has no -march flag"
+        );
+        return;
+    }
+    let march = format!("-march={cpu}");
+    if !cc.is_flag_supported(&march).unwrap_or(false) {
+        println!("cargo:warning=C++ compiler does not accept {march}; DAE_TARGET_CPU ignored");
+        return;
+    }
+    cc.flag(&march);
+    let mtune = format!("-mtune={cpu}");
+    if cc.is_flag_supported(&mtune).unwrap_or(false) {
+        cc.flag(&mtune);
+    }
+}
+
 fn compiler_llvm_major(compiler: &cc::Tool) -> Option<u32> {
     let output = std::process::Command::new(compiler.path())
         .arg("--version")
@@ -1131,6 +1158,7 @@ fn main() {
         }
     }
     apply_cxx_profile(&mut cc);
+    apply_cxx_target_cpu(&mut cc);
     cc.compile("dae_app_qml");
 
     println!("cargo:rustc-link-search=native={}", libs.display());

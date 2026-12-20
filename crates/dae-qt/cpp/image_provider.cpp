@@ -6,6 +6,7 @@
 #include "material_marks.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QColor>
 #include <QElapsedTimer>
@@ -20,6 +21,7 @@
 #include <QTransform>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QtEndian>
 #include <QtGlobal>
 #include <QtQml/QQmlApplicationEngine>
 
@@ -34,6 +36,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <string>
 
 namespace dae_qt {
@@ -362,6 +366,109 @@ QImage cachedThumbnailImage(const ThumbnailImage& cached)
     return borrowed.isNull() ? QImage() : borrowed.copy();
 }
 
+constexpr qint64 kCacheHeaderBytes = 20;
+constexpr quint32 kCacheFlagPremultiplied = 1;
+constexpr quint32 kCacheFlagBgra = 2;
+constexpr quint32 kCacheMaxEdge = 8192;
+
+/// Keeps the mmap'ed DAE1 file alive until the last QImage copy is destroyed.
+/// QFile takes any remaining mapping down when it is destroyed; unmapping
+/// explicitly keeps that true even if the object is reused later.
+struct MappedCacheFile {
+    QFile file;
+    uchar* mapping = nullptr;
+
+    explicit MappedCacheFile(const QString& path)
+        : file(path)
+    {
+    }
+
+    ~MappedCacheFile()
+    {
+        if (mapping != nullptr && file.isOpen())
+            file.unmap(mapping);
+    }
+};
+
+void releaseMappedCacheFile(void* info)
+{
+    delete static_cast<MappedCacheFile*>(info);
+}
+
+/// Maps a DAE1 entry straight into a QImage instead of reading its pixels into
+/// a Rust Vec and copying them across the bridge. Everything the Rust reader
+/// validates is checked here too: magic, geometry, flags and exact length. A
+/// miss or malformed file returns a null image so the Rust path can answer
+/// (and, for corruption, still report the same miss).
+QImage loadMappedCachedThumbnail(const QString& path, int dimension,
+                                 qint64 modifiedMs, qint64 sourceSize,
+                                 const char* decoderVersion)
+{
+    if (modifiedMs < 0 || sourceSize <= 0)
+        return {};
+    const rust::String entry = dae_qt_cached_image_path(
+        path.toStdString(), dimension, modifiedMs, sourceSize, decoderVersion);
+    if (entry.empty())
+        return {};
+    const QString cachePath =
+        QString::fromUtf8(entry.data(), qsizetype(entry.size()));
+    auto owner = std::make_unique<MappedCacheFile>(cachePath);
+    if (!owner->file.open(QIODevice::ReadOnly))
+        return {};
+    const qint64 fileSize = owner->file.size();
+    if (fileSize < kCacheHeaderBytes)
+        return {};
+    uchar header[kCacheHeaderBytes];
+    if (owner->file.read(reinterpret_cast<char*>(header), kCacheHeaderBytes)
+        != kCacheHeaderBytes)
+        return {};
+    if (std::memcmp(header, "DAE1", 4) != 0)
+        return {};
+    const quint32 width = qFromLittleEndian<quint32>(header + 4);
+    const quint32 height = qFromLittleEndian<quint32>(header + 8);
+    const quint32 stride = qFromLittleEndian<quint32>(header + 12);
+    const quint32 flags = qFromLittleEndian<quint32>(header + 16);
+    if ((flags & ~(kCacheFlagPremultiplied | kCacheFlagBgra)) != 0
+        || width == 0 || height == 0 || width > kCacheMaxEdge
+        || height > kCacheMaxEdge || stride != width * 4)
+        return {};
+    const quint64 expected = quint64(stride) * quint64(height);
+    if (quint64(fileSize) != quint64(kCacheHeaderBytes) + expected)
+        return {};
+    uchar* base = owner->file.map(0, fileSize);
+    if (base == nullptr)
+        return {};
+    owner->mapping = base;
+    const bool premultiplied = (flags & kCacheFlagPremultiplied) != 0;
+    const bool bgra = (flags & kCacheFlagBgra) != 0;
+    const QImage::Format format = bgra
+        ? (premultiplied ? QImage::Format_ARGB32_Premultiplied
+                         : QImage::Format_ARGB32)
+        : (premultiplied ? QImage::Format_RGBA8888_Premultiplied
+                         : QImage::Format_RGBA8888);
+    // The header is 20 bytes, so the pixel start is 4-byte aligned on a
+    // page-aligned mapping, which is what QImage requires.
+    QImage image(base + kCacheHeaderBytes, int(width), int(height),
+                 qsizetype(stride), format, releaseMappedCacheFile, owner.get());
+    if (image.isNull())
+        return {};
+    owner.release();
+    return image;
+}
+
+/// The original Rust read-and-copy cache path, kept as the fallback for files
+/// QFile cannot map and as the baseline the mapped path is benchmarked against.
+QImage loadCachedThumbnailCopy(const QString& path, int dimension,
+                               qint64 modifiedMs, qint64 sourceSize,
+                               const char* decoderVersion = kThumbnailCacheVersion)
+{
+    if (modifiedMs < 0 || sourceSize <= 0)
+        return {};
+    const ThumbnailImage cached = dae_qt_load_cached_image(
+        path.toStdString(), dimension, modifiedMs, sourceSize, decoderVersion);
+    return cachedThumbnailImage(cached);
+}
+
 /// Reads a final-size in-process thumbnail from the private DAE1 disk cache.
 /// The source mtime/size and decoder version are part of the key, so an
 /// edited file never serves the old frame.
@@ -371,9 +478,30 @@ QImage loadCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs
 {
     if (modifiedMs < 0 || sourceSize <= 0)
         return {};
-    const ThumbnailImage cached = dae_qt_load_cached_image(
-        path.toStdString(), dimension, modifiedMs, sourceSize, decoderVersion);
-    return cachedThumbnailImage(cached);
+    QImage mapped = loadMappedCachedThumbnail(
+        path, dimension, modifiedMs, sourceSize, decoderVersion);
+    if (!mapped.isNull())
+        return mapped;
+    return loadCachedThumbnailCopy(
+        path, dimension, modifiedMs, sourceSize, decoderVersion);
+}
+
+/// Scales a thumbnail for the grid. Qt's smooth scaler wants premultiplied
+/// pixels; handing it a straight-alpha image makes it convert to premultiplied
+/// and back on every call (0.61 ms vs 0.12 ms for 1024² -> 256² here).
+/// Converting once and keeping the premultiplied result also matches what the
+/// scene graph and the DAE1 cache store anyway.
+QImage scaleThumbnail(const QImage& image, int dimension)
+{
+    if (image.isNull()
+        || (image.width() <= dimension && image.height() <= dimension))
+        return image;
+    const QImage premultiplied =
+        image.format() == QImage::Format_ARGB32_Premultiplied
+        ? image
+        : image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    return premultiplied.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                                Qt::SmoothTransformation);
 }
 
 /// Stores a final-size in-process thumbnail in the private DAE1 disk cache.
@@ -497,11 +625,7 @@ QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& 
             reader.setScaledSize(target);
     }
     QImage image = reader.read();
-    if (!image.isNull()
-        && (image.width() > dimension || image.height() > dimension)) {
-        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                             Qt::SmoothTransformation);
-    }
+    image = scaleThumbnail(image, dimension);
     if (image.isNull())
         return {};
     if (diskCacheable)
@@ -581,11 +705,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
                 image = reader.read();
             }
 
-            if (!image.isNull()
-                && (image.width() > dimension || image.height() > dimension)) {
-                image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                                     Qt::SmoothTransformation);
-            }
+            image = scaleThumbnail(image, dimension);
             if (!image.isNull())
                 storeCachedThumbnail(path, dimension, modifiedMs, sourceSize, image);
         }
@@ -610,11 +730,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
                     reader.setScaledSize(target);
             }
             image = reader.read();
-            if (!image.isNull()
-                && (image.width() > dimension || image.height() > dimension)) {
-                image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                                     Qt::SmoothTransformation);
-            }
+            image = scaleThumbnail(image, dimension);
         } else if (!thumbnail.bytes.empty()) {
             if (thumbnail.raw) {
                 image = dae_qt::raw_image(
@@ -629,11 +745,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
         }
     }
 
-    if (!image.isNull()
-        && (image.width() > dimension || image.height() > dimension)) {
-        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                             Qt::SmoothTransformation);
-    }
+    image = scaleThumbnail(image, dimension);
 
     if (image.isNull())
         return {};
@@ -1149,12 +1261,7 @@ QImage renderPngWithQtReader(const QString& path, int dimension)
             reader.setScaledSize(target);
     }
     QImage image = reader.read();
-    if (!image.isNull()
-        && (image.width() > dimension || image.height() > dimension)) {
-        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                             Qt::SmoothTransformation);
-    }
-    return image;
+    return scaleThumbnail(image, dimension);
 }
 
 QImage renderPngForBench(const QString& path, int dimension, bool native)
@@ -1164,11 +1271,7 @@ QImage renderPngForBench(const QString& path, int dimension, bool native)
     QImage image = decodePngNative(path);
     if (image.isNull())
         return renderPngWithQtReader(path, dimension);
-    if (image.width() > dimension || image.height() > dimension) {
-        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
-                             Qt::SmoothTransformation);
-    }
-    return image;
+    return scaleThumbnail(image, dimension);
 }
 
 double medianMs(QVector<double> samples)
@@ -1257,6 +1360,79 @@ rust::String dae_qt_benchmark_png_thumbnail_directory_rs(
             .arg(nativeMedian, 0, 'f', 2)
             .arg(change, 0, 'f', 1)
             .arg(mismatches);
+    const QByteArray utf8 = report.toUtf8();
+    return rust::String(utf8.constData(), size_t(utf8.size()));
+}
+
+rust::String dae_qt_benchmark_thumbnail_cache_rs(
+    rust::Str path, int dimension, std::int64_t modifiedMs,
+    std::int64_t sourceSize, rust::Str decoderVersion, int rounds)
+{
+    if (rounds <= 0)
+        return rust::String("invalid rounds");
+    const QString file = QString::fromUtf8(path.data(), int(path.size()));
+    const std::string version(decoderVersion.data(), decoderVersion.size());
+    const char* decoder = version.c_str();
+
+    const QImage mapped = loadMappedCachedThumbnail(
+        file, dimension, modifiedMs, sourceSize, decoder);
+    const QImage copied = loadCachedThumbnailCopy(
+        file, dimension, modifiedMs, sourceSize, decoder);
+    const bool mappedLoaded = !mapped.isNull();
+    const bool copiedLoaded = !copied.isNull();
+    int mismatches = 0;
+    if (mappedLoaded && copiedLoaded) {
+        const QImage left = mapped.convertToFormat(QImage::Format_ARGB32);
+        const QImage right = copied.convertToFormat(QImage::Format_ARGB32);
+        if (left.size() != right.size()
+            || left.bytesPerLine() != right.bytesPerLine()
+            || std::memcmp(left.constBits(), right.constBits(),
+                           size_t(left.bytesPerLine()) * size_t(left.height()))
+                != 0) {
+            ++mismatches;
+        }
+    } else if (mappedLoaded != copiedLoaded) {
+        mismatches = 1;
+    }
+
+    QVector<double> mappedSamples;
+    QVector<double> copySamples;
+    mappedSamples.reserve(rounds);
+    copySamples.reserve(rounds);
+    for (int round = 0; round < rounds; ++round) {
+        QElapsedTimer timer;
+        if (round % 2 == 0) {
+            timer.start();
+            (void)loadMappedCachedThumbnail(file, dimension, modifiedMs,
+                                            sourceSize, decoder);
+            mappedSamples.append(timer.nsecsElapsed() / 1e6);
+            timer.restart();
+            (void)loadCachedThumbnailCopy(file, dimension, modifiedMs,
+                                          sourceSize, decoder);
+            copySamples.append(timer.nsecsElapsed() / 1e6);
+        } else {
+            timer.start();
+            (void)loadCachedThumbnailCopy(file, dimension, modifiedMs,
+                                          sourceSize, decoder);
+            copySamples.append(timer.nsecsElapsed() / 1e6);
+            timer.restart();
+            (void)loadMappedCachedThumbnail(file, dimension, modifiedMs,
+                                            sourceSize, decoder);
+            mappedSamples.append(timer.nsecsElapsed() / 1e6);
+        }
+    }
+    const QString report =
+        QStringLiteral(
+            "mapped_loaded=%1\n"
+            "rust_loaded=%2\n"
+            "pixel_mismatches=%3\n"
+            "mapped_median=%4 ms\n"
+            "rust_median=%5 ms")
+            .arg(mappedLoaded ? 1 : 0)
+            .arg(copiedLoaded ? 1 : 0)
+            .arg(mismatches)
+            .arg(medianMs(mappedSamples), 0, 'f', 4)
+            .arg(medianMs(copySamples), 0, 'f', 4);
     const QByteArray utf8 = report.toUtf8();
     return rust::String(utf8.constData(), size_t(utf8.size()));
 }

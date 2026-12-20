@@ -253,6 +253,10 @@ QImage decodeJpegExifThumbnail(const QString& path, int dimension)
 
     image = applyExifOrientation(image, embedded.orientation);
     if (qMax(image.width(), image.height()) != dimension) {
+        // SmoothTransformation is several times slower on straight-alpha
+        // images because Qt converts to premultiplied and back internally.
+        if (image.format() != QImage::Format_ARGB32_Premultiplied)
+            image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
                              Qt::SmoothTransformation);
     }

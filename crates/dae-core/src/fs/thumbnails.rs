@@ -168,6 +168,24 @@ pub fn extract_cached(path: &str, size: u32, modified: Option<SystemTime>) -> Op
     backend::extract(path, size, modified, true)
 }
 
+/// The DAE1 cache file for a final-size in-process thumbnail, if the key is
+/// valid and the cache root can be resolved.
+///
+/// The Qt provider maps this file directly and validates the 20-byte header
+/// itself instead of asking Rust to read the pixels across the bridge; keeping
+/// the key arithmetic here means both readers agree on every freshness input.
+pub fn cached_image_path(
+    path: &str,
+    dimension: u32,
+    modified_ms: i64,
+    source_size: u64,
+    decoder_version: &str,
+) -> Option<PathBuf> {
+    let key = cache::image_key(path, dimension, modified_ms, source_size, decoder_version)?;
+    let root = cache::cache_root()?;
+    Some(cache::entry_path(root, &key))
+}
+
 /// Loads a final-size thumbnail decoded in process from the private disk cache.
 ///
 /// `path`, the requested long edge, the source's mtime and size, and the

@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 5 轮）：终端 GPU 渲染、视频硬解与元数据批处理
 
-> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；P0-2 视频缩略图 raw/DAE1 与预览硬解验证已实施并实测（§7，硬解外部 ffmpeg 按实测改为 opt-in，DMA-BUF 零拷贝受 Qt GStreamer 后端限制）；P0-3 目录列举元数据已实测并部分实施（§8：`IORING_OP_STATX` 裸机实测无收益，未接入；Qt 本地流式列举懒元数据落地但默认关闭，通过设置页「文件列表 → 懒加载元数据」或 `DAE_LAZY_METADATA=1` opt-in，需要元数据的排序/过滤/分组回退 eager）；其余仍为待实施机会**
+> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；P0-2 视频缩略图 raw/DAE1 与预览硬解验证已实施并实测（§7，硬解外部 ffmpeg 按实测改为 opt-in，DMA-BUF 零拷贝受 Qt GStreamer 后端限制）；P0-3 目录列举元数据已实测并部分实施（§8：`IORING_OP_STATX` 裸机实测无收益，未接入；Qt 本地流式列举懒元数据落地但默认关闭，通过设置页「文件列表 → 懒加载元数据」或 `DAE_LAZY_METADATA=1` opt-in，需要元数据的排序/过滤/分组回退 eager）；P1-1/P1-3 已实施并实测（§9：DAE1 mmap 与预乘缩放、Unix mimalloc `override`；target-cpu=native 实测无收益保持通用发行包，`DAE_TARGET_CPU` 仅作 opt-in）；P1-2 复核为不适用（§9.2：浮层已使用顶层 `BackdropWindow` + 合成器原生窗口模糊，`Glass.qml` 无调用点，本轮 shader 原型已撤销、未改产品）**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–4 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -9,7 +9,7 @@
 > [`linux-performance-opportunities-round4.md`](linux-performance-opportunities-round4.md)）
 > 尚未覆盖、且能继续榨取 Linux 平台性能的方向。本轮重点是**原生 GPU API**
 > （Qt Quick 场景图 / QRhi 与原生纹理导入）和 **Linux 7.3 内核的批量元数据接口**。
-> 每一项先记录现状与根因，再列优化方案和验收方法；除 §6–§8 记录的实施与
+> 每一项先记录现状与根因，再列优化方案和验收方法；除 §6–§9 记录的实施与
 > 实测外，其余仍为规划，落地前按仓库惯例补 A/B 实测。
 >
 > 走查环境：AMD Ryzen 9 7940H（8C/16T，Radeon 780M）、Arch Linux、内核
@@ -26,9 +26,9 @@
 | **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **已实施并实测（§6）**：迁到 `QQuickItem` + 场景图节点（顶点色四边形、逐行字形节点共享图集、QRhi 纹理部分上传）；空闲闪烁 CPU 0.139 → 0.011 s，16 ms 脏行更新 CPU 3.82 → 0.31 s（独立 harness） |
 | **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **部分实施并实测（§7）**：视频缩略图经 `ffmpegthumbnailer -c rgb` 或 `ffmpeg -f rawvideo` 直出 BGRA 写 DAE1 缓存；默认 16×1080p/4K 8 线程池 142.5/217.4 → 130.0/214.8 ms（基本持平），无 `.thumbnailer` 的 ffmpeg fallback 16×4K 1925.3 → 1674.0 ms（−13%）、1 s 短片 487.6 → 480.3 ms；外部 VA-API/NVDEC 每进程初始化实测更慢（1080p 660 ms / 4K 2706 ms），保留 `DAE_THUMBNAIL_HWACCEL=1` opt-in；预览 GStreamer 已自动选 `nvh264dec`/`vah264dec`（3 s 4K 播放 CPU 3.10 → 1.75 s）；Qt 6.12 playbin 的 `soft-colorbalance+deinterlace`/`videoConvertScale` 强制系统内存，DMA-BUF 零拷贝未接入 |
 | **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **已实测并部分实施（§8）**：裸机 `IORING_OP_STATX` 无收益（35,803 条 16 线程 rayon `statx` 4.15 ms / CPU 53.7 ms vs `io_uring` 16 线程 5.46 ms / CPU 63–66 ms；120,000 条 14.08 vs 15.44 ms），未接入产品；懒元数据在 Qt 本地流式列举落地但默认关闭，设置页「文件列表 → 懒加载元数据」或 `DAE_LAZY_METADATA=1` opt-in（`d_type` 行先出、后台按 token 回填），35,803 `linux rows` 13.31 → 10.37 ms（−22%），流式完整 34.83 → 34.25 ms；120,000 41.54 → 30.65 ms（−26%），流式完整 101.93 → 99.93 ms（−2%，进程 CPU +18–22%），按元数据排序/过滤/分组回退 eager |
-| **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **待实施**：C++ 直接 `mmap` DAE1 文件并包装 `QImage`；CPU 缩放先测 SIMD 方案，网格缩略图不做 GPU 全图上传 |
-| **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **待实施**：半分辨率/单 pass 双 Kawase 自定义 QRhi shader；静态场景冻结抓取；窗口背景继续交给 Wayland 合成器模糊 |
-| **P1-3** | mimalloc 只覆盖 Rust；Qt/QML 分配仍走 glibc；Rust 与 C++ bridge 均未设 `target-cpu` | `apps/dae/src/main.rs:21`、`crates/dae-qt/build.rs:83` | **待实施**：先 `LD_PRELOAD` libmimalloc A/B，再评估 `mimalloc` 的 `override` feature；本机自编试 `target-cpu=native`，发行包用 `x86-64-v3` 或运行时分派 |
+| **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **已实施并实测（§9.1）**：C++ 按 Rust 暴露的缓存路径直接 `QFile::map` 并校验 DAE1 头，用 cleanup 持有 mapping 包装 `QImage`，失败回退 Rust 读取；命中 0.023 vs 0.060 ms（2.6×）；平滑缩放先转 `ARGB32_Premultiplied`（0.61 → 0.19 ms，3.2×，像素等价）；8 张 1024² PNG 批量 `pixel_mismatches=0` |
+| **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **不适用（§9.2）**：复核时浮层已全部迁到 `BackdropWindow` 顶层窗口，窗口模糊由合成器 `ext-background-effect-v1` / Windows Acrylic / macOS vibrancy 处理；`Glass.qml` 无任何实例引用，本轮 shader 原型已撤销，仅记录结论 |
+| **P1-3** | mimalloc 只覆盖 Rust；Qt/QML 分配仍走 glibc；Rust 与 C++ bridge 均未设 `target-cpu` | `apps/dae/src/main.rs:21`、`crates/dae-qt/build.rs:83` | **已实测并实施（§9.3）**：Unix 启用 mimalloc `override`（符号已验证导出），120k 目录首屏/首列表 −5.7%/−6.0%、CPU −2.1%，代价 RSS +19%；`LD_PRELOAD` 无 CPU 收益且 RSS +21%；`target-cpu=native`（Rust+C++）实测无收益，发行包保持通用 ABI，新增 `DAE_TARGET_CPU` opt-in |
 | **P2** | `m3_items.cpp` 每动画帧新建几何节点；`inotify` 固定 75 ms 合并；挂载表解析 `/proc/self/mountinfo` | `crates/dae-qt/cpp/m3_items.cpp:348,490`、`crates/dae-core/src/fs/local/linux_watch.rs`、`crates/dae-core/src/fs/mount_info.rs` | 复用节点/几何；自适应合并窗口；`statmount` / `listmount`（Linux 6.8+）；均为小项，按 profiling 决定 |
 
 ## 1. 已落地基线与已否决方向（不重复建议）
@@ -247,6 +247,12 @@
 
 ### P1-2 `Glass.qml` 模糊的 GPU 路径
 
+> **2026-12-20 复核：不适用，已撤销。** `Glass.qml` 在 `28aef27`（菜单迁顶层窗口 +
+> 原生 behind-window blur）和 `e1a1b4e`（所有浮层统一到 `BackdropWindow`）之后已无
+> 任何 QML 调用点；真实模糊由合成器/系统完成（Wayland
+> `ext-background-effect-v1`、Windows Acrylic、macOS vibrancy），不需要也不会执行
+> 本节的 `ShaderEffectSource`/`MultiEffect` 路径。下面的方案仅保留为历史记录。
+
 #### 现状与根因
 
 - [`Glass.qml:138-146`](../../qml/Glass.qml#L138) 用 `ShaderEffectSource` 把整个
@@ -323,8 +329,9 @@
    再做进程内解码与 DMA-BUF 零拷贝。
 3. **P0-3 批量 `statx`**：在裸机上补 `io_uring` harness（不要用 WSL2 基线），
    确认收益后再决定是否叠加懒元数据。
-4. **P1**：DAE1 mmap、`Glass.qml` shader、mimalloc / target-cpu A/B 按 profiling
-   结果排序。
+4. **P1（§9 已收口）**：DAE1 mmap、mimalloc `override` 与 target-cpu A/B 已落地；
+   target-cpu=native 无收益，仅保留 `DAE_TARGET_CPU` opt-in；`Glass.qml` 的 shader
+   路径经复核已不适用（实际是顶层 `BackdropWindow` 的原生合成器模糊），原型已撤销。
 
 验证入口（沿用仓库已有脚本/基准，不新增全量慢测）：
 
@@ -614,3 +621,148 @@ crawl**，也不新增依赖；`DT_UNKNOWN` 仍走既有 rayon `statx` 回退。
 | `cargo test -p dae-qt --lib` | 313 passed / 10 ignored；新增 `lazy_metadata_round_trips_through_the_document`、`lazy_metadata_is_opt_in_via_exactly_one`、`lazy_metadata_gate_is_opt_in_and_default_view_only` 与 `lazy_metadata_updates_fill_pending_rows_and_ignore_loaded_ones` |
 | `cargo check -p dae-qt --lib`、`cargo build -p dae-app` | 通过 |
 | `XDG_*` 隔离启动 `target/debug/dae /home/melaine/dae-listing-bench/big`（`DAE_LOG=info`，8 s） | 窗口保持运行，无 panic/崩溃；环境无截图工具，未做截图逐像素核对 |
+
+## 9. P1 实施与实测记录（2026-12-20）
+
+### 9.1 P1-1 DAE1 mmap 零拷贝与预乘缩放
+
+**改动**：
+
+- [`crates/dae-core/src/fs/thumbnails/cache.rs`](../../crates/dae-core/src/fs/thumbnails/cache.rs)、
+  [`thumbnails.rs`](../../crates/dae-core/src/fs/thumbnails.rs)：抽出 `entry_path()`，
+  新增 `cached_image_path()` 让调用方拿到与 `read_entry`/`write_entry` 完全一致的
+  `.rgba` 路径；键仍由 path/边长/mtime/size/decoder version 的 MD5 决定。
+- [`crates/dae-qt/src/icons.rs`](../../crates/dae-qt/src/icons.rs)：桥接
+  `dae_qt_cached_image_path`；新增 `reports_mapped_thumbnail_cache_hit` 忽略测试
+  （`dae_qt_benchmark_thumbnail_cache_rs` 对比 mmap 与 Rust 读取的像素/耗时，并验证
+  截断、坏 magic、mtime 变化都回退为 miss）。
+- [`crates/dae-qt/cpp/image_provider.cpp`](../../crates/dae-qt/cpp/image_provider.cpp)：
+  - `loadMappedCachedThumbnail()` 打开缓存文件，校验 20 字节 DAE1 头（magic、
+    width/height ≤ 8192、stride == width×4、flags 仅 bit 0/1、文件长度精确等于
+    头 + stride×height），`QFile::map(0, size)` 后用带 cleanup 回调的 `QImage`
+    包住 `base + 20`；cleanup 结构持有 `QFile` 并在最后一个 QImage 副本销毁时
+    `unmap`。映射几何/权限失败或内容损坏时回退原 Rust 读取路径
+    （`loadCachedThumbnailCopy`）。
+  - `scaleThumbnail()` 统一所有缩放点（PNG/JPEG/系统缩略图/远程）：超过目标尺寸
+    时先 `convertToFormat(QImage::Format_ARGB32_Premultiplied)` 再
+    `scaled(..., SmoothTransformation)`，避免 Qt 对 straight-alpha 图像每次缩放
+    先转预乘再转回；缓存与场景图本来就消费预乘像素。
+  - [`jpeg_thumbnail.cpp`](../../crates/dae-qt/cpp/jpeg_thumbnail.cpp) 的 EXIF
+    缩略图缩放同样先转预乘。
+- 未新增依赖：评估了 `fast_image_resize` 一类 SIMD 缩放库，但 Qt 自身的
+  premultiplied 平滑缩放在本机已经很快（见下），为缩放新增跨语言依赖/缓存版本
+  迁移不划算；网格缩略图不做 GPU 全图上传（带宽比 CPU 缩放更差）的结论保持。
+
+**实测**（本机 Ryzen 9 7940H，release，QT 6.12.1）：
+
+| 项目 | 改动前/直通 | 改动后 | 变化 |
+|---|---:|---:|---:|
+| 256×256 DAE1 命中单张（`reports_mapped_thumbnail_cache_hit`，200 轮中位） | 0.0597 ms（Rust 读 + 整图 copy） | **0.0229 ms**（mmap 包装） | **2.6×** |
+| 1024×1024 RGBA8888 → 256×256 `SmoothTransformation`（独立 C++/Qt 微基准） | 0.613 ms | **0.188 ms**（convert 0.097 + scale 0.12；若已是预乘直接 scale 0.121 ms） | **3.3×** |
+| 8×1024² PNG 目录 `reports_png_thumbnail_decode_cost`（release，Qt reader vs Rust PNG） | Qt 58.43 ms | **native 50.15 ms** | −14.2%，`pixel_mismatches=0` |
+
+- 像素：`reports_png_thumbnail_decode_cost` 对 8 张 PNG（含半透明 alpha）断言
+  `pixel_mismatches=0`；独立微基准把 straight 直缩输出与预乘路径输出都转
+  `ARGB32` 后逐字节相等。缓存版本保持 `image-v1`：新条目以 `premultiplied+bgra`
+  标志存盘，旧条目的 straight 编码仍可读且显示等价。
+- `reports_mapped_thumbnail_cache_hit`（release）输出
+  `mapped_loaded=1 rust_loaded=1 pixel_mismatches=0`，随后把同一缓存文件截断、
+  改坏 magic、改 mtime 后都得到 `mapped_loaded=0 rust_loaded=0`（无崩溃）。
+- 未做：没有生成 1,200 张图片的网格滚动整机 A/B（环境无截图/输入自动化工具，
+  且缓存镜像已由上述单张/像素/损坏测试覆盖）；网格滚动收益应按 2.6× 命中路径与
+  3.3× 缩放路径在真实图片目录复测。
+
+### 9.2 P1-2 复核：`Glass.qml` 已是死代码，原生窗口模糊才是实际路径
+
+**结论**：本项提出的 `Glass.qml` 模糊路径在当前产品中**不会被实例化**，因此优化
+它没有任何用户可见效果；本轮原计划在此项下的实现已全部撤销（`qml/Glass.qml`
+恢复原状，新增的 `glass.frag`/`glass_blur.frag` 与 `.qsb` 已删除，`apps/dae/build.rs`
+对应资源条目已移除）。
+
+**核实**：
+
+- `grep` 全仓 QML 没有任何 `Glass { ... }` 实例；`qml/Menu.qml`、`ToolTip.qml`、
+  `Dialog.qml` 等浮层在 `28aef27`/`e1a1b4e` 后已统一迁到顶层
+  [`qml/BackdropWindow.qml`](../../qml/BackdropWindow.qml)。`Glass.qml` 仍留在
+  `apps/dae/build.rs` 的 QML 资源列表里，但从未被加载。
+- 实际模糊请求走 `BackdropWindow.qml::syncBackdrop()` →
+  `Shell.applyBackdropTone()` → [`crates/dae-qt/cpp/window.h`](../../crates/dae-qt/cpp/window.h)
+  的 `dae_qt_apply_popup_backdrop_tone()`：
+  - Wayland：`ext-background-effect-v1` 的 `set_blur_region`，由合成器在窗口表面
+    背后做模糊（并支持圆角 plate 区域与 `popupShadowMargin` 内缩）；
+  - Windows：DWM Acrylic（`SetWindowCompositionAttribute`）或 DWM blur behind；
+  - macOS：原生 `NSVisualEffectView` 物化；不可用时
+    `BackdropWindow` 回退纯色 `solidFallback`。
+  `Theme.glassEnabled` 仍被 `BackdropWindow.blurRequested` 和 `Menu.qml` 的
+  `onGlassEnabledChanged` 使用，控制是否请求原生模糊；`Theme.glassTint` 仍作为
+  浮层 veil 使用。
+- 之前用独立 QML harness 把旧/新 `Glass.qml` 单独渲染出的 CPU/截图数据只能证明
+  那个未使用组件自身 shader 的行为，**不能代表应用路径**，不再作为 P1-2 的收益
+  依据。若未来确实要恢复窗口内浮层模糊（例如嵌入式 overlay 不走顶层窗口），再按
+  §3 的方案重新设计；当前原生路径已由合成器处理，不需要窗口内重复模糊。
+- 未改动遗留的 `qml/Glass.qml`/`Theme.glassEdge`/`Theme.glassHighlight`/
+  `daeGlassScene` 标记（它们仍是无调用点的历史死代码，删除属于独立清理，避免在
+  本轮性能任务中顺手删除未请求的 UI 代码）。
+
+### 9.3 P1-3 Qt 侧分配器与编译目标
+
+**改动**：
+
+- [`apps/dae/Cargo.toml`](../../apps/dae/Cargo.toml)：Unix 目标启用
+  `mimalloc = { version = "0.1", default-features = false, features = ["override"] }`，
+  Windows 保持原配置（prebuilt Qt DLL 从 `ucrtbase.dll` 导入 `malloc`，静态库
+  override 触达不到，只受益于 Rust 的 `#[global_allocator]`）。`override` 同时
+  导出 `malloc/free/calloc/realloc`，Qt/QML 与 C++ bridge 现在和 Rust 共用一个
+  mimalloc 堆；`nm -D target/release/dae` 确认 `T malloc/free/calloc/realloc`。
+- [`crates/dae-qt/build.rs`](../../crates/dae-qt/build.rs)、
+  [`apps/dae/build.rs`](../../apps/dae/build.rs)：新增 `DAE_TARGET_CPU` 环境变量
+  （opt-in，`-march=<cpu>`/`-mtune=<cpu>` 仅对 GCC/Clang；MSVC 忽略并 warning），
+  与 `RUSTFLAGS="-C target-cpu=<cpu>"` 配合用于本机/发行包实验；默认构建仍为通用
+  x86-64 ABI。
+- `apps/dae/src/main.rs` 注释更新：说明 Unix 上 override 覆盖范围与 Windows 的
+  限制。
+
+**实测**（release，`DAE_QML_AOT=1`，同一二进制/同一隔离 `XDG_*` 环境交替运行，
+每项 5 次中位数；目录为 `/home/melaine/dae-listing-bench/huge` 120,000 条，
+另测 100 条小目录）：
+
+| 条件（同批交替） | `first-frame` | `qml-first-list` | 进程 CPU | 峰值 RSS |
+|---|---:|---:|---:|---:|
+| 基线（Rust mimalloc + glibc，通用 ABI） | 815.2 ms | 882.9 ms | 1.49 s | 538 MB |
+| `LD_PRELOAD=libmimalloc.so`（基线二进制） | 801.6 ms | 865.5 ms | 1.49 s | 652 MB（+21%） |
+| **Unix `override`（本次实现）** | **772.7 ms** | **832.1 ms** | **1.46 s** | 617 MB（+15%） |
+
+- 第二组交替测量（基线 / override / `target-cpu=native`，各 5 次）：基线
+  `first-frame` 770.2 ms / 首列表 829.3 ms / CPU 1.41 s / RSS 515 MB；override
+  **723.7 / 781.9 ms（−6.0% / −5.7%）/ 1.38 s（−2.1%）** / RSS 612 MB（+19%）；
+  `target-cpu=native` 761.9 / 813.1 ms / 1.44 s / RSS 618 MB。
+- 第三组 7 次交替测量同样方向：override 首列表 854.6 ms vs 基线 915.5 ms
+  （−6.7%），CPU 1.50 vs 1.58 s（−4.9%），RSS 621 vs 546 MB（+13.8%）。
+  100 条小目录上 override `first-frame` 612 vs 666 ms、首列表 664 vs 730 ms
+  （−8~9%）、CPU 0.66 vs 0.72 s（−8%），RSS 509 vs 395 MB（+29%）。
+- `LD_PRELOAD` 只覆盖 C++/Qt 的 libc malloc，与 Rust 的静态 mimalloc 形成两个堆：
+  CPU 没有稳定收益（1.49 vs 1.49 s），RSS 多 21%，因此不作为最终方案；它的符号
+  兼容性（Qt 平台/图像插件正常加载、启动无崩溃）已验证。
+- 调参观察：`MIMALLOC_PURGE_DELAY=0`+`MIMALLOC_ARENA_EAGER_COMMIT=0` 可把 100 条
+  小目录 RSS 压到 402 MB（接近基线 395 MB），但首列表收益从 −9% 收窄到 −5%；
+  默认保持 mimalloc 默认值以换取启动/列表延迟，RSS 代价记录在此。
+- `target-cpu=native`：`objdump -d` 中 `vpermd/vfmadd/vzeroupper` 计数从 391 →
+  70,793，确认 Rust 与 C++ bridge 都吃到 AVX-512/FMA；但交替实测没有墙钟/CPU
+  收益（首列表 813 vs override 782 ms，CPU 1.44 vs 1.38 s，RSS +20%），因此不把
+  `x86-64-v3` 设为发行默认（不抬高最低 CPU 要求），只保留 `DAE_TARGET_CPU`
+  opt-in。
+- 未做：应用内滚动整机 CPU（无输入自动化工具）；启动/列举/排序/QML 创建（首帧与
+  首列表 mark）已由上述同机交替测量覆盖。
+
+**验证汇总**：
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib fs::thumbnails -- --test-threads=1` | 34 passed / 3 ignored |
+| `cargo test -p dae-qt --lib` | 313 passed / 11 ignored |
+| `XDG_CACHE_HOME=... cargo test -p dae-qt --lib --release -- --ignored --nocapture reports_mapped_thumbnail_cache_hit` | 1 passed；输出见 §9.1 |
+| `DAE_PNG_THUMB_BENCH=... cargo test -p dae-qt --lib --release -- --ignored --nocapture reports_png_thumbnail_decode_cost` | 1 passed；`pixel_mismatches=0` |
+| `DAE_QML_LINT=1 DAE_QML_TYPEC=1 cargo check -p dae-app` | 通过 |
+| `DAE_QML_AOT=1 cargo build --release -p dae-app` | 通过（P1-2 撤销后 QML 资源恢复为仅 `shimmer.frag.qsb`） |
+| 全仓 `grep Glass` / `BackdropWindow` 核实 | 见 §9.2：`Glass.qml` 无调用点，原生 `BackdropWindow` 模糊路径为实际实现 |
+| release 二进制隔离 `XDG_*` 启动（120,000/100 条目录） | 无 panic/崩溃；override 的 `malloc/free` 符号导出已确认 |

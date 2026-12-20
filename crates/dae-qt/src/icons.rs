@@ -87,6 +87,20 @@ pub mod ffi {
             dimension: i32,
             rounds: i32,
         ) -> String;
+
+        /// Times a mapped DAE1 cache hit against the Rust read-and-copy path and
+        /// checks their pixels match. Used by the ignored benchmark in this
+        /// module.
+        #[namespace = "dae_qt"]
+        #[rust_name = "benchmark_thumbnail_cache"]
+        fn dae_qt_benchmark_thumbnail_cache_rs(
+            path: &str,
+            dimension: i32,
+            modified_ms: i64,
+            source_size: i64,
+            decoder_version: &str,
+            rounds: i32,
+        ) -> String;
     }
 
     extern "Rust" {
@@ -139,6 +153,17 @@ pub mod ffi {
             source_size: i64,
             decoder_version: &str,
         ) -> ThumbnailImage;
+
+        /// Where the DAE1 entry for an in-process thumbnail lives, so the Qt
+        /// provider can map it directly. Empty when the key is invalid or the
+        /// cache root cannot be resolved.
+        fn dae_qt_cached_image_path(
+            path: &str,
+            dimension: i32,
+            modified_ms: i64,
+            source_size: i64,
+            decoder_version: &str,
+        ) -> String;
 
         /// Stores final-size RGBA8/BGRA8 pixels in the same private DAE1 cache.
         /// Best-effort: an unwritable cache directory is silent.
@@ -431,6 +456,28 @@ fn dae_qt_render_system_thumbnail(
             bgra,
         },
     }
+}
+
+fn dae_qt_cached_image_path(
+    path: &str,
+    dimension: i32,
+    modified_ms: i64,
+    source_size: i64,
+    decoder_version: &str,
+) -> String {
+    let (Ok(dimension), Ok(source_size)) = (u32::try_from(dimension), u64::try_from(source_size))
+    else {
+        return String::new();
+    };
+    dae_core::fs::thumbnails::cached_image_path(
+        path,
+        dimension,
+        modified_ms,
+        source_size,
+        decoder_version,
+    )
+    .and_then(|entry| entry.to_str().map(str::to_owned))
+    .unwrap_or_default()
 }
 
 fn dae_qt_load_cached_image(
@@ -859,6 +906,74 @@ mod tests {
             0,
             "and it was served from the cache, not produced again"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints mapped DAE1 cache hit timings; run with a throwaway XDG_CACHE_HOME"]
+    fn reports_mapped_thumbnail_cache_hit() {
+        let source = format!(
+            "/tmp/dae-thumbnail-cache-bench-{}.png",
+            std::process::id()
+        );
+        let width = 256u32;
+        let height = 256u32;
+        let stride = width * 4;
+        let pixels: Vec<u8> = (0..stride * height)
+            .map(|index| (index.wrapping_mul(31).wrapping_add(7)) as u8)
+            .collect();
+        let modified = 1_700_000_000_000i64;
+        let size = 4_096u64;
+        dae_core::fs::thumbnails::store_cached_image(
+            &source,
+            256,
+            modified,
+            size,
+            "image-v1",
+            width,
+            height,
+            stride,
+            true,
+            true,
+            &pixels,
+        );
+        let report =
+            ffi::benchmark_thumbnail_cache(&source, 256, modified, size as i64, "image-v1", 200);
+        println!("{report}");
+        assert!(report.contains("mapped_loaded=1"), "{report}");
+        assert!(report.contains("rust_loaded=1"), "{report}");
+        assert!(report.contains("pixel_mismatches=0"), "{report}");
+
+        let entry = dae_core::fs::thumbnails::cached_image_path(
+            &source, 256, modified, size, "image-v1",
+        )
+        .expect("cache entry path");
+        let valid = std::fs::read(&entry).expect("read cache entry");
+
+        std::fs::write(&entry, &valid[..valid.len() - 1]).expect("truncate cache entry");
+        let truncated =
+            ffi::benchmark_thumbnail_cache(&source, 256, modified, size as i64, "image-v1", 2);
+        assert!(truncated.contains("mapped_loaded=0"), "{truncated}");
+        assert!(truncated.contains("rust_loaded=0"), "{truncated}");
+
+        let mut broken = valid.clone();
+        broken[0] = b'X';
+        std::fs::write(&entry, &broken).expect("corrupt cache entry");
+        let corrupt =
+            ffi::benchmark_thumbnail_cache(&source, 256, modified, size as i64, "image-v1", 2);
+        assert!(corrupt.contains("mapped_loaded=0"), "{corrupt}");
+        assert!(corrupt.contains("rust_loaded=0"), "{corrupt}");
+
+        let newer = ffi::benchmark_thumbnail_cache(
+            &source,
+            256,
+            modified + 1,
+            size as i64,
+            "image-v1",
+            2,
+        );
+        assert!(newer.contains("mapped_loaded=0"), "{newer}");
+        assert!(newer.contains("rust_loaded=0"), "{newer}");
     }
 
     #[cfg(target_os = "linux")]

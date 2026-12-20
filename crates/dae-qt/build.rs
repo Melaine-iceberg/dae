@@ -259,6 +259,36 @@ fn apply_cxx_profile(cc: &mut cc::Build) {
     }
 }
 
+/// Opt-in target CPU for the C++ half of the bridge, matching what
+/// `RUSTFLAGS="-C target-cpu=<cpu>"` does for Rust. The shipped build stays on
+/// the baseline ABI unless a packaging job or local benchmark asks for more
+/// (e.g. `native` or `x86-64-v3`); MSVC has no `-march` equivalent, so it is
+/// ignored with a warning rather than passed through.
+fn apply_cxx_target_cpu(cc: &mut cc::Build) {
+    println!("cargo:rerun-if-env-changed=DAE_TARGET_CPU");
+    let Some(cpu) = std::env::var_os("DAE_TARGET_CPU").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let cpu = cpu.to_string_lossy();
+    let compiler = cc.get_compiler();
+    if compiler.is_like_msvc() && !compiler.is_like_clang_cl() {
+        println!(
+            "cargo:warning=DAE_TARGET_CPU={cpu} is ignored: MSVC has no -march flag"
+        );
+        return;
+    }
+    let march = format!("-march={cpu}");
+    if !cc.is_flag_supported(&march).unwrap_or(false) {
+        println!("cargo:warning=C++ compiler does not accept {march}; DAE_TARGET_CPU ignored");
+        return;
+    }
+    cc.flag(&march);
+    let mtune = format!("-mtune={cpu}");
+    if cc.is_flag_supported(&mtune).unwrap_or(false) {
+        cc.flag(&mtune);
+    }
+}
+
 fn compiler_llvm_major(compiler: &cc::Tool) -> Option<u32> {
     let output = Command::new(compiler.path()).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -450,6 +480,7 @@ fn main() {
     build.file(&terminal_shaders);
 
     apply_cxx_profile(&mut build);
+    apply_cxx_target_cpu(&mut build);
 
     let qml_profile = std::env::var_os("DAE_QML_PROFILE").is_some_and(|value| !value.is_empty());
     if std::env::var("PROFILE").as_deref() == Ok("debug") || qml_profile {

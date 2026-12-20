@@ -24,6 +24,7 @@
 #include <QQuickImageProvider>
 #include <QString>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 
 #include "rust/cxx.h"
@@ -128,6 +129,14 @@ void dae_qt_register_glyph_provider_ptr(std::size_t enginePtr);
 rust::String dae_qt_benchmark_png_thumbnail_directory_rs(rust::Str directory,
                                                          int dimension,
                                                          int rounds);
+
+/// Compares and times a mapped DAE1 cache hit against the Rust
+/// read-and-copy path; used by the ignored benchmark in icons.rs.
+rust::String dae_qt_benchmark_thumbnail_cache_rs(rust::Str path, int dimension,
+                                                 std::int64_t modifiedMs,
+                                                 std::int64_t sourceSize,
+                                                 rust::Str decoderVersion,
+                                                 int rounds);
 
 } // namespace dae_qt
 

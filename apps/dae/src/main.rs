@@ -12,11 +12,12 @@
 // crate that links the final executable. `dae-qt` and `dae-core` arrive as
 // rlibs, so declaring it there would make the shim a link-order dependency.
 //
-// Scope: this covers Rust-side allocations only. The QML engine, `QString`,
-// `QQuickItem` and the scene graph allocate inside the prebuilt Qt DLLs, whose
-// import tables point straight at `ucrtbase.dll` — a `malloc` symbol in this
-// binary cannot intercept them. That is acceptable because the measured win was
-// never on the Qt side: it is the directory enumeration in `dae-core`.
+// Scope: this is the Rust half. On Unix, `mimalloc`'s `override` feature also
+// exports `malloc`/`free` from the same static archive, so Qt/QML and the C++
+// bridge allocate through the same mimalloc heap (see `apps/dae/Cargo.toml`).
+// On Windows the QML engine, `QString`, `QQuickItem` and the scene graph
+// allocate inside prebuilt Qt DLLs whose import tables point straight at
+// `ucrtbase.dll` — a `malloc` symbol in this binary cannot intercept them.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

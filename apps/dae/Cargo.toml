@@ -25,8 +25,18 @@ qtbridge = "0.4.1"
 # the note on `GLOBAL` in `src/main.rs`).
 #
 # `default-features = false` on purpose: `secure` adds a canary per allocation
-# and changes the very numbers the comment above quotes, and `override` targets
-# a `malloc` replacement that cannot reach the prebuilt Qt DLLs on Windows.
+# and changes the very numbers the comment above quotes.
+#
+# On Unix `override` also defines the libc `malloc`/`free` symbols, so Qt/QML
+# and the C++ bridge allocate from the same mimalloc heap as Rust. The static
+# archive's `#[used] mi_malloc` reference keeps the linker from dropping the
+# override. Windows keeps it off: the prebuilt Qt DLLs import `ucrtbase.dll`
+# directly and cannot see an executable's `malloc`, so only Rust benefits
+# there and the feature would just add a second set of symbols.
+[target.'cfg(unix)'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = ["override"] }
+
+[target.'cfg(windows)'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 
 [features]
