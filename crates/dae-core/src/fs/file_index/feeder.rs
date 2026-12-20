@@ -17,6 +17,8 @@
 
 use super::store::{Entry, Store};
 use crate::fs::local::ALWAYS_IGNORED;
+#[cfg(target_os = "linux")]
+use crate::fs::local::{LinuxDirIter, kind_of_mode};
 use crate::types::{display_name_from_path, path_to_string};
 #[cfg(target_os = "linux")]
 use ignore::WalkBuilder;
@@ -29,7 +31,11 @@ use notify::{Config, EventKindMask, RecommendedWatcher};
 use notify::{Event, RecursiveMode, Watcher};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
@@ -85,6 +91,7 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
         }
     };
     let root = path_to_string(&root_path);
+    #[cfg(not(target_os = "linux"))]
     let overrides = crawl_overrides(&root_path);
 
     let buffered = Arc::new(Mutex::new(Vec::with_capacity(UPSERT_BATCH)));
@@ -125,6 +132,32 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
                     }
 
                     let mut subdirectories = Vec::new();
+                    #[cfg(target_os = "linux")]
+                    let opened = {
+                        let directory_text = path_to_string(&directory);
+                        for_each_child(&directory, |name_bytes, is_dir| {
+                            let name = String::from_utf8_lossy(name_bytes).into_owned();
+                            let path_string = join_child_path(&directory_text, &name);
+                            let entry =
+                                entry_from_parts(path_string, name, directory_text.clone(), is_dir);
+                            let batch = {
+                                let mut buffered =
+                                    buffered.lock().expect("file index batch lock poisoned");
+                                buffered.push(entry);
+                                if buffered.len() >= UPSERT_BATCH {
+                                    std::mem::take(&mut *buffered)
+                                } else {
+                                    Vec::new()
+                                }
+                            };
+                            upsert_batch(store, &root, batch);
+
+                            if is_dir {
+                                subdirectories.push(directory.join(OsStr::from_bytes(name_bytes)));
+                            }
+                        })
+                    };
+                    #[cfg(not(target_os = "linux"))]
                     let opened = for_each_child(&directory, |path, is_dir| {
                         if overrides
                             .as_ref()
@@ -183,13 +216,16 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
     None
 }
 
-/// Calls `visit` for every child of `directory` with its full path and whether
-/// it is a directory. Returns `false` when the directory itself could not be
+/// Calls `visit` for every child of `directory` with its name and whether it
+/// is a directory. Returns `false` when the directory itself could not be
 /// opened; a child whose type cannot be read is skipped, as before.
 ///
 /// Windows walks through the shared `FindFirstFileExW` primitive: the find
 /// buffer already carries each child's attributes, so no `DirEntry` is built.
-/// Other platforms keep `std::fs::read_dir` streaming.
+/// Linux walks `getdents64` + `d_type` through [`LinuxDirIter`], and filters
+/// the ignored basenames before any path is built, so a skipped entry costs
+/// one borrowed slice. Other platforms keep `std::fs::read_dir` streaming.
+#[cfg(any(windows, not(target_os = "linux")))]
 fn for_each_child(directory: &Path, mut visit: impl FnMut(PathBuf, bool)) -> bool {
     #[cfg(windows)]
     {
@@ -207,7 +243,7 @@ fn for_each_child(directory: &Path, mut visit: impl FnMut(PathBuf, bool)) -> boo
         true
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     {
         let Ok(entries) = fs::read_dir(directory) else {
             return false;
@@ -220,6 +256,31 @@ fn for_each_child(directory: &Path, mut visit: impl FnMut(PathBuf, bool)) -> boo
         }
         true
     }
+}
+
+/// Linux's child walk: the shared `getdents64`/`d_type` iterator, with the
+/// crawl's ignore rules applied to the bare name before the visitor sees it.
+#[cfg(target_os = "linux")]
+fn for_each_child(directory: &Path, mut visit: impl FnMut(&[u8], bool)) -> bool {
+    let Ok(mut entries) = LinuxDirIter::open(directory) else {
+        return false;
+    };
+    while let Some(record) = entries.next() {
+        let entry = entries.entry(record);
+        let name = entry.name();
+        if crate::fs::local::is_always_ignored_name(name) {
+            continue;
+        }
+        let is_dir = match entry.kind_hint() {
+            Some(kind) => kind == crate::types::EntryKind::Directory,
+            None => match entry.statx() {
+                Ok(stat) => kind_of_mode(stat.stx_mode) == crate::types::EntryKind::Directory,
+                Err(_) => continue,
+            },
+        };
+        visit(name, is_dir);
+    }
+    true
 }
 
 /// Work-stealing-free directory queue for the crawl: directories popped in
@@ -970,6 +1031,33 @@ fn upsert_batch(store: &Store, root: &str, batch: Vec<Entry>) {
     if let Err(error) = store.upsert(&batch) {
         log::warn!("Unable to index a batch under {root}: {error}");
     }
+}
+
+/// Builds a row from components the walk already has in hand, so the crawl
+/// does not split a path it just joined.
+#[cfg(target_os = "linux")]
+fn entry_from_parts(path: String, name: String, parent: String, is_dir: bool) -> Entry {
+    Entry {
+        path,
+        name,
+        parent,
+        is_dir,
+        // A directory walk cannot see file reference numbers; the USN path
+        // supplies those on the volumes it covers.
+        frn: None,
+    }
+}
+
+/// Joins a child's name onto its directory's text without building a `Path`.
+#[cfg(target_os = "linux")]
+fn join_child_path(parent: &str, name: &str) -> String {
+    let mut path = String::with_capacity(parent.len() + 1 + name.len());
+    path.push_str(parent);
+    if !parent.ends_with('/') {
+        path.push('/');
+    }
+    path.push_str(name);
+    path
 }
 
 /// The row for `path`, whose kind the caller has already established.
@@ -1974,6 +2062,125 @@ mod tests {
         );
         println!("single-pass crawl (index only): {crawl:?}");
         println!("single-pass crawl (inline watches): {armed:?}");
+    }
+
+    /// Measures what the Linux crawl's row construction removes: the old
+    /// `read_dir` walk built a `PathBuf`, a path string, a second owned path,
+    /// a name and a parent (`entry_from_path`) and the store made two folded
+    /// copies, while the new walk keeps the parent string per directory and
+    /// borrows the folded columns.
+    ///
+    /// ```bash
+    /// DAE_CRAWL_BENCH=/tmp/dae-p1-tree cargo test -p dae-core --lib --release -- \
+    ///   --ignored --nocapture reports_crawl_row_building_cost
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints old vs new crawl row-building cost for DAE_CRAWL_BENCH"]
+    fn reports_crawl_row_building_cost() {
+        use std::hint::black_box;
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::{Duration, Instant};
+
+        let Some(root) = std::env::var_os("DAE_CRAWL_BENCH") else {
+            panic!("set DAE_CRAWL_BENCH to a directory to measure");
+        };
+        let root_path = dunce::canonicalize(&root).expect("canonicalize the benchmark root");
+
+        fn old_walk(directory: &Path, rows: &mut Vec<Entry>) {
+            let Ok(entries) = fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let is_dir = file_type.is_dir();
+                if crate::fs::local::is_always_ignored_name(entry.file_name().as_bytes()) {
+                    continue;
+                }
+                let path = entry.path();
+                let path_string = path_to_string(&path);
+                let row = entry_from_path(&path_string, is_dir);
+                // The old upsert bound `fold(&name)`/`fold(&path)`, which on
+                // Linux allocated both columns instead of borrowing.
+                black_box((row.name.clone(), row.path.clone()));
+                rows.push(row);
+                if is_dir {
+                    old_walk(&path, rows);
+                }
+            }
+        }
+
+        fn new_walk(directory: &Path, rows: &mut Vec<Entry>) {
+            let directory_text = path_to_string(directory);
+            let mut children = Vec::new();
+            super::for_each_child(directory, |name_bytes, is_dir| {
+                let name = String::from_utf8_lossy(name_bytes).into_owned();
+                let path_string = super::join_child_path(&directory_text, &name);
+                rows.push(super::entry_from_parts(
+                    path_string,
+                    name,
+                    directory_text.clone(),
+                    is_dir,
+                ));
+                if is_dir {
+                    children.push(directory.join(std::ffi::OsStr::from_bytes(name_bytes)));
+                }
+            });
+            for child in children {
+                new_walk(&child, rows);
+            }
+        }
+
+        let mut old = Vec::new();
+        old_walk(&root_path, &mut old);
+        let mut new = Vec::new();
+        new_walk(&root_path, &mut new);
+        old.sort_by(|left, right| left.path.cmp(&right.path));
+        new.sort_by(|left, right| left.path.cmp(&right.path));
+        assert_eq!(old, new, "the new walk must build identical rows");
+
+        let mut old_samples: Vec<Duration> = Vec::new();
+        let mut new_samples: Vec<Duration> = Vec::new();
+        for round in 0..5 {
+            let run_old = || {
+                let mut rows = Vec::with_capacity(old.len());
+                let started = Instant::now();
+                old_walk(&root_path, &mut rows);
+                (started.elapsed(), rows)
+            };
+            let run_new = || {
+                let mut rows = Vec::with_capacity(new.len());
+                let started = Instant::now();
+                new_walk(&root_path, &mut rows);
+                (started.elapsed(), rows)
+            };
+            if round % 2 == 0 {
+                let (time, rows) = run_old();
+                black_box(rows);
+                old_samples.push(time);
+                let (time, rows) = run_new();
+                black_box(rows);
+                new_samples.push(time);
+            } else {
+                let (time, rows) = run_new();
+                black_box(rows);
+                new_samples.push(time);
+                let (time, rows) = run_old();
+                black_box(rows);
+                old_samples.push(time);
+            }
+        }
+        old_samples.sort_unstable();
+        new_samples.sort_unstable();
+        let old_median = old_samples[old_samples.len() / 2];
+        let new_median = new_samples[new_samples.len() / 2];
+        println!(
+            "rows={} old={old_median:?} new={new_median:?} speedup={:.1}x",
+            old.len(),
+            old_median.as_secs_f64() / new_median.as_secs_f64()
+        );
     }
 
     #[test]

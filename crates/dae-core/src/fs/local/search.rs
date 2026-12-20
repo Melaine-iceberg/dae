@@ -1,6 +1,8 @@
 #[cfg(not(windows))]
 use super::directory::{entry_kind, entry_state_flags, modified_at_millis};
 use super::ignores;
+#[cfg(target_os = "linux")]
+use super::{LinuxDirIter, kind_of_mode, timestamp_millis};
 use crate::fs::error::FileSystemError;
 use crate::fs::search::{SearchFilters, build_tag_eval_context};
 use crate::fs::search_query::{QueryEvalContext, SearchCandidate, SearchQuery};
@@ -10,7 +12,7 @@ use crate::fs::types::{
 #[cfg(not(windows))]
 use ignore::{WalkBuilder, WalkState};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -30,6 +32,10 @@ const MAX_SEARCH_RESULTS: usize = 200;
 /// reaching the matches, not counting them) and is what makes the shown 200
 /// the best-ranked ones.
 const MAX_SEARCH_CANDIDATES: usize = 5 * MAX_SEARCH_RESULTS;
+
+/// Per-worker staging: a high-hit query would otherwise take the shared
+/// results lock once per entry. Batches of this many merge in one crawl.
+const SEARCH_LOCAL_BATCH: usize = 64;
 
 pub fn search_directory_sync(
     requested_path: PathBuf,
@@ -87,89 +93,28 @@ pub fn search_directory_sync(
         &shared,
     )?;
 
-    #[cfg(not(windows))]
-    {
-        let mut builder = WalkBuilder::new(root.as_path());
-        builder.standard_filters(false).follow_links(false);
-        builder.max_depth(filters.max_depth);
-        builder.overrides(ignores::default_overrides(root.as_path())?);
+    #[cfg(all(not(windows), not(target_os = "linux")))]
+    search_walk_ignore(
+        root.as_path(),
+        &folded_query,
+        &parsed,
+        tag_ctx.clone(),
+        &filters,
+        &shared,
+    )?;
 
-        let run_shared = Arc::clone(&shared);
-        let run_root = Arc::clone(&root);
-        let run_query: Arc<str> = Arc::from(folded_query.as_str());
-        let run_parsed = Arc::new(parsed.clone());
-        let run_tag_ctx = tag_ctx.clone();
-
-        builder.build_parallel().run(move || {
-            let shared = Arc::clone(&run_shared);
-            let root = Arc::clone(&run_root);
-            let folded_query = Arc::clone(&run_query);
-            let parsed = Arc::clone(&run_parsed);
-            let tag_ctx = run_tag_ctx.clone();
-            let filters = filters.clone();
-
-            Box::new(move |result| {
-                if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
-                    return WalkState::Quit;
-                }
-
-                let entry = match result {
-                    Ok(entry) => entry,
-                    // Inaccessible descendants should not prevent useful partial results.
-                    Err(_) => return WalkState::Continue,
-                };
-
-                if entry.depth() == 0 {
-                    return WalkState::Continue;
-                }
-
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-                let rel_path = path_to_string(entry.path().strip_prefix(root.as_ref()).unwrap_or(entry.path()));
-                if is_dir && parsed.should_prune_dir(&name, &rel_path) {
-                    return WalkState::Skip;
-                }
-                if !parsed.has_syntax && !name.to_lowercase().contains(&*folded_query) {
-                    return WalkState::Continue;
-                }
-
-                let candidate = build_search_entry(&entry, &name, &root);
-                if parsed.has_syntax {
-                    let cand_ref = SearchCandidate {
-                        name: &candidate.name,
-                        path: &candidate.path,
-                        relative_path: &candidate.relative_path,
-                        is_dir: candidate.kind == EntryKind::Directory,
-                        size: candidate.size,
-                        modified_at: candidate.modified_at,
-                    };
-                    if !parsed.matches(&cand_ref, tag_ctx.as_deref()) {
-                        return WalkState::Continue;
-                    }
-                }
-                if !filters.keeps(&candidate) {
-                    return WalkState::Continue;
-                }
-
-                let should_stop = {
-                    let mut entries = shared.entries.lock().expect("search results lock poisoned");
-
-                    if entries.len() >= MAX_SEARCH_CANDIDATES {
-                        true
-                    } else {
-                        entries.push(candidate);
-                        false
-                    }
-                };
-
-                if should_stop {
-                    shared.capped.store(true, AtomicOrdering::Relaxed);
-                    return WalkState::Quit;
-                }
-
-                WalkState::Continue
-            })
-        });
+    #[cfg(target_os = "linux")]
+    if parsed.has_syntax {
+        search_walk_ignore(
+            root.as_path(),
+            &folded_query,
+            &parsed,
+            tag_ctx.clone(),
+            &filters,
+            &shared,
+        )?;
+    } else {
+        search_walk_linux(root.as_path(), &folded_query, &filters, &shared)?;
     }
 
     let candidates = shared
@@ -196,6 +141,107 @@ pub fn search_directory_sync(
     })
 }
 
+/// The general walker for syntax queries and for platforms without a native
+/// directory primitive. Linux's plain name query no longer takes this path:
+/// see [`search_walk_linux`].
+#[cfg(not(windows))]
+fn search_walk_ignore(
+    root: &Path,
+    folded_query: &str,
+    parsed: &SearchQuery,
+    tag_ctx: Option<Arc<QueryEvalContext>>,
+    filters: &SearchFilters,
+    shared: &Arc<SearchShared<'_>>,
+) -> Result<(), FileSystemError> {
+    let mut builder = WalkBuilder::new(root);
+    builder.standard_filters(false).follow_links(false);
+    builder.max_depth(filters.max_depth);
+    builder.overrides(ignores::default_overrides(root)?);
+
+    let run_shared = Arc::clone(shared);
+    let run_root = Arc::new(root.to_path_buf());
+    let run_query: Arc<str> = Arc::from(folded_query);
+    let run_parsed = Arc::new(parsed.clone());
+    let filters = filters.clone();
+
+    builder.build_parallel().run(move || {
+        let shared = Arc::clone(&run_shared);
+        let root = Arc::clone(&run_root);
+        let folded_query = Arc::clone(&run_query);
+        let parsed = Arc::clone(&run_parsed);
+        let tag_ctx = tag_ctx.clone();
+        let filters = filters.clone();
+
+        Box::new(move |result| {
+            if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
+                return WalkState::Quit;
+            }
+
+            let entry = match result {
+                Ok(entry) => entry,
+                // Inaccessible descendants should not prevent useful partial results.
+                Err(_) => return WalkState::Continue,
+            };
+
+            if entry.depth() == 0 {
+                return WalkState::Continue;
+            }
+
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            let rel_path = path_to_string(
+                entry
+                    .path()
+                    .strip_prefix(root.as_ref())
+                    .unwrap_or(entry.path()),
+            );
+            if is_dir && parsed.should_prune_dir(&name, &rel_path) {
+                return WalkState::Skip;
+            }
+            if !parsed.has_syntax && !name.to_lowercase().contains(&*folded_query) {
+                return WalkState::Continue;
+            }
+
+            let candidate = build_search_entry(&entry, &name, &root);
+            if parsed.has_syntax {
+                let cand_ref = SearchCandidate {
+                    name: &candidate.name,
+                    path: &candidate.path,
+                    relative_path: &candidate.relative_path,
+                    is_dir: candidate.kind == EntryKind::Directory,
+                    size: candidate.size,
+                    modified_at: candidate.modified_at,
+                };
+                if !parsed.matches(&cand_ref, tag_ctx.as_deref()) {
+                    return WalkState::Continue;
+                }
+            }
+            if !filters.keeps(&candidate) {
+                return WalkState::Continue;
+            }
+
+            let should_stop = {
+                let mut entries = shared.entries.lock().expect("search results lock poisoned");
+
+                if entries.len() >= MAX_SEARCH_CANDIDATES {
+                    true
+                } else {
+                    entries.push(candidate);
+                    false
+                }
+            };
+
+            if should_stop {
+                shared.capped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+
+            WalkState::Continue
+        })
+    });
+    Ok(())
+}
+
 /// Windows name search walks with the shared `FindFirstFileExW` primitive:
 /// one find buffer per directory instead of a `DirEntry` per entry, and no
 /// metadata call for a match — the find data already names the kind, size,
@@ -218,9 +264,6 @@ fn search_walk_windows(
     let max_depth = filters.max_depth;
     let work = SearchWork::new(root.to_path_buf());
     let folded_query = folded_query.to_owned();
-    // Per-worker staging: a high-hit query would otherwise take the shared
-    // results lock once per entry. Batches of this many merge in one crawl.
-    const LOCAL_BATCH: usize = 64;
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
 
     std::thread::scope(|scope| {
@@ -239,7 +282,7 @@ fn search_walk_windows(
 
                     let mut children = Vec::new();
                     let mut interrupted = false;
-                    let mut local: Vec<SearchEntry> = Vec::with_capacity(LOCAL_BATCH);
+                    let mut local: Vec<SearchEntry> = Vec::with_capacity(SEARCH_LOCAL_BATCH);
                     while let Some(entry) = entries.next_entry() {
                         if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
                             interrupted = true;
@@ -306,7 +349,7 @@ fn search_walk_windows(
                             // the batch free of entries the merge would drop.
                             if filters.keeps(&candidate) {
                                 local.push(candidate);
-                                if local.len() >= LOCAL_BATCH
+                                if local.len() >= SEARCH_LOCAL_BATCH
                                     && merge_search_results(shared, &mut local)
                                 {
                                     shared.capped.store(true, AtomicOrdering::Relaxed);
@@ -338,7 +381,7 @@ fn search_walk_windows(
 
 /// Merges a worker's staged hits into the shared list under one lock and
 /// reports whether the candidate cap is now reached.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn merge_search_results(shared: &SearchShared<'_>, local: &mut Vec<SearchEntry>) -> bool {
     if local.is_empty() {
         return false;
@@ -354,21 +397,22 @@ fn merge_search_results(shared: &SearchShared<'_>, local: &mut Vec<SearchEntry>)
     entries.len() >= MAX_SEARCH_CANDIDATES
 }
 
-/// The directory queue the Windows name search shares between its threads.
-#[cfg(windows)]
+/// The directory queue the Windows and Linux name searches share between
+/// their threads.
+#[cfg(any(windows, target_os = "linux"))]
 struct SearchWork {
     queue: std::sync::Mutex<SearchQueue>,
     wake: std::sync::Condvar,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct SearchQueue {
     directories: Vec<(PathBuf, usize)>,
     active: usize,
     done: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl SearchWork {
     fn new(root: PathBuf) -> Self {
         Self {
@@ -425,6 +469,178 @@ impl SearchWork {
             self.wake.notify_one();
         }
     }
+}
+
+/// Linux's plain name search: `getdents64` + `d_type` through the shared
+/// iterator, one `statx` per hit and none per visited non-match, and an
+/// ASCII query folded in place instead of lowercasing every visited name.
+/// Directories are spread across threads the way the `ignore` walker spread
+/// them; the ignore rules and the depth bound are applied here from the same
+/// [`ignores::ALWAYS_IGNORED`] basenames.
+#[cfg(target_os = "linux")]
+fn search_walk_linux(
+    root: &Path,
+    folded_query: &str,
+    filters: &SearchFilters,
+    shared: &SearchShared<'_>,
+) -> Result<(), FileSystemError> {
+    use super::ignores::is_always_ignored_name;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let max_depth = filters.max_depth;
+    let root_string = path_to_string(root);
+    let work = SearchWork::new(root.to_path_buf());
+    let folded_query = folded_query.to_owned();
+    let query_is_ascii = folded_query.is_ascii();
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let folded_query = &folded_query;
+            let root_string = &root_string;
+            let work = &work;
+            scope.spawn(move || {
+                while let Some((directory, depth)) = work.next() {
+                    if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
+                        work.finish(Vec::new(), true);
+                        return;
+                    }
+
+                    let Ok(mut entries) = LinuxDirIter::open(&directory) else {
+                        work.finish(Vec::new(), false);
+                        continue;
+                    };
+                    let directory_text = path_to_string(&directory);
+                    let mut children = Vec::new();
+                    let mut interrupted = false;
+                    let mut local: Vec<SearchEntry> = Vec::with_capacity(SEARCH_LOCAL_BATCH);
+
+                    while let Some(record) = entries.next() {
+                        let entry = entries.entry(record);
+                        if shared.capped.load(AtomicOrdering::Relaxed) || !(shared.is_current)() {
+                            interrupted = true;
+                            break;
+                        }
+
+                        let name_bytes = entry.name();
+                        if is_always_ignored_name(name_bytes) {
+                            continue;
+                        }
+                        let kind_hint = entry.kind_hint();
+                        let is_dir = match kind_hint {
+                            Some(kind) => kind == EntryKind::Directory,
+                            None => match entry.statx() {
+                                Ok(stat) => kind_of_mode(stat.stx_mode) == EntryKind::Directory,
+                                Err(_) => continue,
+                            },
+                        };
+
+                        let matched = if query_is_ascii && name_bytes.is_ascii() {
+                            contains_ascii_case_insensitive(name_bytes, folded_query.as_bytes())
+                        } else {
+                            String::from_utf8_lossy(name_bytes)
+                                .to_lowercase()
+                                .contains(folded_query.as_str())
+                        };
+
+                        if matched {
+                            let stat = entry.statx().ok();
+                            let name = String::from_utf8_lossy(name_bytes).into_owned();
+                            let path = join_child(&directory_text, &name);
+                            let relative_path = relative_search_path(&path, root_string);
+                            let kind = kind_hint.unwrap_or_else(|| {
+                                stat.as_ref()
+                                    .map_or(EntryKind::Other, |stat| kind_of_mode(stat.stx_mode))
+                            });
+                            let (size, modified_at, hidden, read_only) = match &stat {
+                                Some(stat) => {
+                                    let size = (kind == EntryKind::File).then_some(stat.stx_size);
+                                    let modified_at = (stat.stx_mask & libc::STATX_MTIME != 0)
+                                        .then(|| timestamp_millis(&stat.stx_mtime))
+                                        .flatten();
+                                    let hidden = name_bytes.first() == Some(&b'.');
+                                    let read_only = stat.stx_mask & libc::STATX_MODE != 0
+                                        && u32::from(stat.stx_mode) & 0o200 == 0;
+                                    (size, modified_at, hidden, read_only)
+                                }
+                                None => (None, None, false, false),
+                            };
+                            let candidate = SearchEntry {
+                                name,
+                                path,
+                                relative_path,
+                                kind,
+                                modified_at,
+                                size,
+                                hidden,
+                                read_only,
+                            };
+                            if filters.keeps(&candidate) {
+                                local.push(candidate);
+                                if local.len() >= SEARCH_LOCAL_BATCH
+                                    && merge_search_results(shared, &mut local)
+                                {
+                                    shared.capped.store(true, AtomicOrdering::Relaxed);
+                                    interrupted = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if is_dir && max_depth.is_none_or(|max| depth + 1 < max) {
+                            children
+                                .push((directory.join(OsStr::from_bytes(name_bytes)), depth + 1));
+                        }
+                    }
+
+                    if !interrupted && merge_search_results(shared, &mut local) {
+                        shared.capped.store(true, AtomicOrdering::Relaxed);
+                        interrupted = true;
+                    }
+                    work.finish(children, interrupted);
+                }
+            });
+        }
+    });
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle)
+            .all(|(byte, expected)| byte.to_ascii_lowercase() == *expected)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn join_child(parent: &str, name: &str) -> String {
+    let mut path = String::with_capacity(parent.len() + 1 + name.len());
+    path.push_str(parent);
+    if !parent.ends_with('/') {
+        path.push('/');
+    }
+    path.push_str(name);
+    path
+}
+
+#[cfg(target_os = "linux")]
+fn relative_search_path(path: &str, root: &str) -> String {
+    let root = root.trim_end_matches('/');
+    if root.is_empty() {
+        return path.trim_start_matches('/').to_owned();
+    }
+    path.strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+        .to_owned()
 }
 
 struct SearchShared<'a> {

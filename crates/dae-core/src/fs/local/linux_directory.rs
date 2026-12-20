@@ -266,6 +266,179 @@ impl LinuxDirectoryEntries {
     }
 }
 
+/// A streaming `getdents64` walk that yields one record at a time with its
+/// `d_type`, without building a listing row or calling `statx`. The Linux name
+/// search and the file-index crawl use this: an entry a name/ignore filter
+/// rejects costs one borrowed slice and no allocation, and metadata is asked
+/// for only by the entries that need it.
+pub(crate) struct LinuxDirIter {
+    directory: File,
+    buffer: Vec<u8>,
+    filled: usize,
+    position: usize,
+    exhausted: bool,
+}
+
+impl LinuxDirIter {
+    pub(crate) fn open(directory: &Path) -> std::io::Result<Self> {
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(directory)?;
+        Ok(Self {
+            directory,
+            buffer: vec![0; BUFFER_BYTES],
+            filled: 0,
+            position: 0,
+            exhausted: false,
+        })
+    }
+
+    /// The next record, or `None` at the end of the directory (or on the same
+    /// malformed/partial window the batched listing treats as the end).
+    pub(crate) fn next(&mut self) -> Option<LinuxDirRecord> {
+        loop {
+            if self.position >= self.filled {
+                if self.exhausted {
+                    return None;
+                }
+                match self.refill() {
+                    Ok(0) => {
+                        self.exhausted = true;
+                        return None;
+                    }
+                    Ok(filled) => {
+                        self.filled = filled;
+                        self.position = 0;
+                    }
+                    Err(_) => {
+                        self.exhausted = true;
+                        return None;
+                    }
+                }
+            }
+
+            let start = self.position;
+            let remaining = self.filled - start;
+            if remaining < DIRENT_HEADER_BYTES {
+                self.end_walk();
+                return None;
+            }
+
+            let head = &self.buffer[start..];
+            let record_len =
+                u16::from_ne_bytes([head[RECLEN_OFFSET], head[RECLEN_OFFSET + 1]]) as usize;
+            if record_len < DIRENT_HEADER_BYTES + 1 || record_len > remaining {
+                self.end_walk();
+                return None;
+            }
+            let d_type = head[DIRENT_HEADER_BYTES - 1];
+            let name_field = &head[DIRENT_HEADER_BYTES..record_len];
+            let Some(name_len) = name_field.iter().position(|&byte| byte == 0) else {
+                self.end_walk();
+                return None;
+            };
+
+            self.position = start + record_len;
+            let name_start = start + DIRENT_HEADER_BYTES;
+            let name_bytes = &self.buffer[name_start..name_start + name_len];
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            return Some(LinuxDirRecord {
+                name_start,
+                name_len,
+                d_type,
+            });
+        }
+    }
+
+    /// Borrows one record [`Self::next`] returned from the live window.
+    pub(crate) fn entry(&self, record: LinuxDirRecord) -> LinuxDirEntry<'_> {
+        let name_start = record.name_start;
+        let name_len = record.name_len;
+        let name_bytes = &self.buffer[name_start..name_start + name_len];
+        let name_cstr = CStr::from_bytes_with_nul(&self.buffer[name_start..=name_start + name_len])
+            .expect("next found the record's NUL terminator");
+        LinuxDirEntry {
+            directory: self.directory.as_raw_fd(),
+            name_bytes,
+            name_cstr,
+            d_type: record.d_type,
+        }
+    }
+
+    fn refill(&mut self) -> std::io::Result<usize> {
+        loop {
+            // SAFETY: `buffer` is a live, writable allocation of `buffer.len()`
+            // bytes for the duration of the call, and the descriptor is owned by
+            // `self`.
+            let filled = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    self.directory.as_raw_fd(),
+                    self.buffer.as_mut_ptr(),
+                    self.buffer.len(),
+                )
+            };
+
+            if filled >= 0 {
+                return Ok(filled as usize);
+            }
+
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    fn end_walk(&mut self) {
+        self.exhausted = true;
+        self.position = self.filled;
+    }
+}
+
+/// Where one entry lives inside the iterator's live `getdents64` window.
+#[derive(Clone, Copy)]
+pub(crate) struct LinuxDirRecord {
+    name_start: usize,
+    name_len: usize,
+    d_type: u8,
+}
+
+/// One record borrowed from [`LinuxDirIter`]. The directory descriptor stays
+/// owned by the iterator, so `statx` reads the name relative to it without
+/// respelling the path.
+pub(crate) struct LinuxDirEntry<'a> {
+    directory: RawFd,
+    name_bytes: &'a [u8],
+    name_cstr: &'a CStr,
+    d_type: u8,
+}
+
+impl<'a> LinuxDirEntry<'a> {
+    pub(crate) fn name(&self) -> &'a [u8] {
+        self.name_bytes
+    }
+
+    /// The entry's kind from `d_type`, or `None` for `DT_UNKNOWN` (the file
+    /// system did not report one, so the caller must `statx`).
+    pub(crate) fn kind_hint(&self) -> Option<EntryKind> {
+        match self.d_type {
+            libc::DT_DIR => Some(EntryKind::Directory),
+            libc::DT_REG => Some(EntryKind::File),
+            libc::DT_LNK => Some(EntryKind::Symlink),
+            libc::DT_UNKNOWN => None,
+            _ => Some(EntryKind::Other),
+        }
+    }
+
+    pub(crate) fn statx(&self) -> std::io::Result<libc::statx> {
+        statx_named(self.directory, self.name_cstr)
+    }
+}
+
 /// The row for one record: the name decoded from the window, and the metadata
 /// from a `statx` relative to the directory descriptor.
 fn row_for(
@@ -364,7 +537,7 @@ pub(super) fn link_target_resolves(directory: RawFd, name: &CStr) -> bool {
     }
 }
 
-fn kind_of_mode(mode: u16) -> EntryKind {
+pub(crate) fn kind_of_mode(mode: u16) -> EntryKind {
     match u32::from(mode) & libc::S_IFMT {
         libc::S_IFDIR => EntryKind::Directory,
         libc::S_IFREG => EntryKind::File,
@@ -376,7 +549,7 @@ fn kind_of_mode(mode: u16) -> EntryKind {
 /// A `statx` timestamp as milliseconds since the Unix epoch, and `None` for a
 /// timestamp before it — the same answer `Metadata::modified` and `created`
 /// give once `duration_since(UNIX_EPOCH)` fails.
-fn timestamp_millis(stamp: &libc::statx_timestamp) -> Option<u64> {
+pub(crate) fn timestamp_millis(stamp: &libc::statx_timestamp) -> Option<u64> {
     let millis = i128::from(stamp.tv_sec) * 1_000 + i128::from(stamp.tv_nsec) / 1_000_000;
     u64::try_from(millis).ok()
 }

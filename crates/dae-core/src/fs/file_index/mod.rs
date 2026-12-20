@@ -123,6 +123,15 @@ pub fn query(root: &str, text: &str, limit: usize) -> Vec<String> {
     store.query(text, &[root.to_owned()], limit)
 }
 
+/// [`query`] with each row's directory bit, for the search fast path that
+/// ranks and cuts candidates before statting them.
+pub fn query_with_kind(root: &str, text: &str, limit: usize) -> Vec<(String, bool)> {
+    let Some(store) = store() else {
+        return Vec::new();
+    };
+    store.query_with_kind(text, &[root.to_owned()], limit)
+}
+
 /// Streams indexed paths under `root` matching the coarse SQLite filter plan
 /// extracted from `parsed` until `accept` returns [`std::ops::ControlFlow::Break(())`].
 pub fn query_advanced(

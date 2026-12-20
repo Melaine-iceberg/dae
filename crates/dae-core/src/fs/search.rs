@@ -98,6 +98,18 @@ impl SearchFilters {
 
         true
     }
+
+    /// Whether this filter needs no entry metadata beyond the name and the
+    /// directory bit the index already carries: no kind restriction (telling
+    /// a symlink from a file would need a stat), no size/date bounds and no
+    /// depth limit.
+    fn is_name_only(&self) -> bool {
+        matches!(self.kind.as_str(), "" | "all")
+            && self.modified_after.is_none_or(|cutoff| cutoff == 0)
+            && self.size_min.is_none()
+            && self.size_max.is_none()
+            && self.max_depth.is_none()
+    }
 }
 
 /// One search across one or more roots, optionally narrowed to tags.
@@ -197,24 +209,67 @@ fn search_local(
 
         const INDEX_QUERY_LIMIT: usize = 5 * MAX_RESULTS;
 
+        let folded_text = text.to_lowercase();
+        let covered_flags: Vec<bool> = request
+            .roots
+            .iter()
+            .map(|root| super::file_index::covered(root))
+            .collect();
+        let all_roots_covered = covered_flags.iter().all(|covered| *covered);
+        // A name-only filter needs no entry metadata to rank: the index
+        // supplies each row's directory bit, so up to `INDEX_QUERY_LIMIT`
+        // candidates are ranked and cut to the shown 200 before the stat calls
+        // that fill size/time. Other filters keep the per-row stat because the
+        // filter itself reads the metadata.
+        let metadata_fast_path = request.filters.is_name_only();
+
         let mut candidates: Vec<SearchEntry> = Vec::new();
         let mut truncated = false;
-        let mut all_roots_covered = true;
-        for root in &request.roots {
-            let covered = super::file_index::covered(root);
-            all_roots_covered &= covered;
+        for (root, covered) in request.roots.iter().zip(covered_flags.iter().copied()) {
             if covered {
-                let paths = super::file_index::query(root, &text, INDEX_QUERY_LIMIT);
-                truncated |= paths.len() >= INDEX_QUERY_LIMIT;
-                for path in paths {
-                    if !is_current() {
-                        return Ok(SearchResponse {
-                            entries: Vec::new(),
-                            truncated: false,
+                if metadata_fast_path {
+                    let hits = super::file_index::query_with_kind(root, &text, INDEX_QUERY_LIMIT);
+                    truncated |= hits.len() >= INDEX_QUERY_LIMIT;
+                    for (path, is_dir) in hits {
+                        if !is_current() {
+                            return Ok(SearchResponse {
+                                entries: Vec::new(),
+                                truncated: false,
+                            });
+                        }
+                        let name = super::types::display_name_from_path(&path);
+                        if !name.to_lowercase().contains(&folded_text) {
+                            continue;
+                        }
+                        let relative_path = relative_to(&path, root);
+                        candidates.push(SearchEntry {
+                            name,
+                            path,
+                            relative_path,
+                            kind: if is_dir {
+                                EntryKind::Directory
+                            } else {
+                                EntryKind::File
+                            },
+                            modified_at: None,
+                            size: None,
+                            hidden: false,
+                            read_only: false,
                         });
                     }
-                    if let Some(entry) = index_entry(&path, root, &text, &request.filters) {
-                        candidates.push(entry);
+                } else {
+                    let paths = super::file_index::query(root, &text, INDEX_QUERY_LIMIT);
+                    truncated |= paths.len() >= INDEX_QUERY_LIMIT;
+                    for path in paths {
+                        if !is_current() {
+                            return Ok(SearchResponse {
+                                entries: Vec::new(),
+                                truncated: false,
+                            });
+                        }
+                        if let Some(entry) = index_entry(&path, root, &text, &request.filters) {
+                            candidates.push(entry);
+                        }
                     }
                 }
                 continue;
@@ -289,10 +344,24 @@ fn search_local(
         }
 
         truncated |= candidates.len() > MAX_RESULTS;
-        return Ok(SearchResponse {
-            entries: rank_and_truncate(candidates, &text.to_lowercase()),
-            truncated,
-        });
+        let mut entries = rank_and_truncate(candidates, &folded_text);
+        if metadata_fast_path {
+            let mut filled = Vec::with_capacity(entries.len());
+            for mut entry in entries {
+                let Ok(backend) = vfs::resolve(&entry.path) else {
+                    continue;
+                };
+                let Ok(stat) = backend.stat(&entry.path) else {
+                    continue;
+                };
+                entry.kind = stat.kind;
+                entry.size = (stat.kind == EntryKind::File).then_some(stat.size);
+                entry.modified_at = stat.modified_at;
+                filled.push(entry);
+            }
+            entries = rank_and_truncate(filled, &folded_text);
+        }
+        return Ok(SearchResponse { entries, truncated });
     }
 
     if parsed.is_empty() {

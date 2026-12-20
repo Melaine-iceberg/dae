@@ -829,24 +829,58 @@ pub fn for_path(path: &Path) -> Option<FsInfo> {
     }
 }
 
+/// One parsed snapshot of the process's mount table, for callers that answer
+/// several paths in one refresh (the sidebar's volume rows).
+///
+/// [`for_path`] re-reads the table per call because the properties dialog asks
+/// about one path; a sidebar refresh used to do that for every mounted volume
+/// and also paid `statvfs`, snapshot enumeration and a Snapper probe only to
+/// keep `read_only || in_snapshot`. Loading once and asking every path here
+/// keeps the single mount-table parse.
+#[derive(Debug, Clone, Default)]
+pub struct MountTable {
+    mounts: Vec<MountEntry>,
+}
+
+impl MountTable {
+    /// Reads `/proc/self/mountinfo` (or its fallback) once.
+    pub fn load() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                mounts: mount_table(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self { mounts: Vec::new() }
+        }
+    }
+
+    /// Whether writes under `path` are refused by the mount itself: the owning
+    /// mount is read-only, or the path is inside a snapshot tree.
+    pub fn path_is_read_only(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            mount_for_path(&self.mounts, path).is_some_and(|mount| {
+                mount.read_only() || is_snapshot_browse_path(&mount.mount_point, path)
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            false
+        }
+    }
+}
+
 /// Whether writes under `path` are refused by the mount itself: the owning
 /// mount is read-only, or the path is inside a read-only snapshot tree.
 /// This is the cheap half of [`for_path`] (mount table only, no `statvfs`,
 /// no snapshot walk) for context-menu gating; `false` off Linux and when
 /// no mount owns the path.
 pub fn path_is_read_only(path: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let mounts = mount_table();
-        mount_for_path(&mounts, path).is_some_and(|mount| {
-            mount.read_only() || is_snapshot_browse_path(&mount.mount_point, path)
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        false
-    }
+    MountTable::load().path_is_read_only(path)
 }
 
 /// Octal escapes (`\040` space, `\011` tab, `\012` newline, `\134`
@@ -1361,5 +1395,68 @@ mod tests {
         let stdout = execute_snapper(&snapper, None, "root", &op, true).unwrap();
         assert_eq!(parse_printed_number(&stdout).unwrap(), 42);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mount_table_snapshot_answers_read_only_paths() {
+        let table = MountTable { mounts: sample() };
+        assert!(table.path_is_read_only(Path::new("/mnt/my disk/file")));
+        assert!(!table.path_is_read_only(Path::new("/home/user/docs")));
+        assert!(table.path_is_read_only(Path::new("/.snapshots/3/snapshot/home")));
+        assert!(!table.path_is_read_only(Path::new("/home/user/bind/x")));
+    }
+
+    /// Measures what the sidebar refresh used to pay per mounted volume: a
+    /// full [`for_path`] (mount table read, `statvfs`, snapshot walk, Snapper
+    /// probe) only to read `read_only || in_snapshot`.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture \
+    ///   reports_sidebar_read_only_resolution_cost
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints per-volume for_path vs one-table read-only resolution cost"]
+    fn reports_sidebar_read_only_resolution_cost() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let paths: Vec<PathBuf> = ["/", "/home", "/tmp", "/var", "/usr", "/etc", "/opt", "/run"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        // Warm the PATH/cache globals before timing.
+        let _ = for_path(&paths[0]);
+
+        let mut old_samples = Vec::new();
+        let mut new_samples = Vec::new();
+        for _ in 0..7 {
+            let started = Instant::now();
+            let flags: Vec<bool> = paths
+                .iter()
+                .map(|path| for_path(path).is_some_and(|info| info.read_only || info.in_snapshot))
+                .collect();
+            old_samples.push(started.elapsed());
+            black_box(flags);
+
+            let started = Instant::now();
+            let table = MountTable::load();
+            let flags: Vec<bool> = paths
+                .iter()
+                .map(|path| table.path_is_read_only(path))
+                .collect();
+            new_samples.push(started.elapsed());
+            black_box(flags);
+        }
+        old_samples.sort_unstable();
+        new_samples.sort_unstable();
+        let median = |samples: &[std::time::Duration]| samples[samples.len() / 2];
+        println!(
+            "volumes={} per_path_for_path={:?} one_table={:?}",
+            paths.len(),
+            median(&old_samples),
+            median(&new_samples)
+        );
     }
 }

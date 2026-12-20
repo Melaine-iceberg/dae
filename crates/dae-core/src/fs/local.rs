@@ -35,7 +35,9 @@ pub(crate) use directory::create_directory_watcher;
 pub(crate) use directory::{
     created_at_millis, entry_state_flags, modified_at_millis, row_from,
 };
-pub(crate) use ignores::ALWAYS_IGNORED;
+pub(crate) use ignores::{ALWAYS_IGNORED, is_always_ignored_name};
+#[cfg(target_os = "linux")]
+pub(crate) use linux_directory::{LinuxDirIter, kind_of_mode, timestamp_millis};
 #[cfg(target_os = "linux")]
 pub(crate) use operations::reflink_capability_for_pair;
 pub(crate) use operations::{

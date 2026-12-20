@@ -343,6 +343,21 @@ impl Store {
     /// stop at `limit`. Errors are logged, never propagated into the search
     /// hot path; a failing query answers with whatever it collected.
     pub fn query(&self, text: &str, roots: &[String], limit: usize) -> Vec<String> {
+        self.query_with_kind(text, roots, limit)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// [`Self::query`] with each row's directory bit, so a caller that ranks
+    /// candidates before statting them can still order directories ahead of
+    /// files.
+    pub fn query_with_kind(
+        &self,
+        text: &str,
+        roots: &[String],
+        limit: usize,
+    ) -> Vec<(String, bool)> {
         if limit == 0 || roots.is_empty() || text.is_empty() {
             return Vec::new();
         }
@@ -358,7 +373,7 @@ impl Store {
             args.push(Value::Integer(limit as i64));
             let limit_arg = format!("?{}", args.len());
             format!(
-                "SELECT entries.path FROM entries_name_fts \
+                "SELECT entries.path, entries.is_dir FROM entries_name_fts \
                  JOIN entries ON entries.rowid = entries_name_fts.rowid \
                  WHERE entries_name_fts MATCH {match_arg} \
                    AND entries.name_folded LIKE {like_arg} ESCAPE '\\' \
@@ -369,7 +384,7 @@ impl Store {
             args.push(Value::Integer(limit as i64));
             let limit_arg = format!("?{}", args.len());
             format!(
-                "SELECT entries.path FROM entries NOT INDEXED \
+                "SELECT entries.path, entries.is_dir FROM entries NOT INDEXED \
                  WHERE entries.name_folded LIKE {like_arg} ESCAPE '\\' \
                    AND {roots_sql} LIMIT {limit_arg}"
             )
@@ -383,18 +398,19 @@ impl Store {
                 return out;
             }
         };
-        let rows =
-            match stmt.query_map(params_from_iter(args.iter()), |row| row.get::<_, String>(0)) {
-                Ok(rows) => rows,
-                Err(error) => {
-                    log::warn!("file index query failed: {error}");
-                    return out;
-                }
-            };
+        let rows = match stmt.query_map(params_from_iter(args.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        }) {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("file index query failed: {error}");
+                return out;
+            }
+        };
         for row in rows {
             match row {
-                Ok(path) => {
-                    out.push(path);
+                Ok(entry) => {
+                    out.push(entry);
                     if out.len() >= limit {
                         break;
                     }
@@ -1152,12 +1168,18 @@ fn upsert_rows(tx: &rusqlite::Transaction<'_>, batch: &[Entry]) -> rusqlite::Res
             // `as_ref` hands rusqlite a borrowed 16-byte slice, so a
             // populated FRN costs no allocation per row.
             let frn = entry.frn.map(u128::to_le_bytes);
+            // Where folding is the identity (Linux) the folded columns bind
+            // the row's own strings; only Windows/macOS lower-case-allocate.
+            #[cfg(any(windows, target_os = "macos"))]
+            let (name_folded, path_folded) = (fold(&entry.name), fold(&entry.path));
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let (name_folded, path_folded) = (&entry.name, &entry.path);
             stage.execute(params![
                 entry.path,
                 entry.name,
-                fold(&entry.name),
+                name_folded,
                 entry.parent,
-                fold(&entry.path),
+                path_folded,
                 i64::from(entry.is_dir),
                 frn.as_ref().map(|bytes| &bytes[..])
             ])?;

@@ -201,8 +201,17 @@ mod rows {
             // thread (`listing-shell-costs.md` §7).
             let handle = self.get_thread_handle();
             runtime::spawn(async move {
-                let Ok((mut rows, network, cloud)) =
-                    tokio::task::spawn_blocking(build_base_rows).await
+                let Ok((mut rows, network, cloud, mount_table)) =
+                    tokio::task::spawn_blocking(|| {
+                        let (rows, network, cloud) = build_base_rows();
+                        (
+                            rows,
+                            network,
+                            cloud,
+                            dae_core::fs::mount_info::MountTable::load(),
+                        )
+                    })
+                    .await
                 else {
                     return;
                 };
@@ -227,8 +236,7 @@ mod rows {
                     // no longer competes with the name for the line.
                     let used_bytes = volume.total_bytes.saturating_sub(volume.available_bytes);
                     let read_only = volume.is_mounted
-                        && dae_core::fs::mount_info::for_path(Path::new(&volume.mount_point))
-                            .is_some_and(|info| info.read_only || info.in_snapshot);
+                        && mount_table.path_is_read_only(Path::new(&volume.mount_point));
                     rows.push(SidebarRow {
                         section: SECTION_VOLUMES.to_owned(),
                         name,

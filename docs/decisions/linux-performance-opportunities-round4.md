@@ -1,13 +1,13 @@
 # Linux 平台性能优化机会（第 4 轮）：inotify 掩码、索引事件批处理与首次搜索
 
-> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3（去并发部分）已实施并实测；P0-3 的全卷索引边界留待产品取舍；P1 未动**
+> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3（去并发部分）与 P1-1～P1-4 已实施并实测；P0-3 的全卷索引边界留待产品取舍**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–3 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
 > [`linux-performance-opportunities-round2.md`](linux-performance-opportunities-round2.md)、
 > [`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md)）
 > 尚未覆盖的 **Linux 平台专属** 性能机会。每一项都先记录现状与根因、再列优化方案和
-> 验收方法；实施后只保留有正收益的改动，记录追加在 §5。
+> 验收方法；实施后只保留有正收益的改动，记录追加在 §5 与 §6。
 
 ## 0. 结论先行
 
@@ -18,10 +18,10 @@
 | **P0-1** | inotify 默认掩码订阅 `IN_OPEN`/`IN_CLOSE_WRITE`，两处 watcher 都在接收并丢弃 Access 事件 | `crates/dae-core/src/fs/local/linux_watch.rs:95`、`crates/dae-core/src/fs/file_index/feeder.rs:345` | **已实施并实测**：目录 broker 改 `CORE`，索引 feeder 只订阅 `CREATE|REMOVE|MODIFY_NAME`；2,000 次 open 的 Access 事件 2,000 → 0，2,000 次写入 7,470 → 目录 2,309 / 索引 0 |
 | **P0-2** | 文件索引 watcher 每条事件一次 `stat` + 一个 SQLite 事务，且内容修改也 upsert | `crates/dae-core/src/fs/file_index/feeder.rs:768-857`、`crates/dae-core/src/fs/file_index/store.rs:201-209` | **已实施并实测**：Linux 忽略 Data/Metadata Modify；burst 内 upsert/remove 各一个事务；2,000 条 Create 138.15 ms → 7.75 ms（17.8×），Remove 412.01 ms → 349.88 ms（1.18×） |
 | **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | **并发部分已实施并实测**：`ensure` 移到前景遍历之后，60,001 文件首次搜索中位 18.23 ms → 16.18 ms（−11.3%）；全卷索引边界未改（产品取舍） |
-| P1-1 | Linux 名称搜索仍用通用 `ignore` walker，每访问项 3 次分配；Windows 已有 `FindEntries` 快走 | `crates/dae-core/src/fs/local/search.rs:92-170` | 后续 |
-| P1-2 | 侧栏每个卷调用完整 `mount_info::for_path`，只为了取 `read_only/in_snapshot` | `crates/dae-qt/src/sidebar_model.rs:229-231`、`crates/dae-core/src/fs/mount_info.rs:797-823` | 后续 |
-| P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | 后续，先按平台测 worker 数 |
-| P1-4 | 索引 crawl 在 Linux 仍走 `std::fs::read_dir` + 每文件 5–6 次堆分配；`fold` 在 Linux 是恒等却仍 `to_owned()` | `crates/dae-core/src/fs/file_index/feeder.rs:191-220,888-898`、`store.rs:897-900` | 后续 |
+| P1-1 | Linux 名称搜索仍用通用 `ignore` walker，每访问项 3 次分配；Windows 已有 `FindEntries` 快走 | `crates/dae-core/src/fs/local/search.rs:92-170` | **已实施并实测**：Linux 纯名字搜索改 `getdents64`+`d_type`，命中才 `statx`，ASCII 名字不分配折叠；60,001 文件名字搜索 12.37 → 2.30 ms（5.4×），首次搜索中位 16.18 → 5.65 ms；默认纯名字索引查询先排序截断到 200 再补元数据 |
+| P1-2 | 侧栏每个卷调用完整 `mount_info::for_path`，只为了取 `read_only/in_snapshot` | `crates/dae-qt/src/sidebar_model.rs:229-231`、`crates/dae-core/src/fs/mount_info.rs:797-823` | **已实施并实测**：侧栏一次 refresh 解析一次 `MountTable`，逐卷只问 `path_is_read_only`；8 卷 1.594 ms → 0.154 ms（10.3×） |
+| P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | **已实施并实测**：Linux 系统缩略图池 2 → 8 线程；16×1080p MP4 + 16×QOI（256 px，32 张）2 线程 729 ms → 8 线程 230 ms（3.2×）；Windows 保持 2 |
+| P1-4 | 索引 crawl 在 Linux 仍走 `std::fs::read_dir` + 每文件 5–6 次堆分配；`fold` 在 Linux 是恒等却仍 `to_owned()` | `crates/dae-core/src/fs/file_index/feeder.rs:191-220,888-898`、`store.rs:897-900` | **已实施并实测**：Linux crawl 改 `getdents64`+`d_type`、按 parent+name 装行，store 借用恒等 folded 列；60,201 行构造 29.56–40.92 → 21.31–26.12 ms（1.4–1.6×），4,000 文件完整 crawl 中位 14.08 → 13.23 ms |
 | 低 | `content_search` 每文件先拼完整路径 String；终端 `drawCellText` 每 run 重复 shaping | `crates/dae-core/src/fs/local/content_search.rs:192`、`crates/dae-qt/cpp/terminal_item.cpp:55-72` | 后续 |
 
 ## 1. 已落地基线（不重复建议）
@@ -159,7 +159,9 @@ crawl 拖慢。Windows 上 USN 首扫是 MFT 读取、成本形态不同；Linux
   `MaxFilesWatch`，作为下一步产品取舍的输入；
 - 第二次搜索（索引已覆盖时）路径不受影响。
 
-## 3. P1 项（本轮只记录）
+## 3. P1 项
+
+> 以下保留原始走查记录；实施改动与实测见 §6。
 
 ### P1-1 Linux 名称搜索快走
 
@@ -320,4 +322,147 @@ DAE_SEARCH_BENCH=/tmp/dae-search-bench-r4 "$BIN" --ignored --nocapture \
 
 "$BIN" --ignored --nocapture --test-threads=1 \
   fs::local::linux_watch::tests::a_step1_event_latency_benchmark
+```
+
+## 6. P1 实施与实测记录（2026-12-20）
+
+环境同 §5。
+
+### 6.1 P1-1：Linux 名称搜索快走与索引候选后置元数据
+
+**改动**：
+
+- `crates/dae-core/src/fs/local/linux_directory.rs`：新增流式
+  `LinuxDirIter`/`LinuxDirRecord`/`LinuxDirEntry`（128 KiB `getdents64` 窗口、暴露
+  `d_type`、按需 `statx(dirfd, name)`）；`kind_of_mode`/`timestamp_millis` 提为 crate 内可见。
+- `crates/dae-core/src/fs/local/search.rs`：Linux 非语法查询改走 `search_walk_linux`：
+  `d_type` 判定目录与深度，忽略基名（`.git`/`node_modules`/`target`）在名字层直接
+  跳过，ASCII 名字与已折叠查询原地比较，命中项才 `statx` 并构造 `SearchEntry`；目录
+  任务复用 Windows 的 `SearchWork` 队列。语法查询与其他平台仍走原 `ignore` walker
+  （抽为 `search_walk_ignore`）。
+- `crates/dae-core/src/fs/local/ignores.rs`：新增 `is_always_ignored_name`，供按名字
+  匹配的遍历与 `Override` 保持同一答案。
+- `crates/dae-core/src/fs/search.rs`、`file_index/{mod,store}.rs`：`SearchFilters::is_name_only`
+  的默认纯名字查询用 `query_with_kind` 返回 `(path, is_dir)`，索引候选无元数据参与
+  排序并先截断到 200，再对留下的行 `backend.stat` 补齐 kind/size/modified；带
+  `kind`/`size`/`dm`/深度过滤或语法查询保持原逐候选 `stat` 路径。
+
+**实测**（release，fixture `/tmp/dae-p1-tree`：200 目录 × 300 文件 +
+`needle-target.txt` = 60,001 文件，tmpfs）：
+
+- `reports_the_cost_of_a_name_search`（query `explorer`，0 命中，7 次中位）：改动前
+  **12.37 ms**（11.73 / 13.29）→ 改动后 **2.30 ms**（2.12 / 2.61），**−81.4%（5.4×）**。
+- `reports_first_search_latency`（query `needle`，每次全新进程 + 全新临时索引库，5 次）：
+  `5465 / 5396 / 5717 / 5650 / 5860 µs`，中位 **5.65 ms**；§5.3 第 4 轮 P0-3 同形
+  fixture 基线 16.18 ms，**−65.1%**，结果仍为 1 条。
+
+**正确性**：`fs::local::search::tests` 8 passed / 1 ignored（大小写、深度、忽略目录、
+从忽略目录内搜索、取消、排序截断）覆盖新 walker；`covered_root_answers_from_the_index_not_the_walk`
+与 `supports_advanced_syntax_across_walk_and_sqlite_store` 通过（覆盖根默认查询走
+索引快路，语法查询仍走原 walker）。
+
+### 6.2 P1-2：侧栏 mount_info 放大
+
+**改动**：
+
+- `crates/dae-core/src/fs/mount_info.rs`：新增 `MountTable`——`load()` 一次读取并解析
+  `/proc/self/mountinfo`（含 fallback），`path_is_read_only(&Path)` 回答
+  `read_only || in_snapshot`；自由函数 `path_is_read_only` 委托它。
+- `crates/dae-qt/src/sidebar_model.rs`：`refresh` 在 `spawn_blocking` 里与基础行一起加载
+  一次 `MountTable`，卷循环只调用 `mount_table.path_is_read_only(...)`，去掉每卷
+  `for_path` 的 `statvfs`、快照 walk 与 Snapper PATH 探测。
+
+**实测**（`reports_sidebar_read_only_resolution_cost`，release，8 个真实挂载点
+`/ /home /tmp /var /usr /etc /opt /run`，7 次中位）：
+
+| 形状 | 中位 |
+|---|---:|
+| 旧：逐卷 `for_path`（只取 `read_only || in_snapshot`） | 1.594 ms |
+| 新：一次 `MountTable::load` + 逐卷 `path_is_read_only` | **0.154 ms** |
+
+**−90.3%（10.3×）**。
+
+**正确性**：新增 `mount_table_snapshot_answers_read_only_paths`（只读挂载、快照路径、
+普通 rw 挂载、bind 子挂载）；`cargo test -p dae-qt --lib` **307 passed / 9 ignored**。
+
+### 6.3 P1-3：缩略图系统池平台化
+
+**改动**：`crates/dae-qt/cpp/image_provider.cpp` 的 `kSystemThumbnailThreads` 按平台取值：
+Windows 保持 2（Media Foundation 结论），Linux 改为 **8**（外部 `.thumbnailer` 进程），
+其他平台保持 2 待测；注释记录实测依据。
+
+**实测**（新增 `reports_system_thumbnail_pool_scaling`，release，
+`XDG_CACHE_HOME=/tmp/dae-thumb-bench-cache`，语料 16×1080p H.264 MP4
+（`ffmpegthumbnailer`）+ 16×1024² QOI（`glycin-thumbnailer`）= 32 张，256 px，每档
+3 轮中位，两次 release 运行）：
+
+| workers | 2 | 3 | 4 | 6 | 8 | 10 | 12 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 第一次 (ms) | 729.2 | 525.9 | 388.7 | 288.6 | **230.4** | 228.9 | 216.5 | 212.7 |
+| 第二次 (ms) | 705.0 | 510.5 | 361.3 | 279.1 | **216.2** | 215.4 | 206.6 | 181.7 |
+
+2 → 8 **−68%～−69%（3.2–3.3×）**；10 与 8 持平，继续加只在大语料上小赚并与 16
+硬件线程争抢。
+本机 `/usr/share/thumbnailers` 没有 PDF 处理器（`producer_for` 对 PDF 直接返回
+None，不派生进程），因此并发收益来自视频与图像两种外部进程；Linux 无 WIC PNG
+缩放路径的 PNG 密集目录按原计划另行测量，本轮未改。
+
+**正确性**：`fs::thumbnails::tests` 2 passed / 1 ignored；`cargo test -p dae-qt --lib`
+**307 passed / 9 ignored**（含 C++ 桥编译）。
+
+### 6.4 P1-4：索引 crawl 枚举与分配
+
+**改动**：
+
+- `crates/dae-core/src/fs/file_index/feeder.rs`：Linux `for_each_child` 复用
+  `LinuxDirIter`，只读 `getdents64` 的 `d_type`（`DT_UNKNOWN` 才 `statx`），忽略基名
+  先于路径构造；crawl 每目录算一次 parent 文本，逐项用 `entry_from_parts`/
+  `join_child_path` 构造 `path`/`name` 并复用父文本，删掉 `read_dir` +
+  `entry.path()` + `entry_from_path` 路径（非 Linux 保留原路径）。
+- `crates/dae-core/src/fs/file_index/store.rs`：`upsert_rows` 在 Linux（fold 恒等）直接
+  借用 `entry.name`/`entry.path` 绑定 `name_folded`/`path_folded`，不再每行两次
+  `to_owned`；Windows/macOS 保持 `to_lowercase` 分配。
+
+**实测**：
+
+- `reports_crawl_row_building_cost`（`DAE_CRAWL_BENCH=/tmp/dae-p1-tree`，60,201 行，
+  5 轮交替中位，两次运行）：旧形状 `40.92 / 29.56 ms` → 新形状 `26.12 / 21.31 ms`，
+  **1.6× / 1.4×**；两形状生成的 path/name/parent/is_dir 逐行相等（测试断言）。
+- `reports_single_pass_crawl`（4,000 文件 + 241 目录 + 忽略树，release，7 次中位）：
+  旧 14.08 ms → 新 **13.23 ms**（样本 8.65–14.02 ms）；完整 crawl 中 SQLite upsert
+  占主要部分，行构造收益被稀释，方向与行构造基准一致。
+
+**正确性**：`crawl_populates_entries_and_marks_the_root_covered`、
+`the_crawl_mounts_watches_as_it_walks`、`watcher_events_upsert_remove_and_rename` 等通过。
+
+### 6.5 检查结果
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib --release`（全量） | **658 passed / 3 failed / 39 ignored**；3 failed 仍为 Linux 上既有 Windows 路径断言（同 §5.4） |
+| `cargo test -p dae-qt --lib` | **307 passed / 9 ignored** |
+| `cargo check -p dae-core --tests -p dae-qt` | 通过（仅既有警告） |
+| `git diff --check` / 改动文件 `rustfmt --check` | 通过（`search.rs` 既有未改动测试行保留原格式差异） |
+| 基准 | 见 §6.1–§6.4 |
+
+复现命令：
+
+```bash
+cargo test -p dae-core --lib --release --no-run
+BIN=$(find target/release/build/dae-core -type f -name 'dae_core-*' -perm -111 | head -1)
+
+# P1-1（fixture：200 目录 × 300 文件 + needle-target.txt = 60,001 文件）
+DAE_SEARCH_BENCH=/tmp/dae-p1-tree "$BIN" --ignored --nocapture reports_the_cost_of_a_name_search
+DAE_SEARCH_BENCH=/tmp/dae-p1-tree "$BIN" --ignored --nocapture reports_first_search_latency
+
+# P1-2
+"$BIN" --ignored --nocapture --test-threads=1 reports_sidebar_read_only_resolution_cost
+
+# P1-3（语料：16×mp4 + 16×qoi 同内容硬链接；全新缓存目录）
+XDG_CACHE_HOME=/tmp/dae-thumb-bench-cache DAE_THUMB_BENCH=/tmp/dae-thumb-corpus \
+  "$BIN" --ignored --nocapture --test-threads=1 reports_system_thumbnail_pool_scaling
+
+# P1-4
+DAE_CRAWL_BENCH=/tmp/dae-p1-tree "$BIN" --ignored --nocapture --test-threads=1 reports_crawl_row_building_cost
+"$BIN" --ignored --nocapture --test-threads=1 reports_single_pass_crawl
 ```

@@ -279,4 +279,82 @@ mod tests {
             None
         );
     }
+
+    /// Measures how the Linux system-thumbnail pool scales with worker count
+    /// over a directory of real PDF/video/image files, each extracted once at
+    /// 256 px. Run with a throwaway cache dir so every round is a miss:
+    ///
+    /// ```bash
+    /// XDG_CACHE_HOME=/tmp/dae-thumb-bench-cache DAE_THUMB_BENCH=/tmp/dae-thumb-bench \
+    ///   cargo test -p dae-core --lib --release -- --ignored --nocapture \
+    ///   reports_system_thumbnail_pool_scaling
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints system-thumbnail pool scaling for files in DAE_THUMB_BENCH"]
+    fn reports_system_thumbnail_pool_scaling() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+
+        let Some(directory) = std::env::var_os("DAE_THUMB_BENCH") else {
+            panic!("set DAE_THUMB_BENCH to a directory of PDF/video/image files");
+        };
+        let directory = std::path::PathBuf::from(directory);
+        let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
+            .expect("read DAE_THUMB_BENCH")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.is_file())
+            .collect();
+        sources.sort();
+        assert!(!sources.is_empty(), "DAE_THUMB_BENCH holds no files");
+
+        let scratch = tempfile::tempdir().expect("create scratch dir");
+        for workers in [2usize, 3, 4, 6, 8, 10, 12, 16] {
+            let mut samples = Vec::new();
+            for round in 0..3 {
+                let round_dir = scratch.path().join(format!("w{workers}-r{round}"));
+                std::fs::create_dir_all(&round_dir).expect("create round dir");
+                let jobs: Vec<(String, Option<std::time::SystemTime>)> = sources
+                    .iter()
+                    .enumerate()
+                    .map(|(index, source)| {
+                        let mut name = std::ffi::OsString::from(format!("{index:02}-"));
+                        name.push(source.file_name().expect("source file name"));
+                        let link = round_dir.join(name);
+                        if std::fs::hard_link(source, &link).is_err() {
+                            std::fs::copy(source, &link).expect("copy fixture");
+                        }
+                        let modified = std::fs::metadata(source)
+                            .and_then(|metadata| metadata.modified())
+                            .ok();
+                        (link.to_string_lossy().into_owned(), modified)
+                    })
+                    .collect();
+
+                let next = AtomicUsize::new(0);
+                let started = Instant::now();
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| {
+                            loop {
+                                let index = next.fetch_add(1, Ordering::Relaxed);
+                                let Some((path, modified)) = jobs.get(index) else {
+                                    break;
+                                };
+                                let thumbnail = super::extract(path, 256, *modified);
+                                assert!(thumbnail.is_some(), "no thumbnail produced for {path}");
+                            }
+                        });
+                    }
+                });
+                samples.push(started.elapsed());
+            }
+            samples.sort_unstable();
+            println!(
+                "workers={workers:>2} files={} median={:.1} ms",
+                sources.len(),
+                samples[samples.len() / 2].as_secs_f64() * 1000.0
+            );
+        }
+    }
 }

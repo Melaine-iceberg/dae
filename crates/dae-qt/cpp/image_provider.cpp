@@ -43,11 +43,22 @@ constexpr int kDefaultSize = 256;
 constexpr int kMaxSize = 2048;
 constexpr qint64 kMaxSourceBytes = 64LL * 1024 * 1024;
 constexpr int kCacheEntries = 256;
-// Desktop-rendered thumbnails (Media Foundation video frames, shell handlers)
-// stay at 2 workers: Media Foundation's H.264 decoder already uses several
-// threads internally, and 8 concurrent 4K decodes were twice as slow as one at
-// a time.
+// Desktop-rendered thumbnails. On Windows (Media Foundation video frames,
+// shell handlers) 2 workers stay: Media Foundation's H.264 decoder already
+// uses several threads internally, and 8 concurrent 4K decodes were twice as
+// slow as one at a time. On Linux the desktop producer is an external
+// freedesktop `.thumbnailer` process per request (ffmpegthumbnailer,
+// glycin-thumbnailer): over a 16-video + 16-QOI corpus at 256 px, two release
+// runs gave 2 workers 705-729 ms, 4 361-389 ms and 8 216-230 ms (3.2-3.3x),
+// with 10 flat against 8 (215-229 ms) while oversubscribing the 16 hardware
+// threads. macOS keeps the Windows value until measured separately.
+#if defined(Q_OS_WIN)
 constexpr int kSystemThumbnailThreads = 2;
+#elif defined(Q_OS_LINUX)
+constexpr int kSystemThumbnailThreads = 8;
+#else
+constexpr int kSystemThumbnailThreads = 2;
+#endif
 // In-process image decodes (WIC PNG, EXIF JPEG, Qt readers) are single-digit
 // milliseconds and do not fan out internally. They get their own pool so a
 // grid of photos never queues behind a video decode. On the 1,200-image
