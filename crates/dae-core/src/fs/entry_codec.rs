@@ -242,6 +242,29 @@ pub struct ListingRow {
     /// outside the packet format: the columnar layout has no version slot left
     /// for it and the direct handoff is the only consumer.
     pub attributes: u32,
+    /// False while a lazy Linux listing has emitted the row from its
+    /// `getdents64` record alone and the background `statx` fill is still on
+    /// its way. Every eager producer sets it true. Not part of the packet
+    /// format; the direct Qt handoff is its only consumer.
+    pub metadata_loaded: bool,
+    /// Opaque token matching this row to a later [`RowMetadata`] fill; zero
+    /// on eager rows and on every platform without lazy metadata.
+    pub metadata_token: u32,
+}
+
+/// The metadata a lazy listing fills in after the row itself has been
+/// delivered. It carries the row's token rather than its name so the worker
+/// allocates no per-entry string and the shell can patch directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowMetadata {
+    pub metadata_token: u32,
+    pub size: Option<u64>,
+    pub modified_at: Option<u64>,
+    pub created_at: Option<u64>,
+    pub created_fallback: bool,
+    pub read_only: bool,
+    pub executable: bool,
+    pub broken_link: Option<bool>,
 }
 
 impl ListingRow {
@@ -286,6 +309,8 @@ impl From<&DirectoryEntry> for ListingRow {
             executable: false,
             broken_link: None,
             attributes: entry.attributes,
+            metadata_loaded: true,
+            metadata_token: 0,
         }
     }
 }

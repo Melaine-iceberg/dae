@@ -160,6 +160,8 @@ fn row_from_find_data(data: &WIN32_FIND_DATAW) -> ListingRow {
         // Cloud Files state, SYSTEM, compression and sparse are all in the
         // same kernel-filled mask; handing it on costs one integer per row.
         attributes,
+        metadata_loaded: true,
+        metadata_token: 0,
     }
 }
 

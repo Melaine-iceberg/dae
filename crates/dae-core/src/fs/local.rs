@@ -30,6 +30,7 @@ pub use directory::{
     DirectoryListing, DirectoryListingCursor, build_breadcrumbs, open_canonical_listing,
     read_directory_sync, stat_named_children,
 };
+pub(crate) use directory::open_canonical_listing_with;
 #[cfg(target_os = "linux")]
 pub(crate) use directory::create_directory_watcher;
 pub(crate) use directory::{

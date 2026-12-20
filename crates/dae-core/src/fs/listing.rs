@@ -16,7 +16,7 @@
 //! IPC channel, or (later) a model insert. [`Batch`] and [`BatchTarget`] are
 //! that seam; everything above them is domain logic.
 
-use super::entry_codec::{self, ListingRow};
+use super::entry_codec::{self, ListingRow, RowMetadata};
 use super::error::FileSystemError;
 use super::local::{self, DirectoryListing, DirectoryListingCursor};
 use super::types::{DirectoryView, canonical_path};
@@ -47,14 +47,29 @@ pub struct Batch {
     pub done: bool,
 }
 
+/// Metadata filled in after a lazy listing has already delivered its rows.
+pub struct MetadataBatch {
+    pub stream_id: String,
+    pub rows: Vec<RowMetadata>,
+    /// True once the background fill has finished; no more metadata follows.
+    pub done: bool,
+}
+
 /// Where the batches of a streamed listing go.
 ///
 /// Delivery is decided by the shell: Tauri picks an event or a packet channel,
 /// a Qt shell would insert into its model. Returning `false` means the receiver
 /// is gone and the emitter thread should stop instead of packing batches
-/// nobody will read.
+/// nobody would read.
 pub trait BatchTarget: Send + Sync + 'static {
     fn deliver(&self, batch: Batch) -> bool;
+
+    /// Delivers metadata for rows already sent through [`Self::deliver`].
+    /// Only a lazy listing sends these; targets that never opt into lazy rows
+    /// simply never see one.
+    fn deliver_metadata(&self, _batch: MetadataBatch) -> bool {
+        true
+    }
 }
 
 /// Delivers batches as `DirectoryEntries` events through the [`Host`] seam.
@@ -153,6 +168,26 @@ fn state() -> &'static DirectoryListingState {
     STATE.get_or_init(DirectoryListingState::default)
 }
 
+/// Opens a streamed listing with lazy metadata: the head batch is eager, and
+/// the streamed remainder emits rows from `d_type` immediately while a worker
+/// fills their metadata in batches through [`BatchTarget::deliver_metadata`].
+pub fn open_streamed_listing_lazy(
+    host: Arc<dyn Host>,
+    requested_path: PathBuf,
+    stream_id: String,
+    watcher_id: Option<String>,
+    target: Arc<dyn BatchTarget>,
+) -> Result<DirectoryView, FileSystemError> {
+    open_streamed_listing_with(
+        host,
+        requested_path,
+        stream_id,
+        watcher_id,
+        target,
+        true,
+    )
+}
+
 /// Opens a streamed listing: reserves `stream_id`, reads the first batch, and
 /// hands the unread remainder to a reader thread.
 ///
@@ -177,6 +212,24 @@ pub fn open_streamed_listing(
     watcher_id: Option<String>,
     target: Arc<dyn BatchTarget>,
 ) -> Result<DirectoryView, FileSystemError> {
+    open_streamed_listing_with(
+        host,
+        requested_path,
+        stream_id,
+        watcher_id,
+        target,
+        false,
+    )
+}
+
+fn open_streamed_listing_with(
+    host: Arc<dyn Host>,
+    requested_path: PathBuf,
+    stream_id: String,
+    watcher_id: Option<String>,
+    target: Arc<dyn BatchTarget>,
+    lazy_metadata: bool,
+) -> Result<DirectoryView, FileSystemError> {
     // Reserved before the directory is opened so that a cancellation arriving
     // while the head is still being read takes effect instead of being
     // ignored as an unknown id.
@@ -197,7 +250,11 @@ pub fn open_streamed_listing(
         watch::arm_local_watcher(Arc::clone(&host), path.clone(), watcher_id);
     }
 
-    let head = match local::open_canonical_listing(path, FIRST_BATCH_SIZE) {
+    let head = match local::open_canonical_listing_with(
+        path,
+        FIRST_BATCH_SIZE,
+        lazy_metadata,
+    ) {
         Ok(head) => head,
         Err(error) => {
             state().forget(&stream_id);
@@ -212,8 +269,22 @@ pub fn open_streamed_listing(
     };
 
     view.stream_id = Some(stream_id.clone());
-    spawn_listing_reader(stream_id, view.path.clone(), cursor, cancelled, target);
+    spawn_listing_reader(
+        stream_id,
+        view.path.clone(),
+        cursor,
+        cancelled,
+        target,
+        lazy_metadata,
+    );
     Ok(view)
+}
+
+/// One message from the listing reader to its emitter: rows stay in order,
+/// with lazy metadata batches following the rows they describe.
+enum ListingMessage {
+    Rows(Vec<ListingRow>, bool),
+    Metadata(Vec<RowMetadata>, bool),
 }
 
 /// Streams the unread remainder of a listing to `target`, then stops.
@@ -227,8 +298,9 @@ fn spawn_listing_reader(
     cursor: DirectoryListingCursor,
     cancelled: Arc<AtomicBool>,
     target: Arc<dyn BatchTarget>,
+    lazy_requested: bool,
 ) {
-    let (batch_tx, batch_rx) = sync_channel::<(Vec<ListingRow>, bool)>(PIPELINE_DEPTH);
+    let (batch_tx, batch_rx) = sync_channel::<ListingMessage>(PIPELINE_DEPTH);
 
     // The serialization half: one thread that does nothing but turn batches
     // into deliveries, so the reader never waits on the IPC while it could be
@@ -243,7 +315,7 @@ fn spawn_listing_reader(
 
     // The I/O half: owns the directory iterator until it is exhausted.
     thread::spawn(move || {
-        read_remaining_batches(cursor, batch_tx, &cancelled);
+        read_remaining_batches(cursor, batch_tx, &cancelled, lazy_requested);
         // Releasing the sender ends the emitter once it drained the batches
         // that were already in flight.
         state().forget(&stream_id);
@@ -255,29 +327,39 @@ fn spawn_batch_emitter(
     path: String,
     cancelled: Arc<AtomicBool>,
     target: Arc<dyn BatchTarget>,
-    batches: Receiver<(Vec<ListingRow>, bool)>,
+    batches: Receiver<ListingMessage>,
 ) {
     thread::spawn(move || {
-        while let Ok((rows, done)) = batches.recv() {
+        while let Ok(message) = batches.recv() {
             // A cancelled listing is one nobody is displaying any more: its
             // remaining batches are dropped instead of serialized.
             if cancelled.load(AtomicOrdering::Acquire) {
                 return;
             }
 
-            // A delivery that fails ends the stream: the reader thread would
-            // otherwise keep packing batches into a channel nobody holds.
-            if !target.deliver(Batch {
-                stream_id: stream_id.clone(),
-                path: path.clone(),
-                rows,
-                done,
-            }) {
-                return;
-            }
-
-            if done {
-                return;
+            match message {
+                // A delivery that fails ends the stream: the reader thread
+                // would otherwise keep packing batches into a channel nobody
+                // holds.
+                ListingMessage::Rows(rows, done) => {
+                    if !target.deliver(Batch {
+                        stream_id: stream_id.clone(),
+                        path: path.clone(),
+                        rows,
+                        done,
+                    }) {
+                        return;
+                    }
+                }
+                ListingMessage::Metadata(rows, done) => {
+                    if !target.deliver_metadata(MetadataBatch {
+                        stream_id: stream_id.clone(),
+                        rows,
+                        done,
+                    }) {
+                        return;
+                    }
+                }
             }
         }
     });
@@ -287,10 +369,12 @@ fn spawn_batch_emitter(
 /// always sent, even when empty, so the frontend learns the listing ended.
 fn read_remaining_batches(
     mut cursor: DirectoryListingCursor,
-    batches: SyncSender<(Vec<ListingRow>, bool)>,
+    batches: SyncSender<ListingMessage>,
     cancelled: &AtomicBool,
+    lazy_requested: bool,
 ) {
     let mut batch_size = FIRST_BATCH_SIZE;
+    let lazy = cursor.has_lazy_metadata();
 
     loop {
         if cancelled.load(AtomicOrdering::Acquire) {
@@ -299,9 +383,67 @@ fn read_remaining_batches(
 
         let (rows, exhausted) = cursor.take_rows(batch_size);
 
-        // A failed send means the emitter is gone (the app is shutting down);
-        // an exhausted directory means the listing is complete.
-        if batches.send((rows, exhausted)).is_err() || exhausted {
+        if !lazy {
+            // A failed send means the emitter is gone (the app is shutting
+            // down); an exhausted directory means the listing is complete.
+            if batches
+                .send(ListingMessage::Rows(rows, exhausted))
+                .is_err()
+            {
+                return;
+            }
+            if exhausted {
+                if lazy_requested {
+                    // The worker could not start (or this platform has no lazy
+                    // walk): still close the shell's pending-metadata state.
+                    let _ = batches.send(ListingMessage::Metadata(Vec::new(), true));
+                }
+                return;
+            }
+            batch_size = next_batch_size(batch_size);
+            continue;
+        }
+
+        // Rows first, then any metadata the worker already finished for rows
+        // sent before this batch: the target must never be asked to patch a
+        // row it has not received. Exhaustion reports `done` right away so the
+        // UI can finish sorting and bound its state while the remaining fill
+        // runs concurrently.
+        if batches
+            .send(ListingMessage::Rows(rows, exhausted))
+            .is_err()
+        {
+            return;
+        }
+        for update in cursor.drain_metadata() {
+            if cancelled.load(AtomicOrdering::Acquire) {
+                return;
+            }
+            if batches
+                .send(ListingMessage::Metadata(update, false))
+                .is_err()
+            {
+                return;
+            }
+        }
+
+        if exhausted {
+            cursor.close_metadata();
+            while let Some(update) = cursor.next_metadata_blocking() {
+                if cancelled.load(AtomicOrdering::Acquire) {
+                    return;
+                }
+                if batches
+                    .send(ListingMessage::Metadata(update, false))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if cancelled.load(AtomicOrdering::Acquire) {
+                return;
+            }
+            let _ = batches.send(ListingMessage::Metadata(Vec::new(), true));
             return;
         }
 
@@ -344,6 +486,8 @@ mod tests {
             executable: false,
             broken_link: None,
             attributes: 0,
+            metadata_loaded: true,
+            metadata_token: 0,
         };
 
         let target = EventsTarget::new(host);
@@ -442,6 +586,70 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lazy_stream_reports_done_before_the_metadata_fill_lands() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-lazy-listing-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("create test directory");
+        for index in 0..40 {
+            fs::write(directory.join(format!("entry-{index:02}.txt")), "content")
+                .expect("write a fixture file");
+        }
+
+        let path = canonical_path(&directory).expect("canonicalize the test directory");
+        let listing =
+            super::super::local::open_canonical_listing_with(path, 5, true).expect("read head");
+        assert_eq!(listing.view.entries.len(), 5);
+        let cursor = listing.cursor.expect("a 40-entry directory streams");
+        assert!(cursor.has_lazy_metadata());
+
+        let (sender, receiver) = sync_channel(64);
+        read_remaining_batches(cursor, sender, &AtomicBool::new(false), true);
+        let messages: Vec<ListingMessage> = receiver.try_iter().collect();
+        assert!(
+            matches!(messages.last(), Some(ListingMessage::Metadata(rows, true)) if rows.is_empty()),
+            "the fill ends with an explicit done marker"
+        );
+
+        let mut delivered: std::collections::HashSet<u32> =
+            std::collections::HashSet::new();
+        let mut row_count = 0usize;
+        let mut metadata_count = 0usize;
+        let mut saw_done = false;
+        for message in &messages {
+            match message {
+                ListingMessage::Rows(rows, done) => {
+                    assert!(!saw_done, "no row arrives after the done batch");
+                    assert!(
+                        rows.iter().all(|row| !row.metadata_loaded),
+                        "streamed rows are emitted before their metadata"
+                    );
+                    row_count += rows.len();
+                    delivered.extend(rows.iter().map(|row| row.metadata_token));
+                    saw_done |= *done;
+                }
+                ListingMessage::Metadata(rows, done) => {
+                    metadata_count += rows.len();
+                    assert!(
+                        rows.iter()
+                            .all(|row| delivered.contains(&row.metadata_token)),
+                        "metadata never arrives before its row"
+                    );
+                    if *done {
+                        assert!(rows.is_empty());
+                    }
+                }
+            }
+        }
+        assert!(saw_done, "the stream ends");
+        assert_eq!(row_count, 35, "the head held 5 of 40 entries");
+        assert_eq!(metadata_count, 35, "every streamed row receives metadata");
+
+        fs::remove_dir_all(&directory).expect("remove the fixture");
     }
 
     #[test]

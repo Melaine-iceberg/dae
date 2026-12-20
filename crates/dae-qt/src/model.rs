@@ -27,7 +27,7 @@ use qtbridge::qtbridge_type_lib::{
     QByteArray, QHash_i32_QByteArray, QModelIndex, QString, QVariant,
 };
 use qtbridge::{QAbstractItemModel, QAbstractItemModelBase, QmlElement, QmlObject, QObjectHolder, QThreadHandle, qobject};
-use dae_core::fs::entry_codec::{self, ListingRow};
+use dae_core::fs::entry_codec::{self, ListingRow, RowMetadata};
 use dae_core::fs::git::{self, GitBranches, GitDirectoryStatus, GitEntryStatusKind};
 use dae_core::fs::listing::{self, Batch, BatchTarget};
 use dae_core::fs::url::Scheme;
@@ -192,6 +192,11 @@ struct StoredRow {
     created_at: Option<u64>,
     /// `created_at` is the ctime fallback, so the column can say so.
     created_fallback: bool,
+    /// False while a lazy Linux listing's background `statx` fill is still on
+    /// its way; the row already paints from name and kind.
+    metadata_loaded: bool,
+    /// The listing's opaque token for the delayed fill; zero on eager rows.
+    metadata_token: u32,
     hidden: bool,
     read_only: bool,
     executable: bool,
@@ -309,6 +314,8 @@ impl PartialEq for StoredRow {
             && self.modified_at == other.modified_at
             && self.created_at == other.created_at
             && self.created_fallback == other.created_fallback
+            && self.metadata_loaded == other.metadata_loaded
+            && self.metadata_token == other.metadata_token
             && self.hidden == other.hidden
             && self.read_only == other.read_only
             && self.executable == other.executable
@@ -353,6 +360,8 @@ impl StoredRow {
             modified_at: entry.modified_at,
             created_at: entry.created_at,
             created_fallback: entry.created_fallback,
+            metadata_loaded: true,
+            metadata_token: 0,
             hidden: entry.hidden,
             read_only: entry.read_only,
             executable: false,
@@ -385,6 +394,8 @@ impl StoredRow {
             modified_at: row.modified_at,
             created_at: row.created_at,
             created_fallback: row.created_fallback,
+            metadata_loaded: row.metadata_loaded,
+            metadata_token: row.metadata_token,
             hidden: row.hidden,
             read_only: row.read_only,
             executable: row.executable,
@@ -585,6 +596,16 @@ impl Default for ViewOrder {
             grouping: Grouping::default(),
         }
     }
+}
+
+/// Whether this order or grouping compares/derives labels from metadata that
+/// a lazy listing has not filled yet.
+fn order_uses_metadata(order: &ViewOrder) -> bool {
+    matches!(order.key, SortKey::Modified | SortKey::Created | SortKey::Size)
+        || matches!(
+            order.grouping.key,
+            GroupKey::Modified | GroupKey::Created | GroupKey::Size
+        )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1964,6 +1985,14 @@ mod rows {
         /// True while a filter worker runs; watcher patches and reloads
         /// serialize behind it.
         filtering: bool,
+        /// True while a lazy local listing's metadata fill is still landing.
+        /// Sorting or filtering by metadata re-reads eagerly instead of acting
+        /// on rows whose size/date are not filled yet.
+        metadata_pending: bool,
+        /// Token → row index for rows still waiting on the lazy fill; built on
+        /// the first metadata batch and dropped when the fill finishes or the
+        /// rows are reordered.
+        metadata_index: Option<HashMap<u32, usize>>,
         /// When true, recursively flat-lists nested files from subdirectories.
         flattened: bool,
         /// When true, list view rows show expand/collapse disclosure triangles.
@@ -2079,6 +2108,8 @@ mod rows {
                 filter_cache_hidden: false,
                 filter_request: 0,
                 filtering: false,
+                metadata_pending: false,
+                metadata_index: None,
                 flattened: false,
                 tree_mode: false,
                 writable_archive: false,
@@ -2177,6 +2208,8 @@ mod rows {
                             .get(&row.full_path(&self.base))
                             .map(|bytes| crate::format::size(*bytes))
                             .unwrap_or_else(|| "—".to_owned())
+                    } else if !row.metadata_loaded {
+                        "—".to_owned()
                     } else {
                         crate::format::size(row.size.unwrap_or(0))
                     };
@@ -2547,6 +2580,8 @@ mod rows {
                 // replaced; every load starts with a clean filter cache.
                 rust.filter_request = rust.filter_request.wrapping_add(1);
                 rust.filtering = false;
+                rust.metadata_pending = false;
+                rust.metadata_index = None;
                 rust.filter_cache = None;
                 rust.filter_cache_order = None;
                 rust.filter_build = None;
@@ -2656,12 +2691,27 @@ mod rows {
                 self.filter_build = Some(FilterCacheBuild::default());
             }
 
-            let target = Arc::new(QtBatchTarget::new(self.get_thread_handle(), generation));
+            let flattened = self.flattened && !remote;
+            let lazy_metadata = cfg!(target_os = "linux")
+                && !remote
+                && !refreshing
+                && !flattened
+                && self.filter == RowFilter::default()
+                && self.instant_filter.is_empty()
+                && !self.tree_mode
+                && !self.compare_active
+                && !self.compare_diff_only
+                && self.compare_unfiltered.is_none()
+                && !order_uses_metadata(&self.order);
+            let target = Arc::new(QtBatchTarget::new(
+                self.get_thread_handle(),
+                generation,
+                lazy_metadata,
+            ));
             let watch_host: Arc<dyn Host> = Arc::new(ListingHost::new(self.get_thread_handle()));
             let worker = Arc::clone(&target);
             let requested_path = requested.clone();
             let watcher_id = self.watcher_id.clone();
-            let flattened = self.flattened && !remote;
             let show_hidden = self.filter.show_hidden;
             self.filter_cache_hidden = !flattened || show_hidden;
 
@@ -2711,6 +2761,14 @@ mod rows {
                         stream_id,
                         Some(watcher_id),
                         show_hidden,
+                        worker.clone(),
+                    )
+                } else if lazy_metadata {
+                    listing::open_streamed_listing_lazy(
+                        watch_host,
+                        PathBuf::from(&requested_path),
+                        stream_id,
+                        Some(watcher_id),
                         worker.clone(),
                     )
                 } else {
@@ -2779,6 +2837,8 @@ mod rows {
                 rust.instant_unfiltered = None;
                 rust.filter_request = rust.filter_request.wrapping_add(1);
                 rust.filtering = false;
+                rust.metadata_pending = false;
+                rust.metadata_index = None;
                 rust.filter_cache = None;
                 rust.filter_cache_order = None;
                 rust.filter_build = None;
@@ -2797,7 +2857,7 @@ mod rows {
             self.set_status("Opening as administrator…".to_owned());
 
             let thread = self.get_thread_handle();
-            let target = Arc::new(QtBatchTarget::new(thread, generation));
+            let target = Arc::new(QtBatchTarget::new(thread, generation, false));
             let path = PathBuf::from(requested);
             std::thread::spawn(move || match dae_core::fs::elevated::run_list(&path) {
                 Ok(view) => {
@@ -3153,6 +3213,11 @@ mod rows {
             if self.order == next {
                 return;
             }
+            if self.metadata_pending {
+                self.order = next;
+                self.reload();
+                return;
+            }
             let needs_tags = next.key == SortKey::Tag || next.grouping.key == GroupKey::Tag;
             let regrouped = self.order.grouping != next.grouping;
             {
@@ -3472,6 +3537,11 @@ mod rows {
             }
             self.filter = next;
             self.set_entry_filters_active(self.filter.narrows_entries());
+            if self.metadata_pending {
+                self.invalidate_filter_job();
+                self.reload();
+                return;
+            }
             if !self.path.is_empty() && !self.try_start_memory_filter(&previous) {
                 self.invalidate_filter_job();
                 self.reload();
@@ -3792,6 +3862,8 @@ mod rows {
             }
             self.stream_id = None;
             self.reload_pending = false;
+            self.metadata_pending = false;
+            self.metadata_index = None;
             self.load_failed = true;
             self.refresh = None;
             self.invalidate_filter_job();
@@ -3817,6 +3889,11 @@ mod rows {
         fn set_instant_filter(&mut self, query: String) {
             let next = query.trim().to_owned();
             if self.instant_filter == next {
+                return;
+            }
+            if self.metadata_pending && !next.is_empty() {
+                self.set_instant_filter_prop(next);
+                self.reload();
                 return;
             }
             let keep: HashSet<String> = if self.selection.count() > 0 {
@@ -3922,6 +3999,7 @@ mod rows {
                 let rust = &mut *self;
                 rust.sorting = false;
                 rust.sort_request = rust.sort_request.wrapping_add(1);
+                rust.metadata_index = None;
             }
             self.about_to_reload();
             let model = self.get_qobject_ptr() as usize;
@@ -4544,6 +4622,8 @@ mod rows {
                 rust.instant_unfiltered = None;
                 rust.filter_request = rust.filter_request.wrapping_add(1);
                 rust.filtering = false;
+                rust.metadata_pending = false;
+                rust.metadata_index = None;
                 rust.filter_cache = None;
                 rust.filter_cache_order = None;
                 rust.filter_build = None;
@@ -4622,7 +4702,7 @@ mod rows {
         ) {
             let mut candidates: Vec<String> = Vec::new();
             for row in rows {
-                if row.kind != EntryKind::Symlink || row.broken_link {
+                if row.kind != EntryKind::Symlink || row.broken_link || !row.metadata_loaded {
                     continue;
                 }
                 let path = row.full_path(base);
@@ -4669,6 +4749,70 @@ mod rows {
             }
         }
 
+        /// Fills metadata delivered after the lazy row batches. Rows that
+        /// already received a fresh row (a watcher patch) are left alone so a
+        /// listing's delayed stat never overwrites newer metadata.
+        pub(super) fn apply_metadata(
+            &mut self,
+            generation: u64,
+            updates: Vec<RowMetadata>,
+            done: bool,
+        ) {
+            if self.closed || self.generation != generation {
+                return;
+            }
+            if !updates.is_empty() {
+                if self.metadata_index.is_none() {
+                    self.metadata_index = Some(metadata_index_for_rows(&self.rows));
+                }
+                let changed = {
+                    let index = self
+                        .metadata_index
+                        .as_mut()
+                        .expect("built metadata index above");
+                    apply_metadata_to_rows(&mut self.rows, index, updates)
+                };
+                if !changed.is_empty() {
+                    let mut changed = changed;
+                    changed.sort_unstable();
+                    let parent = QModelIndex::default();
+                    if changed.len() > 64 {
+                        // The completion sort can scatter one enumeration batch
+                        // across the row list; one span beats thousands of
+                        // one-row signals for the same visible delegates.
+                        let top = self.index(changed[0] as i32, 0, &parent);
+                        let bottom = self.index(changed[changed.len() - 1] as i32, 0, &parent);
+                        self.data_changed(&top, &bottom);
+                    } else {
+                        let mut start = changed[0];
+                        let mut end = changed[0];
+                        for &index in &changed[1..] {
+                            if index == end + 1 {
+                                end = index;
+                            } else {
+                                let top = self.index(start as i32, 0, &parent);
+                                let bottom = self.index(end as i32, 0, &parent);
+                                self.data_changed(&top, &bottom);
+                                start = index;
+                                end = index;
+                            }
+                        }
+                        let top = self.index(start as i32, 0, &parent);
+                        let bottom = self.index(end as i32, 0, &parent);
+                        self.data_changed(&top, &bottom);
+                    }
+                    if self.selection.count() > 0 {
+                        self.publish_selection_count();
+                    }
+                }
+            }
+            if done {
+                self.metadata_pending = false;
+                self.metadata_index = None;
+                self.publish_counts();
+            }
+        }
+
         pub(super) fn append_head(
             &mut self,
             generation: u64,
@@ -4677,10 +4821,12 @@ mod rows {
             breadcrumbs: Vec<Breadcrumb>,
             rows: Vec<StoredRow>,
             done: bool,
+            metadata_pending: bool,
         ) {
             if self.generation != generation {
                 return;
             }
+            self.metadata_pending = metadata_pending && !done;
 
             // Set before the rows: the bar names the directory the rows belong to,
             // and it is what the user sees first while a large listing streams.
@@ -4772,6 +4918,22 @@ mod rows {
                     crate::window::startup_mark_once("qml-first-model");
                 }
                 self.end_insert_rows();
+                if self.metadata_index.is_some() {
+                    let start = first as usize;
+                    let count = added as usize;
+                    let Self {
+                        rows,
+                        metadata_index,
+                        ..
+                    } = self;
+                    if let Some(index) = metadata_index.as_mut() {
+                        for (offset, row) in rows[start..start + count].iter().enumerate() {
+                            if !row.metadata_loaded {
+                                index.insert(row.metadata_token, start + offset);
+                            }
+                        }
+                    }
+                }
                 self.set_loaded(first + added);
                 self.publish_selection_count();
             }
@@ -4792,6 +4954,9 @@ mod rows {
                 // order without paying a reset per batch. `aboutToReload` inside
                 // `resortRows` lets the view keep its scroll position.
                 self.sort_at_completion();
+                // Reordering moves rows; the token→position map is rebuilt on
+                // the next metadata batch if one is still on its way.
+                self.metadata_index = None;
                 // The stream is over: a restored path that never matched a row is
                 // a file that was renamed or deleted since the entry was captured.
                 self.selection.settle();
@@ -4910,6 +5075,7 @@ mod rows {
             let permute_ms = permute_started.elapsed().as_secs_f64() * 1e3;
             let layout_started = std::time::Instant::now();
             self.rows = rows;
+            self.metadata_index = None;
             self.selection.invalidate();
             crate::model_layout::end(model, &old_to_new);
             let layout_ms = layout_started.elapsed().as_secs_f64() * 1e3;
@@ -5144,6 +5310,7 @@ mod rows {
             mut fresh: Vec<StoredRow>,
             keep: &std::collections::HashSet<String>,
         ) {
+            self.metadata_index = None;
             let (prefix, removed, added) = row_edit(&self.rows, &fresh);
             let mut middle: Vec<StoredRow> = fresh.drain(prefix..prefix + added).collect();
 
@@ -5428,6 +5595,7 @@ mod rows {
         /// insert per changed row, and one `dataChanged` span per run of
         /// replacements. No reset, so the scroll position and the delegates survive.
         fn apply_row_patch(&mut self, patch: RowPatch) {
+            self.metadata_index = None;
             let RowPatch {
                 mut removals,
                 replacements,
@@ -5547,6 +5715,8 @@ mod rows {
             }
             self.stream_id = None;
             self.reload_pending = false;
+            self.metadata_pending = false;
+            self.metadata_index = None;
             self.load_failed = true;
             // A failed refresh keeps the rows already on screen; a failed
             // navigation had already cleared them.
@@ -5716,20 +5886,27 @@ fn forward_changes(
 struct QtBatchTarget {
     thread: QThreadHandle<DirectoryListModel>,
     generation: u64,
+    lazy: bool,
     state: Mutex<TargetState>,
+}
+
+enum PendingDelivery {
+    Rows(Batch),
+    Metadata(Vec<RowMetadata>, bool),
 }
 
 #[derive(Default)]
 struct TargetState {
     head_ready: bool,
-    pending: Vec<Batch>,
+    pending: Vec<PendingDelivery>,
 }
 
 impl QtBatchTarget {
-    fn new(thread: QThreadHandle<DirectoryListModel>, generation: u64) -> Self {
+    fn new(thread: QThreadHandle<DirectoryListModel>, generation: u64, lazy: bool) -> Self {
         Self {
             thread,
             generation,
+            lazy,
             state: Mutex::new(TargetState::default()),
         }
     }
@@ -5751,6 +5928,13 @@ impl QtBatchTarget {
         self.queue_rows(rows, done)
     }
 
+    fn queue_metadata(&self, rows: Vec<RowMetadata>, done: bool) -> bool {
+        let generation = self.generation;
+        self.thread
+            .invoke_mut(move |model| model.apply_metadata(generation, rows, done));
+        true
+    }
+
     fn deliver_head(
         &self,
         base: String,
@@ -5761,12 +5945,28 @@ impl QtBatchTarget {
     ) {
         let mut state = self.state.lock().expect("listing target poisoned");
         let generation = self.generation;
+        let lazy = self.lazy;
         self.thread.invoke_mut(move |model| {
-            model.append_head(generation, base, path, breadcrumbs, rows, done)
+            model.append_head(
+                generation,
+                base,
+                path,
+                breadcrumbs,
+                rows,
+                done,
+                lazy && !done,
+            )
         });
         state.head_ready = true;
-        for batch in state.pending.drain(..) {
-            self.queue_batch(batch);
+        for pending in state.pending.drain(..) {
+            match pending {
+                PendingDelivery::Rows(batch) => {
+                    self.queue_batch(batch);
+                }
+                PendingDelivery::Metadata(rows, done) => {
+                    self.queue_metadata(rows, done);
+                }
+            }
         }
     }
 
@@ -5788,10 +5988,21 @@ impl BatchTarget for QtBatchTarget {
     fn deliver(&self, batch: Batch) -> bool {
         let mut state = self.state.lock().expect("listing target poisoned");
         if !state.head_ready {
-            state.pending.push(batch);
+            state.pending.push(PendingDelivery::Rows(batch));
             return true;
         }
         self.queue_batch(batch)
+    }
+
+    fn deliver_metadata(&self, batch: listing::MetadataBatch) -> bool {
+        let mut state = self.state.lock().expect("listing target poisoned");
+        if !state.head_ready {
+            state
+                .pending
+                .push(PendingDelivery::Metadata(batch.rows, batch.done));
+            return true;
+        }
+        self.queue_metadata(batch.rows, batch.done)
     }
 }
 
@@ -5922,6 +6133,52 @@ impl RowPatch {
     fn is_empty(&self) -> bool {
         self.removals.is_empty() && self.replacements.is_empty() && self.insertions.is_empty()
     }
+}
+
+/// Builds the token → row position map for the rows still waiting on a lazy
+/// metadata fill. Eager rows are skipped, so their zero token never collides.
+fn metadata_index_for_rows(rows: &[StoredRow]) -> HashMap<u32, usize> {
+    let mut index = HashMap::with_capacity(rows.len());
+    for (position, row) in rows.iter().enumerate() {
+        if !row.metadata_loaded {
+            index.insert(row.metadata_token, position);
+        }
+    }
+    index
+}
+
+/// Applies a lazy listing's metadata fill to the rows named by its tokens.
+/// A row whose `metadata_loaded` is already true came from a newer read (the
+/// watcher patched it while the fill was in flight), so its values win.
+fn apply_metadata_to_rows(
+    rows: &mut [StoredRow],
+    index: &mut HashMap<u32, usize>,
+    updates: Vec<RowMetadata>,
+) -> Vec<usize> {
+    let mut changed = Vec::with_capacity(updates.len());
+    for update in updates {
+        let Some(position) = index.remove(&update.metadata_token) else {
+            continue;
+        };
+        let Some(row) = rows.get_mut(position) else {
+            continue;
+        };
+        if row.metadata_loaded || row.metadata_token != update.metadata_token {
+            continue;
+        }
+        row.metadata_loaded = true;
+        row.size = update.size;
+        row.modified_at = update.modified_at;
+        row.created_at = update.created_at;
+        row.created_fallback = update.created_fallback;
+        row.read_only = update.read_only;
+        row.executable = update.executable;
+        if let Some(broken) = update.broken_link {
+            row.broken_link = broken;
+        }
+        changed.push(position);
+    }
+    changed
 }
 
 /// Applies a watcher patch to a raw cache sorted under `order` without model
@@ -6169,6 +6426,69 @@ mod tests {
         }
     }
 
+    fn pending_listing(name: &str, metadata_token: u32) -> ListingRow {
+        ListingRow {
+            name: name.to_owned(),
+            path: None,
+            kind: EntryKind::File,
+            modified_at: None,
+            created_at: None,
+            created_fallback: false,
+            size: None,
+            hidden: false,
+            read_only: false,
+            executable: false,
+            broken_link: None,
+            attributes: 0,
+            metadata_loaded: false,
+            metadata_token,
+        }
+    }
+
+    #[test]
+    fn lazy_metadata_updates_fill_pending_rows_and_ignore_loaded_ones() {
+        let mut rows = vec![
+            StoredRow::from_listing(pending_listing("a.txt", 7)),
+            StoredRow::from_listing(pending_listing("b.txt", 8)),
+        ];
+        assert!(rows.iter().all(|row| !row.metadata_loaded));
+        let mut index = metadata_index_for_rows(&rows);
+        assert_eq!(index.len(), 2);
+
+        let update = RowMetadata {
+            metadata_token: 7,
+            modified_at: Some(1_234),
+            created_at: Some(1_000),
+            created_fallback: true,
+            size: Some(4_096),
+            read_only: true,
+            executable: true,
+            broken_link: None,
+        };
+        assert_eq!(
+            apply_metadata_to_rows(&mut rows, &mut index, vec![update]),
+            vec![0]
+        );
+        assert!(rows[0].metadata_loaded);
+        assert_eq!(rows[0].size, Some(4_096));
+        assert_eq!(rows[0].modified_at, Some(1_234));
+        assert!(rows[0].created_fallback);
+        assert!(rows[0].read_only);
+        assert!(rows[0].executable);
+        assert!(!rows[1].metadata_loaded, "b.txt is still waiting for its stat");
+
+        // The watcher replaced a row while the lazy fill was in flight; the
+        // delayed stat must not overwrite the newer metadata. Its token is no
+        // longer in the pending index.
+        let stale = RowMetadata {
+            metadata_token: 7,
+            size: Some(1),
+            ..update
+        };
+        assert!(apply_metadata_to_rows(&mut rows, &mut index, vec![stale]).is_empty());
+        assert_eq!(rows[0].size, Some(4_096));
+    }
+
     #[test]
     fn remote_rows_thumbnail_only_the_formats_qt_decodes() {
         let row = StoredRow::from_entry(&entry("smb://nas/share/logo.png"), "smb://nas/share/");
@@ -6306,6 +6626,8 @@ mod tests {
             modified_at: Some(modified),
             created_at: Some(modified.saturating_sub(1)),
             created_fallback: false,
+            metadata_loaded: true,
+            metadata_token: 0,
             hidden,
             read_only: false,
             executable: false,

@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 5 轮）：终端 GPU 渲染、视频硬解与元数据批处理
 
-> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；其余仍为待实施机会**
+> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；P0-2 视频缩略图 raw/DAE1 与预览硬解验证已实施并实测（§7，硬解外部 ffmpeg 按实测改为 opt-in，DMA-BUF 零拷贝受 Qt GStreamer 后端限制）；P0-3 目录列举元数据已实测并部分实施（§8：`IORING_OP_STATX` 裸机实测无收益，未接入；Qt 本地流式列举懒元数据落地，需要元数据的排序/过滤/分组回退 eager）；其余仍为待实施机会**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–4 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -9,8 +9,8 @@
 > [`linux-performance-opportunities-round4.md`](linux-performance-opportunities-round4.md)）
 > 尚未覆盖、且能继续榨取 Linux 平台性能的方向。本轮重点是**原生 GPU API**
 > （Qt Quick 场景图 / QRhi 与原生纹理导入）和 **Linux 7.3 内核的批量元数据接口**。
-> 每一项先记录现状与根因，再列优化方案和验收方法；除 §6 记录的 P0-1 实施与
-> 独立 harness 实测外，其余仍为规划，落地前按仓库惯例补 A/B 实测。
+> 每一项先记录现状与根因，再列优化方案和验收方法；除 §6–§8 记录的实施与
+> 实测外，其余仍为规划，落地前按仓库惯例补 A/B 实测。
 >
 > 走查环境：AMD Ryzen 9 7940H（8C/16T，Radeon 780M）、Arch Linux、内核
 > `7.3.9-2-cachyos`、Qt 6.12.1。本机 `gst-inspect-1.0` 可见 `va` 插件的
@@ -25,7 +25,7 @@
 |---|---|---|---|
 | **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **已实施并实测（§6）**：迁到 `QQuickItem` + 场景图节点（顶点色四边形、逐行字形节点共享图集、QRhi 纹理部分上传）；空闲闪烁 CPU 0.139 → 0.011 s，16 ms 脏行更新 CPU 3.82 → 0.31 s（独立 harness） |
 | **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **部分实施并实测（§7）**：视频缩略图经 `ffmpegthumbnailer -c rgb` 或 `ffmpeg -f rawvideo` 直出 BGRA 写 DAE1 缓存；默认 16×1080p/4K 8 线程池 142.5/217.4 → 130.0/214.8 ms（基本持平），无 `.thumbnailer` 的 ffmpeg fallback 16×4K 1925.3 → 1674.0 ms（−13%）、1 s 短片 487.6 → 480.3 ms；外部 VA-API/NVDEC 每进程初始化实测更慢（1080p 660 ms / 4K 2706 ms），保留 `DAE_THUMBNAIL_HWACCEL=1` opt-in；预览 GStreamer 已自动选 `nvh264dec`/`vah264dec`（3 s 4K 播放 CPU 3.10 → 1.75 s）；Qt 6.12 playbin 的 `soft-colorbalance+deinterlace`/`videoConvertScale` 强制系统内存，DMA-BUF 零拷贝未接入 |
-| **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **待实施**：`IORING_OP_STATX` / `IORING_OP_GETDENTS` 批量提交；默认按名排序时先发 `d_type` 行、后台补元数据；先在裸机实测，参考 `completion-io.md` 的重开条件 |
+| **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **已实测并部分实施（§8）**：裸机 `IORING_OP_STATX` 无收益（35,803 条 16 线程 rayon `statx` 4.15 ms / CPU 53.7 ms vs `io_uring` 16 线程 5.46 ms / CPU 63–66 ms；120,000 条 14.08 vs 15.44 ms），未接入产品；懒元数据在 Qt 本地流式列举落地（`d_type` 行先出、后台按 token 回填），35,803 `linux rows` 13.31 → 10.37 ms（−22%），流式完整 34.83 → 34.25 ms；120,000 41.54 → 30.65 ms（−26%），流式完整 101.93 → 99.93 ms（−2%，进程 CPU +18–22%），按元数据排序/过滤/分组回退 eager |
 | **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **待实施**：C++ 直接 `mmap` DAE1 文件并包装 `QImage`；CPU 缩放先测 SIMD 方案，网格缩略图不做 GPU 全图上传 |
 | **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **待实施**：半分辨率/单 pass 双 Kawase 自定义 QRhi shader；静态场景冻结抓取；窗口背景继续交给 Wayland 合成器模糊 |
 | **P1-3** | mimalloc 只覆盖 Rust；Qt/QML 分配仍走 glibc；Rust 与 C++ bridge 均未设 `target-cpu` | `apps/dae/src/main.rs:21`、`crates/dae-qt/build.rs:83` | **待实施**：先 `LD_PRELOAD` libmimalloc A/B，再评估 `mimalloc` 的 `override` feature；本机自编试 `target-cpu=native`，发行包用 `x86-64-v3` 或运行时分派 |
@@ -498,3 +498,112 @@ H.264（3840×2160 2 s，约 7.4 MB）；请求 256 px；每轮独立 `XDG_CACHE
 | `cargo check -p dae-qt` | 通过（C++ provider/raw_image 改动随 bridge 编译） |
 | `XDG_CACHE_HOME=... DAE_THUMB_BENCH=... cargo test -p dae-core --lib --release -- --ignored --nocapture reports_system_thumbnail_pool_scaling` | 见 §7.2 |
 | 独立 QML 探针（Wayland） | 确认 `nvh264dec`/`vah264dec` 选择与 CPU A/B；无 Qt 警告/崩溃 |
+
+## 8. P0-3 实测与实施记录（2026-12-20）
+
+### 8.1 `io_uring` 批量 `statx`：裸机实测否决，不接入
+
+在裸机（Ryzen 9 7940H，16 线程，内核 `7.3.9-2-cachyos`，btrfs）上用
+liburing 2.15 写独立 C harness，固定同一批目录名与同一请求
+（`AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT`、`STATX_BASIC_STATS |
+STATX_BTIME`），比较现有 `statx(dirfd, name)` 的 pthread 并行与
+`IORING_OP_STATX`（队列深度 64/256/1024/4096、`IOSQE_ASYNC`、每线程独立环、
+单环多线程），抄表：
+
+| 语料 | 做法 | 墙钟 | 进程 CPU |
+|---|---|---:|---:|
+| 35,803 条 | 16 线程 `statx` | **4.15 ms** | **53.7 ms** |
+| 35,803 条 | 16 线程 × 独立 `io_uring`（深度 256） | 5.46 ms | 63–66 ms |
+| 35,803 条 | 单环 `io_uring`（深度 4096，`IOSQE_ASYNC`） | 18.74 ms | 78.3 ms |
+| 120,000 条 | 12 线程 `statx` | **14.08 ms** | — |
+| 120,000 条 | 16 线程 × 独立 `io_uring`（深度 256） | 15.44 ms | — |
+
+tmpfs 上结论相同（35,803 条：16 线程 `statx` 3.48 ms，`io_uring` 4.93 ms）。
+`io_uring` 每条目仍要 SQE/CQE 与内核工作队列开销；现有落地方案已经把 `statx`
+摊到 rayon 的 16 线程，批量提交没有可省的提交/唤醒，反而多花 CPU。因此
+**不把 `io_uring` 接入 `LinuxDirectoryEntries`、`directory_size.rs` 或索引
+crawl**，也不新增依赖；`DT_UNKNOWN` 仍走既有 rayon `statx` 回退。
+`IORING_OP_GETDENTS` 不在本机 linux/io_uring.h 与 liburing 2.15 的公开 UAPI 中，
+且 120,000 条目只需约几十次 128 KiB `getdents64`，本来也不是瓶颈。
+
+### 8.2 已实施：懒元数据（Linux 本地流式列举）
+
+- **core**
+  - `crates/dae-core/src/fs/entry_codec.rs`：`ListingRow` 新增
+    `metadata_loaded` / `metadata_token`；新增紧凑的 `RowMetadata`（按 token
+    回填，不重复分配名字）。
+  - `crates/dae-core/src/fs/local/linux_directory.rs`：
+    - `LinuxDirectoryEntries::enable_lazy()` 启动 `dae-list-metadata` 工作线程；
+      主 walk 用 `d_type` 直接建 `ListingRow`（name/kind/hidden，size/日期/权限
+      留空），并把待补名字打包成连续的 NUL 分隔缓冲交给工作线程；
+    - 工作线程按批用 rayon `statx`（符号链接再跟随一次判定 `broken_link`），
+      只产出 `RowMetadata`；token 由主 walk 按条目递增分配；
+    - `DT_UNKNOWN` 条目仍在主 walk 内 eager `statx`（它本来就需要先知道 kind）；
+    - 新增 `drain_metadata` / `close_metadata` / `next_metadata_blocking`，
+      worker 不能启动时 `enable_lazy` 返回 false，整条 walk 保持 eager。
+  - `crates/dae-core/src/fs/local/directory.rs`：`open_canonical_listing_with(...,
+    lazy_metadata)` 让 head（512 条）保持 eager，只对后续流式 remainder 开启懒
+    元数据；`DirectoryListingCursor` 透传 metadata 批次。
+  - `crates/dae-core/src/fs/listing.rs`：`BatchTarget::deliver_metadata`（默认
+    空实现）、`MetadataBatch { stream_id, rows, done }`；reader 先发完所有行
+    （最后一行的 `done=true` 立即发出，模型可以马上排序/显示完成态），随后把
+    工作线程产出的 metadata 批次按顺序发出，最后发一个空 `done=true` 标记；
+    行消息总在对应 metadata 之前，worker/线程启动失败也会发 done 标记解除
+    模型的 pending 状态。
+- **Qt 模型**（`crates/dae-qt/src/model.rs`）
+  - `StoredRow` 增加 `metadata_loaded` / `metadata_token`；模型维护仅在 fill
+    期间存在的 `metadata_index: HashMap<token, row_position>`，按 token 回填
+    `size / modified_at / created_at / created_fallback / read_only /
+    executable / broken_link`，保留 selection/tags/group，并用 `dataChanged`
+    刷新；已由 watcher 补丁更新过的行（`metadata_loaded=true`）不会被迟到的
+    stat 覆盖。
+  - 待补文件的大小在 `ROLE_SIZE` 显示 `—`（不再误报 `0 B`）；未补完的符号
+    链接先跳过 `schedule_link_checks`，由工作线程的 `broken_link` 答案负责。
+  - 懒模式仅在：Linux 本地、非远程、非刷新、非 flattened/tree/compare、
+    `filter == RowFilter::default()`、instant filter 为空、当前排序键及分组不
+    依赖 size/modified/created 时启用；否则走原 eager 路径。
+  - fill 期间若用户改排序/分组、改过滤器或输入 instant filter，模型触发 reload
+    （reload 按新状态选择 eager 或再次 lazy），避免对空元数据排序；watcher
+    补丁/行列变换会失效 `metadata_index`；fill 的最终 `done` 清除 pending 并
+    重新发布 counts（newest modified 等）。
+  - 可见行为变化：对符合条件的本地大量目录，行先出现，大小/日期/只读/可执行/
+    断链列在随后的后台 `statx` fill 中补齐（通常几十 ms 内）；这是 P0-3 文档
+    里预期的可见行为变化。
+
+### 8.3 实测
+
+语料：`/home/melaine/dae-listing-bench/{big,huge}`（35,803 / 120,000 条，btrfs
+`compress=zstd:1`，本机预热的 page cache），`cargo test -p dae-core --lib
+--release -- --ignored --nocapture reports_where_a_large_listing_spends_its_time`
+取 7 次中位（同一次构建内 A/B；cargo test 二进制使用系统堆，绝对值与第 4 轮
+文档的 10.40 / 50.71 ms 不可直接相减，原因是堆与卷状态不同）：
+
+| 指标 | 35,803 eager | 35,803 lazy | 120,000 eager | 120,000 lazy |
+|---|---:|---:|---:|---:|
+| `linux rows`（建行） | 13.31 ms | **10.37 ms（−22%）** | 41.54 ms | **30.65 ms（−26%）** |
+| 行全部出货后等待 fill | — | 0.05 ms | — | 0.07 ms |
+| `streamed`（head+加倍批+每批排序） | 34.83 ms | **34.25 ms（−1.7%）** | 101.93 ms | **99.93 ms（−2.0%）** |
+| 进程 CPU（行+metadata worker） | 98.46 ms | 120.16 ms（+22%） | 312.90 ms | 369.11 ms（+18%） |
+
+- 行出货（`linux lazy rows`）把 `statx` 从建行关键路径移走并和主 walk 重叠：
+  35,803/120,000 条分别快 22%/26%，fill 只剩 0.05–0.07 ms 等待。
+- `streamed` 完整时间收益小得多，因为每批的 `name_order` 排序占了约 60 ms
+  （120,000 条：`linux rows` 41.54 vs `streamed` 101.93），且后台 `statx` 与
+  排序/分配竞争 CPU 与分配器；进程 CPU 反而多 18–22%（两趟 rayon 调度加
+  metadata 结构体写入）。这是延迟优先的权衡：首批行更早可用，完整 listing 的
+  墙钟小幅改善，CPU 上升。
+- 未减少 `statx` 总次数（每条仍一次，符号链接多一次跟随）；变化是把它们移到
+  工作线程并与行构建重叠。`head` 512 条保持 eager，因此首屏延迟不变（512 条
+  的 statx 在 16 线程下成本很小，而 head 走 `DirectoryEntry` 不带 pending
+  标记）。
+
+### 8.4 验证
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib fs::local::directory::tests` | 12 passed / 2 ignored；新增 `the_lazy_linux_walk_metadata_matches_the_eager_rows`：49 条 fixture（目录/文件/隐藏/只读/可执行/悬空符号链接）合并 fill 后与 eager 行逐字段相等 |
+| `cargo test -p dae-core --lib fs::listing::tests` | 5 passed；新增 `a_lazy_stream_reports_done_before_the_metadata_fill_lands`：40 条 fixture，5 条 head 后 35 条按行先出、metadata 按 token 后到、最终 done 标记 |
+| `cargo test -p dae-core --lib fs::entry_codec::tests` | 25 passed / 2 ignored |
+| `cargo test -p dae-qt --lib` | 310 passed / 10 ignored；新增 `lazy_metadata_updates_fill_pending_rows_and_ignore_loaded_ones` |
+| `cargo check -p dae-qt --lib`、`cargo build -p dae-app` | 通过 |
+| `XDG_*` 隔离启动 `target/debug/dae /home/melaine/dae-listing-bench/big`（`DAE_LOG=info`，8 s） | 窗口保持运行，无 panic/崩溃；环境无截图工具，未做截图逐像素核对 |

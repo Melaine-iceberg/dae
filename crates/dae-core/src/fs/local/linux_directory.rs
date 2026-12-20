@@ -40,7 +40,7 @@
 //! `directory.rs` pins that down against the `std` walk on a real directory,
 //! because nothing else would notice if the two drifted.
 
-use crate::fs::entry_codec::ListingRow;
+use crate::fs::entry_codec::{ListingRow, RowMetadata};
 use crate::fs::error::FileSystemError;
 use crate::fs::types::EntryKind;
 use rayon::prelude::*;
@@ -49,6 +49,8 @@ use std::fs::File;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread::JoinHandle;
 
 /// Bytes read per `getdents64`, four times the buffer glibc's `readdir` keeps.
 const BUFFER_BYTES: usize = 128 * 1024;
@@ -82,10 +84,16 @@ pub struct LinuxDirectoryEntries {
     /// The kernel reported the end of the directory (or an error this walk
     /// treats as one), so no further refill is attempted.
     exhausted: bool,
-    /// Offsets of the records in the current window. Reused across
-    /// `take_rows` calls so a steady listing does not allocate a small `Vec`
-    /// per batch.
-    names: Vec<(usize, usize)>,
+    /// Offsets of the records in the current window, with the kernel's
+    /// `d_type`, reused across `take_rows` calls so a steady listing does not
+    /// allocate a small `Vec` per batch.
+    names: Vec<(usize, usize, u8, u32)>,
+    /// Next lazy-row token; tokens are dense within one listing so the shell
+    /// can apply a fill to the row the token names.
+    next_metadata_token: u32,
+    /// Background metadata fill for the lazy mode; `None` means rows carry
+    /// their metadata eagerly, as every other platform's walk does.
+    metadata: Option<MetadataWorker>,
 }
 
 impl LinuxDirectoryEntries {
@@ -124,7 +132,89 @@ impl LinuxDirectoryEntries {
             position: 0,
             exhausted: false,
             names: Vec::new(),
+            next_metadata_token: 0,
+            metadata: None,
         })
+    }
+
+    /// Switches the unread remainder of this walk to lazy metadata: rows carry
+    /// only what `getdents64` reported (name, kind, hidden), and a worker
+    /// thread `statx`es their names in batches while the reader moves on.
+    ///
+    /// Returns false when the worker could not be started, in which case the
+    /// walk stays eager and every row still carries its metadata.
+    pub(super) fn enable_lazy(&mut self) -> bool {
+        if self.metadata.is_some() {
+            return true;
+        }
+        let Ok(directory) = self.directory.try_clone() else {
+            return false;
+        };
+        let (request_tx, request_rx) = mpsc::sync_channel::<LazyNameBatch>(4);
+        let (result_tx, result_rx) = mpsc::channel::<Vec<RowMetadata>>();
+        let spawned = std::thread::Builder::new()
+            .name("dae-list-metadata".into())
+            .spawn(move || metadata_worker(directory, request_rx, result_tx));
+        match spawned {
+            Ok(handle) => {
+                self.metadata = Some(MetadataWorker {
+                    requests: Some(request_tx),
+                    results: result_rx,
+                    handle: Some(handle),
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(super) fn has_lazy_metadata(&self) -> bool {
+        self.metadata.is_some()
+    }
+
+    /// Metadata batches the worker has already finished, without waiting.
+    pub(super) fn drain_metadata(&mut self) -> Vec<Vec<RowMetadata>> {
+        let mut updates = Vec::new();
+        if let Some(worker) = &self.metadata {
+            while let Ok(rows) = worker.results.try_recv() {
+                updates.push(rows);
+            }
+        }
+        updates
+    }
+
+    /// Closes the work queue so the worker exits after its queued batches.
+    pub(super) fn close_metadata(&mut self) {
+        if let Some(worker) = &mut self.metadata {
+            worker.requests.take();
+        }
+    }
+
+    /// Blocks for the next metadata batch, or `None` once the closed worker
+    /// has delivered everything it produced.
+    pub(super) fn next_metadata_blocking(&mut self) -> Option<Vec<RowMetadata>> {
+        match self.metadata.as_mut()?.results.recv() {
+            Ok(rows) => Some(rows),
+            Err(_) => {
+                if let Some(mut worker) = self.metadata.take()
+                    && let Some(handle) = worker.handle.take()
+                {
+                    let _ = handle.join();
+                }
+                None
+            }
+        }
+    }
+
+    /// Closes the work queue, waits for the worker to finish every submitted
+    /// batch, and returns what it produced.
+    pub(super) fn finish_metadata(&mut self) -> Vec<Vec<RowMetadata>> {
+        self.close_metadata();
+        let mut updates = Vec::new();
+        while let Some(rows) = self.next_metadata_blocking() {
+            updates.push(rows);
+        }
+        updates
     }
 
     /// Pulls up to `count` entries as rows, and whether the directory ran out.
@@ -172,15 +262,59 @@ impl LinuxDirectoryEntries {
                 continue;
             }
 
+            let lazy = self.metadata.is_some();
+            if lazy {
+                let mut next = self.next_metadata_token;
+                for record in &mut names {
+                    if record.2 != libc::DT_UNKNOWN {
+                        record.3 = next;
+                        next = next.wrapping_add(1);
+                    }
+                }
+                self.next_metadata_token = next;
+            }
             let directory = self.directory.as_raw_fd();
             let buffer = &self.buffer;
-            let build = |&(name_start, name_len)| row_for(directory, buffer, name_start, name_len);
+            let build = |&(name_start, name_len, d_type, metadata_token): &(usize, usize, u8, u32)| {
+                if lazy && d_type != libc::DT_UNKNOWN {
+                    Some(row_for_lazy(
+                        buffer,
+                        name_start,
+                        name_len,
+                        d_type,
+                        metadata_token,
+                    ))
+                } else {
+                    row_for(directory, buffer, name_start, name_len)
+                }
+            };
             let batch: Vec<ListingRow> = if super::directory::batch_is_worth_splitting(names.len())
             {
                 names.par_iter().filter_map(build).collect()
             } else {
                 names.iter().filter_map(build).collect()
             };
+            if lazy {
+                let mut data = Vec::new();
+                let mut entries = Vec::new();
+                for &(name_start, name_len, d_type, metadata_token) in &names {
+                    if d_type == libc::DT_UNKNOWN {
+                        continue;
+                    }
+                    let start = u32::try_from(data.len()).ok();
+                    let len = u32::try_from(name_len).ok();
+                    if let (Some(start), Some(len)) = (start, len) {
+                        data.extend_from_slice(&buffer[name_start..name_start + name_len]);
+                        data.push(0);
+                        entries.push((start, len, metadata_token));
+                    }
+                }
+                if !entries.is_empty()
+                    && let Some(sender) = self.metadata.as_ref().and_then(|worker| worker.requests.as_ref())
+                {
+                    let _ = sender.send(LazyNameBatch { data, entries });
+                }
+            }
             self.names = names;
             rows.extend(batch);
         }
@@ -223,7 +357,7 @@ impl LinuxDirectoryEntries {
     /// two `getdents64` results — so a short or malformed record means the buffer
     /// is not what `getdents64` wrote. Ending the walk there keeps that from
     /// spinning over the same bytes.
-    fn names_in_window(&mut self, names: &mut Vec<(usize, usize)>, limit: usize) {
+    fn names_in_window(&mut self, names: &mut Vec<(usize, usize, u8, u32)>, limit: usize) {
         while self.position < self.filled && names.len() < limit {
             let start = self.position;
             let remaining = self.filled - start;
@@ -256,7 +390,8 @@ impl LinuxDirectoryEntries {
                 continue;
             }
 
-            names.push((start + DIRENT_HEADER_BYTES, name_len));
+            let d_type = self.buffer[start + DIRENT_HEADER_BYTES - 1];
+            names.push((start + DIRENT_HEADER_BYTES, name_len, d_type, 0));
         }
     }
 
@@ -426,16 +561,50 @@ impl<'a> LinuxDirEntry<'a> {
     /// system did not report one, so the caller must `statx`).
     pub(crate) fn kind_hint(&self) -> Option<EntryKind> {
         match self.d_type {
-            libc::DT_DIR => Some(EntryKind::Directory),
-            libc::DT_REG => Some(EntryKind::File),
-            libc::DT_LNK => Some(EntryKind::Symlink),
             libc::DT_UNKNOWN => None,
-            _ => Some(EntryKind::Other),
+            d_type => Some(kind_from_dtype(d_type)),
         }
     }
 
     pub(crate) fn statx(&self) -> std::io::Result<libc::statx> {
         statx_named(self.directory, self.name_cstr)
+    }
+}
+
+/// The row a lazy listing emits before its metadata arrives: the name decoded
+/// from the window and the kind, hidden bit and nothing that needs `statx`.
+fn row_for_lazy(
+    buffer: &[u8],
+    name_start: usize,
+    name_len: usize,
+    d_type: u8,
+    metadata_token: u32,
+) -> ListingRow {
+    let name_bytes = &buffer[name_start..name_start + name_len];
+    ListingRow {
+        name: String::from_utf8_lossy(name_bytes).into_owned(),
+        path: None,
+        kind: kind_from_dtype(d_type),
+        modified_at: None,
+        created_at: None,
+        created_fallback: false,
+        size: None,
+        hidden: name_bytes.first() == Some(&b'.'),
+        read_only: false,
+        executable: false,
+        broken_link: None,
+        attributes: 0,
+        metadata_loaded: false,
+        metadata_token,
+    }
+}
+
+fn kind_from_dtype(d_type: u8) -> EntryKind {
+    match d_type {
+        libc::DT_DIR => EntryKind::Directory,
+        libc::DT_REG => EntryKind::File,
+        libc::DT_LNK => EntryKind::Symlink,
+        _ => EntryKind::Other,
     }
 }
 
@@ -487,6 +656,35 @@ pub(super) fn row_from_stat(
     broken_link: Option<bool>,
 ) -> ListingRow {
     let kind = kind_of_mode(stat.stx_mode);
+    let metadata = metadata_from_stat(0, stat, broken_link);
+
+    ListingRow {
+        name: String::from_utf8_lossy(name_bytes).into_owned(),
+        // A child of the directory being listed: the packet names the base once.
+        path: None,
+        kind,
+        modified_at: metadata.modified_at,
+        created_at: metadata.created_at,
+        created_fallback: metadata.created_fallback,
+        size: metadata.size,
+        hidden: name_bytes.first() == Some(&b'.'),
+        read_only: metadata.read_only,
+        executable: metadata.executable,
+        broken_link: metadata.broken_link,
+        attributes: 0,
+        metadata_loaded: true,
+        metadata_token: 0,
+    }
+}
+
+/// The metadata fields of one `statx`, shared by the eager row builder, the
+/// watcher patch and the lazy worker so the three cannot disagree.
+pub(super) fn metadata_from_stat(
+    metadata_token: u32,
+    stat: &libc::statx,
+    broken_link: Option<bool>,
+) -> RowMetadata {
+    let kind = kind_of_mode(stat.stx_mode);
     let size = (kind == EntryKind::File).then_some(stat.stx_size);
     let modified_at = if stat.stx_mask & libc::STATX_MTIME != 0 {
         timestamp_millis(&stat.stx_mtime)
@@ -499,20 +697,15 @@ pub(super) fn row_from_stat(
         && stat.stx_mask & libc::STATX_MODE != 0
         && u32::from(stat.stx_mode) & 0o111 != 0;
 
-    ListingRow {
-        name: String::from_utf8_lossy(name_bytes).into_owned(),
-        // A child of the directory being listed: the packet names the base once.
-        path: None,
-        kind,
+    RowMetadata {
+        metadata_token,
+        size,
         modified_at,
         created_at,
         created_fallback,
-        size,
-        hidden: name_bytes.first() == Some(&b'.'),
         read_only,
         executable,
         broken_link,
-        attributes: 0,
     }
 }
 
@@ -571,5 +764,66 @@ fn created_fields(stat: &libc::statx) -> (Option<u64>, bool) {
     match timestamp_millis(&stat.stx_ctime) {
         Some(changed) => (Some(changed), true),
         None => (None, false),
+    }
+}
+
+/// One batch of names for the lazy metadata worker. Names are packed into one
+/// buffer with a NUL after each, so a batch costs two allocations rather than
+/// one per entry; the buffer stays alive until the worker's `statx` calls
+/// finish.
+struct LazyNameBatch {
+    data: Vec<u8>,
+    entries: Vec<(u32, u32, u32)>,
+}
+
+impl LazyNameBatch {
+    fn resolve(&self, directory: RawFd) -> Vec<RowMetadata> {
+        let data = &self.data;
+        self.entries
+            .par_iter()
+            .filter_map(|&(start, name_len, metadata_token)| {
+                let start = start as usize;
+                let name_len = name_len as usize;
+                let name = CStr::from_bytes_with_nul(&data[start..=start + name_len]).ok()?;
+                let stat = statx_named(directory, name).ok()?;
+                let broken_link = (kind_of_mode(stat.stx_mode) == EntryKind::Symlink)
+                    .then(|| !link_target_resolves(directory, name));
+                Some(metadata_from_stat(metadata_token, &stat, broken_link))
+            })
+            .collect()
+    }
+}
+
+/// The background half of lazy metadata: pulls name batches off the request
+/// channel, stats each one across rayon, and hands the filled rows back.
+fn metadata_worker(
+    directory: File,
+    requests: Receiver<LazyNameBatch>,
+    results: Sender<Vec<RowMetadata>>,
+) {
+    let fd = directory.as_raw_fd();
+    for batch in requests {
+        let rows = batch.resolve(fd);
+        if results.send(rows).is_err() {
+            break;
+        }
+    }
+}
+
+/// The worker's channels and thread, owned by a lazy [`LinuxDirectoryEntries`].
+/// Dropping it closes the request queue and waits for the batch in flight so a
+/// cancelled listing does not leave a thread behind.
+struct MetadataWorker {
+    requests: Option<SyncSender<LazyNameBatch>>,
+    results: Receiver<Vec<RowMetadata>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for MetadataWorker {
+    fn drop(&mut self) {
+        self.requests.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }

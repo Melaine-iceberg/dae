@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 use super::linux_watch;
-use crate::fs::entry_codec::{self, ListingRow};
+use crate::fs::entry_codec::{self, ListingRow, RowMetadata};
 use crate::fs::error::FileSystemError;
 use crate::fs::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, canonical_path, entry_sort_key,
@@ -195,6 +195,64 @@ impl DirectoryListingCursor {
         self.iterator.take_rows(count)
     }
 
+    /// Whether this cursor is streaming rows whose metadata is still being
+    /// filled in the background.
+    pub fn has_lazy_metadata(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.has_lazy_metadata()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// Metadata batches the background fill has finished, without waiting.
+    pub fn drain_metadata(&mut self) -> Vec<Vec<RowMetadata>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.drain_metadata()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Stops accepting new metadata work; the worker exits after its queue.
+    pub fn close_metadata(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.close_metadata();
+        }
+    }
+
+    /// Blocks for the next metadata batch, or `None` once the fill is done.
+    pub fn next_metadata_blocking(&mut self) -> Option<Vec<RowMetadata>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.next_metadata_blocking()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Waits for the background metadata fill to finish and returns every
+    /// remaining batch. Empty when the cursor is not in lazy mode.
+    pub fn finish_metadata(&mut self) -> Vec<Vec<RowMetadata>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.finish_metadata()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Vec::new()
+        }
+    }
+
     #[cfg(all(not(windows), not(target_os = "linux")))]
     fn take_rows_unsorted(&mut self, count: usize) -> (Vec<ListingRow>, bool) {
         // `count` may be `usize::MAX` when a caller wants everything at once;
@@ -289,6 +347,18 @@ pub fn open_canonical_listing(
     path: PathBuf,
     first_batch: usize,
 ) -> Result<DirectoryListing, FileSystemError> {
+    open_canonical_listing_with(path, first_batch, false)
+}
+
+/// [`open_canonical_listing`] with an option to leave the streamed remainder on
+/// lazy metadata. The head batch is always eager: it is returned as
+/// `DirectoryEntry`s, which do not carry the pending marker, and its statx
+/// cost is a small fraction of a directory that streams at all.
+pub(crate) fn open_canonical_listing_with(
+    path: PathBuf,
+    first_batch: usize,
+    lazy_metadata: bool,
+) -> Result<DirectoryListing, FileSystemError> {
     let metadata = fs::metadata(&path)?;
     let display = path_to_string(&path);
 
@@ -306,6 +376,13 @@ pub fn open_canonical_listing(
         base: entry_codec::base_of(&display),
     };
     let (entries, exhausted) = cursor.take(first_batch);
+
+    #[cfg(target_os = "linux")]
+    if !exhausted && lazy_metadata {
+        // A failure to start the worker leaves the walk eager; correctness
+        // does not depend on the optimization being available.
+        cursor.iterator.enable_lazy();
+    }
 
     Ok(DirectoryListing {
         view: DirectoryView {
@@ -401,6 +478,8 @@ pub(crate) fn row_from(name: String, metadata: fs::Metadata) -> ListingRow {
         // rows that leave it unset.
         broken_link: None,
         attributes,
+        metadata_loaded: true,
+        metadata_token: 0,
     }
 }
 
@@ -1081,6 +1160,36 @@ mod tests {
                 .0;
             std::hint::black_box(built);
         };
+        // The lazy variant, split into the two numbers the UI sees: when the
+        // rows are all out (the listing can finish and sort) and how long the
+        // trailing metadata fill still has to be waited for. Joining the worker
+        // after the timer keeps the next sample on an idle machine.
+        #[cfg(target_os = "linux")]
+        let linux_lazy_done = || -> u128 {
+            let started = Instant::now();
+            let mut walker = super::super::linux_directory::LinuxDirectoryEntries::open(&path)
+                .expect("open the dataset");
+            assert!(walker.enable_lazy(), "start the metadata worker");
+            let rows = walker.take_rows(usize::MAX).0;
+            let elapsed = started.elapsed().as_nanos();
+            std::hint::black_box(rows);
+            let updates = walker.finish_metadata();
+            std::hint::black_box(updates);
+            elapsed
+        };
+        #[cfg(target_os = "linux")]
+        let linux_lazy_fill = || -> u128 {
+            let mut walker = super::super::linux_directory::LinuxDirectoryEntries::open(&path)
+                .expect("open the dataset");
+            assert!(walker.enable_lazy(), "start the metadata worker");
+            let rows = walker.take_rows(usize::MAX).0;
+            std::hint::black_box(rows);
+            let started = Instant::now();
+            let updates = walker.finish_metadata();
+            let elapsed = started.elapsed().as_nanos();
+            std::hint::black_box(updates);
+            elapsed
+        };
         let listing = || {
             std::hint::black_box(read_directory_sync(path.clone()).expect("list the dataset"));
         };
@@ -1137,11 +1246,43 @@ mod tests {
             }
         };
 
+        // The same shipped shape with the streamed remainder on lazy
+        // metadata; the worker's output is drained after each batch, as the
+        // reader does.
+        #[cfg(target_os = "linux")]
+        let drain_lazy = || -> usize {
+            let listing = open_canonical_listing_with(path.clone(), FIRST_BATCH_SIZE, true)
+                .expect("open the lazy listing");
+            let mut rows = listing.view.entries.len();
+
+            let Some(mut cursor) = listing.cursor else {
+                return rows;
+            };
+            let mut batch_size = FIRST_BATCH_SIZE;
+            loop {
+                let (batch, exhausted) = cursor.take_rows(batch_size);
+                rows += batch.len();
+                for update in cursor.drain_metadata() {
+                    std::hint::black_box(update);
+                }
+                if exhausted {
+                    cursor.close_metadata();
+                    while let Some(update) = cursor.next_metadata_blocking() {
+                        std::hint::black_box(update);
+                    }
+                    return rows;
+                }
+                batch_size = (batch_size * 2).min(MAX_BATCH_SIZE);
+            }
+        };
+
         // Two warm passes, and every timed pass checked: a listing that dropped
         // rows would time faster for the wrong reason.
         for _ in 0..2 {
             assert_eq!(drain(), entries as usize);
             assert_eq!(drain_std(), entries as usize);
+            #[cfg(target_os = "linux")]
+            assert_eq!(drain_lazy(), entries as usize);
         }
 
         let median_ns = |body: &dyn Fn()| -> u128 {
@@ -1154,17 +1295,33 @@ mod tests {
             samples.sort_unstable();
             samples[samples.len() / 2]
         };
+        let median_returned_ns = |body: &dyn Fn() -> u128| -> u128 {
+            let mut samples: Vec<u128> = Vec::new();
+            for _ in 0..7 {
+                samples.push(body());
+            }
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        };
 
         let walk_ns = median_ns(&walk);
         let rows_ns = median_ns(&rows);
         #[cfg(target_os = "linux")]
         let linux_rows_ns = median_ns(&linux_rows);
+        #[cfg(target_os = "linux")]
+        let linux_lazy_done_ns = median_returned_ns(&linux_lazy_done);
+        #[cfg(target_os = "linux")]
+        let linux_lazy_fill_ns = median_returned_ns(&linux_lazy_fill);
         let listing_ns = median_ns(&listing);
         let streamed_ns = median_ns(&|| {
             assert_eq!(drain(), entries as usize);
         });
         let std_streamed_ns = median_ns(&|| {
             assert_eq!(drain_std(), entries as usize);
+        });
+        #[cfg(target_os = "linux")]
+        let lazy_streamed_ns = median_ns(&|| {
+            assert_eq!(drain_lazy(), entries as usize);
         });
 
         // Signed, because an ordering that costs nothing (the comparator, which
@@ -1176,6 +1333,25 @@ mod tests {
         let listing_ms = ms(listing_ns);
         let streamed_ms = ms(streamed_ns);
         let std_streamed_ms = ms(std_streamed_ns);
+        #[cfg(target_os = "linux")]
+        let (linux_rows_cpu_ms, linux_lazy_cpu_ms) = {
+            let cpu_ns = || -> u128 {
+                let mut stamp: libc::timespec = unsafe { std::mem::zeroed() };
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut stamp) };
+                u128::from(stamp.tv_sec as u64) * 1_000_000_000 + stamp.tv_nsec as u128
+            };
+            let mut eager = u128::MAX;
+            let mut lazy = u128::MAX;
+            for _ in 0..3 {
+                let started = cpu_ns();
+                linux_rows();
+                eager = eager.min(cpu_ns() - started);
+                let started = cpu_ns();
+                let _ = linux_lazy_done();
+                lazy = lazy.min(cpu_ns() - started);
+            }
+            (ms(eager), ms(lazy))
+        };
 
         println!();
         println!("{entries} entries in {}", path.display());
@@ -1191,6 +1367,21 @@ mod tests {
             ms(linux_rows_ns),
             ms(linux_rows_ns) * 1_000.0 / entries as f64
         );
+        #[cfg(target_os = "linux")]
+        println!(
+            "  linux lazy rows {:>8.2} ms ({:.3} us/entry: d_type rows out, metadata worker still running)",
+            ms(linux_lazy_done_ns),
+            ms(linux_lazy_done_ns) * 1_000.0 / entries as f64
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "  linux lazy fill {:>8.2} ms (wait after rows for the trailing metadata batches)",
+            ms(linux_lazy_fill_ns)
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "  linux cpu       rows {linux_rows_cpu_ms:.2} ms / lazy {linux_lazy_cpu_ms:.2} ms (process CPU, metadata worker included)"
+        );
         println!(
             "  std streamed    {std_streamed_ms:>8.2} ms ({:.0} entries/s: the same shape through fs::read_dir)",
             entries as f64 / (std_streamed_ms / 1e3)
@@ -1198,6 +1389,12 @@ mod tests {
         println!(
             "  streamed        {streamed_ms:>8.2} ms ({:.0} entries/s: the shipped shape, {FIRST_BATCH_SIZE} head then doubling batches)",
             entries as f64 / (streamed_ms / 1e3)
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "  streamed lazy   {:>8.2} ms ({:.0} entries/s: same shape, lazy rows + background statx)",
+            ms(lazy_streamed_ns),
+            entries as f64 / (ms(lazy_streamed_ns) / 1e3)
         );
         println!(
             "  listing         {listing_ms:>8.2} ms (read_directory_sync: the same walk one-shot, a path per row)"
@@ -1475,6 +1672,118 @@ mod tests {
             row.broken_link = None;
         }
         assert_eq!(std_rows, linux_rows);
+
+        // Restore writability so cleanup succeeds.
+        let mut permissions = fs::metadata(&read_only)
+            .expect("read file metadata")
+            .permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&read_only, permissions).expect("restore the file's permissions");
+        fs::remove_dir_all(&directory).expect("remove the fixture");
+    }
+
+    /// The lazy Linux walk emits rows from `d_type` and fills their metadata
+    /// asynchronously. Applying that fill to the rows must produce the same
+    /// listing the eager walk builds, field for field, including symlinks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn the_lazy_linux_walk_metadata_matches_the_eager_rows() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory =
+            std::env::temp_dir().join(format!("dae-linux-lazy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(directory.join("folder")).expect("create a nested folder");
+        fs::write(directory.join("plain.txt"), "content").expect("write a file");
+        fs::write(directory.join("报告 2024.txt"), "内容").expect("write a non-ASCII file");
+        fs::write(directory.join(".hidden.txt"), "hidden").expect("write a hidden file");
+        symlink("plain.txt", directory.join("link-to-file")).expect("link to a file");
+        symlink("folder", directory.join("link-to-folder")).expect("link to a folder");
+        symlink("missing-target", directory.join("broken")).expect("link to nothing");
+
+        let read_only = directory.join("locked.txt");
+        fs::write(&read_only, "locked").expect("write a read-only file");
+        let mut permissions = fs::metadata(&read_only)
+            .expect("read file metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&read_only, permissions).expect("mark the file read-only");
+
+        let runnable = directory.join("run-tool");
+        fs::write(&runnable, "#!/bin/sh\n").expect("write an executable script");
+        fs::set_permissions(&runnable, fs::Permissions::from_mode(0o755))
+            .expect("mark the script executable");
+
+        for index in 0..40 {
+            fs::write(
+                directory.join(format!("entry-{index:03}.txt")),
+                if index % 2 == 0 { "even" } else { "odd!" },
+            )
+            .expect("write a bulk file");
+        }
+
+        let canonical = canonical_path(&directory).expect("canonicalize the fixture");
+        let mut eager = super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+            .expect("open the fixture")
+            .take_rows(usize::MAX)
+            .0;
+        sort_rows(&mut eager);
+
+        let mut lazy = super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+            .expect("open the fixture");
+        assert!(lazy.enable_lazy(), "start the metadata worker");
+        let mut rows = Vec::new();
+        let mut updates = Vec::new();
+        loop {
+            let (batch, exhausted) = lazy.take_rows(7);
+            rows.extend(batch);
+            updates.extend(lazy.drain_metadata().into_iter().flatten());
+            if exhausted {
+                updates.extend(lazy.finish_metadata().into_iter().flatten());
+                break;
+            }
+        }
+
+        let lazy_count = rows.len();
+        assert!(rows.iter().all(|row| !row.metadata_loaded));
+        let mut remaining = lazy_count;
+        for update in updates {
+            let Some(slot) = rows
+                .iter_mut()
+                .find(|row| row.metadata_token == update.metadata_token)
+            else {
+                panic!("metadata for an unknown token: {}", update.metadata_token);
+            };
+            assert!(!slot.metadata_loaded);
+            slot.metadata_loaded = true;
+            slot.size = update.size;
+            slot.modified_at = update.modified_at;
+            slot.created_at = update.created_at;
+            slot.created_fallback = update.created_fallback;
+            slot.read_only = update.read_only;
+            slot.executable = update.executable;
+            slot.broken_link = update.broken_link;
+            remaining -= 1;
+        }
+        assert_eq!(remaining, 0, "every lazy row receives its metadata");
+        for row in &mut rows {
+            row.metadata_token = 0;
+        }
+
+        sort_rows(&mut rows);
+        assert_eq!(rows, eager);
+        assert_eq!(rows.len(), 49, "the fixture holds 49 entries");
+        let broken = rows
+            .iter()
+            .find(|row| row.name == "broken")
+            .expect("the broken symlink is listed");
+        assert_eq!(broken.broken_link, Some(true));
+        assert!(
+            rows.iter()
+                .find(|row| row.name == "run-tool")
+                .is_some_and(|row| row.executable)
+        );
 
         // Restore writability so cleanup succeeds.
         let mut permissions = fs::metadata(&read_only)
