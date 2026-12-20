@@ -4,6 +4,7 @@ use crate::fs::atomic::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,6 +42,9 @@ pub struct RecentItem {
 #[derive(Default)]
 pub struct RecentsState {
     store: Mutex<RecentStore>,
+    /// Bumped whenever the in-memory list changes, so observers such as the
+    /// Linux desktop-action writer can skip cloning an unchanged snapshot.
+    revision: AtomicU64,
 }
 
 #[derive(Default)]
@@ -64,6 +68,7 @@ impl RecentsState {
         if !store.loaded {
             store.items = read_recents(path)?;
             store.loaded = true;
+            self.revision.fetch_add(1, Ordering::Release);
         }
 
         Ok(store)
@@ -91,8 +96,17 @@ impl RecentsState {
         let mut store = self.loaded(path)?;
         let result = edit(&mut store.items);
         write_recents(path, &store.items)?;
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(result)
     }
+}
+
+/// A counter that changes whenever the process's recent list changes.
+///
+/// Callers that hold their own copy can compare it before cloning the list;
+/// the list itself stays authoritative here.
+pub fn revision() -> u64 {
+    state().revision.load(Ordering::Acquire)
 }
 
 /// See `commands::list_recents` for the contract; this half is engine-free.

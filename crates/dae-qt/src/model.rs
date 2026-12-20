@@ -26,7 +26,7 @@ use std::time::Duration;
 use qtbridge::qtbridge_type_lib::{
     QByteArray, QHash_i32_QByteArray, QModelIndex, QString, QVariant,
 };
-use qtbridge::{QAbstractItemModel, QAbstractItemModelBase, QmlElement, QmlObject, QThreadHandle, qobject};
+use qtbridge::{QAbstractItemModel, QAbstractItemModelBase, QmlElement, QmlObject, QObjectHolder, QThreadHandle, qobject};
 use dae_core::fs::entry_codec::{self, ListingRow};
 use dae_core::fs::git::{self, GitBranches, GitDirectoryStatus, GitEntryStatusKind};
 use dae_core::fs::listing::{self, Batch, BatchTarget};
@@ -1100,6 +1100,36 @@ fn sort_rows(rows: &mut [StoredRow], order: &ViewOrder) {
     rows.sort_by(|left, right| compare_rows(left, right, order));
 }
 
+/// The same stable row order, keeping each row's old index so a layout change
+/// can remap Qt's persistent indexes. The tuple is `(row, old index)`; the
+/// returned `old_to_new[old]` is the row's new position.
+fn sort_indexed_rows(
+    mut rows: Vec<(StoredRow, u32)>,
+    order: &ViewOrder,
+) -> (Vec<StoredRow>, Vec<u32>) {
+    rows.sort_by(|left, right| compare_rows(&left.0, &right.0, order));
+    let len = rows.len();
+    let mut old_to_new = vec![0u32; len];
+    let mut out = Vec::with_capacity(len);
+    for (new_index, (row, old_index)) in rows.into_iter().enumerate() {
+        old_to_new[old_index as usize] = new_index as u32;
+        out.push(row);
+    }
+    (out, old_to_new)
+}
+
+fn sort_rows_with_indices(
+    rows: Vec<StoredRow>,
+    order: &ViewOrder,
+) -> (Vec<StoredRow>, Vec<u32>) {
+    let indexed = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| (row, index as u32))
+        .collect();
+    sort_indexed_rows(indexed, order)
+}
+
 fn tree_norm_key(path: &str) -> String {
     dae_core::fs::compare::normalize_status_key(path)
 }
@@ -1109,33 +1139,42 @@ fn sort_tree_preserving_hierarchy(
     order: &ViewOrder,
     base: &str,
 ) -> Vec<StoredRow> {
+    sort_tree_preserving_hierarchy_with_indices(rows, order, base).0
+}
+
+fn sort_tree_preserving_hierarchy_with_indices(
+    rows: Vec<StoredRow>,
+    order: &ViewOrder,
+    base: &str,
+) -> (Vec<StoredRow>, Vec<u32>) {
     let mut top = Vec::new();
-    let mut children_map: HashMap<String, Vec<StoredRow>> = HashMap::new();
-    for row in rows {
-        if row.tree_depth <= 0 || row.tree_parent_path.is_empty() {
-            top.push(row);
+    let mut children_map: HashMap<String, Vec<(StoredRow, u32)>> = HashMap::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let indexed = (row, index as u32);
+        if indexed.0.tree_depth <= 0 || indexed.0.tree_parent_path.is_empty() {
+            top.push(indexed);
         } else {
             children_map
-                .entry(tree_norm_key(&row.tree_parent_path))
+                .entry(tree_norm_key(&indexed.0.tree_parent_path))
                 .or_default()
-                .push(row);
+                .push(indexed);
         }
     }
-    sort_rows(&mut top, order);
+    top.sort_by(|left, right| compare_rows(&left.0, &right.0, order));
 
     fn emit_subtree(
-        row: StoredRow,
+        row: (StoredRow, u32),
         order: &ViewOrder,
         base: &str,
-        map: &mut HashMap<String, Vec<StoredRow>>,
-        out: &mut Vec<StoredRow>,
+        map: &mut HashMap<String, Vec<(StoredRow, u32)>>,
+        out: &mut Vec<(StoredRow, u32)>,
     ) {
-        let key = tree_norm_key(&row.full_path(base));
-        let expanded = row.tree_expanded;
+        let key = tree_norm_key(&row.0.full_path(base));
+        let expanded = row.0.tree_expanded;
         out.push(row);
         if expanded {
             if let Some(mut children) = map.remove(&key) {
-                sort_rows(&mut children, order);
+                children.sort_by(|left, right| compare_rows(&left.0, &right.0, order));
                 for child in children {
                     emit_subtree(child, order, base, map, out);
                 }
@@ -1147,7 +1186,14 @@ fn sort_tree_preserving_hierarchy(
     for root in top {
         emit_subtree(root, order, base, &mut children_map, &mut ordered);
     }
-    ordered
+    let len = ordered.len();
+    let mut old_to_new = vec![0u32; len];
+    let mut out = Vec::with_capacity(len);
+    for (new_index, (row, old_index)) in ordered.into_iter().enumerate() {
+        old_to_new[old_index as usize] = new_index as u32;
+        out.push(row);
+    }
+    (out, old_to_new)
 }
 
 /// One row reduced to the fields the comparator reads. The completion sort
@@ -3864,9 +3910,10 @@ mod rows {
             }
         }
 
-        /// Re-sorts the rows already in the model. The viewport is told to
-        /// remember its position first: a reset drops both the rows and the
-        /// position, and `FileList` restores the latter once the rows are back.
+        /// Re-sorts the rows already in the model as a layout change: the view
+        /// keeps its delegates and persistent indexes, which are remapped from
+        /// old row to new row. `aboutToReload` still saves the scroll position
+        /// for the view's fallback restore.
         fn resort_rows(&mut self) {
             let order = self.order;
             // A sync re-sort supersedes any worker sort still in flight: its
@@ -3876,43 +3923,38 @@ mod rows {
                 rust.sorting = false;
                 rust.sort_request = rust.sort_request.wrapping_add(1);
             }
-            let mut rows = std::mem::take(&mut self.rows);
             self.about_to_reload();
+            let model = self.get_qobject_ptr() as usize;
+            crate::model_layout::begin(model);
             // The two halves of the stall a QML trace cannot see: the comparator
-            // and `begin/endResetModel` (plus the QML `aboutToReload` handler that
+            // and the layout signals (plus the QML `aboutToReload` handler that
             // saves the scroll position). `DAE_LOG=debug` prints it next to the
             // watcher lines.
             let sort_started = std::time::Instant::now();
-            if rows.iter().any(|r| r.tree_depth > 0) {
-                rows = sort_tree_preserving_hierarchy(rows, &order, &self.base);
+            let rows = std::mem::take(&mut self.rows);
+            let (rows, old_to_new) = if rows.iter().any(|r| r.tree_depth > 0) {
+                sort_tree_preserving_hierarchy_with_indices(rows, &order, &self.base)
             } else {
-                sort_rows(&mut rows, &order);
-            }
+                sort_rows_with_indices(rows, &order)
+            };
             let sort_ms = sort_started.elapsed().as_secs_f64() * 1e3;
             let total = rows.len() as i32;
-            let reset_started = std::time::Instant::now();
-            self.begin_reset_model();
-            {
-                let Self {
-                    rows: stored,
-                    selection,
-                    ..
-                } = self;
-                *stored = rows;
-                // The flags travelled with their rows; the indices that point
-                // at them did not.
-                selection.invalidate();
-            }
-            self.end_reset_model();
-            let reset_ms = reset_started.elapsed().as_secs_f64() * 1e3;
+            let layout_started = std::time::Instant::now();
+            self.rows = rows;
+            // The flags travelled with their rows; the indices that point
+            // at them did not.
+            self.selection.invalidate();
+            crate::model_layout::end(model, &old_to_new);
+            let layout_ms = layout_started.elapsed().as_secs_f64() * 1e3;
             log::debug!(
                 target: "dae::listing",
-                "re-sort: {} rows, sort {:.1} ms, reset {:.1} ms",
+                "re-sort: {} rows, sort {:.1} ms, layout {:.1} ms",
                 total,
                 sort_ms,
-                reset_ms
+                layout_ms
             );
             self.set_loaded(total);
+            self.sort_applied();
         }
 
         /// Whether the current listing shape can be filtered from an unfiltered
@@ -4333,6 +4375,25 @@ mod rows {
             };
             self.publish_selection(runs);
             self.selection.count()
+        }
+
+        #[qslot]
+        fn selection_snapshot(&mut self) -> String {
+            let Self {
+                rows, selection, ..
+            } = self;
+            selection.snapshot(rows)
+        }
+
+        #[qslot]
+        fn restore_selection_snapshot(&mut self, snapshot: String) {
+            let runs = {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                selection.restore_snapshot(rows, &snapshot)
+            };
+            self.publish_selection(runs);
         }
 
         #[qslot]
@@ -4834,33 +4895,31 @@ mod rows {
                 return;
             }
             let expected = ticket.rows;
+            let mut old_to_new = vec![0u32; perm.len()];
+            for (new_index, &old_index) in perm.iter().enumerate() {
+                old_to_new[old_index as usize] = new_index as u32;
+            }
+            self.about_to_reload();
+            let model = self.get_qobject_ptr() as usize;
+            crate::model_layout::begin(model);
             let permute_started = std::time::Instant::now();
             let rows = std::mem::take(&mut self.rows);
             // `is_permutation` above is the same check `apply_permutation` makes;
             // reaching its failure branch would lose every row.
             let rows = apply_permutation(rows, &perm).expect("validated permutation");
             let permute_ms = permute_started.elapsed().as_secs_f64() * 1e3;
-            self.about_to_reload();
-            let reset_started = std::time::Instant::now();
-            self.begin_reset_model();
-            {
-                let Self {
-                    rows: stored,
-                    selection,
-                    ..
-                } = self;
-                *stored = rows;
-                selection.invalidate();
-            }
-            self.end_reset_model();
-            let reset_ms = reset_started.elapsed().as_secs_f64() * 1e3;
+            let layout_started = std::time::Instant::now();
+            self.rows = rows;
+            self.selection.invalidate();
+            crate::model_layout::end(model, &old_to_new);
+            let layout_ms = layout_started.elapsed().as_secs_f64() * 1e3;
             log::debug!(
                 target: "dae::listing",
-                "re-sort: {} rows, sort {:.1} ms, permute {:.1} ms, reset {:.1} ms",
+                "re-sort: {} rows, sort {:.1} ms, permute {:.1} ms, layout {:.1} ms",
                 expected,
                 sort_ms,
                 permute_ms,
-                reset_ms
+                layout_ms
             );
             self.sort_applied();
         }
@@ -5463,6 +5522,23 @@ mod rows {
             // file turns modified, a new one untracked), so re-read the status. This
             // is the same read a reload triggers, without the branch enumeration.
             self.begin_git_load(false);
+        }
+
+        #[cfg(test)]
+        pub(super) fn test_install_rows(&mut self, rows: Vec<StoredRow>, order: ViewOrder) {
+            self.rows = rows;
+            self.base = "K:/dae/".to_owned();
+            self.order = order;
+        }
+
+        #[cfg(test)]
+        pub(super) fn test_resort_rows(&mut self) {
+            self.resort_rows();
+        }
+
+        #[cfg(test)]
+        pub(super) fn test_row_names(&self) -> Vec<String> {
+            self.rows.iter().map(|row| row.name.clone()).collect()
         }
 
         pub(super) fn mark_failed(&mut self, generation: u64, message: String) {
@@ -6252,6 +6328,40 @@ mod tests {
 
     fn names(rows: &[StoredRow]) -> Vec<&str> {
         rows.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    #[test]
+    fn re_sort_remaps_persistent_indexes_without_a_reset() {
+        use qtbridge::QmlObject as _;
+
+        let model = DirectoryListModel::default_with_attached_qobject();
+        {
+            let mut state = model.borrow_mut();
+            state.test_install_rows(
+                vec![
+                    stored("b.txt", EntryKind::File, 1, 1, false),
+                    stored("a.txt", EntryKind::File, 1, 1, false),
+                    stored("c.txt", EntryKind::File, 1, 1, false),
+                ],
+                ViewOrder::default(),
+            );
+        }
+        let pointer = {
+            let state = model.borrow();
+            state.get_qobject_ptr() as usize
+        };
+        assert_ne!(pointer, 0, "the test model needs its Qt proxy attached");
+        crate::model_layout::capture_persistent(pointer, 0);
+        {
+            let mut state = model.borrow_mut();
+            state.test_resort_rows();
+            assert_eq!(state.test_row_names(), ["a.txt", "b.txt", "c.txt"]);
+        }
+        assert_eq!(
+            crate::model_layout::persistent_row(),
+            1,
+            "the persistent index for b.txt must follow its row through the layout change"
+        );
     }
 
     #[test]

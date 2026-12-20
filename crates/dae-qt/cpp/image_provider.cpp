@@ -5,6 +5,7 @@
 #include "jpeg_thumbnail.h"
 #include "material_marks.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QColor>
 #include <QElapsedTimer>
@@ -46,15 +47,18 @@ constexpr int kCacheEntries = 256;
 // Desktop-rendered thumbnails. On Windows (Media Foundation video frames,
 // shell handlers) 2 workers stay: Media Foundation's H.264 decoder already
 // uses several threads internally, and 8 concurrent 4K decodes were twice as
-// slow as one at a time. On Linux the desktop producer is an external
-// freedesktop `.thumbnailer` process per request (ffmpegthumbnailer,
-// glycin-thumbnailer): over a 16-video + 16-QOI corpus at 256 px, two release
-// runs gave 2 workers 705-729 ms, 4 361-389 ms and 8 216-230 ms (3.2-3.3x),
-// with 10 flat against 8 (215-229 ms) while oversubscribing the 16 hardware
-// threads. macOS keeps the Windows value until measured separately.
+// slow as one at a time. Linux and macOS both run an external process per
+// request — a freedesktop `.thumbnailer` (ffmpegthumbnailer, glycin) or
+// `qlmanage -t` — so the pool scales like process fan-out, not like an
+// in-process codec. On Linux over a 16-video + 16-QOI corpus at 256 px, two
+// release runs gave 2 workers 705-729 ms, 4 361-389 ms and 8 216-230 ms
+// (3.2-3.3x), with 10 flat against 8 (215-229 ms) while oversubscribing the
+// 16 hardware threads. macOS uses the measured process-per-request value
+// below; `reports_system_thumbnail_pool_scaling` can be run on a Mac to
+// re-check it against its qlmanage corpus.
 #if defined(Q_OS_WIN)
 constexpr int kSystemThumbnailThreads = 2;
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_DARWIN)
 constexpr int kSystemThumbnailThreads = 8;
 #else
 constexpr int kSystemThumbnailThreads = 2;
@@ -182,7 +186,25 @@ bool imageDecodeCandidate(const QString& path)
     return formats.contains(suffix.toLatin1());
 }
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_LINUX)
+
+/// Decodes a local PNG through the pure-Rust image crate. On the measured
+/// Linux corpus this inflates/filters faster than Qt's libpng path and matches
+/// its pixels; the caller still scales with QImage and stores the same cache
+/// entry. Empty bytes asks the caller to fall back to QImageReader.
+QImage decodePngWithRust(const QString& path)
+{
+    const ThumbnailImage decoded = dae_qt_decode_png_rgba(path.toStdString());
+    if (decoded.bytes.empty() || !decoded.raw || decoded.width == 0
+        || decoded.height == 0 || decoded.stride == 0)
+        return {};
+    return dae_qt::raw_image(
+        reinterpret_cast<const uchar*>(decoded.bytes.data()),
+        decoded.width, decoded.height, decoded.stride,
+        decoded.premultiplied);
+}
+
+#elif defined(Q_OS_WIN)
 
 /// 16-bit PNG sources must stay on Qt: WIC's 8-bit conversion rounds
 /// differently, and the handful of 16-bit files in a folder are not worth
@@ -308,6 +330,18 @@ QImage decodePngWithWic(const QString& path)
 }
 
 #endif
+
+QImage decodePngNative(const QString& path)
+{
+#if defined(Q_OS_LINUX)
+    return decodePngWithRust(path);
+#elif defined(Q_OS_WIN)
+    return decodePngWithWic(path);
+#else
+    Q_UNUSED(path);
+    return {};
+#endif
+}
 
 /// Adopts the cached pixels' own format instead of converting them: the DAE1
 /// header records BGRA vs RGBA and premultiplied alpha, so a hit avoids both
@@ -529,7 +563,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
         if (image.isNull()) {
             const QString suffix = info.suffix();
             if (suffix.compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
-                image = decodePngWithWic(path);
+                image = decodePngNative(path);
             else if (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
                      || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
                      || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0)
@@ -1093,6 +1127,132 @@ void dae_qt_register_glyph_provider_ptr(std::size_t enginePtr)
     auto* engine = qobject_cast<QQmlApplicationEngine*>(
         reinterpret_cast<QQmlEngine*>(enginePtr));
     dae_qt_register_glyph_provider(engine);
+}
+
+namespace {
+
+QImage renderPngWithQtReader(const QString& path, int dimension)
+{
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize original = reader.size();
+    if (original.isValid() && original.width() > 0 && original.height() > 0) {
+        const QSize target =
+            original.scaled(dimension, dimension, Qt::KeepAspectRatio);
+        if (target.isValid())
+            reader.setScaledSize(target);
+    }
+    QImage image = reader.read();
+    if (!image.isNull()
+        && (image.width() > dimension || image.height() > dimension)) {
+        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    }
+    return image;
+}
+
+QImage renderPngForBench(const QString& path, int dimension, bool native)
+{
+    if (!native)
+        return renderPngWithQtReader(path, dimension);
+    QImage image = decodePngNative(path);
+    if (image.isNull())
+        return renderPngWithQtReader(path, dimension);
+    if (image.width() > dimension || image.height() > dimension) {
+        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    }
+    return image;
+}
+
+double medianMs(QVector<double> samples)
+{
+    std::sort(samples.begin(), samples.end());
+    return samples.isEmpty() ? 0.0 : samples[samples.size() / 2];
+}
+
+} // namespace
+
+rust::String dae_qt_benchmark_png_thumbnail_directory_rs(
+    rust::Str directory, int dimension, int rounds)
+{
+    const QString path = QString::fromUtf8(directory.data(), int(directory.size()));
+    QDir dir(path);
+    const QFileInfoList entries =
+        dir.entryInfoList(QStringList() << QStringLiteral("*.png")
+                                        << QStringLiteral("*.PNG"),
+                          QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+    if (entries.isEmpty() || dimension <= 0 || rounds <= 0)
+        return rust::String("no PNG files in directory");
+
+    QStringList files;
+    for (const QFileInfo& entry : entries)
+        files.append(entry.absoluteFilePath());
+
+    // Warm the page cache and both decoder paths before timing.
+    for (const QString& file : files) {
+        (void)renderPngForBench(file, dimension, false);
+        (void)renderPngForBench(file, dimension, true);
+    }
+
+    int mismatches = 0;
+    for (const QString& file : files) {
+        const QImage qt = renderPngForBench(file, dimension, false);
+        const QImage native = renderPngForBench(file, dimension, true);
+        if (qt.convertToFormat(QImage::Format_ARGB32)
+            != native.convertToFormat(QImage::Format_ARGB32)) {
+            ++mismatches;
+        }
+    }
+
+    QVector<double> qtSamples;
+    QVector<double> nativeSamples;
+    for (int round = 0; round < rounds; ++round) {
+        double qtMs = 0.0;
+        double nativeMs = 0.0;
+        for (const QString& file : files) {
+            if (round % 2 == 0) {
+                QElapsedTimer timer;
+                timer.start();
+                (void)renderPngForBench(file, dimension, false);
+                qtMs += timer.nsecsElapsed() / 1e6;
+                timer.restart();
+                (void)renderPngForBench(file, dimension, true);
+                nativeMs += timer.nsecsElapsed() / 1e6;
+            } else {
+                QElapsedTimer timer;
+                timer.start();
+                (void)renderPngForBench(file, dimension, true);
+                nativeMs += timer.nsecsElapsed() / 1e6;
+                timer.restart();
+                (void)renderPngForBench(file, dimension, false);
+                qtMs += timer.nsecsElapsed() / 1e6;
+            }
+        }
+        qtSamples.append(qtMs);
+        nativeSamples.append(nativeMs);
+    }
+    const double qtMedian = medianMs(qtSamples);
+    const double nativeMedian = medianMs(nativeSamples);
+    const double change = qtMedian > 0.0
+        ? (nativeMedian - qtMedian) / qtMedian * 100.0
+        : 0.0;
+    const QString report =
+        QStringLiteral(
+            "files=%1 dimension=%2 rounds=%3\n"
+            "qt_median=%4 ms\n"
+            "native_median=%5 ms\n"
+            "change=%6%\n"
+            "pixel_mismatches=%7")
+            .arg(files.size())
+            .arg(dimension)
+            .arg(rounds)
+            .arg(qtMedian, 0, 'f', 2)
+            .arg(nativeMedian, 0, 'f', 2)
+            .arg(change, 0, 'f', 1)
+            .arg(mismatches);
+    const QByteArray utf8 = report.toUtf8();
+    return rust::String(utf8.constData(), size_t(utf8.size()));
 }
 
 } // namespace dae_qt

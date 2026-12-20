@@ -4,13 +4,16 @@ use crate::fs::error::FileSystemError;
 use crate::fs::types::{
     ContentSearchFile, ContentSearchMatch, ContentSearchResponse, canonical_path, path_to_string,
 };
+#[cfg(windows)]
+use crate::fs::types::normalize_path_for_display;
 use grep_matcher::Matcher as _;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, MmapChoice, SearcherBuilder};
 use ignore::types::TypesBuilder;
 use ignore::{WalkBuilder, WalkState};
+use std::borrow::Cow;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -189,14 +192,25 @@ pub fn search_file_contents_sync(
                     .and_then(|mtime| mtime.duration_since(UNIX_EPOCH).ok())
                     .map(|elapsed| elapsed.as_millis() as i64)
                     .unwrap_or(-1);
-                let path = path_to_string(entry.path());
+                let entry_path = entry.path();
+                // The walker hands back a path; the cache is keyed by the
+                // display spelling path_to_string would produce. On Unix the
+                // UTF-8 path borrows straight into the map lookup, so a cached
+                // verdict costs no allocation at all.
+                let lookup_path = display_path(entry_path);
 
                 if mtime_ms >= 0 {
                     // A hit replays exactly what a fresh search of these bytes
                     // produced: same key, same file, no read.
-                    if let Some(matches) = lookups.matches(&path, mtime_ms, size) {
+                    if let Some(matches) = lookups.matches(&lookup_path, mtime_ms, size) {
                         if !matches.is_empty()
-                            && record_file(&shared, entry.path(), &root, path, matches)
+                            && record_file(
+                                &shared,
+                                entry_path,
+                                &root,
+                                lookup_path.as_ref(),
+                                matches,
+                            )
                         {
                             return WalkState::Quit;
                         }
@@ -217,7 +231,11 @@ pub fn search_file_contents_sync(
                 // Unreadable, binary, or non-UTF-8-heavy files are skipped quietly.
                 let _ = searcher.search_path(matcher.as_ref(), entry.path(), sink);
 
-                if mtime_ms >= 0 {
+                // Only a file that was actually read is written back, and
+                // only then is the owned spelling paid for.
+                let record_path = lookup_path.as_ref();
+                let pending_path = (mtime_ms >= 0).then(|| record_path.to_owned());
+                if let Some(path) = &pending_path {
                     let Ok(mut pending) = shared.pending.lock() else {
                         return WalkState::Continue;
                     };
@@ -235,7 +253,7 @@ pub fn search_file_contents_sync(
                     return WalkState::Continue;
                 }
 
-                if record_file(&shared, entry.path(), &root, path, matches) {
+                if record_file(&shared, entry_path, &root, record_path, matches) {
                     return WalkState::Quit;
                 }
                 WalkState::Continue
@@ -301,9 +319,9 @@ struct PendingRow {
 /// produce byte-identical responses.
 fn record_file(
     shared: &ContentSearchShared<'_>,
-    entry_path: &std::path::Path,
-    root: &std::path::Path,
-    path: String,
+    entry_path: &Path,
+    root: &Path,
+    path: &str,
     matches: Vec<ContentSearchMatch>,
 ) -> bool {
     let relative_path = entry_path.strip_prefix(root).unwrap_or(entry_path);
@@ -313,7 +331,7 @@ fn record_file(
             true
         } else {
             files.push(ContentSearchFile {
-                path,
+                path: path.to_owned(),
                 relative_path: path_to_string(relative_path),
                 matches,
             });
@@ -324,6 +342,29 @@ fn record_file(
         shared.truncated.store(true, AtomicOrdering::Relaxed);
     }
     should_stop
+}
+
+/// The display spelling `path_to_string` would allocate, borrowed when the
+/// bytes allow it. Unix paths that are UTF-8 cost nothing; Windows strips the
+/// verbatim prefix in place and only allocates for UNC or lossy spellings.
+fn display_path(path: &Path) -> Cow<'_, str> {
+    let lossy = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = lossy.strip_prefix(r"\\?\") {
+            if let Some(unc) = rest.strip_prefix(r"UNC\") {
+                return Cow::Owned(format!(r"\\{unc}"));
+            }
+            return match lossy {
+                Cow::Borrowed(_) => Cow::Borrowed(rest),
+                Cow::Owned(_) => Cow::Owned(rest.to_owned()),
+            };
+        }
+        if let Cow::Owned(text) = &lossy {
+            return Cow::Owned(normalize_path_for_display(text));
+        }
+    }
+    lossy
 }
 
 /// Builds one trimmed, length-capped match row with character-based ranges so

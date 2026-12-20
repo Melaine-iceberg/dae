@@ -29,7 +29,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dae_core::fs::recents::{RecentItem, RecentSource};
 use dae_core::fs::sidebar::{Favorite, PlaceKind, SystemPlace};
@@ -156,7 +156,116 @@ pub(crate) fn refresh_actions() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    metadata.is_file().then(|| FileStamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
+
+/// Last `.desktop` this process wrote, with the file's stamp at that moment.
+/// A navigation that produces the same actions can then skip reading the file
+/// back from disk to compare it.
+struct WrittenEntry {
+    path: PathBuf,
+    contents: String,
+    stamp: Option<FileStamp>,
+}
+
+/// The action inputs a refresh last read. Favorites, hidden places and system
+/// places do not change on navigation, and the recent list carries a revision,
+/// so only the parts that actually changed are re-read on each quiet window.
+#[derive(Default)]
+struct DesktopCache {
+    favorites: Option<(Option<FileStamp>, Vec<Favorite>)>,
+    hidden: Option<(Option<FileStamp>, Vec<PlaceKind>)>,
+    places: Option<Vec<SystemPlace>>,
+    recents_revision: Option<u64>,
+    recents: Vec<RecentItem>,
+    written: Option<WrittenEntry>,
+}
+
+impl DesktopCache {
+    /// Refreshes the cached inputs, reloading only what changed.
+    fn refresh(&mut self) {
+        let favorites_path = dae_core::fs::sidebar::favorites_path().ok();
+        let favorites_stamp = favorites_path.as_deref().and_then(file_stamp);
+        if self
+            .favorites
+            .as_ref()
+            .is_none_or(|(stamp, _)| *stamp != favorites_stamp)
+        {
+            let favorites = dae_core::fs::sidebar::load_favorites().unwrap_or_default();
+            self.favorites = Some((favorites_stamp, favorites));
+        }
+
+        let hidden_path = dae_core::fs::sidebar::hidden_places_path().ok();
+        let hidden_stamp = hidden_path.as_deref().and_then(file_stamp);
+        if self
+            .hidden
+            .as_ref()
+            .is_none_or(|(stamp, _)| *stamp != hidden_stamp)
+        {
+            let hidden = dae_core::fs::sidebar::load_hidden_places().unwrap_or_default();
+            self.hidden = Some((hidden_stamp, hidden));
+        }
+
+        if self.places.is_none() {
+            let mut places = dae_core::fs::sidebar::system_places();
+            places.sort_by_key(|place| place_rank(place.kind));
+            self.places = Some(places);
+        }
+
+        let revision = dae_core::fs::recents::revision();
+        if self.recents_revision != Some(revision) {
+            self.recents = dae_core::fs::recents::list_recents().unwrap_or_default();
+            self.recents_revision = Some(revision);
+        }
+    }
+
+    fn actions(&mut self) -> Vec<DesktopAction> {
+        self.refresh();
+        let favorites = self
+            .favorites
+            .as_ref()
+            .map(|(_, favorites)| favorites.as_slice())
+            .unwrap_or_default();
+        let hidden = self
+            .hidden
+            .as_ref()
+            .map(|(_, hidden)| hidden.as_slice())
+            .unwrap_or_default();
+        let places = self
+            .places
+            .as_ref()
+            .map(|places| {
+                places
+                    .iter()
+                    .filter(|place| !hidden.contains(&place.kind))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        build_actions(
+            favorites,
+            &places,
+            &self.recents,
+            crate::jump_list::uses_english(),
+        )
+    }
+}
+
 fn refresh_worker(receiver: Receiver<()>) {
+    let mut cache = DesktopCache::default();
+    let mut exe: Option<PathBuf> = None;
+
     while receiver.recv().is_ok() {
         loop {
             match receiver.recv_timeout(REFRESH_QUIET) {
@@ -169,22 +278,52 @@ fn refresh_worker(receiver: Receiver<()>) {
         if installed_entry().is_some() {
             continue;
         }
-        let Ok(exe) = std::env::current_exe() else {
+        if exe.is_none() {
+            match std::env::current_exe() {
+                Ok(path) => exe = Some(path),
+                Err(_) => continue,
+            }
+        }
+        let Some(exe) = exe.as_deref() else {
             continue;
         };
-        let _ = write_entry(&exe, false);
+        let _ = write_entry_cached(exe, false, Some(&mut cache));
     }
 }
 
 fn write_entry(exe: &Path, update_mime_cache: bool) -> bool {
+    write_entry_cached(exe, update_mime_cache, None)
+}
+
+fn write_entry_cached(
+    exe: &Path,
+    update_mime_cache: bool,
+    mut cache: Option<&mut DesktopCache>,
+) -> bool {
     let Some(applications) = applications_dir() else {
         log::warn!(target: "dae::linux", "could not locate ~/.local/share/applications");
         return false;
     };
 
     let entry = applications.join(DESKTOP_ID);
-    let actions = collect_actions();
+    let actions = match cache.as_deref_mut() {
+        Some(cache) => cache.actions(),
+        None => collect_actions(),
+    };
     let desired = contents_with_actions(exe, &actions);
+
+    if let Some(cache) = cache.as_deref() {
+        if let Some(written) = &cache.written {
+            if written.path == entry
+                && written.contents == desired
+                && written.stamp.is_some()
+                && file_stamp(&entry) == written.stamp
+            {
+                return true;
+            }
+        }
+    }
+
     let changed = std::fs::read_to_string(&entry)
         .map(|current| current != desired)
         .unwrap_or(true);
@@ -200,6 +339,14 @@ fn write_entry(exe: &Path, update_mime_cache: bool) -> bool {
                 .arg(&applications)
                 .status();
         }
+    }
+    if let Some(cache) = cache.as_deref_mut() {
+        let stamp = file_stamp(&entry);
+        cache.written = Some(WrittenEntry {
+            path: entry,
+            contents: desired,
+            stamp,
+        });
     }
     true
 }

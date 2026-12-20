@@ -1104,7 +1104,7 @@ pub(super) fn dedupe_favorites(favorites: Vec<Favorite>) -> Vec<Favorite> {
         .collect()
 }
 
-fn favorites_path() -> Result<PathBuf, FileSystemError> {
+pub fn favorites_path() -> Result<PathBuf, FileSystemError> {
     // Resolved by `crate::paths`, so both shells land in the same profile
     // directory instead of each deriving it from its own window handle.
     let config_dir = crate::paths::config_dir()?;
@@ -1112,7 +1112,7 @@ fn favorites_path() -> Result<PathBuf, FileSystemError> {
     Ok(config_dir.join(FAVORITES_FILE_NAME))
 }
 
-fn hidden_places_path() -> Result<PathBuf, FileSystemError> {
+pub fn hidden_places_path() -> Result<PathBuf, FileSystemError> {
     let config_dir = crate::paths::config_dir()?;
 
     Ok(config_dir.join(HIDDEN_PLACES_FILE_NAME))

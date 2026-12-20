@@ -76,6 +76,17 @@ pub mod ffi {
         #[namespace = "dae_qt"]
         #[rust_name = "register_glyph_provider"]
         fn dae_qt_register_glyph_provider_ptr(engine_ptr: usize);
+
+        /// Times the old Qt PNG reader against the native PNG path over
+        /// every PNG in `directory`, returning the measurement as text. Used
+        /// by the ignored benchmark in this module.
+        #[namespace = "dae_qt"]
+        #[rust_name = "benchmark_png_thumbnail_directory"]
+        fn dae_qt_benchmark_png_thumbnail_directory_rs(
+            directory: &str,
+            dimension: i32,
+            rounds: i32,
+        ) -> String;
     }
 
     extern "Rust" {
@@ -99,6 +110,10 @@ pub mod ffi {
         /// the other shells key icons on a file, so this answers empty and the
         /// open-with row keeps its fallback glyph.
         fn dae_qt_render_named_icon(names: &str, size: i32) -> IconImage;
+
+        /// Decodes a local PNG through the Rust image crate into raw RGBA8.
+        /// Empty bytes is a fallback request (non-PNG, 16-bit or error).
+        fn dae_qt_decode_png_rgba(path: &str) -> ThumbnailImage;
 
         /// A desktop-produced thumbnail (PDF page, video frame, HEIC photo).
         /// `modified_ms` is the source's mtime as the provider's `QFileInfo`
@@ -332,6 +347,31 @@ fn render(
     cached(class, key, || produce().map(RenderedIcon::from_file_icon))
         .unwrap_or_default()
         .into_ffi()
+}
+
+fn dae_qt_decode_png_rgba(path: &str) -> ffi::ThumbnailImage {
+    let Some(decoded) = dae_core::fs::thumbnails::decode_png_rgba(path) else {
+        return ffi::ThumbnailImage {
+            bytes: Vec::new(),
+            path: String::new(),
+            width: 0,
+            height: 0,
+            stride: 0,
+            raw: false,
+            premultiplied: false,
+            bgra: false,
+        };
+    };
+    ffi::ThumbnailImage {
+        bytes: decoded.bytes,
+        path: String::new(),
+        width: decoded.width,
+        height: decoded.height,
+        stride: decoded.stride,
+        raw: true,
+        premultiplied: false,
+        bgra: false,
+    }
 }
 
 fn dae_qt_render_system_thumbnail(
@@ -817,6 +857,22 @@ mod tests {
             produced.load(std::sync::atomic::Ordering::Relaxed),
             0,
             "and it was served from the cache, not produced again"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints PNG thumbnail decode timings for DAE_PNG_THUMB_BENCH"]
+    fn reports_png_thumbnail_decode_cost() {
+        let Some(directory) = std::env::var_os("DAE_PNG_THUMB_BENCH") else {
+            panic!("set DAE_PNG_THUMB_BENCH to a directory of PNG files");
+        };
+        let directory = directory.to_string_lossy();
+        let report = ffi::benchmark_png_thumbnail_directory(&directory, 256, 5);
+        println!("{report}");
+        assert!(
+            report.contains("pixel_mismatches=0"),
+            "the native PNG path must reproduce Qt's pixels: {report}"
         );
     }
 

@@ -66,7 +66,14 @@ QtObject {
     readonly property bool canGoForward: forwardStack.length > 0
 
     function historyEntry() {
-        return { path: listing.path, selected: listing.selectedPaths(), anchor: selectionAnchor }
+        // One compact string of relative row keys, not an array of full paths:
+        // a large selection used to keep a JS string object per row in every
+        // back/forward stack entry.
+        return {
+            path: listing.path,
+            selection: listing.selectionSnapshot(),
+            anchor: selectionAnchor
+        }
     }
 
     function pushHistory(stack, entry) {
@@ -103,11 +110,11 @@ QtObject {
     function loadHistoryEntry(entry) {
         loadFolder(entry.path, true)
         selectionAnchor = entry.anchor ? entry.anchor : ""
-        // The entry was captured in another visit, so the paths in it may have
+        // The entry was captured in another visit, so the rows in it may have
         // been renamed or deleted since. The model flags the rows that are
         // still there and holds the rest until they stream in, so restoring a
         // folder larger than one batch keeps its selection too.
-        listing.setSelectedPaths(entry.selected ? entry.selected : [])
+        listing.restoreSelectionSnapshot(entry.selection ? entry.selection : "")
     }
 
     function navigate(path) {

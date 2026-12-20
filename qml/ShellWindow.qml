@@ -1112,7 +1112,7 @@ Window {
     }
 
     function historyEntryFor(path: string): var {
-        return { "path": path, "selected": [], "anchor": "" }
+        return { "path": path, "selection": "", "anchor": "" }
     }
 
     function restoreTabState(tab: var, state: var): void {

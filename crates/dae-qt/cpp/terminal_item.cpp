@@ -2,8 +2,10 @@
 
 #include <QClipboard>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QRawFont>
 #include <QHoverEvent>
 #include <QInputMethod>
 #include <QInputMethodEvent>
@@ -52,9 +54,18 @@ QStringList bundledMonoFamilies()
 /// rectangle it was given), so the grid wins: the run keeps its height and
 /// baseline and gives up width. Text from the cell's own face measures exactly
 /// `rect` wide, so this is a no-op for every ordinary run.
-void drawCellText(QPainter* painter, const QRectF& rect, const QString& text)
+void drawCellText(QPainter* painter, const QRectF& rect, const QString& text,
+                  bool primaryRun)
 {
-    const qreal natural = QFontMetricsF(painter->font()).horizontalAdvance(text);
+    // The primary monospaced faces advance one cell per character by
+    // construction (`m_cellWidth` is measured from 'M'), so a run of N cells
+    // is exactly N * m_cellWidth wide. Measuring it here shaped the same run a
+    // second time on every frame, right before drawText shaped it again. Only
+    // a fallback-family run (an icon face) needs the real advance for the
+    // squeeze.
+    const qreal natural = primaryRun
+        ? rect.width()
+        : QFontMetricsF(painter->font()).horizontalAdvance(text);
     painter->save();
     if (natural > rect.width() + 0.5) {
         const qreal left = rect.left();
@@ -418,6 +429,9 @@ void TerminalItem::setFontFamily(const QString& family)
 void TerminalItem::measureCells()
 {
     m_primaryMetrics = QFontMetricsF(m_font);
+    m_primaryRawFont = QRawFont::fromFont(m_font);
+    m_primaryFixedPitch = QFontInfo(m_font).fixedPitch();
+    m_primaryGlyphs.clear();
     const QFontMetricsF& metrics = m_primaryMetrics;
     m_cellWidth = qMax(1.0, metrics.horizontalAdvance(QLatin1Char('M')));
     m_cellHeight = qMax(1.0, metrics.lineSpacing() * m_lineHeight);
@@ -703,7 +717,7 @@ void TerminalItem::paint(QPainter* painter)
                 painter->setPen(colour(first.fg));
                 drawCellText(painter,
                              QRectF(column * m_cellWidth, y, m_cellWidth * 2.0, m_cellHeight),
-                             character(first.ch));
+                             character(first.ch), primaryGlyph(first.ch));
                 column += 2;
                 continue;
             }
@@ -712,6 +726,7 @@ void TerminalItem::paint(QPainter* painter)
             const QRgb foreground = first.fg;
             const int start = column;
             QString text;
+            bool primaryRun = true;
             while (column < m_cols) {
                 const TerminalCell& cell = cellAt(row, column);
                 if (cell.flags & (FlagSpacer | FlagWide))
@@ -720,6 +735,8 @@ void TerminalItem::paint(QPainter* painter)
                     break;
                 if (fallbackFamily(cell.ch) != firstFamily)
                     break;
+                if (primaryRun && !primaryGlyph(cell.ch))
+                    primaryRun = false;
                 text.append(character(cell.ch));
                 ++column;
             }
@@ -731,7 +748,7 @@ void TerminalItem::paint(QPainter* painter)
             painter->setPen(colour(foreground));
             drawCellText(painter,
                          QRectF(start * m_cellWidth, y, (column - start) * m_cellWidth, m_cellHeight),
-                         text);
+                         text, primaryRun);
         }
     }
 
@@ -1361,6 +1378,18 @@ bool TerminalItem::privateUse(quint32 codepoint)
     return (codepoint >= 0xe000 && codepoint <= 0xf8ff)
         || (codepoint >= 0xf0000 && codepoint <= 0xffffd)
         || (codepoint >= 0x100000 && codepoint <= 0x10fffd);
+}
+
+bool TerminalItem::primaryGlyph(quint32 codepoint)
+{
+    if (!m_primaryFixedPitch || !m_primaryRawFont.isValid())
+        return false;
+    const auto cached = m_primaryGlyphs.constFind(codepoint);
+    if (cached != m_primaryGlyphs.constEnd())
+        return *cached;
+    const bool supported = m_primaryRawFont.supportsCharacter(codepoint);
+    m_primaryGlyphs.insert(codepoint, supported);
+    return supported;
 }
 
 QString TerminalItem::fallbackFamily(quint32 codepoint)

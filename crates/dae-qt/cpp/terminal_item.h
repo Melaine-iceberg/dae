@@ -21,6 +21,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickPaintedItem>
+#include <QRawFont>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -176,12 +177,20 @@ private:
     /// families (Nerd Fonts first) and cached.
     static bool privateUse(quint32 codepoint);
     QString fallbackFamily(quint32 codepoint);
+    /// Whether the primary fixed-pitch face itself supplies this glyph. Runs
+    /// of such cells advance exactly one cell per character, so drawCellText
+    /// can skip measuring them; a fallback face's full-em icon still measures
+    /// and squeezes inside its cell.
+    bool primaryGlyph(quint32 codepoint);
 
     QPointer<QObject> m_session;
     QMetaObject::Connection m_updateConnection;
     bool m_dark = true;
     QFont m_font;
     QFontMetricsF m_primaryMetrics{m_font};
+    QRawFont m_primaryRawFont;
+    bool m_primaryFixedPitch = false;
+    QHash<quint32, bool> m_primaryGlyphs;
     QString m_fontFamily;
     QStringList m_fallbackCandidates;
     QHash<quint32, QString> m_fallbackFamilies;

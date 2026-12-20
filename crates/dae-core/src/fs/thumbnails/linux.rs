@@ -447,14 +447,18 @@ enum Producer<'a> {
     Thumbnailer { exec: &'a str, program: &'a Path },
     /// Nothing installed claims this type, so the frame is rendered directly.
     Ffmpeg { program: &'a Path },
+    /// No `.thumbnailer` claims PDFs on this machine; poppler's command-line
+    /// renderer is the common fallback and writes the first page directly as
+    /// a PNG at the requested edge.
+    Pdftoppm { program: &'a Path },
 }
 
 /// The producer for a path's MIME type, or `None` when nothing installed can
 /// render it.
 ///
-/// The programs are borrowed from the process-wide caches (`thumbnailers()` and
-/// `ffmpeg_program()`); a request never scans `PATH` and never clones an `Exec`
-/// line.
+/// The programs are borrowed from the process-wide caches (`thumbnailers()`,
+/// `ffmpeg_program()` and `pdftoppm_program()`); a request never scans `PATH`
+/// and never clones an `Exec` line.
 fn producer_for(path: &str) -> Option<Producer<'static>> {
     let mime = mime_for(path)?;
 
@@ -466,6 +470,10 @@ fn producer_for(path: &str) -> Option<Producer<'static>> {
             exec: &thumbnailer.exec,
             program: &thumbnailer.program,
         });
+    }
+
+    if mime == "application/pdf" {
+        return pdftoppm_program().map(|program| Producer::Pdftoppm { program });
     }
 
     // Video plus the image formats the `image` crate cannot decode. The rest are
@@ -491,6 +499,14 @@ fn ffmpeg_program() -> Option<&'static Path> {
     static FFMPEG: LazyLock<Option<PathBuf>> = LazyLock::new(|| which("ffmpeg"));
 
     FFMPEG.as_deref()
+}
+
+/// `pdftoppm` on `PATH`, resolved once for the process, for PDFs on machines
+/// whose desktop ships no PDF thumbnailer (minimal installs, headless hosts).
+fn pdftoppm_program() -> Option<&'static Path> {
+    static PDFTOPPM: LazyLock<Option<PathBuf>> = LazyLock::new(|| which("pdftoppm"));
+
+    PDFTOPPM.as_deref()
 }
 
 /// Types spelled out that `mime_guess` does not know, paired with the MIME name
@@ -711,7 +727,14 @@ pub(super) fn extract(
     }
 
     let input_uri = file_uri_for(path);
-    let outcome = attempt(&producer, &input_uri, &root, &entry, entry.bucket.edge());
+    let outcome = attempt(
+        &producer,
+        path,
+        &input_uri,
+        &root,
+        &entry,
+        entry.bucket.edge(),
+    );
 
     match outcome {
         Rendered::Frame { staged } => Some(publish(&root, &entry, staged)),
@@ -723,13 +746,33 @@ pub(super) fn extract(
     }
 }
 
+/// The `pdftoppm` invocation for one first-page PNG. `-singlefile` writes the
+/// exact output prefix plus `.png`; the staged path already carries that
+/// suffix, so the prefix is the staged path without its extension.
+fn pdf_command(program: &Path, input: &str, output_prefix: &Path, size: u32) -> Vec<String> {
+    vec![
+        program.display().to_string(),
+        "-f".to_owned(),
+        "1".to_owned(),
+        "-l".to_owned(),
+        "1".to_owned(),
+        "-singlefile".to_owned(),
+        "-scale-to".to_owned(),
+        size.to_string(),
+        "-png".to_owned(),
+        input.to_owned(),
+        output_prefix.display().to_string(),
+    ]
+}
+
 /// Runs a producer once and reads what it wrote.
 ///
 /// The ffmpeg fallback stages two outputs from one process: the seeked frame
-/// and, as its fallback, the first frame. A `.thumbnailer` writes exactly the
-/// one path its `%o` named.
+/// and, as its fallback, the first frame. A `.thumbnailer` and `pdftoppm`
+/// write exactly the one path named.
 fn attempt(
     producer: &Producer<'_>,
+    path: &str,
     input_uri: &str,
     root: &Path,
     entry: &CacheEntry,
@@ -758,6 +801,14 @@ fn attempt(
             // empty while the other wrote a perfectly good frame; the file
             // signature decides.
             run_and_collect(&argv, vec![seeked, from_start], true)
+        }
+        Producer::Pdftoppm { program } => {
+            let Some(staged) = staged_output(root, entry) else {
+                return Rendered::Rejected;
+            };
+            let prefix = staged.with_extension("");
+            let argv = pdf_command(program, path, &prefix, edge);
+            run_and_collect(&argv, vec![staged], false)
         }
     }
 }
@@ -1455,6 +1506,32 @@ mod tests {
     }
 
     #[test]
+    fn renders_only_the_first_pdf_page_to_the_staged_prefix() {
+        let arguments = pdf_command(
+            Path::new("/usr/bin/pdftoppm"),
+            "/tmp/report one.pdf",
+            Path::new("/cache/large/.dae-thumbnail-1-2"),
+            256,
+        );
+        assert_eq!(
+            arguments,
+            [
+                "/usr/bin/pdftoppm",
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-singlefile",
+                "-scale-to",
+                "256",
+                "-png",
+                "/tmp/report one.pdf",
+                "/cache/large/.dae-thumbnail-1-2",
+            ]
+        );
+    }
+
+    #[test]
     fn a_producer_that_ignored_the_png_extension_is_a_miss() {
         let scratch = Scratch::new("collect");
         let written = scratch.file("out.png", b"\x89PNG\r\n\x1a\nrest", SystemTime::now());
@@ -1606,6 +1683,12 @@ mod tests {
                     Path::new("/tmp/start.png"),
                     128,
                 ),
+                Producer::Pdftoppm { program } => pdf_command(
+                    program,
+                    "/tmp/x.pdf",
+                    Path::new("/tmp/out"),
+                    128,
+                ),
             });
         });
 
@@ -1752,7 +1835,14 @@ mod tests {
             program: &script,
         };
 
-        let staged = match attempt(&producer, "file:///tmp/x.mp4", &root, &entry, 256) {
+        let staged = match attempt(
+            &producer,
+            "/tmp/x.mp4",
+            "file:///tmp/x.mp4",
+            &root,
+            &entry,
+            256,
+        ) {
             Rendered::Frame { staged } => staged,
             _ => panic!("the stub producer ran nothing"),
         };
@@ -1814,6 +1904,7 @@ mod tests {
                 exec: &exec,
                 program: &script,
             },
+            "/tmp/x.mp4",
             "file:///tmp/x.mp4",
             &root,
             &entry,

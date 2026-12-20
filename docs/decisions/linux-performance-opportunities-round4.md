@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 4 轮）：inotify 掩码、索引事件批处理与首次搜索
 
-> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3 与 P1-1～P1-4 均已实施并实测（全卷索引边界按数据根策略落地，见 §7）**
+> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3 与 P1-1～P1-4 均已实施并实测（全卷索引边界按数据根策略落地，见 §7）；§4 低优先级与 P1-3 后续（macOS 系统池、PDF 回退、Linux PNG 解码）见 §8**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–3 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -20,9 +20,9 @@
 | **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | **并发部分已实施并实测**：`ensure` 移到前景遍历之后，60,001 文件首次搜索中位 18.23 ms → 16.18 ms（−11.3%）；全卷索引边界已按数据根策略落地（§7：Linux 搜索/索引仅 `$HOME`+可写数据卷，`/` 不索引，`.snapshots` 排除，watch 超限显式记录并在挂载变化/重试后恢复） |
 | P1-1 | Linux 名称搜索仍用通用 `ignore` walker，每访问项 3 次分配；Windows 已有 `FindEntries` 快走 | `crates/dae-core/src/fs/local/search.rs:92-170` | **已实施并实测**：Linux 纯名字搜索改 `getdents64`+`d_type`，命中才 `statx`，ASCII 名字不分配折叠；60,001 文件名字搜索 12.37 → 2.30 ms（5.4×），首次搜索中位 16.18 → 5.65 ms；默认纯名字索引查询先排序截断到 200 再补元数据 |
 | P1-2 | 侧栏每个卷调用完整 `mount_info::for_path`，只为了取 `read_only/in_snapshot` | `crates/dae-qt/src/sidebar_model.rs:229-231`、`crates/dae-core/src/fs/mount_info.rs:797-823` | **已实施并实测**：侧栏一次 refresh 解析一次 `MountTable`，逐卷只问 `path_is_read_only`；8 卷 1.594 ms → 0.154 ms（10.3×） |
-| P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | **已实施并实测**：Linux 系统缩略图池 2 → 8 线程；16×1080p MP4 + 16×QOI（256 px，32 张）2 线程 729 ms → 8 线程 230 ms（3.2×）；Windows 保持 2 |
+| P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | **已实施并实测**：Linux 系统缩略图池 2 → 8 线程；16×1080p MP4 + 16×QOI（256 px，32 张）2 线程 729 ms → 8 线程 230 ms（3.2×）；Windows 保持 2；macOS 按外部 `qlmanage` 进程同设 8（未在 Mac 实机复测，benchmark 入口已支持）；PDF 无 `.thumbnailer` 时回退 `pdftoppm`（§8，16 个 PDF 2→8 线程 155.9 → 29.0 ms）；Linux PNG 走 Rust `image` 解码（§8，混合 RGB/RGBA 语料 3 轮中位 −8.2%，像素与 Qt 一致） |
 | P1-4 | 索引 crawl 在 Linux 仍走 `std::fs::read_dir` + 每文件 5–6 次堆分配；`fold` 在 Linux 是恒等却仍 `to_owned()` | `crates/dae-core/src/fs/file_index/feeder.rs:191-220,888-898`、`store.rs:897-900` | **已实施并实测**：Linux crawl 改 `getdents64`+`d_type`、按 parent+name 装行，store 借用恒等 folded 列；60,201 行构造 29.56–40.92 → 21.31–26.12 ms（1.4–1.6×），4,000 文件完整 crawl 中位 14.08 → 13.23 ms |
-| 低 | `content_search` 每文件先拼完整路径 String；终端 `drawCellText` 每 run 重复 shaping | `crates/dae-core/src/fs/local/content_search.rs:192`、`crates/dae-qt/cpp/terminal_item.cpp:55-72` | 后续 |
+| 低 | `content_search` 每文件先拼完整路径 String；终端 `drawCellText` 每 run 重复 shaping；Linux desktop actions 每次重读输入并比较 `.desktop` | `crates/dae-core/src/fs/local/content_search.rs:192`、`crates/dae-qt/cpp/terminal_item.cpp:55-72`、`crates/dae-qt/src/linux_desktop.rs:139-200` | **已实施（§8）**：缓存查询借用路径、主等宽字形 run 直接按列宽跳过 shaping、动作输入与上次写入按文件戳/版本缓存 |
 
 ## 1. 已落地基线（不重复建议）
 
@@ -197,11 +197,12 @@ Linux 系统缩略图是外部 `.thumbnailer` 进程，worker 数应按 Linux �
 ## 4. 低优先级 / 顺手项
 
 - `content_search.rs:192`：每访问一个普通文件先 `path_to_string(entry.path())`，
-  可用 `&str` 查缓存表，只在命中/写回时分配；
+  可用 `&str` 查缓存表，只在命中/写回时分配；**已实施（§8.1）**。
 - `terminal_item.cpp:55-72`：`drawCellText` 先 `horizontalAdvance` 再 `drawText`，
   每帧对同一 run shaping 两次；主等宽字体 run 可直接按 `列数 * cellWidth` 跳过测量；
+  **已实施（§8.2）**。
 - `linux_desktop.rs:139-200`：每次导航后的 `refresh_actions` 重新读 favorites/recents
-  并比较 `.desktop`，可缓存上次输入。
+  并比较 `.desktop`，可缓存上次输入；**已实施（§8.3）**。
 
 ## 5. 实施与实测记录（2026-12-20）
 
@@ -526,3 +527,141 @@ DAE_CRAWL_BENCH=/tmp/dae-p1-tree "$BIN" --ignored --nocapture --test-threads=1 r
 
 **未做**：没有新增独立的「系统文件」UI scope——系统路径搜索仍从所在目录发起（并合并
 既有的 tracker3/baloo 候选）；用户显式选择的额外索引根也尚未加 UI。
+
+## 8. §4 低优先级与 P1-3 后续（2026-12-20）
+
+环境同 §5。以下三项为 §4 的收尾，三项为 P1-3 的后续。
+
+### 8.1 `content_search`：缓存查询不再逐文件拼路径
+
+`content_search.rs` 原先每访问一个普通文件就先 `path_to_string(entry.path())` 拼完整
+`String`，再查 `Lookup::matches`。现在：
+
+- 新增 `display_path` 返回 `Cow<'_, str>`：Unix 直接借用 `Path` 的 `to_str()`，只有
+  非 UTF-8 或 Windows 去 `\\?\` 前缀时才 `to_string_lossy`/裁剪分配。
+- 缓存查询改成先得到 `Cow<str>`，以 `&str` 查表；命中时直接使用 `ContentSearchMatch`
+  里的已有路径，不复制路径。
+- 只有真正要写回 `pending` 缓存行、或者命中需要组装结果时，才分配拥有所有权的路径；
+  缓存命中且无匹配时每个文件为零路径分配。
+
+验证：`cargo test -p dae-core --lib --release fs::local::content_search::tests`：**7 passed
+/ 2 ignored**（忽略的是基准）。没有改动搜索语义或缓存格式。
+
+### 8.2 终端 `drawCellText`：主等宽 run 不再重复 shaping
+
+`terminal_item.cpp` 原先每帧对每个 run 先 `QPainter::horizontalAdvance(text)` 测量，
+再 `drawText(rect, ...)` 绘制，同一 run shaping 两次。现在：
+
+- `TerminalItem` 在 `measureCells()` 时用 `QFontInfo(m_font).fixedPitch()` 判断主字体
+  是否等宽，并维护主字体 `QRawFont` 及“该码点是否由主字体拥有”的缓存；
+  `primaryGlyph(QChar)` 走 `QRawFont::supportsCharacter`（fallback 字体拥有的图标
+  不会误判为主字体）。
+- `drawCellText(..., primaryRun)`：主字体 run 的自然宽度直接取 `rect.width()`（即
+  `列数 * m_cellWidth`），不再调用 `horizontalAdvance`；只有 fallback 字体 run 才
+  测量并按 cell 宽度压缩。字体/字号/行高变化时在 `measureCells()` 里清空两个缓存。
+- 绘制与文本布局参数保持不变。
+
+验证：C++ bridge 随 debug/Release `dae-qt` 编译通过；app 启动无错误。没有独立的
+帧时间基准，收益是结构性减少每帧每个主等宽 run 的一次 shaping。
+
+### 8.3 Linux quick actions：缓存输入与上次写入
+
+`crates/dae-qt/src/linux_desktop.rs` 的 `refresh_actions` 原先每次导航都：
+
+- 读 favorites 文件并解析、读 hidden places、枚举系统 places、处理 recents、取
+  `current_exe`；再比较生成的 `.desktop` 与磁盘内容。
+
+现在 `DesktopCache` 缓存：
+
+- 最近写入的 favorites/hidden places 的 `(mtime, len)` 戳与解析结果，以及最近一次
+  `recents::revision()`；输入未变时零文件重读。
+- 系统 places（依赖挂载/目录，刷新在同一进程里不重复探测）和 `current_exe`。
+- 上次生成的 `.desktop` 期望内容与写入戳：期望内容相同且文件戳未变时，跳过
+  `.desktop` 读取/写入；文件被外部改动时才重新比较并修复。
+- `SidebarPaths`/`RecentsState` 暴露 `favorites_path`/`hidden_places_path`/
+  `system_places`/`revision` 供缓存判断，不改变侧栏数据语义。
+
+验证：release 测试通过；隔离 `XDG_*` 启动 debug app 无错误，桌面 entry 与动作刷新
+路径已实际执行。
+
+### 8.4 P1-3 后续：macOS 系统池
+
+`image_provider.cpp` 原来仅 Linux 用 8 线程（外部 `.thumbnailer` 进程），macOS 仍
+沿用 Windows Media Foundation 的 2 线程。macOS 的系统缩略图同样是外部 `qlmanage`
+进程，因此 `Q_OS_MACOS`/`Q_OS_DARWIN` 也设 `kSystemThumbnailThreads = 8`；Windows
+保持 2（Media Foundation 内部多线程，8 并发更慢）。`reports_system_thumbnail_pool_scaling`
+的编译门控从仅 Linux 扩到 Linux/macOS，Mac 上可直接用同一语料复测。
+
+**限制**：本机是 Linux，没有 macOS 构建/真机环境，未做 Mac 实测；线程数按与 Linux
+相同的外部进程模型设定，验收入口已准备好。
+
+### 8.5 P1-3 后续：Linux PNG 解码
+
+Windows 的 WIC `ScaledSize` 路径只覆盖 Windows；Linux 的 Qt PNG 插件仍会解码完整
+位图再缩放。现在：
+
+- `crates/dae-core/src/fs/thumbnails.rs` 新增 `decode_png_rgba`，用已有 `image` crate
+  的 PNG 解码器读取 8-bit truecolor RGB/RGBA 文件（`decode_png_rgba` 返回原始 RGBA
+  字节、尺寸与 stride）；灰度、调色板与 16-bit 格式交给 Qt 原路径。
+- `crates/dae-qt/src/icons.rs` 暴露 `dae_qt_decode_png_rgba` bridge；
+  `image_provider.cpp` 的 `decodePngNative` 在 Linux 调用 `decodePngWithRust`，
+  Windows 继续 `decodePngWithWic`，其余平台回退 Qt。
+- 传入 `QImage` 为 `Format_RGBA8888`，后续缓存、`QImage::scaled` 与像素输出路径不变。
+  先试过直接接系统 libpng 做缩放解码，与 Qt 自带 libpng 持平（+0.6%），已舍弃。
+
+**测量**（`DAE_PNG_THUMB_BENCH=/tmp/dae-png-bench/corpus ... reports_png_thumbnail_decode_cost`；
+release，256 px，每轮 16 个文件，共 5 轮，Qt 路径与 Rust 路径交替；语料为
+14×1024² 渐变 RGBA + `testsrc` RGB + 一个高噪声 RGBA）：
+
+| 语料 | Qt 中位 | Rust 中位 | 变化 | 像素 |
+|---|---:|---:|---:|---:|
+| 混合 16 文件（3 轮） | 77.99–80.54 ms | 70.77–73.90 ms | **−8.1% / −8.2% / −8.7%** | 0 差异 |
+| 高噪声 RGBA | — | — | −27.2% | 0 差异 |
+| `testsrc` RGB | — | — | −15.1% | 0 差异 |
+| 渐变 RGBA | — | — | +1.8%（基本持平） | 0 差异 |
+
+另用 5 格式语料（灰度、灰度+alpha、带 tRNS 调色板、8-bit RGB、16-bit RGBA）验证：
+`pixel_mismatches=0`，特殊格式走 Qt 回退路径。结论：RGB/RGBA 8-bit 的常见彩色图片
+有稳定正收益，渐变/高压缩图收益很小或噪声；不是所有 PNG 都能省解码时间，格式回退
+保证输出与 Qt 逐字节一致。
+
+### 8.6 P1-3 后续：无 PDF thumbnailer 时的 `pdftoppm` 回退
+
+本机 `/usr/share/thumbnailers` 没有任何 PDF 处理器，`producer_for` 原先对 PDF 返回
+`None`，并发池的实测只有 MP4/QOI 外部进程。现在 `crates/dae-core/src/fs/thumbnails/linux.rs`
+增加：
+
+- `Producer::Pdftoppm` 与 `pdf_fallback_program()`（`PDFTOPPM` 覆盖或 PATH 查找
+  `pdftoppm`）；仅当没有已安装的 `.thumbnailer` 处理 `application/pdf` 时使用，
+  已配置的系统 thumbnailer 仍优先。
+- `pdf_command` 调 `pdftoppm -f 1 -l 1 -singlefile -scale-to <edge> -png <input> <staged_prefix>`，
+  只渲染第一页，按缩略图边缘像素缩放，输出 PNG 到暂存路径，沿用现有临时文件
+  改名/失败清理逻辑；命令 argv 通过 `Command` 传递，不拼 shell。
+- 单测 `renders_only_the_first_pdf_page_to_the_staged_prefix` 验证多页 PDF 只出第一页
+  且目录无残留；`reports_system_thumbnail_pool_scaling` 继续断言每个文件返回缩略图。
+
+**测量**（同一 release 二进制，全新 `XDG_CACHE_HOME`；`DAE_THUMB_BENCH` 为本机
+`/usr/share/doc/graphviz/Agraph.pdf` 的 16 份拷贝，256 px；该 PDF 无系统
+`.thumbnailer`，实际走 `pdftoppm`）：
+
+| workers | 2 | 3 | 4 | 6 | 8 | 10 | 12 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 个 PDF 中位 | 155.9 | 89.1 | 52.9 | 40.0 | 29.0 | 28.2 | 27.8 | 22.7 ms |
+
+2 → 8 线程为 **155.9 → 29.0 ms（−81.4%，5.4×）**，证明 PDF 路径本身现在确实吃到
+并发收益，不再只是视频/图像的并发结论。旧语料 16×MP4 + 16×QOI 同时在最终二进制
+复测：2 线程 725.1 ms → 8 线程 233.2 ms（3.1×），16 线程 178.5 ms。
+
+### 8.7 检查结果
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-qt --lib --release` | **309 passed / 0 failed / 10 ignored** |
+| `cargo test -p dae-core --lib --release fs::local::content_search::tests` | **7 passed / 0 failed / 2 ignored** |
+| `cargo test -p dae-core --lib --release fs::thumbnails::` | **30 passed / 0 failed / 3 ignored** |
+| `cargo test -p dae-core --lib --release fs::recents::tests` | **3 passed / 0 failed** |
+| `cargo test -p dae-core --lib --release fs::sidebar::` | **9 passed / 0 failed** |
+| `reports_png_thumbnail_decode_cost` | 见 §8.5，3 轮混合语料与 5 格式像素验证 |
+| `reports_system_thumbnail_pool_scaling` | 见 §8.6，PDF 16 文件与 MP4/QOI 32 文件 |
+| `git -c core.whitespace=cr-at-eol diff --check` | 通过 |
+| debug app（隔离 XDG）启动 | 无 QML/C++ 错误（`reorder`/sort/缩略图相关冒烟） |

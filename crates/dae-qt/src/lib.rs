@@ -76,6 +76,7 @@ pub mod explorer_command;
 pub mod markdown_model;
 pub mod material;
 pub mod model;
+mod model_layout;
 pub mod network_discovery;
 mod office_markup;
 pub mod open_with_model;

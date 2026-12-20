@@ -26,6 +26,8 @@
 #include <cstddef>
 #include <memory>
 
+#include "rust/cxx.h"
+
 class QQmlApplicationEngine;
 
 namespace dae_qt {
@@ -120,6 +122,12 @@ void dae_qt_register_thumbnail_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_file_icon_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_file_glyph_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_glyph_provider_ptr(std::size_t enginePtr);
+
+/// Benchmarks the Qt PNG reader against the per-platform direct decoder over
+/// a directory of PNGs; used by the ignored benchmark in icons.rs.
+rust::String dae_qt_benchmark_png_thumbnail_directory_rs(rust::Str directory,
+                                                         int dimension,
+                                                         int rounds);
 
 } // namespace dae_qt
 

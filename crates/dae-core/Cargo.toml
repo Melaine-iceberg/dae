@@ -177,6 +177,10 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The local PNG thumbnail path decodes eight-bit PNGs in process; the Linux
+# provider uses it instead of Qt's libpng reader (same pixels, faster on the
+# measured corpus).
+image = { version = "0.25", default-features = false, features = ["png"] }
 # The direct trash listing parses the spec's local `DeletionDate`; `trash`
 # already links chrono for the same conversion.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

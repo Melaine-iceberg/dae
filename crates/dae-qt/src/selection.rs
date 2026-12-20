@@ -181,6 +181,57 @@ impl Selection {
         self.write(rows, Vec::new())
     }
 
+    /// A compact history snapshot of the selected row keys, NUL-separated.
+    /// Paths and names cannot contain NUL, so the string round-trips without
+    /// escaping and avoids retaining one JS string object per selected row in
+    /// every back/forward stack entry.
+    pub(crate) fn snapshot<T: SelectableRow>(&mut self, rows: &[T]) -> String {
+        if self.count == 0 {
+            return String::new();
+        }
+        let indices = self.ensure_indices(rows);
+        let mut out = String::new();
+        let mut first = true;
+        for &index in indices {
+            let Some(row) = rows.get(index) else {
+                continue;
+            };
+            if !first {
+                out.push('\0');
+            }
+            first = false;
+            out.push_str(row.selection_key());
+        }
+        out
+    }
+
+    /// Restores a snapshot produced by [`Selection::snapshot`]. Keys are
+    /// already row identities, so they can flag rows that are present now and
+    /// stay pending for rows that arrive in later streamed batches.
+    pub(crate) fn restore_snapshot<T: SelectableRow>(
+        &mut self,
+        rows: &mut [T],
+        snapshot: &str,
+    ) -> Vec<Run> {
+        self.marquee = None;
+        self.pending.clear();
+        let keys: HashSet<String> = if snapshot.is_empty() {
+            HashSet::new()
+        } else {
+            snapshot.split('\0').map(str::to_owned).collect()
+        };
+        self.pending_keys = Some(keys);
+        let mut next = Vec::new();
+        if let Some(keys) = self.pending_keys.as_mut() {
+            for (index, row) in rows.iter().enumerate() {
+                if keys.remove(row.selection_key()) {
+                    next.push(index);
+                }
+            }
+        }
+        self.write(rows, next)
+    }
+
     /// Replaces the selection with the rows whose path is in `paths`. A path
     /// whose row has not arrived yet — a history entry restored before its
     /// listing finished streaming — is held until it does. `base` is the
@@ -605,6 +656,28 @@ mod tests {
         let mut never = rows(&["z"]);
         selection.rows_inserted(&mut never);
         assert!(selected(&never).is_empty());
+    }
+
+    #[test]
+    fn a_snapshot_round_trips_keys_and_holds_streamed_rows() {
+        let mut selection = Selection::default();
+        let mut selected_rows = rows(&["a", "b", "c"]);
+        selection.select_indices(&mut selected_rows, vec![0, 2]);
+        let snapshot = selection.snapshot(&selected_rows);
+        assert_eq!(snapshot, "a\0c");
+
+        let mut restored_selection = Selection::default();
+        let mut restored = rows(&["b", "c"]);
+        let runs = restored_selection.restore_snapshot(&mut restored, &snapshot);
+        assert_eq!(selected(&restored), vec!["c"]);
+        assert_eq!(runs, vec![(1, 1)]);
+
+        // The other key arrived before the listing and is still pending for
+        // the next batch.
+        let mut later = rows(&["a"]);
+        restored_selection.rows_inserted(&mut later);
+        assert_eq!(selected(&later), vec!["a"]);
+        assert_eq!(restored_selection.count(), 2);
     }
 
     #[test]

@@ -5,7 +5,9 @@
 > §10 又落地了四刀（可见视图按需、完成排序与交互式排序移出 GUI 线程、终端输出按帧合并）。§11（2026-11-20）再落地一轮：刷新排序移出 GUI 线程、标签全量读查重改哈希、
 > watcher 补丁单遍查找、搜索比较器借用化、图标提取出锁与编码零分配，以及 QML 侧的
 > 列种类按需、ToolTip 霜面按需、网格复用、隐藏列表去模型、偏好合并与 Inspector 门控。
-> §7 的次级清单里，回收站选择已于 2026-11-21 搬进模型；其余只记录、未动。**
+> §7 的次级清单里，回收站选择已于 2026-11-21 搬进模型；2026-12-20 收尾了剩余两项：
+> 重排改走 `layoutChanged`（持久索引随行重映射），历史选区改为单字符串快照（§12）。
+> 其余条目或早已实施，或 `DirectoryListModel::data` 量过不做。**
 > 枚举与 IO 不在本文范围之内——它们已经有实测与结论
 > （[`windows-directory-enumeration.md`](windows-directory-enumeration.md)、
 > [`completion-io.md`](completion-io.md)）。本文问的是另一个问题：
@@ -35,7 +37,7 @@
 | 4 | `FileList.qml` / `FileGrid.qml` | 全选、前缀、Shift 范围、框选逐行跨 FFI 调用 | **已实施**（§5） |
 | 5 | `Tab.qml` 选区 | JS map 全量复制、状态栏全量遍历、delegate 每次变更跑 JS | **已实施**（§6） |
 | 6 | `model.rs` 的 `set_order` | 点列头在 GUI 线程重排；12 万条 60–100 ms | **已实施**（§10.4） |
-| 7 | 次级清单 | 图标同步加载、git 徽标线性回退、预览随选区抖动、Overview 同步 IO… | 未做（§7） |
+| 7 | 次级清单 | 图标同步加载、git 徽标线性回退、预览随选区抖动、Overview 同步 IO… | **已实施（§7、§12）**；`DirectoryListModel::data` 量过不做、`Glyph.qml` 行已过时 |
 
 §9 的复测与 §10 的三刀之后，完成路径的结论要连着读：第 1 项的同步排序现在只用于
 ≤2048 行和小目录；大目录在 worker 上排序，重置只重建可见视图的 delegate。
@@ -358,6 +360,7 @@ n 次比较，**结构推断**，未单独计时）。
 - `selectedPaths()`（拖拽、右键、预览）会扫一遍行：调用点是用户动作，不是帧；
   选中的行才拼路径。
 - 历史条目存的是路径数组，大选区会随后退栈保留多份——是内存问题，不是帧时间。
+  （2026-12-20 已改为单字符串行键快照，见 §12。）
 
 ## 7. 次级清单（按体感可能性排；2026-11-18：`rowIcon`、`git_badge` 已实施，`Glyph.qml` 一行已过时）
 
@@ -366,14 +369,14 @@ n 次比较，**结构推断**，未单独计时）。
 | 位置 | 机制 | 备注 |
 |---|---|---|
 | `FileList.qml` 的 `list` | **已实施（2026-11-20，§11.6）**：grid/column 模式下 `list.model` 置 null，reset 不再重建隐藏 delegate；视口位置随滚动停靠、切回列表时恢复 | 比 LazySurface 更小的面：`list.` 的引用要么已有模式守卫，要么对空模型安全 |
-| `model.rs` `layoutChanged` 代替 reset | 单轮阻塞已 ≤22 ms，收益不再明显；需要 `changePersistentIndexList`（cxx-qt 0.10 无绑定）和持久索引测试 | §10.6 |
+| `model.rs` `layoutChanged` 代替 reset | **已实施（2026-12-20，§12）**：`cpp/model_layout.h` 用 `ModelAccess` 取受保护的 `persistentIndexList` / `changePersistentIndexList` / `createIndex`（不重入模型），`resort_rows` / `apply_worker_sort` 记录旧→新行映射后发 `layoutChanged`；`layoutChanged` 排到事件循环（避免 `QQmlDelegateModel` 在可变借用期间回调 `index()`）。单测 `re_sort_remaps_persistent_indexes_without_a_reset`；app 内 100 行同步与 2,500 行 worker 冒烟无 panic | §10.6 的 `cxx-qt 0.10 无绑定` 仍成立，改用桥接层里的 C++ 小包装 |
 | `FileList.qml` 的 `rowIcon` | **已实施（2026-11-18）**：`asynchronous: true` 补上，行内系统图标的 provider 调用离开 GUI 线程；`visible` 原本就等到 `Image.Ready`，异步期间由 `FileIcon` Glyph 兜底 | 只在 `iconStyle == "system"` 时走 |
 | `model.rs` 的 `git_badge` | **已实施（2026-11-18）**：`adopt_git` 同时维护 ASCII 小写键的折叠表 `git_entries_folded`，`ROLE_GIT` 读干净行从 O(脏条目) 线性扫描变一次哈希查找 | 成本曾 = O(行 × 脏条目)；大小写冲突时先插入者胜，与被替换的扫描的迭代序一样不定 |
 | `ShellWindow.qml` 的 `onSelectionChanged` → `PreviewPanel.showPaths` | **已实施（2026-12-18）**：`Inspector.showPaths` 与 Shell 包装层对相同路径/分解/邻接列表提前返回；`onPathsChanged` 单行选择用 80 ms Timer 防抖，连续方向键/框选只启动最后一次预览；已预览路径不重复 `open`，清空/多选/trash 立即停定时器并清理 controller | 只在 GUI 层合并触发，PreviewController 的 generation 仍负责丢弃迟到任务；`DAE_QML_LINT=1 cargo build -p dae-app` 通过，交互行为未手测 |
 | `Glyph.qml` 的 `canvas.onPaint` | **已过时**：`Glyph.qml` 已改为 `glyph://` provider 缓存光栅的普通 `Image`（`docs/decisions/ui-glyph-raster-cache.md`），文件里没有 `Canvas`，本行描述的实现不存在了 | 审计当时的记录，保留备查 |
 | `OverviewModel::refresh`、`SidebarModel::refresh` | **已实施（2026-11-18）**：两处 refresh 的行构建都搬到 blocking pool（overview 的 `build_overview_base` 含 `list_disks_sync` 与 recents/spaces/tags JSON，sidebar 的 `build_base_rows` 含 hidden/favorites/connections/cloud JSON），Qt 线程只做 generation 复核 + `replace_rows` | overview 的 landing 带 generation 守卫，旧刷新被丢弃；sidebar 沿用原异步形状不加守卫（改动前 volumes 半段同样无守卫） |
 | `DirectoryListModel::data` | **量过，不做（2026-11-18）**：一屏 165 行 × 13 次角色读取（每次读都重复 size/timestamp/full_path，3 倍悲观的口径）共 **0.428 ms**；真实 delegate 创建只读一遍。行内缓存要么急切化 12 万行（**74.8 ms**，测量同一次）要么给 `StoredRow` 加 interior mutability，两头都亏 | 数字来自 `model::tests::reports_the_cost_of_role_formatting`，`--release --ignored --nocapture` |
-| `Tab.qml` 选区路径数组存入 `historyEntry()` | 大选区会随后退栈保留多份 | 内存，不是帧时间（§6.5） |
+| `Tab.qml` 选区路径数组存入 `historyEntry()` | **已实施（2026-12-20，§12）**：历史条目只存 `listing.selectionSnapshot()` 返回的单字符串（行键以 NUL 分隔，不再存每条完整路径的 JS 字符串数组），`loadHistoryEntry` 用 `restoreSelectionSnapshot` 恢复；流式批次到达时仍由 `Selection` 挂起匹配 | 单测 `a_snapshot_round_trips_keys_and_holds_streamed_rows`；大选区仍会随后退栈保留多份键文本，但去掉了全路径重复与数组/字符串对象开销 |
 | `TrashView.qml` 的 `selectionVersion`/`isSelected` | **已实施（2026-11-21）**：选择搬进 `trash_model.rs`，复用共享 `Selection`（以系统 trash id 为键），模型发布 `selected`/上下相邻角色并维护 `selectedCount`；Ctrl、Shift、全选各一次跨 FFI，`dataChanged` 只发变化行及邻行 | 无 app 内帧时复测，按结构与回归验收；回收站不是主列表，不宣称毫秒收益 |
 
 ## 8. 已经做对，不要重做
@@ -682,3 +685,62 @@ Qt 线程：标签排序/分组触发时 12 万条会冻住数秒。改为 `tag_
 [`backend-performance-opportunities.md`](backend-performance-opportunities.md) §14：
 12 万全缓存 × 18 批 608 → 50 ms）。时间列 tooltip 被行级 MouseArea 抢 hover
 是**既有行为**（ToolTip 声明在 MouseArea 之下），本轮未改其层级。
+
+## 12. 2026-12-20 收尾：§7 剩余的布局变更与历史选区（已实施）
+
+### 12.1 重排改用 `layoutChanged`
+
+`resort_rows`（小目录/树模式同步重排）和 `apply_worker_sort`（≥2048 行 worker
+重排）不再 `begin/endResetModel`。两条路径都先记录 `old row -> new row` 映射：
+同步路径的 `sort_rows_with_indices` / `sort_tree_preserving_hierarchy_with_indices`
+在稳定排序的同时记下旧下标；worker 路径把 `perm[new] = old` 反成 `old_to_new`。
+
+qtbridge 0.4.1 仍未暴露 `layoutAboutToBeChanged` / `layoutChanged` /
+`changePersistentIndexList`，新增 `crates/dae-qt/cpp/model_layout.h`（内联 C++
+入口）与 `src/model_layout.rs`（cxx bridge）：
+
+- `ModelAccess : QAbstractItemModel` 的 `using` 声明让受保护的
+  `persistentIndexList` / `changePersistentIndexList` / `createIndex`
+  能以成员函数指针调用；`createIndex` 走基类非虚实现，且本模型是扁平列表
+  （父索引恒无效），所以 helper 不调用代理的虚 `index()` / `parent()`，
+  不会在 Rust 可变借用期间重入模型。
+- `begin` 发 `layoutAboutToBeChanged` 并抓取旧持久索引；`end` 按 `old_to_new`
+  逐个 `createIndex` 后 `changePersistentIndexList`，再把 `layoutChanged` 用
+  `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` 排到事件循环。直接同步
+  发 `layoutChanged` 会被 `QQmlDelegateModel::_q_layoutChanged` 回调
+  `model->index()`，在 Rust `RefCell` 可变借用期间触发
+  `Failed to borrow for index`——2,500 行 worker 排序在 app 内复现，排队后消失；
+  持久索引重映射仍在发信号前完成，context object 保证模型销毁后丢弃排队事件。
+- `sort_applied` 仍在两条路径末尾发出，QML 的滚动恢复/分组标签刷新保持原样；
+  `DAE_LOG=debug` 的日志字段从 `reset` 改为 `layout`。
+
+**验证**：
+
+- `model::tests::re_sort_remaps_persistent_indexes_without_a_reset`：先对
+  `QAbstractItemModel::index(0)` 建 `QPersistentModelIndex`，排成
+  `b/a/c -> a/b/c` 后断言持久索引行号从 0 变 1；通过。
+- app 内 offscreen 冒烟（debug，隔离配置，`sortKey=size/sortOrder=desc`）：
+  100 行同步路径日志 `re-sort: 100 rows, sort 0.0 ms, layout 0.0 ms`；
+  2,500 行 worker 路径日志 `sort: 2500 rows, snapshot 0.2 ms` →
+  `re-sort: 2500 rows, sort 9.1 ms, permute 0.3 ms, layout 0.0 ms`，
+  两条路径均无 borrow panic/QML 报错。
+
+### 12.2 历史选区改为单字符串快照
+
+`Tab.qml` 的 `historyEntry()` 原先调用 `listing.selectedPaths()`，每条后退/前进
+栈记录都持有一份完整路径 JS 数组与每行字符串对象。现在：
+
+- `Selection::snapshot` / `restore_snapshot`（`crates/dae-qt/src/selection.rs`）
+  用 `row.selection_key()`（base 下的行是短文件名，越界行才是完整路径）生成
+  NUL 分隔的单字符串；`Model` 暴露 `selectionSnapshot()` /
+  `restoreSelectionSnapshot(snapshot)` 两个 qslot。
+- `restore_snapshot` 直接设置 `pending_keys` 并标记当前已到行，未到行继续由
+  `rows_inserted` 在后续流式批次里认领；不需要等 base 到达再把完整路径折算成键。
+- `Tab.qml` 的 `historyEntry` 改存 `selection` 字符串，`loadHistoryEntry`
+  调用 `restoreSelectionSnapshot`；`ShellWindow.historyEntryFor` 存空快照（会话
+  本来就不保存历史选区）。
+
+**验证**：`selection::tests::a_snapshot_round_trips_keys_and_holds_streamed_rows`
+（`a\0c` 快照在只有 `b,c` 的行集上恢复 `c`，`a` 等下一批插入时补选）通过。
+`qml/Tab.qml` / `ShellWindow.qml` 随 debug app 编译并启动无 QML 错误；历史交互
+本身未单独手测。

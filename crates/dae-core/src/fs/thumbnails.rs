@@ -82,6 +82,78 @@ pub fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Th
     backend::extract(path, size, modified, false)
 }
 
+/// A local PNG decoded to straight RGBA8 pixels.
+///
+/// The Linux provider uses this instead of Qt's PNG reader: the pure-Rust
+/// decoder inflates and filters the image faster on the measured corpus while
+/// producing the same pixels. Only 8-bit sources are handled; 16-bit, malformed
+/// and oversized files return `None` so the caller keeps its Qt fallback.
+pub struct DecodedPng {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub fn decode_png_rgba(path: &str) -> Option<DecodedPng> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut header = [0u8; 29];
+    reader.read_exact(&mut header).ok()?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n"
+        || &header[12..16] != b"IHDR"
+        || header[8..12] != [0, 0, 0, 13]
+    {
+        return None;
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+    let bit_depth = header[24];
+    let color_type = header[25];
+    // Only truecolor RGB/RGBA 8-bit sources. Grayscale and palette keep Qt's
+    // indexed/grayscale QImage formats, and 16-bit keeps its rounding.
+    if bit_depth != 8
+        || !matches!(color_type, 2 | 6)
+        || width == 0
+        || height == 0
+        || width > 32768
+        || height > 32768
+        || u64::from(width) * u64::from(height) * 4 > 256 * 1024 * 1024
+    {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let image_reader =
+        image::ImageReader::with_format(reader, image::ImageFormat::Png);
+    let image = image_reader.decode().ok()?;
+    if !matches!(
+        image,
+        image::DynamicImage::ImageLuma8(_)
+            | image::DynamicImage::ImageLumaA8(_)
+            | image::DynamicImage::ImageRgb8(_)
+            | image::DynamicImage::ImageRgba8(_)
+    ) {
+        return None;
+    }
+    let rgba = image.into_rgba8();
+    let (decoded_width, decoded_height) = rgba.dimensions();
+    let stride = decoded_width.checked_mul(4)?;
+    Some(DecodedPng {
+        bytes: rgba.into_raw(),
+        width: decoded_width,
+        height: decoded_height,
+        stride,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn decode_png_rgba(_path: &str) -> Option<DecodedPng> {
+    None
+}
+
 /// [`extract`] restricted to what the desktop already cached.
 ///
 /// The thumbnail provider uses this for Cloud Files placeholders: asking the
@@ -289,7 +361,7 @@ mod tests {
     ///   cargo test -p dae-core --lib --release -- --ignored --nocapture \
     ///   reports_system_thumbnail_pool_scaling
     /// ```
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "prints system-thumbnail pool scaling for files in DAE_THUMB_BENCH"]
     fn reports_system_thumbnail_pool_scaling() {
