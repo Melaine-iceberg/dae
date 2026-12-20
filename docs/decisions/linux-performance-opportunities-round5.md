@@ -1,0 +1,341 @@
+# Linux 平台性能优化机会（第 5 轮）：终端 GPU 渲染、视频硬解与元数据批处理
+
+> **日期：2026-12-20 · 基线：`8df5855` · 状态：机会清单（审计稿，未实施）**
+>
+> 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–4 轮
+> （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
+> [`linux-performance-opportunities-round2.md`](linux-performance-opportunities-round2.md)、
+> [`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md)、
+> [`linux-performance-opportunities-round4.md`](linux-performance-opportunities-round4.md)）
+> 尚未覆盖、且能继续榨取 Linux 平台性能的方向。本轮重点是**原生 GPU API**
+> （Qt Quick 场景图 / QRhi 与原生纹理导入）和 **Linux 7.3 内核的批量元数据接口**。
+> 每一项先记录现状与根因，再列优化方案和验收方法；本文只做规划，未改代码、未跑新基准，
+> 所有收益均为结构性判断，落地前按仓库惯例补 A/B 实测。
+>
+> 走查环境：AMD Ryzen 9 7940H（8C/16T，Radeon 780M）、Arch Linux、内核
+> `7.3.9-2-cachyos`、Qt 6.12.1。本机 `gst-inspect-1.0` 可见 `va` 插件的
+> `vah264dec` / `vah265dec` / `vaav1dec` 与 `nvcodec` 的 `nvh264dec` / `nvh265dec` /
+> `nvav1dec`；视频缩略图仍走 `ffmpegthumbnailer` / `glycin` 外部进程。
+
+## 0. 结论先行
+
+优先级按「改动大小 × 触发频率 × 可测性」排：
+
+| 优先级 | 项目 | 主要位置 | 结论 |
+|---|---|---|---|
+| **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **待实施**：字形图集 + 实例化四边形 + 脏行顶点更新，迁到 `QSGRenderNode` / `QQuickRhiItem`（Qt 6.7+）或自定义 `QSGMaterial`；先可 A/B `setRenderTarget(FramebufferObject)`（仅 OpenGL） |
+| **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **待实施**：VA-API / Vulkan Video / NVDEC 解码；缩略图直出 BGRA 进 DAE1 缓存；预览用 DMA-BUF 经 `QSGOpenGLTexture` / `QSGVulkanTexture` 零拷贝导入 |
+| **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **待实施**：`IORING_OP_STATX` / `IORING_OP_GETDENTS` 批量提交；默认按名排序时先发 `d_type` 行、后台补元数据；先在裸机实测，参考 `completion-io.md` 的重开条件 |
+| **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **待实施**：C++ 直接 `mmap` DAE1 文件并包装 `QImage`；CPU 缩放先测 SIMD 方案，网格缩略图不做 GPU 全图上传 |
+| **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **待实施**：半分辨率/单 pass 双 Kawase 自定义 QRhi shader；静态场景冻结抓取；窗口背景继续交给 Wayland 合成器模糊 |
+| **P1-3** | mimalloc 只覆盖 Rust；Qt/QML 分配仍走 glibc；Rust 与 C++ bridge 均未设 `target-cpu` | `apps/dae/src/main.rs:21`、`crates/dae-qt/build.rs:83` | **待实施**：先 `LD_PRELOAD` libmimalloc A/B，再评估 `mimalloc` 的 `override` feature；本机自编试 `target-cpu=native`，发行包用 `x86-64-v3` 或运行时分派 |
+| **P2** | `m3_items.cpp` 每动画帧新建几何节点；`inotify` 固定 75 ms 合并；挂载表解析 `/proc/self/mountinfo` | `crates/dae-qt/cpp/m3_items.cpp:348,490`、`crates/dae-core/src/fs/local/linux_watch.rs`、`crates/dae-core/src/fs/mount_info.rs` | 复用节点/几何；自适应合并窗口；`statmount` / `listmount`（Linux 6.8+）；均为小项，按 profiling 决定 |
+
+## 1. 已落地基线与已否决方向（不重复建议）
+
+- 目录枚举：128 KiB `getdents64` + `statx(dirfd, ...)`、批次并行、完成排序移出 GUI
+  线程（35,803 条 10.40 ms / 120,000 条 50.71 ms，见
+  [`linux-directory-enumeration.md`](linux-directory-enumeration.md) 与第 4 轮 §1）。
+- 目录监听：Linux 共享 broker 每目录一个 inotify watch、75 ms 合并、溢出重扫；索引
+  feeder 忽略感知的非递归 watch、burst 合并事务（第 3/4 轮）。
+- 搜索与索引：Linux 纯名字搜索 `getdents64` + `d_type` 快走、命中才 `statx`；FTS5
+  trigram + `name_folded`/`path_folded` + mmap；全卷索引按数据根收敛（第 4 轮 §6/§7）。
+- 图标、标签 xattr、缩略图共享缓存与 `pidfd`、UDisks2 事件、挂载/强调色事件化、
+  PGO + LLVM BOLT、QML AOT、光栅图标缓存、网格预热：各专项文档中已实施并实测。
+- **已实测否决或受权限约束**：
+  - 通用文件 I/O 整体换 `io_uring`（[`completion-io.md`](completion-io.md)）；
+    注意它把「Linux 裸机 + 元数据密集 + 批量提交」列为重新考虑条件（§7），
+    这正是本轮 P0-3 只针对 `statx`/`getdents` 批量的原因，不是回头改文件读写；
+  - 非特权 `fanotify` 替代 `inotify` 整卷监听（`FAN_MARK_MOUNT` /
+    `FAN_MARK_FILESYSTEM` 需要 `CAP_SYS_ADMIN`，见
+    [`linux-file-index-watch.md`](linux-file-index-watch.md)）；
+  - Linux Qt RHI 从默认 OpenGL 切到 Vulkan（首帧 431.8 ms vs 380.0 ms，+13.6%，
+    见 [`linux-qt-startup.md`](linux-qt-startup.md) §3）；
+  - Linux 工作线程字体预热（同文档 §2，实测无收益）；
+  - `sha2 0.11.3` / `sha1 0.11.0` 已经按运行时 CPU 特性走 SHA-NI（读 crate 源码
+    确认），哈希不需要换实现；
+  - PNG 解码是 zlib inflate CPU-bound，排序/哈希受上传或 I/O 限制，不往 GPU 搬。
+
+## 2. P0 项
+
+### P0-1 终端渲染器：`QQuickPaintedItem` 的 QImage 光栅路径改为 QRhi / 场景图
+
+#### 现状与根因
+
+1. [`TerminalItem`](../../crates/dae-qt/cpp/terminal_item.h#L51) 继承
+   `QQuickPaintedItem`。Qt 6.12 文档明确：`QQuickPaintedItem` 在 Qt 6 的 render target
+   **始终是 `QImage`**，QPainter 先做 CPU 光栅绘制，再把整张图上传为纹理；
+   `FramebufferObject` 从 Qt 6.9 起才在 OpenGL RHI 下启用硬件加速，其他 RHI 忽略。
+2. [`TerminalItem::paint`](../../crates/dae-qt/cpp/terminal_item.cpp#L646) 每次调用
+   都遍历整屏：背景 run、文本 run 的 `QString` 拼接与 `drawText`、选区/搜索高亮、
+   光标、滚动条。`refresh()` 在 `:529` 无条件 `update()`；光标闪烁定时器
+   （`:323`，530 ms）也调用 `update()`（`:326`）。终端面板在高 DPR 或大尺寸下，
+   每次刷新都是「全量 CPU 绘制 + 整张纹理上传」。
+3. 第 4 轮 §8.2 已让主等宽字体的 run 跳过重复 shaping，但每帧仍要构造文本、走
+   QPainter 和 `drawCellText`。100,000 行输出的 2.30 s CPU 主要花在 PTY 读取与网格
+   解析（[`listing-shell-costs.md`](listing-shell-costs.md) §10.5），不在刷新路径；
+   本项赚的是绘制、上传、空闲闪烁和高 DPI 成本，两者要分开量。
+
+#### 优化方案
+
+1. **低风险 A/B**：构造函数加
+   `setRenderTarget(QQuickPaintedItem::FramebufferObject)` 与
+   `setOpaquePainting(true)`。Linux 默认 OpenGL RHI 下 QPainter 可走硬件加速；
+   若用户启用了 Vulkan RHI 则被忽略。注意抗锯齿质量变化，先对比截图和帧时间。
+2. **真正的 GPU 路径**：
+   - 用自定义 `QSGRenderNode` 或 `QQuickRhiItem`（Qt 6.7+）直接向场景图提交绘制；
+     也可以 `QSGGeometryNode` + 自定义 `QSGMaterial`。`QSGRenderNode` 不产生额外
+     离屏目标，`QQuickRhiItem` 需要一次离屏渲染再合成，按实现成本取舍。
+   - 等宽字体按 DPR 预栅格化到字形图集（键含 family / style / glyph / dpr，覆盖
+     bold/italic、fallback family、CJK 与 emoji）；背景、字形、下划线/删除线、
+     选区、搜索高亮、光标全部用实例化四边形绘制，字形用 alpha mask + per-instance
+     前景色。
+   - `crates/dae-qt/src/terminal.rs:496-541` 的帧格式已经区分 full / 脏行 / 位移帧：
+     只更新受影响行的顶点区间，光标闪烁只改一个 quad，不再重传整张纹理。
+   - 预编辑文本、宽字符（`FlagWide`）和 fallback 字体缩放要保持现有几何规则。
+3. **桥接层顺手项**：`snapshot`/`snapshotFull` 目前经 `QList<quint8>` 返回；确认
+   cxx-qt 的 `Vec<u8>` 转换是否逐元素拷贝，若是可改为 `QByteArray` 或共享缓冲。
+
+#### 测量与验收
+
+- 终端 100,000 行输出（真实 PTY）进程 CPU 与单帧 `paint` 时间，分开记录 PTY 解析
+  与绘制；`QSG_RENDER_TIMING=1` 看渲染线程/同步时间；空闲聚焦时 10 s CPU（光标闪烁）
+  应从整屏重绘降到接近 0。
+- 像素对比：ASCII、CJK、emoji、粗体/斜体、下划线/删除线、宽字符、选区、搜索高亮、
+  光标形状、滚动条与预编辑文本；至少覆盖 1× 与 2× DPR。
+
+### P0-2 视频缩略图与预览：硬件解码 + DMA-BUF 零拷贝
+
+#### 现状与根因
+
+1. Linux 视频缩略图由
+   [`thumbnails/linux.rs`](../../crates/dae-core/src/fs/thumbnails/linux.rs#L462)
+   选择 `.thumbnailer`（本机是 `ffmpegthumbnailer`）或 `ffmpeg` 外部进程，
+   [`extract`](../../crates/dae-core/src/fs/thumbnails/linux.rs#L699) 等待子进程退出，
+   产物是写到共享缓存的 PNG；C++ 侧
+   [`image_provider.cpp:598-630`](../../crates/dae-qt/cpp/image_provider.cpp#L598)
+   再用 `QImageReader` 读 PNG。
+2. 第 4 轮 §6.3 把系统缩略图池从 2 线程调到 8 线程（16×1080p MP4 + 16×QOI，
+   256 px，32 张：729 → 230 ms），§8.6 补了 `pdftoppm` 回退（16 个 PDF：
+   155.9 → 29.0 ms）；并发已到位，但每张视频仍付：进程启动 + 软件解码 +
+   PNG 编码 + PNG 解码。
+3. 预览播放由 [`MediaPreview.qml`](../../qml/MediaPreview.qml) 的 Qt Multimedia
+   `MediaPlayer`/`VideoOutput` 承担（Linux 后端是 GStreamer）。本机已安装
+   `plugins-bad` 的 `va` 插件（`vah264dec` / `vah265dec` / `vaav1dec`）与 `nvcodec`
+   的 `nvh264dec` / `nvh265dec` / `nvav1dec`，但不保证 Qt 的 GStreamer 后端在每种
+   文件上实际选中硬件解码器。
+
+#### 优化方案
+
+1. **缩略图快路径**：视频缩略图优先直接调用 `ffmpeg`，带 `-hwaccel vaapi`
+   （NVIDIA 用 `-hwaccel cuda`）、GPU/VA-API 缩放过滤器和 `-f rawvideo -pix_fmt bgra`
+   输出到 stdout，直接写入 DAE1 的 raw 缓存；跳过共享 PNG 编解码。保留
+   `.thumbnailer` / 软件 `ffmpeg` 回退；保持现有 seek/首帧回退语义与旋转处理。
+2. **缩略图深路径**：在 C++ bridge 或 Rust 侧进程内用 VA-API / Vulkan Video /
+   NVDEC 解码首帧；缩略图只需读回一次 BGRA 进 DAE1 缓存，省掉进程启动和 PNG。
+3. **预览零拷贝**：解码 surface 通过 DMA-BUF 导出，在场景图渲染线程导入为
+   `QSGTexture`：
+   - OpenGL：EGLImage + `QNativeInterface::QSGOpenGLTexture::fromNativeExternalOES`
+     （Qt 6.1+），或 `fromNative(GLuint, ...)`；
+   - Vulkan：`QNativeInterface::QSGVulkanTexture::fromNative(VkImage, VkImageLayout,
+     QQuickWindow*, QSize)`（Qt 6.0+）；
+   - 自定义 QRhi 路径可用 `QQuickWindow::rhi()`（Qt 6.6+）与
+     `QQuickWindow::createTextureFromRhiTexture()`（Qt 6.6+，返回的 `QSGTexture`
+     接管 `QRhiTexture` 所有权）。
+   - Qt 文档要求场景图已初始化且在渲染线程调用；`QSGTexture` 由调用方负责删除，
+     但不拥有底层原生对象。要处理 frame 生命周期（导入纹理的 buffer 在 GPU 用完后
+     才能回收）。
+4. **预览播放**：先用 `GST_DEBUG=3` / 进程 CPU 验证 Qt Multimedia 是否选中
+   `vah264dec` / `nvh264dec` 等；如果后端不自动选，再考虑自定义 GStreamer pipeline
+   或 `QVideoSink` + 原生纹理导入。检查发行包 `Recommends` 是否已覆盖 `va`/`nvcodec`
+   所需插件。
+
+#### 测量与验收
+
+- 语料：16×1080p 与 16×4K MP4（H.264/HEVC/AV1），256 px 缩略图；记录墙钟、进程 CPU、
+  GPU 利用率，和现有 230 ms 基线对比。
+- 预览：1080p/4K 播放 30 s，记录进程 CPU、掉帧/帧间隔；与软件解码 A/B。
+- 正确性：缩略图像素与现有路径对比（允许的差异记录在案）；10-bit/HDR、旋转、
+  不支持的 profile、无 GPU/驱动失败必须回退现有路径；不能因零拷贝引入 frame
+  泄漏或崩溃。
+
+### P0-3 目录列举元数据：`io_uring` 批量 `statx` 与懒元数据
+
+#### 现状与根因
+
+1. [`LinuxDirectoryEntries::take_rows`](../../crates/dae-core/src/fs/local/linux_directory.rs#L136)
+   为每个条目调用 [`row_for`](../../crates/dae-core/src/fs/local/linux_directory.rs#L444)，
+   后者发
+   [`statx_named`](../../crates/dae-core/src/fs/local/linux_directory.rs#L462)：
+   `statx(dirfd, name, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT,
+   STATX_BASIC_STATS | STATX_BTIME)`；`d_type` 已给出 kind，但 size / mtime /
+   btime / mode 仍要 `statx`。
+2. 已有量测（[`linux-directory-enumeration.md`](linux-directory-enumeration.md) §1）：
+   35,803 条目纯 `getdents64` walk 3.56 ms，建行 9.37 ms，出货流式路径 10.40 ms；
+   120,000 条目流式路径 50.71 ms（第 4 轮 §1）。元数据读取是建行的主要成本。
+   `crates/dae-core/src/fs/directory_size.rs` 的宽目录同样逐文件 `statx`。
+3. `statx` 是同步系统调用，即使 rayon 并行，也要为每个条目付一次提交与唤醒；
+   单层宽目录在 `directory_size.rs` 里还会把整个目录交给 rayon 的逐项循环。
+
+#### 优化方案
+
+1. **`io_uring` 批量元数据（不改产品行为）**：
+   - 用 `IORING_OP_STATX` 一次提交几百个 SQE（`dirfd` + 名字指针，名字缓冲保持到
+     CQE 回收），一次 `io_uring_enter` 收割；`user_data` 映射回行下标。内核 7.3
+     同时有 `IORING_OP_GETDENTS`（Linux 6.8+）和 `IORING_OP_STATX`，可以把目录
+     读取和 `statx` 放进同一个环流水化。
+   - 同一个思路用于 `directory_size.rs` 的宽目录和索引 crawl 中 `DT_UNKNOWN`
+     的补 `statx`。
+   - 必须保留回退：`ENOSYS`、seccomp、`kernel.io_uring_disabled` 或环创建失败时走
+     现有 `statx` + rayon 路径。先在**裸机**跑 harness；`completion-io.md` §7 的
+     重开条件明确排除了 WSL2 基线，并指出此前没测批量提交 / registered buffers /
+     SQPOLL。
+2. **懒元数据（改行为，收益更大）**：
+   - 默认排序是按名排序，`d_type` 已足够判定目录/文件/符号链接；先发只有
+     name/kind/hidden 的 `ListingRow`，后台用批量 `statx` 补齐
+     `size/modified/created/read_only/executable/broken_link`，优先补可见行，
+     通过模型已有的按名补丁 / `dataChanged` 刷新（`crates/dae-qt/src/model.rs`）。
+   - 排序键为 size/date、启用 size/date 过滤或分组需要元数据时，回退当前 eager
+     `statx` 路径，或等元数据到齐后再排序。
+   - `ListingRow` 的 `size/modified_at/created_at` 已是 `Option`，但
+     `read_only`/`executable`/`broken_link` 需要区分「未知」与「false」；补一个
+     元数据状态位或把 `broken_link` 的未知语义扩展过去。
+   - 这是可见行为变化（大小/日期列可能短暂空白或延迟出现），需要产品确认后再做。
+
+#### 测量与验收
+
+- 35,803 与 120,000 条目的 fixture：首行/首屏延迟、完整列举墙钟与 CPU、`strace -c`
+  的 `statx` 系统调用次数、`perf stat`；与现有 10.40 / 50.71 ms 对比。
+- 正确性：`the_two_linux_walks_build_the_same_rows` 的字段一致性；悬空符号链接、
+  可执行位、只读位、`created_fallback`、大小/日期排序与过滤、名称过滤、watcher
+  补丁与懒元数据回填的竞态（删除/改名后迟到的 `statx` 结果必须丢弃）。
+
+## 3. P1 项
+
+### P1-1 DAE1 缩略图缓存 mmap 零拷贝与 CPU 缩放
+
+#### 现状与根因
+
+- 缓存命中路径：`thumbnails/cache.rs:135-173` 的 `read_entry` 把整张图读入 Rust
+  `Vec<u8>`；跨 cxx 到 C++ 后，
+  [`cachedThumbnailImage`](../../crates/dae-qt/cpp/image_provider.cpp#L349) 用
+  `QImage` 包住字节再 `borrowed.copy()`（`:362`），至少两次整图拷贝。
+- 本地图片解码后若超过目标尺寸，走 `QImage::scaled(..., SmoothTransformation)`
+  （`image_provider.cpp:586,615`）。JPEG 已通过 `QImageReader::setScaledSize`
+  做 DCT 缩放；PNG 仍全解再缩。
+
+#### 优化方案
+
+1. **mmap 零拷贝**：C++ 直接打开 DAE1 文件并 `QFile::map`，校验 20 字节头
+   （magic、width/height/stride/flags）后跳过头部，用带 cleanup 回调的 `QImage`
+   包住映射像素，并保持 `QFile`/映射对象存活到 `QImage` 销毁；失败时回退现有
+   Rust 读取路径。收益在网格滚动和重启重进时的缓存命中。
+2. **CPU 缩放**：评估 SIMD 缩放库（如 `fast_image_resize`）替代 Qt
+   `SmoothTransformation`，像素结果需与现有路径一致或记录允许差异。
+   **不要为网格缩略图做 GPU 全图上传再缩**：上传 4 MiB 全图换 256 KiB 结果，
+   带宽比 CPU 缩放更差；GPU 缩放只适合预览面板的大图显示。
+3. 可选：本地缩略图请求目前每次 `QFileInfo` 做一次 stat（`image_provider.cpp:530-540`）
+   并忽略 URL 的 `v=mtime-size` revision；可以把 revision 作为快速键，缓存未命中
+   再 stat 校验，减少请求路径的 stat。
+
+#### 测量与验收
+
+- 1,200 张图片目录：网格冷进入、重启重进、向下滚动 CPU 与最大帧间隔（沿用
+  `backend-performance-opportunities.md` §10 的口径）；缓存命中单张耗时。
+- 像素逐字节对比；mtime/size 变化必须 miss；损坏/截断缓存文件回退读取失败，
+  不能崩溃。
+
+### P1-2 `Glass.qml` 模糊的 GPU 路径
+
+#### 现状与根因
+
+- [`Glass.qml:138-146`](../../qml/Glass.qml#L138) 用 `ShaderEffectSource` 把整个
+  `scene` 抓成纹理，`live: true`；Qt 文档说明 `live: true` 在源 item 更新时刷新
+  （不是无条件每帧）。底层场景在滚动、动画、光标闪烁时，每个浮层都会额外抓一张
+  场景尺寸纹理。
+- 之后 `blurred`（`:155`）做一次 `MultiEffect` 模糊 + 饱和度提升，`maskGrab`
+  （`:168`）再抓遮罩，`backdrop`（`:212`）用第二遍 `MultiEffect` 做圆角遮罩。
+  两层全尺寸离屏纹理 + 两遍 pass，菜单/对话框/提示框打开时成本随场景尺寸放大。
+- 第 2 轮 QML 优化已经做了 `Loader { active: blurActive }` 与 `maskGrab` 非 live；
+  这里不重复，只讨论 blur 本身的 GPU 成本。
+
+#### 优化方案
+
+1. 半分辨率（或四分之一）下采样后用**单 pass 双 Kawase / 高斯模糊**的自定义
+   QRhi shader 替代两遍 `MultiEffect`，最后用 SDF 圆角裁剪；按视觉等效性调参。
+2. 场景静止时冻结抓取（`live: false` + 内容变化时显式 `scheduleUpdate()`），
+   滚动/动画期间再按需更新；避免浮层自身动画触发无意义的整窗重抓。
+3. Wayland 下窗口背景已经由 `ext-background-effect-v1` 交给合成器模糊
+   （`crates/dae-qt/cpp/window.h`），不要给窗口层重复做一遍；`Glass` 只负责
+   窗口内浮层后面的模糊。
+4. 验收：`QSG_RENDER_TIMING=1` 与 GPU 计数器对比菜单打开时静态/滚动两种状态；
+   截图对比圆角、饱和度、文字可读性。
+
+### P1-3 Qt 侧分配器与编译目标
+
+#### 现状与根因
+
+- [`apps/dae/src/main.rs:21`](../../apps/dae/src/main.rs#L21) 的
+  `#[global_allocator]` 只覆盖 Rust 分配；Qt/QML 的 `QString`、`QQuickItem`、场景图
+  节点仍走 glibc malloc。`mimalloc 0.1.52` 提供 `override` feature
+  （`libmimalloc-sys` 的 `override`，定义全局 `malloc/free` 等符号）。
+- 仓库没有 `.cargo/config.toml` 的 `target-cpu` 设置；`scripts/opt/` 只加
+  PGO / BOLT / lld；`crates/dae-qt/build.rs:83` 的 `apply_cxx_profile` 只处理
+  clang profile，C++ bridge 没有 `-march` / `-mtune`。Qt 本体是预编译的通用二进制，
+  只有 Rust 与 C++ bridge 能吃到目标 CPU 优化。
+
+#### 优化方案
+
+1. 先用系统 `libmimalloc.so` 做 `LD_PRELOAD` A/B（不改仓库），量启动、滚动、列举、
+   QML 创建/销毁的进程 CPU 与 RSS；确认 ELF 符号版本与 Qt 插件兼容后，再评估在
+   `apps/dae/Cargo.toml` 启用 `mimalloc = { version = "0.1", features = ["override"] }`。
+   注意 `#[global_allocator]` 与 `override` 同时存在时的行为要验证（两者都指向
+   mimalloc 即可，但要确认没有双重初始化/符号冲突）。
+2. 本机自编可试 Rust `-C target-cpu=native` 与 C++ `-march=native` /
+   `-mtune=native`；发行包不能默认假设新 CPU，可用 `x86-64-v3`（AVX2）并明确
+   最低要求，或对热点循环做运行时特性分派。验收用 `perf stat`（instructions /
+   cycles）与已有列举/排序/滚动基准。
+3. 已确认不需要动：`sha2 0.11.3` / `sha1 0.11.0` 已按运行时 CPU 特性使用 SHA-NI。
+
+## 4. P2 低优先级与顺手项
+
+- `crates/dae-qt/cpp/m3_items.cpp` 的 `updatePaintNode` 每次动画帧
+  `nodeFromMesh` 新建 `QSGGeometryNode` 并 `delete oldNode`（`:348`、`:490` 等），
+  可复用几何与 material、只更新顶点；只在加载/进度动画可见时有意义。
+- 文件列表的自定义 QRhi 行渲染器（图集 + 实例化画所有可见行）理论上能减少
+  delegate 与 draw call，但 `engine-qt-quick.md` 已测 12 万行 work p95
+  1.60–1.66 ms；除非 `QSG_RENDER_TIMING=1` 在高 DPR/4K 下显示节点构建超预算，
+  否则不建议先动这个大工程。
+- `statmount` / `listmount`（Linux 6.8+）替代 `/proc/self/mountinfo` 文本解析；
+  当前 `MountTable` 一次刷新已只有 0.154 ms（第 4 轮 §6.2），收益很小。
+- `inotify` 固定 75 ms 合并可改成「首事件 16 ms 触发、突发期继续合并」的自适应
+  窗口，降低单事件刷新延迟；用现有 `a_step1_event_latency_benchmark` 验证。
+- 大文件复制回退路径可试 `fallocate(FALLOC_FL_KEEP_SIZE)` 预分配；`FICLONE` /
+  `copy_file_range` / `posix_fadvise` 已做过，不重做。
+- 若 profiling 显示可见行标签的 `getxattr` 成本突出，可评估 `io_uring` 的
+  `IORING_OP_GETXATTR` 批量读取（当前标签已有缓存与补丁路径，先量再动）。
+
+## 5. 建议实施顺序与验证入口
+
+1. **P0-1 终端渲染器**：最独立、纯 GPU、无新依赖；先做 `FramebufferObject` 小
+   A/B，再上字形图集 + 脏行实例化渲染。
+2. **P0-2 视频硬解 + raw 缓存**：网格与预览收益最直接；先 ffmpeg 硬解快路径，
+   再做进程内解码与 DMA-BUF 零拷贝。
+3. **P0-3 批量 `statx`**：在裸机上补 `io_uring` harness（不要用 WSL2 基线），
+   确认收益后再决定是否叠加懒元数据。
+4. **P1**：DAE1 mmap、`Glass.qml` shader、mimalloc / target-cpu A/B 按 profiling
+   结果排序。
+
+验证入口（沿用仓库已有脚本/基准，不新增全量慢测）：
+
+- 目录列举：`DAE_LISTING_BENCH` + `reports_where_a_large_listing_spends_its_time`；
+  `strace -c -e trace=statx,getdents64`；`perf stat`。
+- 缩略图：`DAE_THUMB_BENCH` / `reports_system_thumbnail_pool_scaling`、
+  `DAE_PNG_THUMB_BENCH` / `reports_png_thumbnail_decode_cost`；1,200 张图片网格
+  重启/滚动基准。
+- 终端：`reports_the_cost_of_streaming_terminal_output`（PTY 吞吐）；
+  新增/临时 harness 量单帧 `paint` 与 `QSG_RENDER_TIMING=1`。
+- 启动与渲染：`DAE_STARTUP_PERF=1`、`QSG_RENDER_TIMING=1`、`QSG_INFO=1`。
+- 测试：改动 Rust 时 `cargo test -p dae-core --lib --release` 对应模块与
+  `cargo test -p dae-qt --lib`；C++ bridge 随 `dae-qt` 编译；像素/渲染改动附截图或
+  逐字节对比记录。
