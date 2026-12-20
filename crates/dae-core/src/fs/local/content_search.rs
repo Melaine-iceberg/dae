@@ -351,19 +351,32 @@ fn display_path(path: &Path) -> Cow<'_, str> {
     let lossy = path.to_string_lossy();
     #[cfg(windows)]
     {
-        if let Some(rest) = lossy.strip_prefix(r"\\?\") {
-            if let Some(unc) = rest.strip_prefix(r"UNC\") {
-                return Cow::Owned(format!(r"\\{unc}"));
+        return match lossy {
+            Cow::Borrowed(text) => {
+                if let Some(rest) = text.strip_prefix(r"\\?\") {
+                    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+                        Cow::Owned(format!(r"\\{unc}"))
+                    } else {
+                        Cow::Borrowed(rest)
+                    }
+                } else {
+                    Cow::Borrowed(text)
+                }
             }
-            return match lossy {
-                Cow::Borrowed(_) => Cow::Borrowed(rest),
-                Cow::Owned(_) => Cow::Owned(rest.to_owned()),
-            };
-        }
-        if let Cow::Owned(text) = &lossy {
-            return Cow::Owned(normalize_path_for_display(text));
-        }
+            Cow::Owned(text) => {
+                if let Some(rest) = text.strip_prefix(r"\\?\") {
+                    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+                        Cow::Owned(format!(r"\\{unc}"))
+                    } else {
+                        Cow::Owned(rest.to_owned())
+                    }
+                } else {
+                    Cow::Owned(normalize_path_for_display(&text))
+                }
+            }
+        };
     }
+    #[cfg(not(windows))]
     lossy
 }
 
