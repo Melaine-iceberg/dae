@@ -82,6 +82,7 @@
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QRegion>
 #include <QScreen>
 #include <QSet>
 #include <QString>
@@ -1352,6 +1353,51 @@ inline wl_surface* wayland_surface_for(QQuickWindow* window)
     return static_cast<wl_surface*>(native->nativeResourceForWindow("surface", window));
 }
 
+/// The visible plate inside a popup window: a rounded rectangle in
+/// surface-local coordinates. Matches the QML plate radius row by row.
+inline QRegion rounded_plate_region(const QRect& rect, int radius)
+{
+    if (rect.isEmpty())
+        return QRegion();
+    const int r = qBound(0, radius, qMin(rect.width(), rect.height()) / 2);
+    if (r <= 0)
+        return QRegion(rect);
+    QRegion region;
+    for (int row = 0; row < r; ++row) {
+        const double dy = r - (row + 0.5);
+        const double chord = std::sqrt(qMax(0.0, double(r) * r - dy * dy));
+        const int inset = int(std::ceil(r - chord));
+        const int span = rect.width() - inset * 2;
+        if (span > 0) {
+            region += QRect(rect.x() + inset, rect.y() + row, span, 1);
+            region += QRect(rect.x() + inset,
+                            rect.y() + rect.height() - 1 - row, span, 1);
+        }
+    }
+    if (rect.height() > r * 2)
+        region += QRect(rect.x(), rect.y() + r, rect.width(), rect.height() - r * 2);
+    return region;
+}
+
+/// Keeps popup input on the visible plate so clicks in the transparent shadow
+/// margin reach the host window (where the dismiss filter closes the popup).
+inline void update_popup_input_region(QQuickWindow* window, int margin,
+                                      double full_width, double full_height)
+{
+    const int width = qRound(full_width);
+    const int height = qRound(full_height);
+    const int plate_width = width - margin * 2;
+    const int plate_height = height - margin * 2;
+    if (margin <= 0 || plate_width <= 0 || plate_height <= 0) {
+        window->setMask(QRegion());
+        return;
+    }
+    const int radius = qBound(0, window->property("popupBlurRadius").toInt(),
+                              qMin(plate_width, plate_height) / 2);
+    window->setMask(rounded_plate_region(
+        QRect(margin, margin, plate_width, plate_height), radius));
+}
+
 inline void update_blur_region(QQuickWindow* window)
 {
     auto& surfaces = wayland_blur_surfaces();
@@ -1397,30 +1443,11 @@ inline void update_blur_region(QQuickWindow* window)
         // the blur show through the corner cut-outs outside the plate. Build
         // the region as the plate's rounded shape: one horizontal span per
         // row through each corner arc, matching the QML plate radius.
-        const int radius = qBound(
-            0, window->property("popupBlurRadius").toInt(),
-            qMin(blur_width, blur_height) / 2);
-        if (radius <= 0) {
-            wl_region_add(region, margin, margin, blur_width, blur_height);
-        } else {
-            const auto add_arc_rows = [&](int start_y, int step) {
-                for (int row = 0; row < radius; ++row) {
-                    const double dy = radius - (row + 0.5);
-                    const double chord = std::sqrt(qMax(0.0,
-                        double(radius) * radius - dy * dy));
-                    const int inset = int(std::ceil(radius - chord));
-                    const int span = blur_width - inset * 2;
-                    if (span > 0)
-                        wl_region_add(region, margin + inset,
-                                      start_y + row * step, span, 1);
-                }
-            };
-            add_arc_rows(margin, 1);
-            if (blur_height > radius * 2)
-                wl_region_add(region, margin, margin + radius,
-                              blur_width, blur_height - radius * 2);
-            add_arc_rows(margin + blur_height - 1, -1);
-        }
+        const QRegion plate = rounded_plate_region(
+            QRect(margin, margin, blur_width, blur_height),
+            window->property("popupBlurRadius").toInt());
+        for (const QRect& rect : plate)
+            wl_region_add(region, rect.x(), rect.y(), rect.width(), rect.height());
     }
     ext_background_effect_surface_v1_set_blur_region(it->effect, region);
     wl_region_destroy(region);
@@ -2175,10 +2202,15 @@ inline bool dae_qt_set_wayland_popup_placement(
     double full_height,
     int shadow_margin)
 {
-#if defined(Q_OS_LINUX) && QT_CONFIG(wayland) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
     QQuickWindow* window = find_window_by_token(token);
     if (!window || !dae_qt_popup_uses_native_popup())
         return false;
+
+    const int margin = qMax(0, shadow_margin);
+    update_popup_input_region(window, margin, full_width, full_height);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     auto* wayland =
         window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
     if (!wayland)
@@ -2203,7 +2235,6 @@ inline bool dae_qt_set_wayland_popup_placement(
         window->setProperty("_q_waylandPopupGravity", QVariant());
     }
 
-    const int margin = qMax(0, shadow_margin);
     const QVariant storedMargin = window->property("_daeWaylandShadowMargin");
     if (!storedMargin.isValid() || storedMargin.toInt() != margin) {
         const bool hadMargin = storedMargin.isValid();
@@ -2221,6 +2252,14 @@ inline bool dae_qt_set_wayland_popup_placement(
         QRect(qRound(anchor_x), qRound(anchor_y),
               qRound(anchor_width), qRound(anchor_height)));
     return true;
+#else
+    Q_UNUSED(kind)
+    Q_UNUSED(anchor_x)
+    Q_UNUSED(anchor_y)
+    Q_UNUSED(anchor_width)
+    Q_UNUSED(anchor_height)
+    return false;
+#endif
 #else
     Q_UNUSED(token)
     Q_UNUSED(kind)
@@ -2258,8 +2297,10 @@ public:
         case QEvent::MouseButtonPress:
         case QEvent::NonClientAreaMouseButtonPress:
         case QEvent::Wheel: {
-            if (dae_qt_popup_uses_native_popup())
-                break;
+            // Wayland compositors deliver a click on the parent surface to
+            // the host (same client) instead of dismissing the popup, so the
+            // host filter is needed there too; the compositor still handles
+            // clicks on other clients through the popup grab.
             auto* host = qobject_cast<QQuickWindow*>(watched);
             if (!host)
                 break;

@@ -714,17 +714,16 @@ Item {
         }
 
         onClosing: function (close) {
-            if (!root.nativePopup) {
+            if (!root.nativePopup)
                 close.accepted = false
-                if (root.shown) {
-                    if (popupWindow.outsideDismissButton !== 2) {
-                        root.dismissedFromOutsideAt = Date.now()
-                        root.dismissedFromOutsideX = root.openX
-                        root.dismissedFromOutsideY = root.openY
-                    }
-                    popupWindow.outsideDismissButton = 1
-                    root.close()
+            if (root.shown) {
+                if (popupWindow.outsideDismissButton !== 2) {
+                    root.dismissedFromOutsideAt = Date.now()
+                    root.dismissedFromOutsideX = root.openX
+                    root.dismissedFromOutsideY = root.openY
                 }
+                popupWindow.outsideDismissButton = 1
+                root.close()
             }
         }
 
