@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 4 轮）：inotify 掩码、索引事件批处理与首次搜索
 
-> **日期：2026-12-20 · 基线：`38c3e80` · 状态：立项；P0 实施与实测记录见 §5**
+> **日期：2026-12-20 · 基线：`38c3e80` · 状态：P0-1、P0-2、P0-3（去并发部分）已实施并实测；P0-3 的全卷索引边界留待产品取舍；P1 未动**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–3 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -15,9 +15,9 @@
 
 | 优先级 | 项目 | 主要位置 | 结论 |
 |---|---|---|---|
-| **P0-1** | inotify 默认掩码订阅 `IN_OPEN`/`IN_CLOSE_WRITE`，两处 watcher 都在接收并丢弃 Access 事件 | `crates/dae-core/src/fs/local/linux_watch.rs:95`、`crates/dae-core/src/fs/file_index/feeder.rs:345` | 待测；预期去掉内核事件与无意义线程唤醒 |
-| **P0-2** | 文件索引 watcher 每条事件一次 `stat` + 一个 SQLite 事务，且内容修改也 upsert | `crates/dae-core/src/fs/file_index/feeder.rs:768-857`、`crates/dae-core/src/fs/file_index/store.rs:201-209` | 待测；预期批量提交后事件风暴成本大幅下降 |
-| **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | 待测；先拆开首次搜索与 crawl 的并发 |
+| **P0-1** | inotify 默认掩码订阅 `IN_OPEN`/`IN_CLOSE_WRITE`，两处 watcher 都在接收并丢弃 Access 事件 | `crates/dae-core/src/fs/local/linux_watch.rs:95`、`crates/dae-core/src/fs/file_index/feeder.rs:345` | **已实施并实测**：目录 broker 改 `CORE`，索引 feeder 只订阅 `CREATE|REMOVE|MODIFY_NAME`；2,000 次 open 的 Access 事件 2,000 → 0，2,000 次写入 7,470 → 目录 2,309 / 索引 0 |
+| **P0-2** | 文件索引 watcher 每条事件一次 `stat` + 一个 SQLite 事务，且内容修改也 upsert | `crates/dae-core/src/fs/file_index/feeder.rs:768-857`、`crates/dae-core/src/fs/file_index/store.rs:201-209` | **已实施并实测**：Linux 忽略 Data/Metadata Modify；burst 内 upsert/remove 各一个事务；2,000 条 Create 138.15 ms → 7.75 ms（17.8×），Remove 412.01 ms → 349.88 ms（1.18×） |
+| **P0-3** | 首次搜索先启动后台全树 crawl + 逐目录 watch，再同步走一遍同一棵树；全卷 root 无索引边界 | `crates/dae-core/src/fs/search.rs:223,348`、`crates/dae-core/src/fs/file_index/feeder.rs:86-119`、`crates/dae-core/src/fs/local/ignores.rs:27-28` | **并发部分已实施并实测**：`ensure` 移到前景遍历之后，60,001 文件首次搜索中位 18.23 ms → 16.18 ms（−11.3%）；全卷索引边界未改（产品取舍） |
 | P1-1 | Linux 名称搜索仍用通用 `ignore` walker，每访问项 3 次分配；Windows 已有 `FindEntries` 快走 | `crates/dae-core/src/fs/local/search.rs:92-170` | 后续 |
 | P1-2 | 侧栏每个卷调用完整 `mount_info::for_path`，只为了取 `read_only/in_snapshot` | `crates/dae-qt/src/sidebar_model.rs:229-231`、`crates/dae-core/src/fs/mount_info.rs:797-823` | 后续 |
 | P1-3 | 缩略图系统池 2 线程是 Windows Media Foundation 的结论；Linux 是外部 `.thumbnailer` 进程 | `crates/dae-qt/cpp/image_provider.cpp:46-57,389-397` | 后续，先按平台测 worker 数 |
@@ -201,6 +201,123 @@ Linux 系统缩略图是外部 `.thumbnailer` 进程，worker 数应按 Linux �
 - `linux_desktop.rs:139-200`：每次导航后的 `refresh_actions` 重新读 favorites/recents
   并比较 `.desktop`，可缓存上次输入。
 
-## 5. 实施与实测记录
+## 5. 实施与实测记录（2026-12-20）
 
-（P0 实施后在此追加修改前/后数字、命令与正确性检查；负收益项在此标记并回退。）
+环境：AMD Ryzen 9 7940H（16 线程，8 核）、Arch Linux、内核 `7.3.9-2-cachyos`、
+rustc 1.100.1、`cargo test --release`（workspace release profile，`lto = "fat"`），
+`/tmp` 为 tmpfs；inotify `max_user_watches = 524288`。
+
+### 5.1 P0-1：inotify 掩码
+
+**改动**：
+
+- `crates/dae-core/src/fs/local/linux_watch.rs`：`INotifyWatcher::new` 改用
+  `Config::default().with_event_kinds(EventKindMask::CORE)`；`handle_event` /
+  `PendingChange::record` 返回是否新武装了 deadline，回调只在这种情况下调用
+  `notify_one()`；
+- `crates/dae-core/src/fs/file_index/feeder.rs`：Linux 的 `arm_backend` 改用
+  `RecommendedWatcher::new(..., Config::default().with_event_kinds(CREATE | REMOVE | MODIFY_NAME))`；
+  非 Linux 分支保持 `recommended_watcher(...)` 不变。
+
+**事件数实测**（独立 notify 9.0.0 release harness，N=2,000，每次操作后等 80 ms
+drain，统计回调收到的 `notify::Event`）：
+
+| 操作（2,000 个文件） | `Config::default()`（CORE + OPEN + CLOSE_WRITE） | `CORE` | 索引掩码（CREATE \| REMOVE \| MODIFY_NAME） |
+|---|---:|---:|---:|
+| 打开并读取现有文件 2,000 次 | 2,000（全部 `Access`） | **0** | **0** |
+| 覆盖写入现有文件 2,000 次 | 7,470（4,000 `Access` + 3,470 `Modify::Data`） | 2,309（仅 `Modify::Data`） | **0** |
+
+因此目录 broker 的读路径少 2,000 次内核事件 + 回调/锁/条件变量唤醒，写路径少
+4,000 次 Access 事件；索引 feeder 在这两种场景都不再产生任何无效事件。目录事件
+延迟用既有 `a_step1_event_latency_benchmark` 抽查 3 次（release）：中位
+75.480 / 75.497 / 75.510 ms（第 3 轮基线 75.28 ms，差在噪声内），P95 76.015–76.162 ms。
+
+**正确性**：新增 `the_index_watcher_ignores_file_accesses_and_content_writes`（50 次读 +
+20 次覆盖写后生产 watcher 通道无事件，新建文件仍收到 Create）；`linux_watch::tests`
+8 passed / 1 ignored。
+
+### 5.2 P0-2：索引事件批处理
+
+**改动**：
+
+- `crates/dae-core/src/fs/file_index/feeder.rs`：
+  - Linux 下 `apply_event_into` 忽略 `Modify(Data)` / `Modify(Metadata)`（非 Linux 保持
+    原行为）；
+  - `PendingIndexChanges` 在一个 drain burst 内积累 create/upsert 与 remove：连续
+    create 合并成一次 `Store::upsert`，连续 remove 合并成一次批量删除；遇到 remove /
+    rename 前先 flush 已收集的 upsert，遇到 upsert 前先 flush 已收集的 remove，保持
+    到达顺序；
+  - `WatchBackend::handle_burst` 供 `watch_loop` 使用；原 `handle` 保留为 test-only
+    单事件包装，既有单测语义不变；
+  - `remove_paths` 改调 `Store::forget_paths`。
+- `crates/dae-core/src/fs/file_index/store.rs`：新增 `forget_paths(&[String])`，在一个
+  SQLite 事务内对每个路径执行原 `forget_root` 的子树删除 + FTS 删除语句；`forget_root`
+  复用同一 `forget_subtree` 助手。
+
+**实测**（`reports_event_batch_apply_cost`，release，N=2,000，三轮交替取中位）：
+
+| 场景 | 逐事件路径（旧形状） | 批量路径（新形状） | 中位变化 |
+|---|---:|---:|---:|
+| 2,000 条 Create 事件应用（含每条一次 `stat`） | 138.150 ms（132.83 / 138.15 / 139.43） | **7.753 ms**（7.81 / 7.75 / 7.67） | **−94.4%（17.8×）** |
+| 2,000 条 Remove 事件应用 | 412.008 ms（404.39 / 412.01 / 412.11） | **349.881 ms**（344.66 / 350.13 / 349.88） | **−15.1%（1.18×）** |
+
+Remove 的剩余成本主要是每路径 FTS 删除 SQL（子树谓词 + `entries_name_fts` 的
+`SELECT`/`DELETE`），事务提交本身占比小；该路径仍为正收益。Create 收益同时来自
+「一次事务」与 Linux 不再处理无效的 Modify 事件。
+
+**正确性**：新增 `a_batch_preserves_order_across_creates_removes_and_renames`，覆盖
+同一 burst 内 create→remove 不复活、remove→create 最终存在、create 后紧接 rename
+（From/To 配对）先 flush 再搬移子树。`fs::file_index::feeder::tests` 其余用例通过；
+`cargo test -p dae-core --lib --release` 全量 **657 passed / 3 failed（均为既有的
+Windows 路径断言，见下）/ 36 ignored**。
+
+### 5.3 P0-3：首次搜索与索引 crawl 拆开
+
+**改动**：`crates/dae-core/src/fs/search.rs` 两处覆盖分支把
+`file_index::ensure(root)` 从 `backend.search(...)` 之前移到前景遍历完成且 generation
+仍有效之后；`ensure` 本身只启动 feeder 线程，不阻塞结果返回。全卷索引边界（“所有
+位置”下的 `/` 是否自动建索引、系统目录/缓存目录的索引 ignore 规则）涉及产品取舍，
+本轮未改。
+
+**实测**（`reports_first_search_latency`，fixture `/tmp/dae-search-bench-r4`：200 个目录 ×
+300 个文件 + 1 个命中的 `needle-target.txt` = 60,001 个文件，tmpfs，每次全新进程 +
+全新临时索引库，query `needle`，结果均为 1 条）：
+
+| 版本 | 5/12 次样本（µs） | 中位 |
+|---|---|---:|
+| 改动前（`ensure` 在前景 walk 之前） | 20601 / 17752 / 18889 / 17855 / 18234（5 次） | **18234 µs** |
+| 改动后（`ensure` 在前景 walk 之后） | 15448 / 20583 / 15013 / 16096 / 15962 / 19852 / 14933 / 18043 / 17537 / 16345 / 15783 / 16269（12 次） | **16182.5 µs** |
+
+中位 **18.23 ms → 16.18 ms（−11.3%）**；两组均有离群值（改动后 19.85/20.58 ms），
+方向与“去掉首次搜索期间并行的 12 线程 crawl + 逐目录 watch”一致。跨版本墙钟不是同一
+进程交替 A/B，绝对数受页面缓存/机器状态影响，只作为本轮保留该改动的依据。
+
+**后续测量（未改产品行为，留待取舍）**：全卷 `/` 的 crawl 目录数/watch 数、触发
+`MaxFilesWatch` 后的 `STARTED` 锁存行为与平台索引（tracker3/baloo）覆盖率；若决定
+自动索引只覆盖 home/可写数据卷，需要单独评审搜索范围与索引覆盖率契约。
+
+### 5.4 检查结果
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib --release`（全量） | 657 passed / 3 failed / 36 ignored；3 failed 为 Linux 上既有的 Windows 路径断言：`feeder::tests::parent_of_derives_the_containing_directory`、`file_index::tests::coverage_prefix_is_separator_aware`、`store::tests::upsert_then_query_round_trips` |
+| `fs::file_index::feeder::tests`（含新增用例与 ignored 基准） | 新增用例通过；`reports_event_batch_apply_cost` 3 轮输出见 §5.2 |
+| `fs::local::linux_watch::tests` | 8 passed / 1 ignored |
+| `fs::search::tests` | 8 passed / 1 ignored（新增 `reports_first_search_latency` 为 ignored 基准） |
+| `reports_first_search_latency` | 见 §5.3 |
+| `git diff --check` / 改动文件 `rustfmt --check` | 通过（`search.rs` 既有未改动测试行仍有原仓库格式差异，未连带格式化） |
+
+复现命令：
+
+```bash
+cargo test -p dae-core --lib --release --no-run
+BIN=$(find target/release/build/dae-core -type f -name 'dae_core-*' -perm -111 | head -1)
+
+DAE_SEARCH_BENCH=/tmp/dae-search-bench-r4 "$BIN" --ignored --nocapture \
+  reports_first_search_latency
+
+"$BIN" --ignored --nocapture reports_event_batch_apply_cost
+
+"$BIN" --ignored --nocapture --test-threads=1 \
+  fs::local::linux_watch::tests::a_step1_event_latency_benchmark
+```
