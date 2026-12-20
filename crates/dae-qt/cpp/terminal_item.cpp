@@ -5,6 +5,8 @@
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QImage>
+#include <QMatrix4x4>
 #include <QRawFont>
 #include <QHoverEvent>
 #include <QInputMethod>
@@ -12,9 +14,34 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QQuickWindow>
+#include <QSGDynamicTexture>
+#include <QSGGeometry>
+#include <QSGGeometryNode>
+#include <QSGMaterial>
+#include <QSGMaterialShader>
+#include <QSGRendererInterface>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#include <QSGVertexColorMaterial>
+#include <QTimer>
 #include <QWheelEvent>
+#include <QtCore/qtresource.h>
+#include <QtMath>
 
+#include <cmath>
 #include <cstring>
+#include <rhi/qrhi.h>
+
+static void initTerminalShaderResources()
+{
+    static const bool initialized = [] {
+        Q_INIT_RESOURCE(dae_terminal_shaders);
+        return true;
+    }();
+    Q_UNUSED(initialized);
+}
 
 namespace dae_qt {
 
@@ -45,44 +72,6 @@ QStringList bundledMonoFamilies()
                         QStringLiteral("Courier New") };
 }
 
-/// Draws `text` into `rect`, squeezing it horizontally when the face that owns
-/// the glyphs advances wider than the cells those glyphs occupy.
-///
-/// A Google Sans Code cell is 0.6 em by design (8 px at 13 px); an icon
-/// face's glyph is a full em. Drawn at its own advance an icon would run past
-/// the right edge of its cell and be clipped there (Qt clips `drawText` to the
-/// rectangle it was given), so the grid wins: the run keeps its height and
-/// baseline and gives up width. Text from the cell's own face measures exactly
-/// `rect` wide, so this is a no-op for every ordinary run.
-void drawCellText(QPainter* painter, const QRectF& rect, const QString& text,
-                  bool primaryRun)
-{
-    // The primary monospaced faces advance one cell per character by
-    // construction (`m_cellWidth` is measured from 'M'), so a run of N cells
-    // is exactly N * m_cellWidth wide. Measuring it here shaped the same run a
-    // second time on every frame, right before drawText shaped it again. Only
-    // a fallback-family run (an icon face) needs the real advance for the
-    // squeeze.
-    const qreal natural = primaryRun
-        ? rect.width()
-        : QFontMetricsF(painter->font()).horizontalAdvance(text);
-    painter->save();
-    if (natural > rect.width() + 0.5) {
-        const qreal left = rect.left();
-        painter->translate(left, 0.0);
-        painter->scale(rect.width() / natural, 1.0);
-        painter->translate(-left, 0.0);
-    }
-    // TextDontClip: several prompt glyphs (starship's `❯`, powerline arrows)
-    // carry ink past the cell's left edge, and Qt clips drawText to the
-    // given rectangle — cutting the ink made `❯` read as `)`. The squeeze
-    // above already keeps wide glyphs inside their cells, so removing the
-    // clip only lets sub-pixel bearings bleed a hair into the neighbour.
-    painter->drawText(rect, Qt::TextSingleLine | Qt::TextDontClip | Qt::AlignLeft
-                                 | Qt::AlignVCenter, text);
-    painter->restore();
-}
-
 quint32 readU32(const uchar* data)
 {
     return quint32(data[0]) | (quint32(data[1]) << 8) | (quint32(data[2]) << 16)
@@ -107,9 +96,9 @@ bool wordCharacter(quint32 codepoint)
         || codepoint == '~';
 }
 
-/// The paint-side companions to the Rust palette. The grid's cells carry their
-/// own colours; these are the surface behind it, the placeholder, and the
-/// cursor/selection accent. All six values mirror `Theme.qml`: canvas, the
+/// The scene-graph companions to the Rust palette. The grid's cells carry
+/// their own colours; these are the surface behind it, the placeholder, and
+/// the cursor/selection accent. All six values mirror `Theme.qml`: canvas, the
 /// three ink steps, and the accent for both themes.
 QColor terminalBackground(bool dark)
 {
@@ -291,12 +280,972 @@ bool win32ExtendedKey(quint32 virtualKey, Qt::KeyboardModifiers modifiers)
 }
 
 #endif
+
+// ---------------------------------------------------------------------------
+// Scene graph glyph pipeline
+//
+// The terminal used to be a QQuickPaintedItem: every frame QPainter rasterised
+// the whole grid into a QImage, and Qt uploaded that image as a texture. Here
+// the grid is split into three kinds of scene graph nodes:
+//
+//   * vertex-coloured quads for backgrounds, selection, search highlights,
+//     underlines/strikeouts, cursor and scrollbar;
+//   * one glyph geometry node per terminal row, sampling a shared glyph atlas;
+//   * one preedit node using the same atlas and material.
+//
+// The frame format already carries dirty rows, so only those row geometries are
+// rebuilt; cursor blinking only rebuilds the small overlay geometry.
+// ---------------------------------------------------------------------------
+
+constexpr int kAtlasPadding = 1;
+
+struct GlyphVertex
+{
+    float x, y;
+    float u, v;
+    float r, g, b, a;
+};
+
+const QSGGeometry::Attribute kGlyphAttributes[] = {
+    QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
+    QSGGeometry::Attribute::createWithAttributeType(
+        1, 2, QSGGeometry::FloatType, QSGGeometry::TexCoordAttribute),
+    QSGGeometry::Attribute::createWithAttributeType(
+        2, 4, QSGGeometry::FloatType, QSGGeometry::ColorAttribute),
+};
+const QSGGeometry::AttributeSet kGlyphAttributeSet = { 3, sizeof(GlyphVertex),
+                                                       kGlyphAttributes };
+
+struct GlyphKey
+{
+    quint32 ch = 0;
+    quint8 style = 0;
+    quint8 cells = 1;
+    QString family;
+
+    bool operator==(const GlyphKey& other) const
+    {
+        return ch == other.ch && style == other.style && cells == other.cells
+            && family == other.family;
+    }
+};
+
+size_t qHash(const GlyphKey& key, size_t seed = 0) noexcept
+{
+    seed = ::qHash(quint32(key.ch), seed);
+    seed = ::qHash(quint32(key.style), seed);
+    seed = ::qHash(quint32(key.cells), seed);
+    return ::qHash(key.family, seed);
+}
+
+struct GlyphInfo
+{
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+};
+
+class TerminalGlyphMaterial : public QSGMaterial
+{
+public:
+    TerminalGlyphMaterial() { setFlag(QSGMaterial::Blending, true); }
+
+    QSGMaterialType* type() const override
+    {
+        static QSGMaterialType materialType;
+        return &materialType;
+    }
+
+    QSGMaterialShader* createShader(QSGRendererInterface::RenderMode) const override;
+
+    int compare(const QSGMaterial* other) const override
+    {
+        if (other == this)
+            return 0;
+        return this < other ? -1 : 1;
+    }
+
+    void setTexture(QSGTexture* texture) { m_texture = texture; }
+    QSGTexture* texture() const { return m_texture; }
+
+private:
+    QSGTexture* m_texture = nullptr;
+};
+
+class TerminalGlyphShader : public QSGMaterialShader
+{
+public:
+    TerminalGlyphShader()
+    {
+        setFlag(UpdatesGraphicsPipelineState);
+        setShaderFileName(VertexStage, QStringLiteral(":/dae-terminal/terminal.vert.qsb"));
+        setShaderFileName(FragmentStage, QStringLiteral(":/dae-terminal/terminal.frag.qsb"));
+    }
+
+    bool updateUniformData(RenderState& state, QSGMaterial*, QSGMaterial*) override
+    {
+        QByteArray* data = state.uniformData();
+        if (data->size() >= 64) {
+            const QMatrix4x4 matrix = state.combinedMatrix();
+            std::memcpy(data->data(), matrix.constData(), 64);
+        }
+        if (data->size() >= 68) {
+            const float opacity = state.opacity();
+            std::memcpy(data->data() + 64, &opacity, sizeof(float));
+        }
+        return true;
+    }
+
+    void updateSampledImage(RenderState& state, int binding, QSGTexture** texture,
+                            QSGMaterial* newMaterial, QSGMaterial*) override
+    {
+        if (binding != 1)
+            return;
+        auto* material = static_cast<TerminalGlyphMaterial*>(newMaterial);
+        *texture = material->texture();
+        if (*texture)
+            (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+    }
+
+    bool updateGraphicsPipelineState(RenderState&, GraphicsPipelineState* ps,
+                                     QSGMaterial*, QSGMaterial*) override
+    {
+        ps->blendEnable = true;
+        ps->srcColor = GraphicsPipelineState::One;
+        ps->dstColor = GraphicsPipelineState::OneMinusSrcAlpha;
+        ps->srcAlpha = GraphicsPipelineState::One;
+        ps->dstAlpha = GraphicsPipelineState::OneMinusSrcAlpha;
+        ps->opColor = GraphicsPipelineState::BlendOp::Add;
+        ps->opAlpha = GraphicsPipelineState::BlendOp::Add;
+        ps->separateBlendFactors = false;
+        ps->cullMode = GraphicsPipelineState::CullNone;
+        return true;
+    }
+};
+
+QSGMaterialShader* TerminalGlyphMaterial::createShader(QSGRendererInterface::RenderMode) const
+{
+    return new TerminalGlyphShader;
+}
+
+class TerminalGlyphTexture final : public QSGDynamicTexture
+{
+public:
+    TerminalGlyphTexture(QRhi* rhi, const QImage& image)
+        : m_image(image)
+        , m_size(image.size())
+    {
+        if (rhi) {
+            m_texture = rhi->newTexture(QRhiTexture::RGBA8, m_size, 1, {});
+            if (m_texture && !m_texture->create()) {
+                delete m_texture;
+                m_texture = nullptr;
+            }
+        }
+    }
+
+    ~TerminalGlyphTexture() override { delete m_texture; }
+
+    bool valid() const { return m_texture != nullptr; }
+
+    void setImage(const QImage& image)
+    {
+        m_image = image;
+        m_rects.clear();
+        m_fullUpload = true;
+        m_dirty = true;
+    }
+
+    void setImageRegions(const QImage& image, const QVector<QRect>& rects)
+    {
+        if (rects.isEmpty())
+            return;
+        m_image = image;
+        if (!m_dirty || !m_fullUpload)
+            m_rects += rects;
+        m_dirty = true;
+    }
+
+    qint64 comparisonKey() const override
+    {
+        return qint64(reinterpret_cast<quintptr>(this));
+    }
+    QSize textureSize() const override { return m_size; }
+    bool hasAlphaChannel() const override { return true; }
+    bool hasMipmaps() const override { return false; }
+    QRhiTexture* rhiTexture() const override { return m_texture; }
+    bool updateTexture() override { return m_dirty; }
+
+    void commitTextureOperations(QRhi*, QRhiResourceUpdateBatch* resourceUpdates) override
+    {
+        if (!m_dirty || !m_texture || !resourceUpdates)
+            return;
+        if (m_fullUpload || m_rects.isEmpty()) {
+            resourceUpdates->uploadTexture(m_texture, m_image);
+        } else {
+            QVector<QRhiTextureUploadEntry> entries;
+            entries.reserve(m_rects.size());
+            for (const QRect& rect : m_rects) {
+                if (rect.isEmpty())
+                    continue;
+                QRhiTextureSubresourceUploadDescription sub(m_image);
+                sub.setSourceTopLeft(rect.topLeft());
+                sub.setSourceSize(rect.size());
+                sub.setDestinationTopLeft(rect.topLeft());
+                entries.append(QRhiTextureUploadEntry(0, 0, sub));
+            }
+            QRhiTextureUploadDescription description;
+            description.setEntries(entries.cbegin(), entries.cend());
+            resourceUpdates->uploadTexture(m_texture, description);
+        }
+        m_image = QImage();
+        m_rects.clear();
+        m_fullUpload = false;
+        m_dirty = false;
+    }
+
+private:
+    QRhiTexture* m_texture = nullptr;
+    QImage m_image;
+    QVector<QRect> m_rects;
+    QSize m_size;
+    bool m_dirty = true;
+    bool m_fullUpload = true;
+};
+
+QSGGeometryNode* makeVertexColorNode()
+{
+    auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0, 0);
+    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    geometry->setVertexDataPattern(QSGGeometry::DynamicPattern);
+    auto* material = new QSGVertexColorMaterial;
+    material->setFlag(QSGMaterial::Blending, true);
+    auto* node = new QSGGeometryNode;
+    node->setGeometry(geometry);
+    node->setMaterial(material);
+    node->setFlag(QSGNode::OwnsGeometry, true);
+    node->setFlag(QSGNode::OwnsMaterial, true);
+    return node;
+}
+
+QSGGeometryNode* makeGlyphNode(TerminalGlyphMaterial* material)
+{
+    auto* geometry = new QSGGeometry(kGlyphAttributeSet, 0, 0);
+    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    geometry->setVertexDataPattern(QSGGeometry::DynamicPattern);
+    auto* node = new QSGGeometryNode;
+    node->setGeometry(geometry);
+    node->setMaterial(material);
+    node->setFlag(QSGNode::OwnsGeometry, true);
+    return node;
+}
+
+void clearVertexGeometry(QSGGeometryNode* node)
+{
+    QSGGeometry* geometry = node->geometry();
+    if (geometry->vertexCount() != 0) {
+        geometry->allocate(0, 0);
+        node->markDirty(QSGNode::DirtyGeometry);
+    }
+}
+
+void clearGlyphGeometry(QSGGeometryNode* node)
+{
+    QSGGeometry* geometry = node->geometry();
+    if (geometry->vertexCount() != 0) {
+        geometry->allocate(0, 0);
+        node->markDirty(QSGNode::DirtyGeometry);
+    }
+}
+
+void setVertexColorGeometry(QSGGeometryNode* node,
+                            const QVector<QSGGeometry::ColoredPoint2D>& vertices)
+{
+    QSGGeometry* geometry = node->geometry();
+    if (vertices.isEmpty()) {
+        clearVertexGeometry(node);
+        return;
+    }
+    if (geometry->vertexCount() != vertices.size())
+        geometry->allocate(vertices.size(), 0);
+    std::memcpy(geometry->vertexData(), vertices.constData(),
+                size_t(vertices.size()) * sizeof(QSGGeometry::ColoredPoint2D));
+    node->markDirty(QSGNode::DirtyGeometry);
+}
+
+void setGlyphGeometry(QSGGeometryNode* node, const QVector<GlyphVertex>& vertices)
+{
+    QSGGeometry* geometry = node->geometry();
+    if (vertices.isEmpty()) {
+        clearGlyphGeometry(node);
+        return;
+    }
+    if (geometry->vertexCount() != vertices.size())
+        geometry->allocate(vertices.size(), 0);
+    std::memcpy(geometry->vertexData(), vertices.constData(),
+                size_t(vertices.size()) * sizeof(GlyphVertex));
+    node->markDirty(QSGNode::DirtyGeometry);
+}
+
+struct Premultiplied
+{
+    uchar r, g, b, a;
+};
+
+Premultiplied premultiply(QRgb argb)
+{
+    const qreal a = qAlpha(argb) / 255.0;
+    return Premultiplied{
+        uchar(qRound(qRed(argb) * a)),
+        uchar(qRound(qGreen(argb) * a)),
+        uchar(qRound(qBlue(argb) * a)),
+        uchar(qAlpha(argb)),
+    };
+}
+
+void appendColoredQuad(QVector<QSGGeometry::ColoredPoint2D>& vertices, qreal x, qreal y,
+                       qreal width, qreal height, QRgb argb)
+{
+    if (width <= 0.0 || height <= 0.0)
+        return;
+    const Premultiplied c = premultiply(argb);
+    auto vertex = [&c](qreal px, qreal py) {
+        QSGGeometry::ColoredPoint2D v;
+        v.set(float(px), float(py), c.r, c.g, c.b, c.a);
+        return v;
+    };
+    vertices.append(vertex(x, y));
+    vertices.append(vertex(x + width, y));
+    vertices.append(vertex(x + width, y + height));
+    vertices.append(vertex(x, y));
+    vertices.append(vertex(x + width, y + height));
+    vertices.append(vertex(x, y + height));
+}
+
+void appendColoredTriangle(QVector<QSGGeometry::ColoredPoint2D>& vertices,
+                           const QPointF& a, const QPointF& b, const QPointF& c,
+                           QRgb argb)
+{
+    const Premultiplied color = premultiply(argb);
+    auto append = [&vertices, &color](const QPointF& p) {
+        QSGGeometry::ColoredPoint2D v;
+        v.set(float(p.x()), float(p.y()), color.r, color.g, color.b, color.a);
+        vertices.append(v);
+    };
+    append(a);
+    append(b);
+    append(c);
+}
+
+void appendRoundedRect(QVector<QSGGeometry::ColoredPoint2D>& vertices, const QRectF& rect,
+                       qreal radius, QRgb argb)
+{
+    if (rect.width() <= 0.0 || rect.height() <= 0.0)
+        return;
+    const qreal r = qMin(radius, qMin(rect.width(), rect.height()) / 2.0);
+    if (r <= 0.0) {
+        appendColoredQuad(vertices, rect.x(), rect.y(), rect.width(), rect.height(), argb);
+        return;
+    }
+    constexpr int Segments = 6;
+    QVector<QPointF> points;
+    points.reserve(4 * (Segments + 1));
+    struct Corner
+    {
+        qreal cx, cy, start;
+    };
+    const Corner corners[4] = {
+        { rect.left() + r, rect.top() + r, M_PI },
+        { rect.right() - r, rect.top() + r, 1.5 * M_PI },
+        { rect.right() - r, rect.bottom() - r, 0.0 },
+        { rect.left() + r, rect.bottom() - r, 0.5 * M_PI },
+    };
+    for (const Corner& corner : corners) {
+        for (int i = 0; i <= Segments; ++i) {
+            const qreal angle = corner.start + (M_PI / 2.0) * i / Segments;
+            points.append(QPointF(corner.cx + r * std::cos(angle),
+                                  corner.cy + r * std::sin(angle)));
+        }
+    }
+    const QPointF center = rect.center();
+    for (int i = 0; i < points.size(); ++i)
+        appendColoredTriangle(vertices, center, points[i], points[(i + 1) % points.size()],
+                              argb);
+}
+
+void appendGlyphQuad(QVector<GlyphVertex>& vertices, qreal x, qreal y, qreal width,
+                     qreal height, const GlyphInfo& info, QRgb argb)
+{
+    const qreal a = qAlpha(argb) / 255.0;
+    const float r = float(qRed(argb) / 255.0 * a);
+    const float g = float(qGreen(argb) / 255.0 * a);
+    const float b = float(qBlue(argb) / 255.0 * a);
+    const float alpha = float(a);
+    auto append = [&](qreal px, qreal py, float u, float v) {
+        vertices.append(GlyphVertex{ float(px), float(py), u, v, r, g, b, alpha });
+    };
+    append(x, y, info.u0, info.v0);
+    append(x + width, y, info.u1, info.v0);
+    append(x + width, y + height, info.u1, info.v1);
+    append(x, y, info.u0, info.v0);
+    append(x + width, y + height, info.u1, info.v1);
+    append(x, y + height, info.u0, info.v1);
+}
+
 } // namespace
 
-TerminalItem::TerminalItem(QQuickItem* parent)
-    : QQuickPaintedItem(parent)
+// Render-thread-only scene graph state. Owned by the item so updatePaintNode
+// can reuse the same nodes across frames instead of rebuilding the tree.
+struct TerminalItem::TerminalRenderState
 {
-    setAntialiasing(true);
+    QSGGeometryNode* underNode = nullptr;
+    QSGGeometryNode* overNode = nullptr;
+    QSGGeometryNode* preeditNode = nullptr;
+    QSGSimpleTextureNode* placeholderNode = nullptr;
+    QVector<QSGGeometryNode*> rowNodes;
+    TerminalGlyphMaterial* glyphMaterial = nullptr;
+    TerminalGlyphTexture* glyphTexture = nullptr;
+
+    QImage atlas;
+    int atlasSize = 1024;
+    int atlasX = 0;
+    int atlasY = 0;
+    int atlasRowHeight = 0;
+    bool atlasDirty = true;
+    bool fullUpload = true;
+    QVector<QRect> pendingUploads;
+    QHash<GlyphKey, GlyphInfo> glyphs;
+
+    qreal dpr = 1.0;
+    quint64 fontRevision = 0;
+    int cols = 0;
+    int rows = 0;
+
+    bool placeholderActive = false;
+    QString placeholderText;
+    bool placeholderDark = true;
+    qreal placeholderDpr = 0.0;
+    QSizeF placeholderSize;
+
+    void create(QSGNode* root);
+    void sync(TerminalItem& item, QQuickWindow& window, QSGNode* root);
+    void resetGlyphState(TerminalItem& item, qreal dpr);
+    void resetAtlas();
+    bool buildRow(TerminalItem& item, int row, QVector<GlyphVertex>& vertices);
+    bool glyphFor(TerminalItem& item, quint32 ch, quint8 style, const QString& family,
+                  int cells, GlyphInfo& info);
+    bool buildPreedit(TerminalItem& item);
+    void buildUnder(TerminalItem& item);
+    void buildOver(TerminalItem& item);
+    void buildPlaceholder(TerminalItem& item, QQuickWindow& window);
+    void ensureRowNodes(TerminalItem& item, QSGNode* root);
+    bool updateTexture(QQuickWindow& window);
+};
+
+void TerminalItem::TerminalRenderState::create(QSGNode* root)
+{
+    underNode = makeVertexColorNode();
+    overNode = makeVertexColorNode();
+    glyphMaterial = new TerminalGlyphMaterial;
+    preeditNode = makeGlyphNode(glyphMaterial);
+    placeholderNode = new QSGSimpleTextureNode;
+    placeholderNode->setOwnsTexture(true);
+    placeholderNode->setFiltering(QSGTexture::Linear);
+    root->appendChildNode(underNode);
+    root->appendChildNode(preeditNode);
+    root->appendChildNode(overNode);
+    root->appendChildNode(placeholderNode);
+}
+
+void TerminalItem::TerminalRenderState::resetAtlas()
+{
+    atlas = QImage(atlasSize, atlasSize, QImage::Format_RGBA8888_Premultiplied);
+    atlas.fill(Qt::transparent);
+    atlasX = 0;
+    atlasY = 0;
+    atlasRowHeight = 0;
+    glyphs.clear();
+    pendingUploads.clear();
+    fullUpload = true;
+    atlasDirty = true;
+}
+
+void TerminalItem::TerminalRenderState::resetGlyphState(TerminalItem& item, qreal newDpr)
+{
+    dpr = newDpr;
+    fontRevision = item.m_fontRevision;
+    atlasSize = dpr > 2.0 ? 2048 : 1024;
+    resetAtlas();
+    placeholderActive = false;
+    placeholderText.clear();
+    placeholderSize = QSizeF();
+    item.m_allRowsDirty = true;
+}
+
+void TerminalItem::TerminalRenderState::ensureRowNodes(TerminalItem& item, QSGNode* root)
+{
+    if (rowNodes.size() == item.m_rows)
+        return;
+    for (QSGGeometryNode* node : rowNodes) {
+        root->removeChildNode(node);
+        delete node;
+    }
+    rowNodes.clear();
+    rowNodes.reserve(item.m_rows);
+    for (int row = 0; row < item.m_rows; ++row) {
+        QSGGeometryNode* node = makeGlyphNode(glyphMaterial);
+        root->insertChildNodeBefore(node, preeditNode);
+        rowNodes.append(node);
+    }
+    item.m_allRowsDirty = true;
+}
+
+bool TerminalItem::TerminalRenderState::glyphFor(TerminalItem& item, quint32 ch, quint8 style,
+                                                 const QString& family, int cells,
+                                                 GlyphInfo& info)
+{
+    const GlyphKey key{ ch, style, quint8(cells), family };
+    const auto existing = glyphs.constFind(key);
+    if (existing != glyphs.constEnd()) {
+        info = *existing;
+        return true;
+    }
+    if (atlas.isNull())
+        resetAtlas();
+
+    const qreal logicalWidth = cells * item.m_cellWidth;
+    const qreal logicalHeight = item.m_cellHeight;
+    const int tileWidth = qMax(1, int(std::ceil(logicalWidth * dpr)) + 2 * kAtlasPadding);
+    const int tileHeight = qMax(1, int(std::ceil(logicalHeight * dpr)) + 2 * kAtlasPadding);
+    if (tileWidth > atlasSize || tileHeight > atlasSize)
+        return true; // nothing sensible to draw; skip this glyph
+
+    if (atlasX + tileWidth > atlasSize) {
+        atlasX = 0;
+        atlasY += atlasRowHeight;
+        atlasRowHeight = 0;
+    }
+    if (atlasY + tileHeight > atlasSize) {
+        resetAtlas();
+        return false; // caller retries the row/frame against the fresh atlas
+    }
+
+    QImage tile(tileWidth, tileHeight, QImage::Format_RGBA8888_Premultiplied);
+    tile.fill(Qt::transparent);
+    {
+        QPainter painter(&tile);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+        painter.translate(kAtlasPadding, kAtlasPadding);
+        painter.scale(dpr, dpr);
+        const QFont font = item.glyphFont(style, family);
+        painter.setFont(font);
+        painter.setPen(Qt::white);
+        const QString text = character(ch);
+        const bool primary = item.primaryGlyph(ch);
+        const QRectF rect(0, 0, logicalWidth, logicalHeight);
+        const qreal natural = primary ? logicalWidth
+                                      : QFontMetricsF(font).horizontalAdvance(text);
+        if (natural > logicalWidth + 0.5)
+            painter.scale(logicalWidth / natural, 1.0);
+        painter.drawText(rect, Qt::TextSingleLine | Qt::TextDontClip | Qt::AlignLeft
+                                   | Qt::AlignVCenter, text);
+    }
+
+    for (int y = 0; y < tileHeight; ++y) {
+        const uchar* source = tile.constScanLine(y);
+        uchar* target = atlas.scanLine(atlasY + y) + atlasX * 4;
+        std::memcpy(target, source, size_t(tileWidth) * 4);
+    }
+    pendingUploads.append(QRect(atlasX, atlasY, tileWidth, tileHeight));
+    info.u0 = float(atlasX + kAtlasPadding + 0.5) / float(atlasSize);
+    info.v0 = float(atlasY + kAtlasPadding + 0.5) / float(atlasSize);
+    info.u1 = float(atlasX + tileWidth - kAtlasPadding - 0.5) / float(atlasSize);
+    info.v1 = float(atlasY + tileHeight - kAtlasPadding - 0.5) / float(atlasSize);
+    atlasX += tileWidth;
+    atlasRowHeight = qMax(atlasRowHeight, tileHeight);
+    atlasDirty = true;
+    glyphs.insert(key, info);
+    return true;
+}
+
+bool TerminalItem::TerminalRenderState::buildRow(TerminalItem& item, int row,
+                                                 QVector<GlyphVertex>& vertices)
+{
+    if (row < 0 || row >= item.m_rows)
+        return true;
+    const int columns = item.m_cols;
+    const qreal cellWidth = item.m_cellWidth;
+    const qreal cellHeight = item.m_cellHeight;
+    vertices.reserve(columns * 6);
+    for (int column = 0; column < columns;) {
+        const TerminalCell& cell = item.m_cells[row * columns + column];
+        if (cell.flags & TerminalItem::FlagSpacer) {
+            ++column;
+            continue;
+        }
+        const int cells = (cell.flags & TerminalItem::FlagWide) ? 2 : 1;
+        if (cell.ch == 0 || cell.ch == ' ') {
+            column += cells;
+            continue;
+        }
+        const quint8 style = cell.flags & (TerminalItem::FlagBold | TerminalItem::FlagItalic);
+        const QString family = item.fallbackFamily(cell.ch);
+        GlyphInfo info;
+        if (!glyphFor(item, cell.ch, style, family, cells, info))
+            return false;
+        appendGlyphQuad(vertices, column * cellWidth, row * cellHeight, cells * cellWidth,
+                        cellHeight, info, cell.fg);
+        column += cells;
+    }
+    return true;
+}
+
+bool TerminalItem::TerminalRenderState::buildPreedit(TerminalItem& item)
+{
+    QVector<GlyphVertex> vertices;
+    if (!item.m_preedit.isEmpty() && item.m_hasFrame && item.m_cols > 0 && item.m_rows > 0) {
+        const QVector<uint> codepoints = item.m_preedit.toUcs4();
+        int index = 0;
+        for (uint codepoint : codepoints) {
+            GlyphInfo info;
+            const QString family = item.fallbackFamily(codepoint);
+            if (!glyphFor(item, codepoint, 0, family, 1, info))
+                return false;
+            appendGlyphQuad(vertices, (item.m_cursorCol + index) * item.m_cellWidth,
+                            item.m_cursorRow * item.m_cellHeight, item.m_cellWidth,
+                            item.m_cellHeight, info, terminalInk(item.m_dark).rgba());
+            ++index;
+        }
+    }
+    setGlyphGeometry(preeditNode, vertices);
+    return true;
+}
+
+void TerminalItem::TerminalRenderState::buildUnder(TerminalItem& item)
+{
+    QVector<QSGGeometry::ColoredPoint2D> vertices;
+    const qreal width = item.width();
+    const qreal height = item.height();
+    appendColoredQuad(vertices, 0.0, 0.0, width, height, terminalBackground(item.m_dark).rgba());
+    if (!item.m_hasFrame || item.m_cols <= 0 || item.m_rows <= 0) {
+        setVertexColorGeometry(underNode, vertices);
+        return;
+    }
+
+    const int columns = item.m_cols;
+    const int rows = item.m_rows;
+    const qreal cellWidth = item.m_cellWidth;
+    const qreal cellHeight = item.m_cellHeight;
+
+    for (int row = 0; row < rows; ++row) {
+        const qreal y = row * cellHeight;
+        int column = 0;
+        while (column < columns) {
+            const QRgb background = item.m_cells[row * columns + column].bg;
+            const int start = column;
+            while (column < columns && item.m_cells[row * columns + column].bg == background)
+                ++column;
+            appendColoredQuad(vertices, start * cellWidth, y, (column - start) * cellWidth,
+                              cellHeight, background);
+        }
+    }
+
+    if (item.hasSelection()) {
+        int firstRow, firstColumn, lastRow, lastColumn;
+        item.selectionBounds(firstRow, firstColumn, lastRow, lastColumn);
+        QColor highlight = terminalAccent(item.m_dark);
+        highlight.setAlpha(70);
+        for (int row = firstRow; row <= lastRow && row < rows; ++row) {
+            if (row < 0)
+                continue;
+            const int start = row == firstRow ? firstColumn : 0;
+            const int end = row == lastRow ? lastColumn : columns - 1;
+            appendColoredQuad(vertices, start * cellWidth, row * cellHeight,
+                              (end - start + 1) * cellWidth, cellHeight, highlight.rgba());
+        }
+    }
+
+    if (!item.m_searchRects.isEmpty()) {
+        QColor match = terminalAccent(item.m_dark);
+        match.setAlpha(40);
+        for (const SearchRect& rect : item.m_searchRects) {
+            if (rect.row >= rows || rect.column >= columns)
+                continue;
+            const int count = qMin(int(rect.columns), columns - rect.column);
+            appendColoredQuad(vertices, rect.column * cellWidth, rect.row * cellHeight,
+                              count * cellWidth, cellHeight, match.rgba());
+        }
+    }
+
+    const quint8 styleMask = TerminalItem::FlagBold | TerminalItem::FlagItalic
+        | TerminalItem::FlagUnderline | TerminalItem::FlagStrikeout | TerminalItem::FlagHidden;
+    for (int row = 0; row < rows; ++row) {
+        const qreal y = row * cellHeight;
+        for (int column = 0; column < columns;) {
+            const TerminalCell& cell = item.m_cells[row * columns + column];
+            if (cell.flags & TerminalItem::FlagSpacer) {
+                ++column;
+                continue;
+            }
+            const int cells = (cell.flags & TerminalItem::FlagWide) ? 2 : 1;
+            const quint8 style = cell.flags & styleMask;
+            const bool underline = (cell.flags & TerminalItem::FlagUnderline) != 0;
+            const bool strikeout = (cell.flags & TerminalItem::FlagStrikeout) != 0;
+            if (underline || strikeout) {
+                const QString family = item.fallbackFamily(cell.ch);
+                const QFontMetricsF metrics = family.isEmpty()
+                    ? item.m_primaryMetrics
+                    : QFontMetricsF(item.cellFont(style, family));
+                const qreal baseline
+                    = y + (cellHeight - (metrics.ascent() + metrics.descent())) / 2.0
+                    + metrics.ascent();
+                const qreal thickness = qMax(1.0, metrics.lineWidth());
+                if (underline)
+                    appendColoredQuad(vertices, column * cellWidth,
+                                      baseline + metrics.underlinePos(), cells * cellWidth,
+                                      thickness, cell.fg);
+                if (strikeout)
+                    appendColoredQuad(vertices, column * cellWidth,
+                                      baseline + metrics.strikeOutPos(), cells * cellWidth,
+                                      thickness, cell.fg);
+            }
+            column += cells;
+        }
+    }
+
+    setVertexColorGeometry(underNode, vertices);
+}
+
+void TerminalItem::TerminalRenderState::buildOver(TerminalItem& item)
+{
+    QVector<QSGGeometry::ColoredPoint2D> vertices;
+    if (item.m_hasFrame && item.m_cols > 0 && item.m_rows > 0) {
+        const qreal cellWidth = item.m_cellWidth;
+        const qreal cellHeight = item.m_cellHeight;
+
+        if (!item.m_preedit.isEmpty()) {
+            const QRectF at(item.m_cursorCol * cellWidth, item.m_cursorRow * cellHeight,
+                            cellWidth * qMax(1, item.m_preedit.size()), cellHeight);
+            appendColoredQuad(vertices, at.left(), at.bottom() - 1.0, at.width(), 1.0,
+                              terminalInk(item.m_dark).rgba());
+        }
+
+        const bool drawCursor
+            = item.m_cursorVisible && (!item.hasActiveFocus() || item.m_blinkOn);
+        if (drawCursor) {
+            const qreal glyphHeight = item.m_ascent + item.m_descent;
+            const qreal glyphTop
+                = item.m_cursorRow * cellHeight + (cellHeight - glyphHeight) / 2.0;
+            const QRectF cursor(item.m_cursorCol * cellWidth, glyphTop, cellWidth,
+                                glyphHeight);
+            const QColor accent = terminalAccent(item.m_dark);
+            switch (item.m_cursorShape) {
+            case 1: // underline
+                appendColoredQuad(vertices, cursor.left(), cursor.bottom() - 2.0,
+                                  cursor.width(), 2.0, accent.rgba());
+                break;
+            case 2: // beam
+                appendColoredQuad(vertices, cursor.left(), cursor.top(), 2.0,
+                                  cursor.height(), accent.rgba());
+                break;
+            default: {
+                QColor fill = accent;
+                fill.setAlpha(80);
+                appendColoredQuad(vertices, cursor.left(), cursor.top(), cursor.width(),
+                                  cursor.height(), fill.rgba());
+                const QRectF border = cursor.adjusted(0.5, 0.5, -0.5, -0.5);
+                appendColoredQuad(vertices, border.left(), border.top(), border.width(), 1.0,
+                                  accent.rgba());
+                appendColoredQuad(vertices, border.left(), border.bottom() - 1.0,
+                                  border.width(), 1.0, accent.rgba());
+                appendColoredQuad(vertices, border.left(), border.top(), 1.0,
+                                  border.height(), accent.rgba());
+                appendColoredQuad(vertices, border.right() - 1.0, border.top(), 1.0,
+                                  border.height(), accent.rgba());
+                break;
+            }
+            }
+        }
+
+        if (item.scrollbarVisible()) {
+            QColor scrollbar = terminalPlaceholder(item.m_dark);
+            scrollbar.setAlpha(45);
+            appendRoundedRect(vertices, item.scrollbarTrack(), ScrollbarWidth / 2.0,
+                              scrollbar.rgba());
+            scrollbar.setAlpha(item.m_scrollbarDrag ? 200 : 130);
+            appendRoundedRect(vertices, item.scrollbarThumb(), ScrollbarWidth / 2.0,
+                              scrollbar.rgba());
+        }
+    }
+    setVertexColorGeometry(overNode, vertices);
+}
+
+void TerminalItem::TerminalRenderState::buildPlaceholder(TerminalItem& item,
+                                                         QQuickWindow& window)
+{
+    const QString text = item.m_session ? QStringLiteral("终端") : QStringLiteral("终端未启动");
+    const QSizeF size = item.size();
+    const bool dark = item.m_dark;
+    if (placeholderActive && placeholderText == text && placeholderDark == dark
+        && qFuzzyCompare(placeholderDpr, dpr) && placeholderSize == size
+        && placeholderNode->texture())
+        return;
+
+    const int pixelWidth = qMax(1, int(std::ceil(size.width() * dpr)));
+    const int pixelHeight = qMax(1, int(std::ceil(size.height() * dpr)));
+    QImage image(pixelWidth, pixelHeight, QImage::Format_RGBA8888_Premultiplied);
+    image.fill(terminalBackground(dark));
+    {
+        QPainter painter(&image);
+        painter.scale(dpr, dpr);
+        painter.setFont(item.m_font);
+        painter.setPen(terminalPlaceholder(dark));
+        painter.drawText(QRectF(QPointF(0, 0), size), Qt::AlignCenter, text);
+    }
+    QSGTexture* texture = window.createTextureFromImage(image);
+    if (!texture) {
+        placeholderNode->setRect(QRectF());
+        return;
+    }
+    placeholderNode->setTexture(texture);
+    placeholderNode->setRect(QRectF(QPointF(0, 0), size));
+    placeholderNode->setFiltering(QSGTexture::Linear);
+    placeholderActive = true;
+    placeholderText = text;
+    placeholderDark = dark;
+    placeholderDpr = dpr;
+    placeholderSize = size;
+}
+
+bool TerminalItem::TerminalRenderState::updateTexture(QQuickWindow& window)
+{
+    if (!atlasDirty)
+        return glyphTexture != nullptr;
+    QRhi* rhi = window.rhi();
+    if (!rhi)
+        return false;
+    if (!glyphTexture || glyphTexture->textureSize() != atlas.size()) {
+        auto* texture = new TerminalGlyphTexture(rhi, atlas);
+        if (!texture->valid()) {
+            delete texture;
+            return false;
+        }
+        if (glyphTexture)
+            glyphTexture->deleteLater();
+        glyphTexture = texture;
+        glyphMaterial->setTexture(glyphTexture);
+    } else if (fullUpload) {
+        glyphTexture->setImage(atlas);
+    } else {
+        glyphTexture->setImageRegions(atlas, pendingUploads);
+    }
+    pendingUploads.clear();
+    fullUpload = false;
+    atlasDirty = false;
+    return true;
+}
+
+void TerminalItem::TerminalRenderState::sync(TerminalItem& item, QQuickWindow& window,
+                                             QSGNode* root)
+{
+    const qreal currentDpr = window.effectiveDevicePixelRatio();
+    if (!qFuzzyCompare(currentDpr, dpr) || item.m_fontRevision != fontRevision)
+        resetGlyphState(item, currentDpr);
+
+    const bool placeholder = !item.m_hasFrame || item.m_cols <= 0 || item.m_rows <= 0;
+    if (placeholder) {
+        clearVertexGeometry(underNode);
+        clearVertexGeometry(overNode);
+        clearGlyphGeometry(preeditNode);
+        for (QSGGeometryNode* node : rowNodes)
+            clearGlyphGeometry(node);
+        buildPlaceholder(item, window);
+        item.m_allRowsDirty = true;
+        if (!item.m_rowDirty.isEmpty())
+            item.m_rowDirty.fill(0);
+        return;
+    }
+
+    if (placeholderActive || !placeholderNode->rect().isEmpty()
+        || !placeholderNode->texture()) {
+        placeholderNode->setRect(QRectF());
+        QImage blank(1, 1, QImage::Format_RGBA8888_Premultiplied);
+        blank.fill(Qt::transparent);
+        placeholderNode->setTexture(window.createTextureFromImage(blank));
+        placeholderActive = false;
+        placeholderText.clear();
+        placeholderSize = QSizeF();
+    }
+
+    ensureRowNodes(item, root);
+    if (cols != item.m_cols || rows != item.m_rows) {
+        cols = item.m_cols;
+        rows = item.m_rows;
+        item.m_allRowsDirty = true;
+    }
+    if (item.m_rowDirty.size() != item.m_rows)
+        item.m_rowDirty.resize(item.m_rows);
+
+    bool rebuild = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool atlasReset = false;
+        for (int row = 0; row < item.m_rows; ++row) {
+            const bool dirty = item.m_allRowsDirty
+                || (row < item.m_rowDirty.size() && item.m_rowDirty[row] != 0);
+            if (!dirty)
+                continue;
+            QVector<GlyphVertex> vertices;
+            if (!buildRow(item, row, vertices)) {
+                atlasReset = true;
+                break;
+            }
+            setGlyphGeometry(rowNodes[row], vertices);
+        }
+        if (!atlasReset) {
+            rebuild = false;
+            break;
+        }
+        rebuild = true;
+        item.m_allRowsDirty = true;
+        item.m_rowDirty.fill(1);
+    }
+    if (rebuild) {
+        for (QSGGeometryNode* node : rowNodes)
+            clearGlyphGeometry(node);
+    }
+
+    buildUnder(item);
+    if (!buildPreedit(item)) {
+        // The preedit string introduced a glyph that reset the atlas after the
+        // rows were built; drop the stale row UVs and rebuild next update.
+        for (QSGGeometryNode* node : rowNodes)
+            clearGlyphGeometry(node);
+        item.m_allRowsDirty = true;
+        item.m_rowDirty.fill(1);
+        rebuild = true;
+    }
+    buildOver(item);
+    if (!updateTexture(window)) {
+        item.m_allRowsDirty = true;
+        item.m_rowDirty.fill(1);
+        rebuild = true;
+    }
+
+    if (rebuild) {
+        QTimer::singleShot(0, &item, [ptr = QPointer<TerminalItem>(&item)] {
+            if (ptr)
+                ptr->update();
+        });
+    } else {
+        item.m_allRowsDirty = false;
+        item.m_rowDirty.fill(0);
+    }
+}
+
+TerminalItem::TerminalItem(QQuickItem* parent)
+    : QQuickItem(parent)
+{
+    setFlag(ItemHasContents, true);
+    initTerminalShaderResources();
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     setAcceptHoverEvents(true);
     setFlag(ItemAcceptsInputMethod, true);
@@ -311,12 +1260,12 @@ TerminalItem::TerminalItem(QQuickItem* parent)
     // which is the instance the grid is measured from. Bold cells raise the
     // same axis to 700 in `styleFont` instead of padding the face with a
     // synthetic embolden.
-    // The terminal paints through QPainter, not the scene graph's text path.
-    // Hinted glyphs snap their stems to the pixel grid, which reads as
-    // "no antialiasing" next to unhinted renderers; Zed's terminal draws
-    // unhinted with grayscale coverage, so the grid asks for the same and
-    // lets the rasteriser antialias every edge (supersedes the earlier
-    // PreferVerticalHinting note).
+    // Glyphs are rasterised once per (codepoint, style, size) into the glyph
+    // atlas with QPainter; hinted glyphs snap their stems to the pixel grid,
+    // which reads as "no antialiasing" next to unhinted renderers. Zed's
+    // terminal draws unhinted with grayscale coverage, so the grid asks for
+    // the same and lets the rasteriser antialias every edge (supersedes the
+    // earlier PreferVerticalHinting note).
     m_font.setHintingPreference(QFont::PreferNoHinting);
     measureCells();
 
@@ -353,6 +1302,8 @@ void TerminalItem::setSession(QObject* session)
     // The previous session's grid size says nothing about this one; the size
     // is re-sent so a session bound after a tab switch still learns it.
     m_hasFrame = false;
+    m_allRowsDirty = true;
+    m_rowDirty.clear();
     m_lastCols = -1;
     m_lastRows = -1;
     clearSelection();
@@ -367,7 +1318,8 @@ void TerminalItem::setDark(bool dark)
     m_dark = dark;
     emit darkChanged();
     // The cells carry their colours, so the light/dark palette is picked when
-    // the frame is pulled — a repaint alone would keep the old theme's cells.
+    // the frame is pulled — a redraw alone would keep the old theme's cells.
+    markAllRowsDirty();
     refresh();
 }
 
@@ -388,6 +1340,8 @@ void TerminalItem::setFontSize(int size)
     m_fallbackFamilies.clear();
     m_fallbackCandidates.clear();
     measureCells();
+    ++m_fontRevision;
+    markAllRowsDirty();
     applySizeToSession();
     emit fontChanged();
     update();
@@ -400,6 +1354,8 @@ void TerminalItem::setLineHeight(qreal factor)
         return;
     m_lineHeight = clamped;
     measureCells();
+    ++m_fontRevision;
+    markAllRowsDirty();
     applySizeToSession();
     emit fontChanged();
     update();
@@ -421,6 +1377,8 @@ void TerminalItem::setFontFamily(const QString& family)
     m_fallbackFamilies.clear();
     m_fallbackCandidates.clear();
     measureCells();
+    ++m_fontRevision;
+    markAllRowsDirty();
     applySizeToSession();
     emit fontChanged();
     update();
@@ -485,6 +1443,8 @@ void TerminalItem::refresh()
         m_historySize = 0;
         m_displayOffset = 0;
         m_searchRects.clear();
+        m_allRowsDirty = true;
+        m_rowDirty.clear();
         clearSelection();
         update();
         return;
@@ -512,6 +1472,8 @@ void TerminalItem::refresh()
             m_historySize = 0;
             m_displayOffset = 0;
             m_cursorVisible = false;
+            m_allRowsDirty = true;
+            m_rowDirty.clear();
             clearSelection();
         }
     } else if (!pulled) {
@@ -522,10 +1484,12 @@ void TerminalItem::refresh()
         m_historySize = 0;
         m_displayOffset = 0;
         m_cursorVisible = false;
+        m_allRowsDirty = true;
+        m_rowDirty.clear();
         clearSelection();
     }
-    // A full frame repaints everything; a shift frame moved every row, so it
-    // does too — its savings were on the bridge, not in the damage region.
+    // Full and shift frames mark every row; dirty-row patches mark only the
+    // rows they carry, so the scene graph rebuilds just those row geometries.
     update();
 }
 
@@ -588,6 +1552,7 @@ bool TerminalItem::decodeFrame(const QList<quint8>& frame)
             target[index].flags = cell[12];
             cell += FrameCell;
         }
+        markAllRowsDirty();
         clearSelection();
     } else if (kind == 2) {
         // Dirty-row patch: `count` rows, each `u16 row` + `cols` cells.
@@ -609,6 +1574,7 @@ bool TerminalItem::decodeFrame(const QList<quint8>& frame)
                 target[c].flags = cursor[12];
                 cursor += FrameCell;
             }
+            markRowDirty(rowIndex);
         }
     } else {
         if (kind != 0 || count != 0)
@@ -629,6 +1595,7 @@ bool TerminalItem::decodeFrame(const QList<quint8>& frame)
             target.flags = cell[12];
             cell += FrameCell;
         }
+        markAllRowsDirty();
     }
 
     m_cursorCol = readU16(data + 9);
@@ -643,169 +1610,79 @@ bool TerminalItem::decodeFrame(const QList<quint8>& frame)
 }
 
 
-void TerminalItem::paint(QPainter* painter)
+void TerminalItem::markAllRowsDirty()
 {
-    painter->fillRect(boundingRect(), terminalBackground(m_dark));
+    m_allRowsDirty = true;
+    if (m_rowDirty.size() != m_rows)
+        m_rowDirty.resize(m_rows);
+    m_rowDirty.fill(1);
+}
 
-    if (!m_hasFrame || m_cols <= 0 || m_rows <= 0) {
-        painter->setPen(terminalPlaceholder(m_dark));
-        painter->drawText(boundingRect(), Qt::AlignCenter,
-                          m_session ? QStringLiteral("终端") : QStringLiteral("终端未启动"));
+void TerminalItem::markRowDirty(int row)
+{
+    if (row < 0 || row >= m_rows)
         return;
-    }
+    if (m_rowDirty.size() != m_rows)
+        m_rowDirty.resize(m_rows);
+    m_rowDirty[row] = 1;
+}
 
-    // Backgrounds first, merged into horizontal runs.
-    for (int row = 0; row < m_rows; ++row) {
-        const qreal y = row * m_cellHeight;
-        int column = 0;
-        while (column < m_cols) {
-            const QRgb background = cellAt(row, column).bg;
-            const int start = column;
-            while (column < m_cols && cellAt(row, column).bg == background)
-                ++column;
-            painter->fillRect(QRectF(start * m_cellWidth, y, (column - start) * m_cellWidth,
-                                     m_cellHeight),
-                              QColor::fromRgba(background));
-        }
+QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
+{
+    QQuickWindow* quickWindow = window();
+    if (!quickWindow)
+        return oldNode;
+    QSGNode* root = oldNode;
+    if (!root) {
+        root = new QSGNode;
+        if (m_render)
+            releaseResources();
     }
-
-    if (hasSelection()) {
-        int firstRow, firstColumn, lastRow, lastColumn;
-        selectionBounds(firstRow, firstColumn, lastRow, lastColumn);
-        QColor highlight = terminalAccent(m_dark);
-        highlight.setAlpha(70);
-        for (int row = firstRow; row <= lastRow && row < m_rows; ++row) {
-            if (row < 0)
-                continue;
-            const int start = row == firstRow ? firstColumn : 0;
-            const int end = row == lastRow ? lastColumn : m_cols - 1;
-            painter->fillRect(QRectF(start * m_cellWidth, row * m_cellHeight,
-                                     (end - start + 1) * m_cellWidth, m_cellHeight),
-                              highlight);
-        }
+    if (!m_render) {
+        m_render = std::make_unique<TerminalRenderState>();
+        m_render->create(root);
     }
+    m_render->sync(*this, *quickWindow, root);
+    return root;
+}
 
-    // Search highlights sit under the text as well, lighter than the
-    // selection so both remain readable when they overlap.
-    if (!m_searchRects.isEmpty()) {
-        QColor match = terminalAccent(m_dark);
-        match.setAlpha(40);
-        for (const SearchRect& rect : m_searchRects) {
-            if (rect.row >= m_rows || rect.column >= m_cols)
-                continue;
-            const int columns = qMin(int(rect.columns), m_cols - rect.column);
-            painter->fillRect(QRectF(rect.column * m_cellWidth, rect.row * m_cellHeight,
-                                     columns * m_cellWidth, m_cellHeight),
-                              match);
-        }
+void TerminalItem::releaseResources()
+{
+    if (!m_render)
+        return;
+    if (m_render->glyphTexture) {
+        delete m_render->glyphTexture;
+        m_render->glyphTexture = nullptr;
     }
-
-    // Then text, one drawText per style/colour/font run.
-    const quint8 styleMask = FlagBold | FlagItalic | FlagUnderline | FlagStrikeout | FlagHidden;
-    for (int row = 0; row < m_rows; ++row) {
-        const qreal y = row * m_cellHeight;
-        int column = 0;
-        while (column < m_cols) {
-            const TerminalCell& first = cellAt(row, column);
-            if (first.flags & FlagSpacer) {
-                ++column;
-                continue;
-            }
-            const QString firstFamily = fallbackFamily(first.ch);
-            if (first.flags & FlagWide) {
-                painter->setFont(cellFont(first.flags, firstFamily));
-                painter->setPen(colour(first.fg));
-                drawCellText(painter,
-                             QRectF(column * m_cellWidth, y, m_cellWidth * 2.0, m_cellHeight),
-                             character(first.ch), primaryGlyph(first.ch));
-                column += 2;
-                continue;
-            }
-
-            const quint8 style = first.flags & styleMask;
-            const QRgb foreground = first.fg;
-            const int start = column;
-            QString text;
-            bool primaryRun = true;
-            while (column < m_cols) {
-                const TerminalCell& cell = cellAt(row, column);
-                if (cell.flags & (FlagSpacer | FlagWide))
-                    break;
-                if ((cell.flags & styleMask) != style || cell.fg != foreground)
-                    break;
-                if (fallbackFamily(cell.ch) != firstFamily)
-                    break;
-                if (primaryRun && !primaryGlyph(cell.ch))
-                    primaryRun = false;
-                text.append(character(cell.ch));
-                ++column;
-            }
-            if (text.isEmpty()) {
-                ++column;
-                continue;
-            }
-            painter->setFont(cellFont(style, firstFamily));
-            painter->setPen(colour(foreground));
-            drawCellText(painter,
-                         QRectF(start * m_cellWidth, y, (column - start) * m_cellWidth, m_cellHeight),
-                         text, primaryRun);
-        }
+    if (m_render->glyphMaterial) {
+        delete m_render->glyphMaterial;
+        m_render->glyphMaterial = nullptr;
     }
+    m_render.reset();
+}
 
-    if (!m_preedit.isEmpty()) {
-        const QRectF at(m_cursorCol * m_cellWidth, m_cursorRow * m_cellHeight,
-                        m_cellWidth * qMax(1, m_preedit.size()), m_cellHeight);
-        painter->setPen(terminalInk(m_dark));
-        painter->drawText(at, Qt::TextSingleLine | Qt::AlignLeft | Qt::AlignVCenter, m_preedit);
-        painter->drawLine(at.bottomLeft(), at.bottomRight());
-    }
+TerminalItem::~TerminalItem()
+{
+    if (m_render)
+        releaseResources();
+}
 
-    const bool drawCursor = m_cursorVisible && (!hasActiveFocus() || m_blinkOn);
-    if (drawCursor) {
-        // The cursor covers the glyph height, not the spaced cell: with a
-        // generous line height the cell is taller than the text and a
-        // full-cell cursor reads as a mis-sized block. Zed draws the cursor
-        // at the text height, centred in the row.
-        const qreal glyphHeight = m_ascent + m_descent;
-        const qreal glyphTop
-            = m_cursorRow * m_cellHeight + (m_cellHeight - glyphHeight) / 2.0;
-        const QRectF cursor(m_cursorCol * m_cellWidth, glyphTop, m_cellWidth, glyphHeight);
-        const QColor accent = terminalAccent(m_dark);
-        switch (m_cursorShape) {
-        case 1: // underline
-            painter->fillRect(QRectF(cursor.left(), cursor.bottom() - 2.0, cursor.width(), 2.0),
-                              accent);
-            break;
-        case 2: // beam
-            painter->fillRect(QRectF(cursor.left(), cursor.top(), 2.0, cursor.height()), accent);
-            break;
-        default: {
-            QColor fill = accent;
-            fill.setAlpha(80);
-            painter->fillRect(cursor, fill);
-            painter->setPen(accent);
-            painter->drawRect(cursor.adjusted(0.5, 0.5, -0.5, -0.5));
-            break;
-        }
-        }
-    }
-
-    if (scrollbarVisible()) {
-        painter->setPen(Qt::NoPen);
-        QColor scrollbar = terminalPlaceholder(m_dark);
-        scrollbar.setAlpha(45);
-        painter->setBrush(scrollbar);
-        painter->drawRoundedRect(scrollbarTrack(), ScrollbarWidth / 2.0, ScrollbarWidth / 2.0);
-        scrollbar.setAlpha(m_scrollbarDrag ? 200 : 130);
-        painter->setBrush(scrollbar);
-        painter->drawRoundedRect(scrollbarThumb(), ScrollbarWidth / 2.0, ScrollbarWidth / 2.0);
-    }
+QFont TerminalItem::glyphFont(quint8 flags, const QString& family) const
+{
+    QFont font = m_font;
+    const bool bold = (flags & FlagBold) != 0;
+    font.setBold(bold);
+    font.setItalic((flags & FlagItalic) != 0);
+    font.setVariableAxis(QFont::Tag("wght"), bold ? 700.0f : 400.0f);
+    if (!family.isEmpty())
+        font.setFamilies({ family });
+    return font;
 }
 
 void TerminalItem::keyPressEvent(QKeyEvent* event)
 {
     if (!m_session) {
-        QQuickPaintedItem::keyPressEvent(event);
+        QQuickItem::keyPressEvent(event);
         return;
     }
 
@@ -871,14 +1748,14 @@ void TerminalItem::keyPressEvent(QKeyEvent* event)
 void TerminalItem::keyReleaseEvent(QKeyEvent* event)
 {
     if (!m_session || event->modifiers().testFlag(Qt::MetaModifier)) {
-        QQuickPaintedItem::keyReleaseEvent(event);
+        QQuickItem::keyReleaseEvent(event);
         return;
     }
     if (sendKeyEvent(0, event)) { // RELEASE
         event->accept();
         return;
     }
-    QQuickPaintedItem::keyReleaseEvent(event);
+    QQuickItem::keyReleaseEvent(event);
 }
 
 void TerminalItem::inputMethodEvent(QInputMethodEvent* event)
@@ -901,7 +1778,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImHints:
         return int(Qt::ImhNoPredictiveText);
     default:
-        return QQuickPaintedItem::inputMethodQuery(query);
+        return QQuickItem::inputMethodQuery(query);
     }
 }
 
@@ -1039,7 +1916,7 @@ void TerminalItem::mouseMoveEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    QQuickPaintedItem::mouseMoveEvent(event);
+    QQuickItem::mouseMoveEvent(event);
 }
 
 void TerminalItem::mouseReleaseEvent(QMouseEvent* event)
@@ -1073,7 +1950,7 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    QQuickPaintedItem::mouseReleaseEvent(event);
+    QQuickItem::mouseReleaseEvent(event);
 }
 
 void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event)
@@ -1085,7 +1962,7 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    QQuickPaintedItem::mouseDoubleClickEvent(event);
+    QQuickItem::mouseDoubleClickEvent(event);
 }
 
 void TerminalItem::hoverMoveEvent(QHoverEvent* event)
@@ -1094,12 +1971,12 @@ void TerminalItem::hoverMoveEvent(QHoverEvent* event)
         && isMouseTracking()) {
         sendMouseEvent(2, -1, event->modifiers(), event->position(), false);
     }
-    QQuickPaintedItem::hoverMoveEvent(event);
+    QQuickItem::hoverMoveEvent(event);
 }
 
 void TerminalItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
 {
-    QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
     measureCells();
     applySizeToSession();
     update();
@@ -1107,7 +1984,7 @@ void TerminalItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGe
 
 void TerminalItem::focusInEvent(QFocusEvent* event)
 {
-    QQuickPaintedItem::focusInEvent(event);
+    QQuickItem::focusInEvent(event);
     QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
     if (m_session)
         QMetaObject::invokeMethod(m_session.data(), "sendFocus", Q_ARG(bool, true));
@@ -1115,7 +1992,7 @@ void TerminalItem::focusInEvent(QFocusEvent* event)
 
 void TerminalItem::focusOutEvent(QFocusEvent* event)
 {
-    QQuickPaintedItem::focusOutEvent(event);
+    QQuickItem::focusOutEvent(event);
     m_preedit.clear();
     if (m_session)
         QMetaObject::invokeMethod(m_session.data(), "sendFocus", Q_ARG(bool, false));

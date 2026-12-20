@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 5 轮）：终端 GPU 渲染、视频硬解与元数据批处理
 
-> **日期：2026-12-20 · 基线：`8df5855` · 状态：机会清单（审计稿，未实施）**
+> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；其余仍为待实施机会**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–4 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -9,8 +9,8 @@
 > [`linux-performance-opportunities-round4.md`](linux-performance-opportunities-round4.md)）
 > 尚未覆盖、且能继续榨取 Linux 平台性能的方向。本轮重点是**原生 GPU API**
 > （Qt Quick 场景图 / QRhi 与原生纹理导入）和 **Linux 7.3 内核的批量元数据接口**。
-> 每一项先记录现状与根因，再列优化方案和验收方法；本文只做规划，未改代码、未跑新基准，
-> 所有收益均为结构性判断，落地前按仓库惯例补 A/B 实测。
+> 每一项先记录现状与根因，再列优化方案和验收方法；除 §6 记录的 P0-1 实施与
+> 独立 harness 实测外，其余仍为规划，落地前按仓库惯例补 A/B 实测。
 >
 > 走查环境：AMD Ryzen 9 7940H（8C/16T，Radeon 780M）、Arch Linux、内核
 > `7.3.9-2-cachyos`、Qt 6.12.1。本机 `gst-inspect-1.0` 可见 `va` 插件的
@@ -23,7 +23,7 @@
 
 | 优先级 | 项目 | 主要位置 | 结论 |
 |---|---|---|---|
-| **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **待实施**：字形图集 + 实例化四边形 + 脏行顶点更新，迁到 `QSGRenderNode` / `QQuickRhiItem`（Qt 6.7+）或自定义 `QSGMaterial`；先可 A/B `setRenderTarget(FramebufferObject)`（仅 OpenGL） |
+| **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **已实施并实测（§6）**：迁到 `QQuickItem` + 场景图节点（顶点色四边形、逐行字形节点共享图集、QRhi 纹理部分上传）；空闲闪烁 CPU 0.139 → 0.011 s，16 ms 脏行更新 CPU 3.82 → 0.31 s（独立 harness） |
 | **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **待实施**：VA-API / Vulkan Video / NVDEC 解码；缩略图直出 BGRA 进 DAE1 缓存；预览用 DMA-BUF 经 `QSGOpenGLTexture` / `QSGVulkanTexture` 零拷贝导入 |
 | **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **待实施**：`IORING_OP_STATX` / `IORING_OP_GETDENTS` 批量提交；默认按名排序时先发 `d_type` 行、后台补元数据；先在裸机实测，参考 `completion-io.md` 的重开条件 |
 | **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **待实施**：C++ 直接 `mmap` DAE1 文件并包装 `QImage`；CPU 缩放先测 SIMD 方案，网格缩略图不做 GPU 全图上传 |
@@ -334,8 +334,60 @@
   `DAE_PNG_THUMB_BENCH` / `reports_png_thumbnail_decode_cost`；1,200 张图片网格
   重启/滚动基准。
 - 终端：`reports_the_cost_of_streaming_terminal_output`（PTY 吞吐）；
-  新增/临时 harness 量单帧 `paint` 与 `QSG_RENDER_TIMING=1`。
+  §6 的独立 harness（旧 `QQuickPaintedItem` 对场景图实现）量空闲闪烁与脏行更新 CPU，
+  应用内用 `QSG_RENDER_TIMING=1` 复核。
 - 启动与渲染：`DAE_STARTUP_PERF=1`、`QSG_RENDER_TIMING=1`、`QSG_INFO=1`。
 - 测试：改动 Rust 时 `cargo test -p dae-core --lib --release` 对应模块与
   `cargo test -p dae-qt --lib`；C++ bridge 随 `dae-qt` 编译；像素/渲染改动附截图或
   逐字节对比记录。
+
+## 6. P0-1 实施与实测记录（2026-12-20）
+
+**改动**：
+
+- `crates/dae-qt/cpp/terminal_item.h` / `terminal_item.cpp`：`TerminalItem` 从
+  `QQuickPaintedItem` 改为 `QQuickItem`，删除 `paint(QPainter*)`，改用
+  `updatePaintNode` 维护场景图节点：
+  - 背景、选区、搜索高亮、下划线/删除线、光标、滚动条用
+    `QSGGeometryNode` + `QSGVertexColorMaterial`（预乘顶点色；圆角滚动条用三角形扇）；
+  - 每个终端行一个 `QSGGeometryNode`，共享自定义 `TerminalGlyphMaterial` 与字形图集
+    纹理；字形按 `(codepoint, bold/italic, cells, fallback family, dpr)` 用 QPainter
+    只栅格化一次，图集 1024²（DPR > 2 时 2048²），带 1 px 透明边距；
+  - 自定义 `QSGTexture`（`QSGDynamicTexture` 子类）持有 `QRhiTexture`，在
+    `commitTextureOperations` 里通过 `QRhiResourceUpdateBatch` 上传；初始/重置上传整张
+    图集，后续新增字形只上传新增 tile 区域；
+  - 帧格式原有的 full / shift / dirty-row 信息驱动 `m_rowDirty`：脏行补丁只重建对应
+    行的字形几何，光标闪烁只重建 `overNode` 的小几何；预编辑文本走共享图集的独立节点；
+  - 占位状态（无 session / 无帧）用 `QSGSimpleTextureNode` 缓存一张带文字的 QImage，
+    切到内容态时换为 1×1 透明纹理避免空纹理警告；
+  - 字体/DPR/网格尺寸变化会重置图集并标记全行重建；图集满时重置并重试一次。
+- `crates/dae-qt/cpp/shaders/terminal.vert` / `terminal.frag` 与构建期 `.qsb`：
+  顶点着色器用 `qsb --qt6 --batchable` 烘焙（场景图批处理需要重写器插入的
+  `_qt_order` 属性；不带该变体时管线构建报 “No rewriter-inserted attribute found”
+  并跳过绘制），片段着色器采样图集 alpha 并乘预乘顶点色；`crates/dae-qt/build.rs`
+  在构建期找 `qsb`/`rcc`（支持 `DAE_QSB`/`DAE_RCC` 覆写与提交的 `.qsb` 回退），
+  把两个 `.qsb` 编成 `/dae-terminal` Qt 资源，并补充版本化 Qt RHI 头文件路径。
+- 保留 `terminal.rs` 的帧格式与桥接协议不变；没有新增运行时依赖。
+
+**实测**（独立 harness：同一份 FakeSession 与 QML，Wayland，Qt 6.12.1，
+1271×1394 逻辑像素 @1.5 DPR、163×61 网格，`-O2` 编译；对比 `HEAD` 的
+`QQuickPaintedItem` 实现与新实现，测量窗口 0.7–5.0 s 的进程 CPU）：
+
+| 场景 | 旧 `QQuickPaintedItem` | 新场景图实现 | 变化 |
+|---|---:|---:|---:|
+| 空闲聚焦、光标 530 ms 闪烁（4.3 s 窗口） | 0.138–0.140 s | **0.011 s** | **−92%（约 12.6×）** |
+| 每 16 ms 一次脏行补丁（4.3 s 窗口，约 269 帧） | 3.788–3.845 s | **0.307–0.317 s** | **−92%（约 12.3×）** |
+
+harness 仅代表绘制路径的 CPU 差异，不含应用其他线程；PTY 读取/网格解析成本
+仍按 `listing-shell-costs.md` §10.5 单独计量。
+
+**正确性与界面验证**：
+
+- 独立 harness 截图核对：ASCII、CJK、粗体/斜体、下划线/删除线、宽字符、
+  Nerd Font PUA 图标、制表符、块状光标、脏行补丁、无 session 的占位文案
+  “终端未启动”，以及占位 ↔ 内容切换均正常；Qt 消息处理器无警告；
+- `cargo check -p dae-qt`、`cargo build -p dae-app` 通过；隔离 `XDG_*` 启动
+  `target/debug/dae /tmp` 到首帧正常（`first-frame 2242.33 ms`，未在应用内打开终端
+  面板做整机 A/B）；
+- 未在 Windows/macOS 上编译或运行验证；`build.rs` 的 `qsb`/`rcc`/RHI 头文件查找
+  按 Qt 6 的版本化头文件布局与已提交 `.qsb` 回退实现。

@@ -31,6 +31,134 @@ fn query(qmake_bin: &Path, key: &str) -> Option<PathBuf> {
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
+fn find_tool(qmake_bin: &Path, override_var: &str, name: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(override_var) {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    for key in [
+        "QT_INSTALL_BINS",
+        "QT_HOST_BINS",
+        "QT_INSTALL_LIBEXECS",
+        "QT_HOST_LIBEXECS",
+    ] {
+        if let Some(dir) = query(qmake_bin, key) {
+            for candidate in [dir.join(name), dir.join(format!("{name}.exe"))] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    which(name).or_else(|| which(&format!("{name}.exe")))
+}
+
+/// Qt 6 keeps the RHI headers under a versioned include root (`QtGui/<ver>/QtGui/rhi`).
+/// The private QPA lookup on Linux already adds it; add it explicitly for every
+/// platform because the terminal glyph texture uses `QRhiTexture`.
+fn find_rhi_include(headers: &Path, libs: &Path) -> Option<PathBuf> {
+    let gui = headers.join("QtGui");
+    if gui.join("rhi").join("qrhi.h").is_file() {
+        return Some(gui);
+    }
+    if let Ok(entries) = std::fs::read_dir(&gui) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("QtGui");
+            if candidate.join("rhi").join("qrhi.h").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for root in [headers, libs] {
+        for candidate in [
+            root.join("QtGui.framework").join("Headers"),
+            root.join("QtGui.framework")
+                .join("Versions")
+                .join("A")
+                .join("Headers"),
+        ] {
+            if candidate.join("rhi").join("qrhi.h").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Bakes the terminal glyph shaders with `qsb` (falling back to the committed
+/// `.qsb` files) and compiles them into a Qt resource with `rcc`, so the C++
+/// bridge can load them through `QSGMaterialShader::setShaderFileName`.
+fn bake_terminal_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
+    println!("cargo:rerun-if-env-changed=DAE_QSB");
+    println!("cargo:rerun-if-env-changed=DAE_RCC");
+    let qsb = find_tool(qmake_bin, "DAE_QSB", "qsb");
+    let shader_dir = out_dir.join("terminal_shaders");
+    std::fs::create_dir_all(&shader_dir).expect("create terminal shader output dir");
+
+    let mut qrc = String::from("<RCC>\n  <qresource prefix=\"/dae-terminal\">\n");
+    for name in ["terminal.vert", "terminal.frag"] {
+        let source = format!("cpp/shaders/{name}");
+        println!("cargo:rerun-if-changed={source}");
+        let input = PathBuf::from(&source);
+        let output = shader_dir.join(format!("{name}.qsb"));
+        match &qsb {
+            Some(tool) => {
+                let mut command = Command::new(tool);
+                command.arg("--qt6");
+                // The scene graph batches custom-material geometry and expects
+                // the vertex shader to carry its rewriter-inserted `_qt_order`
+                // attribute. Without this variant every pipeline build fails
+                // with "No rewriter-inserted attribute found".
+                if name.ends_with(".vert") {
+                    command.arg("--batchable");
+                }
+                let status = command
+                    .arg(&input)
+                    .arg("-o")
+                    .arg(&output)
+                    .status()
+                    .unwrap_or_else(|error| panic!("failed to run qsb on {source}: {error}"));
+                assert!(status.success(), "qsb failed on {source}");
+            }
+            None => {
+                let committed = PathBuf::from(format!("cpp/shaders/{name}.qsb"));
+                println!("cargo:rerun-if-changed={}", committed.display());
+                assert!(
+                    committed.is_file(),
+                    "qsb was not found (install Qt Shader Tools or set DAE_QSB) and {} is not committed",
+                    committed.display()
+                );
+                std::fs::copy(&committed, &output).expect("copy committed terminal shader");
+            }
+        }
+        let path = output.to_string_lossy().replace('\\', "/");
+        let escaped = path
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        qrc.push_str(&format!("    <file alias=\"{name}.qsb\">{escaped}</file>\n"));
+    }
+    qrc.push_str("  </qresource>\n</RCC>\n");
+    let qrc_path = shader_dir.join("terminal_shaders.qrc");
+    std::fs::write(&qrc_path, qrc).expect("write terminal shaders qrc");
+
+    let rcc = find_tool(qmake_bin, "DAE_RCC", "rcc")
+        .expect("Qt rcc was not found (set QMAKE or DAE_RCC)");
+    let output = out_dir.join("qrc_dae_terminal_shaders.cpp");
+    let status = Command::new(&rcc)
+        .arg("--name")
+        .arg("dae_terminal_shaders")
+        .arg("-o")
+        .arg(&output)
+        .arg(&qrc_path)
+        .status()
+        .unwrap_or_else(|error| panic!("failed to run rcc on terminal shaders: {error}"));
+    assert!(status.success(), "rcc failed on terminal shaders");
+    output
+}
+
 fn find_moc(qmake_bin: &Path) -> PathBuf {
     let exe = if cfg!(windows) { "moc.exe" } else { "moc" };
     for key in [
@@ -180,6 +308,7 @@ fn main() {
         .expect("qmake -query QT_INSTALL_LIBS failed");
     let moc = find_moc(&qmake_bin);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let terminal_shaders = bake_terminal_shaders(&out_dir, &qmake_bin);
 
     let moc_headers = ["cpp/activation.h", "cpp/m3_items.h", "cpp/terminal_item.h"];
     let mut moc_outputs = Vec::with_capacity(moc_headers.len());
@@ -287,6 +416,12 @@ fn main() {
     #[cfg(target_os = "macos")]
     build.flag("-F").flag(libs.to_string_lossy().as_ref());
 
+    if let Some(rhi_include) = find_rhi_include(&headers, &libs) {
+        build.include(rhi_include);
+    } else {
+        panic!("Qt RHI headers (rhi/qrhi.h) were not found under {}", headers.display());
+    }
+
     #[cfg(target_os = "linux")]
     if let Some(private_include) = qt_private_gui_include(&headers) {
         if let Some(version_dir) = private_include.parent() {
@@ -312,6 +447,7 @@ fn main() {
     for moc_out in &moc_outputs {
         build.file(moc_out);
     }
+    build.file(&terminal_shaders);
 
     apply_cxx_profile(&mut build);
 

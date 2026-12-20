@@ -1,10 +1,11 @@
 // The terminal's self-drawn grid.
 //
 // `libghostty-vt` owns the cells in Rust; this item receives a compact
-// frame (see `crates/dae-qt/src/terminal.rs`) and paints it with QPainter.
-// Painting is deliberately cell-oriented: a monospaced grid, background runs,
-// then text runs with one style each, so a full screen costs a handful of calls
-// rather than one per character.
+// frame (see `crates/dae-qt/src/terminal.rs`) and draws it through the Qt
+// Quick scene graph: backgrounds/selection/cursor are vertex-coloured quads,
+// and glyphs are textured quads sampling a rasterised glyph atlas. Only rows
+// the frame says changed are rebuilt, so output and cursor blinking never
+// repaint or re-upload the whole terminal.
 
 #pragma once
 
@@ -20,12 +21,14 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
-#include <QQuickPaintedItem>
+#include <QQuickItem>
 #include <QRawFont>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 #include <QVector>
+
+#include <memory>
 
 #include <QtQml/qqml.h>
 
@@ -48,7 +51,7 @@ struct SearchRect
     quint16 columns = 0;
 };
 
-class TerminalItem : public QQuickPaintedItem
+class TerminalItem : public QQuickItem
 {
     Q_OBJECT
     Q_PROPERTY(QObject* session READ session WRITE setSession NOTIFY sessionChanged)
@@ -67,6 +70,7 @@ class TerminalItem : public QQuickPaintedItem
 
 public:
     explicit TerminalItem(QQuickItem* parent = nullptr);
+    ~TerminalItem() override;
 
     QObject* session() const { return m_session.data(); }
     void setSession(QObject* session);
@@ -88,8 +92,6 @@ public:
 
     int columns() const { return qMax(1, int(width() / m_cellWidth)); }
     int rows() const { return qMax(1, int(height() / m_cellHeight)); }
-
-    void paint(QPainter* painter) override;
 
 public slots:
     /// Pulls a new frame. The session's `updated` signal is connected here.
@@ -113,6 +115,8 @@ signals:
     void linkActivated(const QString& target, int line, int column);
 
 protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
+    void releaseResources() override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void inputMethodEvent(QInputMethodEvent* event) override;
@@ -138,8 +142,10 @@ private:
     static constexpr quint8 FlagSpacer = 1 << 7;
 
     bool decodeFrame(const QList<quint8>& frame);
-    /// Pulls and decodes the session's `searchRects` payload so `paint`
-    /// can highlight the matches on screen.
+    void markAllRowsDirty();
+    void markRowDirty(int row);
+    /// Pulls and decodes the session's `searchRects` payload so the scene
+    /// graph can highlight the matches on screen.
     void pullSearchRects();
     /// Matches the clicked row against the path/URL patterns and emits
     /// [`linkActivated`] on a hit.
@@ -155,6 +161,7 @@ private:
     void paste();
     QColor colour(QRgb argb) const;
     QFont styleFont(quint8 flags) const;
+    QFont glyphFont(quint8 flags, const QString& family) const;
     QFont cellFont(quint8 flags, const QString& family) const;
     const TerminalCell& cellAt(int row, int column) const;
 
@@ -230,6 +237,11 @@ private:
     /// character in its win32-input-mode record, as Windows does.
     QHash<int, quint16> m_win32ReleaseChars;
     bool m_hasFrame = false;
+    bool m_allRowsDirty = true;
+    QVector<quint8> m_rowDirty;
+    quint64 m_fontRevision = 1;
+    struct TerminalRenderState;
+    std::unique_ptr<TerminalRenderState> m_render;
     QTimer m_blink;
     bool m_blinkOn = true;
     QElapsedTimer m_lastRefresh;
