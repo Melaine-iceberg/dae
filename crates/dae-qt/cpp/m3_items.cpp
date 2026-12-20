@@ -45,25 +45,42 @@ struct Mesh
     void quad(int a, int b, int c, int d) { tri(a, b, c); tri(a, c, d); }
 };
 
-QSGGeometryNode *nodeFromMesh(const Mesh &mesh)
+/// Updates the scene-graph node for `mesh`, reusing `oldNode`'s geometry and
+/// material across animation frames and only rewriting the vertex/index data.
+QSGNode *updateMeshNode(QSGNode *oldNode, const Mesh &mesh)
 {
-    if (mesh.verts.isEmpty() || mesh.idx.isEmpty())
+    if (mesh.verts.isEmpty() || mesh.idx.isEmpty()) {
+        delete oldNode;
         return nullptr;
-    auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),
-                                     mesh.verts.size(), mesh.idx.size(),
-                                     QSGGeometry::UnsignedShortType);
-    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    }
+    auto *node = dynamic_cast<QSGGeometryNode *>(oldNode);
+    if (!node || !node->geometry()
+        || !dynamic_cast<QSGVertexColorMaterial *>(node->material())) {
+        delete oldNode;
+        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),
+                                         mesh.verts.size(), mesh.idx.size(),
+                                         QSGGeometry::UnsignedShortType);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        auto *material = new QSGVertexColorMaterial;
+        material->setFlag(QSGMaterial::Blending, true);
+        node = new QSGGeometryNode;
+        node->setGeometry(geometry);
+        node->setMaterial(material);
+        node->setFlag(QSGNode::OwnsGeometry, true);
+        node->setFlag(QSGNode::OwnsMaterial, true);
+    }
+    QSGGeometry *geometry = node->geometry();
+    if (geometry->vertexCount() != mesh.verts.size()
+        || geometry->indexCount() != mesh.idx.size()) {
+        geometry->allocate(mesh.verts.size(), mesh.idx.size());
+    }
     std::memcpy(geometry->vertexDataAsColoredPoint2D(), mesh.verts.constData(),
                 size_t(mesh.verts.size()) * sizeof(QSGGeometry::ColoredPoint2D));
     std::memcpy(geometry->indexDataAsUShort(), mesh.idx.constData(),
                 size_t(mesh.idx.size()) * sizeof(quint16));
-    auto *material = new QSGVertexColorMaterial;
-    material->setFlag(QSGMaterial::Blending, true);
-    auto *node = new QSGGeometryNode;
-    node->setGeometry(geometry);
-    node->setMaterial(material);
-    node->setFlag(QSGNode::OwnsGeometry, true);
-    node->setFlag(QSGNode::OwnsMaterial, true);
+    geometry->markVertexDataDirty();
+    geometry->markIndexDataDirty();
+    node->markDirty(QSGNode::DirtyGeometry);
     return node;
 }
 
@@ -345,9 +362,7 @@ QSGNode *M3ProgressItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         }
     }
 
-    QSGGeometryNode *node = nodeFromMesh(mesh);
-    delete oldNode;
-    return node;
+    return updateMeshNode(oldNode, mesh);
 }
 
 // ── M3LoaderItem ────────────────────────────────────────────────────────────
@@ -487,9 +502,7 @@ QSGNode *M3LoaderItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         mesh.quad(inRing[i], outRing[i], outRing[j], inRing[j]);
     }
 
-    QSGGeometryNode *node = nodeFromMesh(mesh);
-    delete oldNode;
-    return node;
+    return updateMeshNode(oldNode, mesh);
 }
 
 // ── ChromeTabShape ──────────────────────────────────────────────────────────
@@ -742,9 +755,7 @@ QSGNode *ChromeTabShape::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         }
     }
 
-    QSGGeometryNode *node = nodeFromMesh(mesh);
-    delete oldNode;
-    return node;
+    return updateMeshNode(oldNode, mesh);
 }
 
 // ── InkRippleItem ───────────────────────────────────────────────────────────
@@ -966,9 +977,7 @@ QSGNode *InkRippleItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         mesh.quad(inRing[i], outRing[i], outRing[j], inRing[j]);
     }
 
-    QSGGeometryNode *node = nodeFromMesh(mesh);
-    delete oldNode;
-    return node;
+    return updateMeshNode(oldNode, mesh);
 }
 
 // ── ChromeSpinnerItem ───────────────────────────────────────────────────────
@@ -1091,9 +1100,7 @@ QSGNode *ChromeSpinnerItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDat
     Mesh mesh;
     featheredStroke(mesh, arc, stroke + Feather, m_color);
 
-    QSGGeometryNode *node = nodeFromMesh(mesh);
-    delete oldNode;
-    return node;
+    return updateMeshNode(oldNode, mesh);
 }
 
 } // namespace dae_qt

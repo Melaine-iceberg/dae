@@ -15,9 +15,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// A fixed window bounds visibility latency even while writes continue. Events
-/// arriving inside the window accumulate names rather than replacing each other.
-const COALESCE_WINDOW: Duration = Duration::from_millis(75);
+/// A lone event flushes after this short settle delay. While a burst keeps
+/// arriving, later events extend the deadline up to [`MAX_COALESCE_WINDOW`], so
+/// continuous writes still get batched without hiding changes for long.
+const FIRST_EVENT_DELAY: Duration = Duration::from_millis(16);
+const MAX_COALESCE_WINDOW: Duration = Duration::from_millis(75);
 
 static BROKER: Mutex<Option<Arc<Mutex<DirectoryBroker>>>> = Mutex::new(None);
 
@@ -176,19 +178,26 @@ struct PendingChange {
     names: BTreeSet<String>,
     rescan: bool,
     deadline: Option<Instant>,
+    opened_at: Option<Instant>,
 }
 
 impl PendingChange {
-    /// Records a change and reports whether this armed a new deadline the
-    /// coalescer has to wake for.
+    /// Records a change and reports whether the coalescer's deadline moved, so
+    /// the callback only wakes it for actual pending work or an extension.
     fn record(&mut self, name: Option<String>, now: Instant) -> bool {
         if let Some(name) = name {
             self.names.insert(name);
         } else {
             self.rescan = true;
         }
-        if self.deadline.is_none() {
-            self.deadline = Some(now + COALESCE_WINDOW);
+        let Some(opened_at) = self.opened_at else {
+            self.opened_at = Some(now);
+            self.deadline = Some(now + FIRST_EVENT_DELAY);
+            return true;
+        };
+        let latest = (now + FIRST_EVENT_DELAY).min(opened_at + MAX_COALESCE_WINDOW);
+        if self.deadline.is_none_or(|deadline| latest > deadline) {
+            self.deadline = Some(latest);
             true
         } else {
             false
@@ -199,6 +208,7 @@ impl PendingChange {
         let names = std::mem::take(&mut self.names).into_iter().collect();
         let rescan = std::mem::replace(&mut self.rescan, false);
         self.deadline = None;
+        self.opened_at = None;
         (names, rescan)
     }
 }
@@ -347,6 +357,45 @@ mod tests {
         receiver
             .recv_timeout(Duration::from_secs(2))
             .expect("directory event")
+    }
+
+    #[test]
+    fn adaptive_window_flushes_lone_events_early_and_caps_bursts() {
+        let start = Instant::now();
+        let mut pending = PendingChange::default();
+        assert!(pending.record(Some("a".into()), start));
+        assert_eq!(pending.deadline, Some(start + FIRST_EVENT_DELAY));
+
+        // A follow-up event inside the settle delay pushes the deadline out,
+        // but the whole burst is capped from the first event.
+        assert!(pending.record(Some("b".into()), start + Duration::from_millis(5)));
+        assert_eq!(
+            pending.deadline,
+            Some(start + Duration::from_millis(5) + FIRST_EVENT_DELAY)
+        );
+        assert!(pending.record(Some("c".into()), start + Duration::from_millis(10)));
+        assert_eq!(
+            pending.deadline,
+            Some(start + Duration::from_millis(10) + FIRST_EVENT_DELAY)
+        );
+        assert!(pending.record(Some("d".into()), start + Duration::from_millis(60)));
+        assert_eq!(pending.deadline, Some(start + MAX_COALESCE_WINDOW));
+
+        // Once the cap is reached, a late arrival joins the pending flush
+        // instead of moving the deadline past it.
+        assert!(!pending.record(Some("e".into()), start + Duration::from_millis(70)));
+        assert_eq!(pending.deadline, Some(start + MAX_COALESCE_WINDOW));
+        let (mut names, rescan) = pending.take();
+        names.sort();
+        assert_eq!(names, ["a", "b", "c", "d", "e"]);
+        assert!(!rescan);
+        assert_eq!(pending.deadline, None);
+        assert_eq!(pending.opened_at, None);
+
+        // The next isolated event starts a fresh short window.
+        let later = start + Duration::from_secs(1);
+        assert!(pending.record(Some("f".into()), later));
+        assert_eq!(pending.deadline, Some(later + FIRST_EVENT_DELAY));
     }
 
     #[test]

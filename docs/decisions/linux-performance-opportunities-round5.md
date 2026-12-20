@@ -1,6 +1,6 @@
 # Linux 平台性能优化机会（第 5 轮）：终端 GPU 渲染、视频硬解与元数据批处理
 
-> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；P0-2 视频缩略图 raw/DAE1 与预览硬解验证已实施并实测（§7，硬解外部 ffmpeg 按实测改为 opt-in，DMA-BUF 零拷贝受 Qt GStreamer 后端限制）；P0-3 目录列举元数据已实测并部分实施（§8：`IORING_OP_STATX` 裸机实测无收益，未接入；Qt 本地流式列举懒元数据落地但默认关闭，通过设置页「文件列表 → 懒加载元数据」或 `DAE_LAZY_METADATA=1` opt-in，需要元数据的排序/过滤/分组回退 eager）；P1-1/P1-3 已实施并实测（§9：DAE1 mmap 与预乘缩放、Unix mimalloc `override`；target-cpu=native 实测无收益保持通用发行包，`DAE_TARGET_CPU` 仅作 opt-in）；P1-2 复核为不适用（§9.2：浮层已使用顶层 `BackdropWindow` + 合成器原生窗口模糊，`Glass.qml` 无调用点，本轮 shader 原型已撤销、未改产品）**
+> **日期：2026-12-20 · 基线：`8df5855` · 状态：P0-1 终端渲染器已实施并实测（§6）；P0-2 视频缩略图 raw/DAE1 与预览硬解验证已实施并实测（§7，硬解外部 ffmpeg 按实测改为 opt-in，DMA-BUF 零拷贝受 Qt GStreamer 后端限制）；P0-3 目录列举元数据已实测并部分实施（§8：`IORING_OP_STATX` 裸机实测无收益，未接入；Qt 本地流式列举懒元数据落地但默认关闭，通过设置页「文件列表 → 懒加载元数据」或 `DAE_LAZY_METADATA=1` opt-in，需要元数据的排序/过滤/分组回退 eager）；P1-1/P1-3 已实施并实测（§9：DAE1 mmap 与预乘缩放、Unix mimalloc `override`；target-cpu=native 实测无收益保持通用发行包，`DAE_TARGET_CPU` 仅作 opt-in）；P1-2 复核为不适用（§9.2：浮层已使用顶层 `BackdropWindow` + 合成器原生窗口模糊，`Glass.qml` 无调用点，本轮 shader 原型已撤销、未改产品）；P2 已实施并实测（§10：`m3_items` 场景图节点/几何/material 复用，4×1,000 帧堆分配 12,000 → 0、离屏渲染逐字节一致；`inotify` 自适应合并，单事件中位 75.4 → 16.4 ms、突发上限 75 ms；`statmount`/`listmount` 与 `fallocate` 预分配实测更慢未接入，其余项按前置条件未动）**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，只列第 1–4 轮
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -29,7 +29,7 @@
 | **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **已实施并实测（§9.1）**：C++ 按 Rust 暴露的缓存路径直接 `QFile::map` 并校验 DAE1 头，用 cleanup 持有 mapping 包装 `QImage`，失败回退 Rust 读取；命中 0.023 vs 0.060 ms（2.6×）；平滑缩放先转 `ARGB32_Premultiplied`（0.61 → 0.19 ms，3.2×，像素等价）；8 张 1024² PNG 批量 `pixel_mismatches=0` |
 | **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **不适用（§9.2）**：复核时浮层已全部迁到 `BackdropWindow` 顶层窗口，窗口模糊由合成器 `ext-background-effect-v1` / Windows Acrylic / macOS vibrancy 处理；`Glass.qml` 无任何实例引用，本轮 shader 原型已撤销，仅记录结论 |
 | **P1-3** | mimalloc 只覆盖 Rust；Qt/QML 分配仍走 glibc；Rust 与 C++ bridge 均未设 `target-cpu` | `apps/dae/src/main.rs:21`、`crates/dae-qt/build.rs:83` | **已实测并实施（§9.3）**：Unix 启用 mimalloc `override`（符号已验证导出），120k 目录首屏/首列表 −5.7%/−6.0%、CPU −2.1%，代价 RSS +19%；`LD_PRELOAD` 无 CPU 收益且 RSS +21%；`target-cpu=native`（Rust+C++）实测无收益，发行包保持通用 ABI，新增 `DAE_TARGET_CPU` opt-in |
-| **P2** | `m3_items.cpp` 每动画帧新建几何节点；`inotify` 固定 75 ms 合并；挂载表解析 `/proc/self/mountinfo` | `crates/dae-qt/cpp/m3_items.cpp:348,490`、`crates/dae-core/src/fs/local/linux_watch.rs`、`crates/dae-core/src/fs/mount_info.rs` | 复用节点/几何；自适应合并窗口；`statmount` / `listmount`（Linux 6.8+）；均为小项，按 profiling 决定 |
+| **P2** | `m3_items.cpp` 每动画帧新建几何节点；`inotify` 固定 75 ms 合并；挂载表解析 `/proc/self/mountinfo` | `crates/dae-qt/cpp/m3_items.cpp:348,490`、`crates/dae-core/src/fs/local/linux_watch.rs`、`crates/dae-core/src/fs/mount_info.rs` | **已实施/实测（§10）**：`m3_items` 复用节点/几何/material（4 项 × 1,000 帧分配 12,000 → 0，离屏像素逐字节一致）；`inotify` 首事件 16 ms、突发 75 ms 封顶（16 视图单事件中位 75.437 → 16.367 ms）；`statmount` / `listmount` 38 挂载点 195.6 vs 139 µs、`fallocate(KEEP_SIZE)` 256 MiB btrfs 19.3 vs 16.6 ms / tmpfs 111.7 vs 102.2 ms，均更慢未接入；QRhi 行渲染器与 `IORING_OP_GETXATTR` 按原前置条件未动 |
 
 ## 1. 已落地基线与已否决方向（不重复建议）
 
@@ -766,3 +766,81 @@ crawl**，也不新增依赖；`DT_UNKNOWN` 仍走既有 rayon `statx` 回退。
 | `DAE_QML_AOT=1 cargo build --release -p dae-app` | 通过（P1-2 撤销后 QML 资源恢复为仅 `shimmer.frag.qsb`） |
 | 全仓 `grep Glass` / `BackdropWindow` 核实 | 见 §9.2：`Glass.qml` 无调用点，原生 `BackdropWindow` 模糊路径为实际实现 |
 | release 二进制隔离 `XDG_*` 启动（120,000/100 条目录） | 无 panic/崩溃；override 的 `malloc/free` 符号导出已确认 |
+
+## 10. P2 低优先级实施与实测记录（2026-12-20）
+
+### 10.1 `m3_items.cpp`：复用场景图节点、几何与 material
+
+**改动**：
+
+- [`crates/dae-qt/cpp/m3_items.cpp`](../../crates/dae-qt/cpp/m3_items.cpp)：
+  `nodeFromMesh` 改为 `updateMeshNode(oldNode, mesh)`，在上一帧的
+  `QSGGeometryNode`、`QSGGeometry`、`QSGVertexColorMaterial` 上原地更新；只在
+  顶点/索引数量变化时 `allocate()`，每次写入后调用
+  `markVertexDataDirty()` / `markIndexDataDirty()` / `markDirty(DirtyGeometry)`。
+  `M3ProgressItem`、`M3LoaderItem`、`ChromeTabShape`、`InkRippleItem`、
+  `ChromeSpinnerItem` 共用该路径；空网格或不可见时仍删除旧节点并返回 `nullptr`。
+
+**实测与验证**：
+
+- 独立 Qt 6.12 offscreen harness 对 Progress/Loader/ChromeSpinner/ChromeTabShape
+  连续 1,000 帧调用 `updatePaintNode`：旧实现每帧新建 node/geometry/material，
+  共 12,000 次堆分配；新实现 0 次，节点、几何、material 指针保持不变
+  （另验证 `InkRippleItem::burst` 后的节点复用）。
+- 离线 QQuickView 静态组合渲染（400×240，RGBA8888，含 wavy progress、loader、
+  带描边 tab、静态 spinner）：新旧实现输出均为 384,000 字节，SHA-256 同为
+  `63b0c763e3ddcb850e55e2bdde3e8770e4647a7488d414af0a11d60f784173dd`，
+  逐字节一致。
+- `cargo build -p dae-qt` 通过。
+
+### 10.2 `inotify` 自适应合并窗口
+
+**改动**：
+
+- [`crates/dae-core/src/fs/local/linux_watch.rs`](../../crates/dae-core/src/fs/local/linux_watch.rs)：
+  固定 75 ms `COALESCE_WINDOW` 改为 `FIRST_EVENT_DELAY = 16 ms` 与
+  `MAX_COALESCE_WINDOW = 75 ms`。`PendingChange` 记录首次事件时间 `opened_at`：
+  首事件在 16 ms 后触发；后续事件把截止时间推到 `min(now + 16 ms, opened_at + 75 ms)`，
+  截止时间变化时唤醒 coalescer；`take()` 同时清空 `deadline` 与 `opened_at`。
+  单事件延迟降低，持续写入仍按原 75 ms 上限批量合并，所有名字仍进同一补丁。
+- 新增纯状态单测 `adaptive_window_flushes_lone_events_early_and_caps_bursts`
+  覆盖首事件、延展、75 ms 封顶后不再延后与下一轮重置。
+
+**实测**（release，`a_step1_event_latency_benchmark`，16 视图 × 100 次写入）：
+
+| 版本 | median | p95 | max |
+|---|---:|---:|---:|
+| 固定 75 ms 窗口（基线） | 75,437 µs | 75,924 µs | 76,271 µs |
+| **自适应窗口（本次）** | **16,367 µs** | **16,896 µs** | **17,186 µs** |
+
+中位延迟 −78.3%（约 4.6× 降低）；突发合并与多订阅者事件测试保持通过。
+
+### 10.3 实测后未接入与按条件未动的项
+
+- **`statmount` / `listmount`（未接入）**：在当前内核 `7.3.9-2-cachyos`（38 个
+  挂载点）上实现并验证了字段映射（临时 parity 测试与 `/proc/self/mountinfo`
+  逐项相等），但同一 release 构建 11 次中位：
+  `/proc/self/mountinfo` 读取 + 解析 **139 µs**，`listmount` + 逐挂载点
+  `statmount`（含字符串拼装）**195.6 µs**（裸 syscall 循环 151–177 µs/轮）。
+  每个挂载点一次 `statmount` 的 syscall 成本高于一次 proc 读取 + 用户态解析，
+  当前 0.154 ms 量级下没有收益；已回退实现，保留 `/proc/self/mountinfo` 路径。
+- **`fallocate(FALLOC_FL_KEEP_SIZE)` 预分配（未接入）**：在 dense 复制路径
+  强制走 `copy_file_range` 回退，256 MiB 交替 6 次中位：
+  btrfs（`/home`）无预分配 **16.59 ms** vs 预分配 19.29 ms（+16%）；
+  tmpfs（`/tmp`）无预分配 **102.2 ms** vs 预分配 111.7 ms（+9%）。
+  预分配多一次系统调用/预留开销，内核 `copy_file_range` 已自行管理分配；
+  已回退实现，不保留测试开关。
+- **文件列表 QRhi 行渲染器**：维持原结论（12 万行 work p95 1.60–1.66 ms），
+  没有新的高 DPR/4K profiling 证据显示节点构建超预算，本轮不动。
+- **`IORING_OP_GETXATTR` 批量读取**：没有 profiling 显示可见行标签的 `getxattr`
+  成本突出，且已有标签缓存与补丁路径；按“先量再动”原则本轮不动。
+
+**验证汇总**：
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib fs::local::linux_watch -- --test-threads=1`（debug） | 9 passed / 1 ignored（含自适应窗口单测） |
+| `cargo build -p dae-core --tests` / `cargo test -p dae-core --lib --release --no-run` | 通过（仅既有 `search_index.rs` warning） |
+| release `a_step1_event_latency_benchmark --ignored --nocapture` | 见 §10.2，16,367 µs 中位 |
+| `cargo build -p dae-qt` | 通过（C++ bridge 随 `dae-qt` 编译） |
+| 独立 Qt offscreen harness（节点复用 + 像素对比） | 分配 12,000 → 0；渲染输出逐字节一致，见 §10.1 |
