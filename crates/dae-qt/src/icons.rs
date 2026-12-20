@@ -401,6 +401,7 @@ fn dae_qt_render_system_thumbnail(
     };
 
     let bitmap = thumbnail.bitmap;
+    let bgra = thumbnail.bgra;
     let (width, height, stride) = bitmap.map_or((0, 0, 0), |bitmap| {
         (bitmap.width, bitmap.height, bitmap.stride)
     });
@@ -427,7 +428,7 @@ fn dae_qt_render_system_thumbnail(
             stride,
             raw: bitmap.is_some(),
             premultiplied: bitmap.is_some_and(|bitmap| bitmap.premultiplied),
-            bgra: false,
+            bgra,
         },
     }
 }

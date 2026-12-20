@@ -33,10 +33,14 @@ pub struct Thumbnail {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
     pub path: Option<PathBuf>,
-    /// Set when `bytes` is a raw RGBA8 bitmap rather than an encoded file. The
-    /// Windows shell hands back pixels; carrying them as pixels skips the PNG
-    /// encode here and the decode in the Qt provider.
+    /// Set when `bytes` is a raw RGBA8/BGRA8 bitmap rather than an encoded file.
+    /// The Windows shell and Linux's raw video decoders hand back pixels;
+    /// carrying them as pixels skips the PNG encode here and the decode in the
+    /// Qt provider.
     pub bitmap: Option<crate::fs::icons::BitmapLayout>,
+    /// Whether raw pixels are B,G,R,A bytes (`QImage::Format_ARGB32` memory order
+    /// on little-endian hosts) instead of R,G,B,A.
+    pub bgra: bool,
 }
 
 /// Extensions with no in-process decoder that some desktop does render.

@@ -620,13 +620,19 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
                 image = dae_qt::raw_image(
                     reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
                     thumbnail.width, thumbnail.height, thumbnail.stride,
-                    thumbnail.premultiplied);
+                    thumbnail.premultiplied, thumbnail.bgra);
             } else {
                 image = QImage::fromData(
                     reinterpret_cast<const uchar*>(thumbnail.bytes.data()),
                     int(thumbnail.bytes.size()));
             }
         }
+    }
+
+    if (!image.isNull()
+        && (image.width() > dimension || image.height() > dimension)) {
+        image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
     }
 
     if (image.isNull())

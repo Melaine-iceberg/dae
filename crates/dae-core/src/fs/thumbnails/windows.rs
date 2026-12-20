@@ -76,6 +76,7 @@ fn read_cached(
             stride: pixels.stride,
             premultiplied: pixels.premultiplied,
         }),
+        bgra: pixels.bgra,
     })
 }
 
@@ -113,6 +114,7 @@ fn shell_thumbnail(path: &str, size: u32, kind: ShellImage) -> Option<Thumbnail>
             stride: bitmap.stride,
             premultiplied: false,
         }),
+        bgra: false,
     })
 }
 
@@ -416,6 +418,7 @@ mod media_foundation {
                         stride: width * 4,
                         premultiplied: false,
                     }),
+                    bgra: false,
                 })
             };
             let _ = unsafe { buffer.Unlock() };

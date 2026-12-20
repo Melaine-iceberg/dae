@@ -91,7 +91,7 @@ fn md5_hex(bytes: &[u8]) -> String {
 /// the caller already stat'ed for QML's own revision key). No mtime means no
 /// key; callers without one keep the uncached path rather than risk a stale
 /// frame.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(super) fn video_key(path: &str, size: u32, modified: Option<SystemTime>) -> Option<String> {
     let stamp = modified?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
     let mut input = Vec::with_capacity(path.len() + 48);

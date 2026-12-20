@@ -24,7 +24,7 @@
 | 优先级 | 项目 | 主要位置 | 结论 |
 |---|---|---|---|
 | **P0-1** | 终端渲染器仍是 `QQuickPaintedItem`：每帧 QPainter 光栅进 QImage 再整张上传；光标闪烁每 530 ms 也全量重绘 | `crates/dae-qt/cpp/terminal_item.h:51`、`crates/dae-qt/cpp/terminal_item.cpp:323,458,529,646` | **已实施并实测（§6）**：迁到 `QQuickItem` + 场景图节点（顶点色四边形、逐行字形节点共享图集、QRhi 纹理部分上传）；空闲闪烁 CPU 0.139 → 0.011 s，16 ms 脏行更新 CPU 3.82 → 0.31 s（独立 harness） |
-| **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **待实施**：VA-API / Vulkan Video / NVDEC 解码；缩略图直出 BGRA 进 DAE1 缓存；预览用 DMA-BUF 经 `QSGOpenGLTexture` / `QSGVulkanTexture` 零拷贝导入 |
+| **P0-2** | 视频缩略图派生外部进程写 PNG，C++ 再解码 PNG；预览播放不保证走硬解 | `crates/dae-core/src/fs/thumbnails/linux.rs:462,629,699,862`、`crates/dae-qt/cpp/image_provider.cpp:598-630`、`qml/MediaPreview.qml` | **部分实施并实测（§7）**：视频缩略图经 `ffmpegthumbnailer -c rgb` 或 `ffmpeg -f rawvideo` 直出 BGRA 写 DAE1 缓存；默认 16×1080p/4K 8 线程池 142.5/217.4 → 130.0/214.8 ms（基本持平），无 `.thumbnailer` 的 ffmpeg fallback 16×4K 1925.3 → 1674.0 ms（−13%）、1 s 短片 487.6 → 480.3 ms；外部 VA-API/NVDEC 每进程初始化实测更慢（1080p 660 ms / 4K 2706 ms），保留 `DAE_THUMBNAIL_HWACCEL=1` opt-in；预览 GStreamer 已自动选 `nvh264dec`/`vah264dec`（3 s 4K 播放 CPU 3.10 → 1.75 s）；Qt 6.12 playbin 的 `soft-colorbalance+deinterlace`/`videoConvertScale` 强制系统内存，DMA-BUF 零拷贝未接入 |
 | **P0-3** | 目录列举对每个条目一次 `statx`；120,000 条目流式路径 50.71 ms | `crates/dae-core/src/fs/local/linux_directory.rs:177,444,462` | **待实施**：`IORING_OP_STATX` / `IORING_OP_GETDENTS` 批量提交；默认按名排序时先发 `d_type` 行、后台补元数据；先在裸机实测，参考 `completion-io.md` 的重开条件 |
 | **P1-1** | DAE1 缩略图缓存命中要读入 Rust `Vec` 再整图 `copy()` 成 `QImage`；PNG 全解后 CPU `QImage::scaled` | `crates/dae-qt/cpp/image_provider.cpp:349-362,586,615`、`crates/dae-core/src/fs/thumbnails/cache.rs:135-173` | **待实施**：C++ 直接 `mmap` DAE1 文件并包装 `QImage`；CPU 缩放先测 SIMD 方案，网格缩略图不做 GPU 全图上传 |
 | **P1-2** | `Glass.qml` 用 `ShaderEffectSource` 抓整窗再走两遍 `MultiEffect`，底层更新时成本随场景尺寸放大 | `qml/Glass.qml:138-146,155,168,212` | **待实施**：半分辨率/单 pass 双 Kawase 自定义 QRhi shader；静态场景冻结抓取；窗口背景继续交给 Wayland 合成器模糊 |
@@ -391,3 +391,110 @@ harness 仅代表绘制路径的 CPU 差异，不含应用其他线程；PTY 读
   面板做整机 A/B）；
 - 未在 Windows/macOS 上编译或运行验证；`build.rs` 的 `qsb`/`rcc`/RHI 头文件查找
   按 Qt 6 的版本化头文件布局与已提交 `.qsb` 回退实现。
+
+## 7. P0-2 实施与实测记录（2026-12-20）
+
+### 7.1 已实施：视频缩略图 raw BGRA 与 DAE1 缓存
+
+**改动**：
+
+- `crates/dae-core/src/fs/thumbnails/linux.rs`：
+  - 新增视频 raw 管线：当视频由 `ffmpegthumbnailer` 渲染时，复用现有
+    `.thumbnailer` 的 `Exec=` 参数（保留其 seek、`-f` 叠层与尺寸语义），只把输出
+    改到同目录的 `.rgb` 暂存文件并追加 `-c rgb -V`；从 verbose 日志解析
+    `thumb_scale ... -> w:W h:H`，校验 RGB24 字节数后转成不透明 BGRA，写入私有
+    DAE1 缓存（`cache::video_key(path, bucket_edge, mtime)`）。解析或校验失败会
+    回退原 PNG `.thumbnailer` 流程。
+  - 当没有视频 `.thumbnailer`、走 `Producer::Ffmpeg` 时，视频改走 raw BGRA
+    `ffmpeg -f rawvideo -pix_fmt bgra`：`showinfo` 的 `s:WxH` 提供尺寸，校验
+    输出长度；正常视频单输出 `pipe:1`，先 `-ss 1` 取 seek 帧，只有该候选没产出
+    时才再跑一次首帧回退。`media_meta` 能读出时长 ≤1.5 s 的短片时改为单进程
+    双输出（seek 帧走 stdout、首帧回退写暂存文件），避免短片 seek 失败后多付
+    一次冷启动；旧 PNG 实现每次都在一个进程里同时解两个候选。
+  - 硬件解码路径保留为 `DAE_THUMBNAIL_HWACCEL=1` opt-in：首次使用探测
+    VA-API（`vaapi=va`）再 CUDA（`cuda=cu`），命中后用
+    `scale_vaapi`/`scale_cuda` 在 GPU 缩放到目标尺寸再 `hwdownload` 为 BGRA；
+    硬件失败回退软件 raw。实测外部 ffmpeg 每进程的 VA-API/NVDEC 初始化代价
+    高于软件 raw 的节省，因此默认关闭。
+  - 子进程统一用 `run_captured` 并发清空 stdout/stderr（有界保存，避免大帧
+    填满管道阻塞）并沿用 `pidfd` 超时；`cache_only` 现在真正短路为
+    “只读缓存、不派生进程”；旋转由 ffmpeg 自动转置（实测 90° 元数据输出
+    96×128）；10-bit 硬件滤镜失败时回退软件 raw。
+- `crates/dae-core/src/fs/thumbnails.rs`、`windows.rs`、`macos.rs`：
+  `Thumbnail` 增加 `bgra` 标志，仅在 Linux raw 视频路径置位；
+  `cache::video_key` 在 Linux 也可用。
+- `crates/dae-qt/src/icons.rs`、`cpp/icon_image.h`、`cpp/image_provider.cpp`：
+  `ThumbnailImage.bgra` 透传到 `raw_image`（BGRA 时用 `QImage::Format_ARGB32`/
+  `ARGB32_Premultiplied`）；provider 对 raw 结果按请求尺寸做与 PNG 路径一致的
+  `KeepAspectRatio + SmoothTransformation` 缩小。
+
+### 7.2 实测
+
+语料：16 个不同路径（硬链接同内容）1080p H.264（1920×1080 1 s）与 16 个 4K
+H.264（3840×2160 2 s，约 7.4 MB）；请求 256 px；每轮独立 `XDG_CACHE_HOME` 保证
+冷缓存；`reports_system_thumbnail_pool_scaling` 的 8 线程行（3 轮中位）：
+
+| 路径 / 语料 | 改动前 | 改动后 | 说明 |
+|---|---:|---:|---|
+| 默认 `ffmpegthumbnailer`，16×1080p | 142.5 ms | **130.0 ms** | 进程启动 + 解码主导；raw 跳过 PNG 写/解，墙钟约 −9%（接近噪声） |
+| 默认 `ffmpegthumbnailer`，16×4K | 217.4 ms | **214.8 ms** | 同上，持平 |
+| 无 `.thumbnailer` 的 ffmpeg fallback，16×1080p（1 s） | 487.6 ms（CPU 5.99 s） | **480.3 ms** | 短片走单进程双输出，墙钟持平；raw 省 PNG 编解码 |
+| 无 `.thumbnailer` 的 ffmpeg fallback，16×4K（2 s） | 1925.3 ms（CPU 26.31 s） | **1674.0 ms** | 单候选 raw BGRA，墙钟 −13%；opt-in VA-API 为 2706.5 ms（CPU 5.81 s） |
+
+改动前旧 fallback 行是重建旧 `ffmpeg_command`（一进程两路 PNG 输出）在同一语料上的
+8 线程池外部测量；新行是 `reports_system_thumbnail_pool_scaling` 实测。
+
+- 缓存命中：256×144 的 PNG `QImageReader` 解码 **0.221 ms** → DAE1 raw 拷贝
+  **0.003 ms**（`qpng` 微基准，200 次平均）。
+- 单文件外部 ffmpeg VA-API/NVDEC 对比（256 px，4 K 2 s）：软件 raw 326 ms，
+  VA-API raw 412 ms，CUDA raw 529 ms；VA-API 的 CPU 明显更低（`-benchmark`
+  30 帧 4K H.264：utime 0.064 s vs 0.797 s），但每进程初始化/GPU 串行使其
+  在 8 线程池墙钟更差，故只保留 opt-in。
+- 像素与旋转：`ffmpegthumbnailer -f -c png` 解码出的 RGB24 与
+  `-f -c rgb -V` 逐字节一致（`h264-4k-2s.mp4`，`cmp` 通过）；ffmpeg 对带
+  90° 旋转元数据的视频输出 96×128（软件与 VA-API 均验证）；10-bit HEVC
+  软件 raw 与 VA-API raw 都能直出 BGRA。
+- 发行包：`.deb` 的 `Recommends` 已含 `gstreamer1.0-plugins-bad`；Debian trixie
+  的该包文件清单包含 `libgstva.so` 与 `libgstnvcodec.so`，所以 VA-API/NVDEC
+  解码插件已被覆盖，未改打包清单。本机 Arch 将 `va` 拆在 `gst-plugin-va`、
+  `nvcodec` 在 `gst-plugins-bad-libs`，两者均已安装并验证。
+
+### 7.3 预览：硬解已自动选中，DMA-BUF 零拷贝受 Qt 后端限制
+
+- 用独立 QML 探针（`MediaPlayer` + `VideoOutput`，Wayland，Qt 6.12.1）确认：
+  GStreamer 自动插件选择在 H.264 上选中 **`nvh264dec`**（AMD iGPU 的
+  `vah264dec` 经 `GST_PLUGIN_FEATURE_RANK` 禁用 `nvcodec` 时也可用）；无需改
+  `MediaPreview.qml` 或设置全局 rank。3 s 4K 播放（800×450）进程 CPU：
+  默认硬解 **1.748 s**，强制软件解码 **3.104 s**（`avdec_h264`），
+  `vah264dec` 1.615 s；帧数 78 vs 86（解码器差异），最大帧间隔
+  353 ms vs 188 ms（探针窗口含首帧等待，非播放器稳态指标）。
+- **未接入 DMA-BUF 零拷贝的原因（实测 + Qt 6.12 源码）**：
+  Qt GStreamer 后端把 `playbin3` 的默认 `soft-colorbalance+deinterlace`
+  过滤器（`videoconvert`/`videoscale`/`videobalance`/`deinterlace`）和
+  `QGstreamerVideoOutput` 的固定 `videoConvertScale`
+  （`GstVideoConvertScale`，只输出系统内存）放在 decoder 与
+  `QGstVideoRendererSink` 之间；`pixelAspectRatioCapsFilter` 也默认匹配
+  系统内存。结果即使解码器输出 `memory:DMABuf`/`memory:GLMemory`，到达
+  Qt 渲染器前也被下载到系统 NV12。`QT_GSTREAMER_OVERRIDE_VIDEO_CONVERSION_ELEMENT`
+  只替换 relay sink 内部的 preprocess（在 `videoConvertScale` 之后），
+  设成 `glupload ! glcolorconvert` 并设
+  `QT_GSTREAMER_DISABLE_PIXEL_ASPECT_RATIO=1` 可把帧变成
+  `RhiTextureHandle`/GLMemory（`Mapping textures from GL memory`），但
+  4 K 3 s 播放 CPU 1.783 s（无收益），还破坏非 1:1 PAR 显示；因此未在
+  应用里设置这两个环境变量。真正的零拷贝需要自定义 GStreamer pipeline +
+  `QVideoSink`/原生纹理导入（或 Qt FFmpeg 后端），会绕开
+  `QMediaPlayer` 的时长/seek/状态语义，留待后续专项。
+- 进程内解码深路径也未在本轮落地：原型 GStreamer 进程内多线程池
+  16×1080p/16×4K 为 667/824 ms（低于或接近外部 ffmpeg fallback，但远慢于
+  默认 `ffmpegthumbnailer` 的 142/217 ms，且首条 pipeline 有 ~500 ms
+  设备初始化）；libav 进程内绑定会给构建/发行包增加硬依赖，需要单独决策。
+
+### 7.4 验证
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p dae-core --lib fs::thumbnails` | 34 passed / 3 ignored（含新增 raw/pair 命令、维度解析、RGB→BGRA、cache-only 单测） |
+| `cargo test -p dae-core --lib -- --ignored --nocapture an_end_to_end_video_thumbnail_is_a_cache_path`（默认 `ffmpegthumbnailer`、`XDG_DATA_DIRS` 无 `.thumbnailer`、`DAE_THUMBNAIL_HWACCEL=1` 三种） | 通过：cache-only miss 不派生进程，首次 raw 帧写 DAE1，第二次与 cache-only 命中同字节；无 `.thumbnailer` 时走 ffmpeg raw；硬件 opt-in 通过 |
+| `cargo check -p dae-qt` | 通过（C++ provider/raw_image 改动随 bridge 编译） |
+| `XDG_CACHE_HOME=... DAE_THUMB_BENCH=... cargo test -p dae-core --lib --release -- --ignored --nocapture reports_system_thumbnail_pool_scaling` | 见 §7.2 |
+| 独立 QML 探针（Wayland） | 确认 `nvh264dec`/`vah264dec` 选择与 CPU A/B；无 Qt 警告/崩溃 |

@@ -40,6 +40,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -48,14 +49,16 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::Thumbnail;
+use super::{Thumbnail, cache};
+use crate::fs::icons::BitmapLayout;
 use crate::fs::shell_commands::desktop_entry;
 use crate::xdg::{cache_home, data_roots};
 
 // The labelled result this module produces is [`super::Thumbnail`]: the mime
-// travels with the bytes as it does for [`crate::fs::icons::FileIcon`], and here
-// it is always PNG — a producer is asked for a `.png` output name, and [`collect`]
-// refuses anything else.
+// travels with the bytes as it does for [`crate::fs::icons::FileIcon`]. Generic
+// `.thumbnailer` and `pdftoppm` producers write a PNG the shared desktop cache
+// reads back; the video fast path instead writes raw BGRA pixels straight into
+// the private DAE1 cache, skipping the PNG encode/decode round trip.
 
 /// Where every application's thumbnails are kept, under the cache home.
 const THUMBNAIL_DIR: &str = "thumbnails";
@@ -83,6 +86,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The PNG signature every produced file is checked against.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Upper bound for one raw frame read from a decoder's stdout (8192² BGRA), and
+/// for the verbose stderr ffmpeg emits for one thumbnail.
+const RAW_FRAME_MAX_BYTES: usize = 64 * 1024 * 1024;
+const PRODUCER_STDERR_MAX_BYTES: usize = 512 * 1024;
+const RAW_MAX_EDGE: u32 = 8192;
 
 /// The four size buckets the spec defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -670,6 +679,610 @@ fn ffmpeg_command(
     arguments
 }
 
+/// One raw frame decoded from a video, at its size-bucket long edge.
+struct RawFrame {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+/// How a raw-video attempt ended. `Rejected` lets the caller fall through to
+/// the shared-cache producer; `TimedOut` does not record a failure.
+enum RawOutcome {
+    Frame(RawFrame),
+    Rejected,
+    TimedOut,
+}
+
+/// Whether this path's MIME type is video, the only type the raw fast path
+/// handles (HEIC/AVIF/JXL still use the generic PNG producer).
+fn is_video_path(path: &str) -> bool {
+    mime_for(path).is_some_and(|mime| mime.starts_with("video/"))
+}
+
+fn is_ffmpegthumbnailer(program: &Path) -> bool {
+    program
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "ffmpegthumbnailer")
+}
+
+/// Raw video cache identity and read/write over the private DAE1 store.
+fn read_cached_video(
+    root: Option<&Path>,
+    path: &str,
+    size: u32,
+    modified: Option<SystemTime>,
+) -> Option<Thumbnail> {
+    let key = cache::video_key(path, size, modified)?;
+    let pixels = cache::read_entry(root?, &key)?;
+    Some(Thumbnail {
+        mime: if pixels.bgra {
+            "image/bgra8"
+        } else {
+            "image/rgba8"
+        },
+        bytes: pixels.bytes,
+        path: None,
+        bitmap: Some(BitmapLayout {
+            width: pixels.width,
+            height: pixels.height,
+            stride: pixels.stride,
+            premultiplied: pixels.premultiplied,
+        }),
+        bgra: pixels.bgra,
+    })
+}
+
+fn write_cached_video(
+    root: Option<&Path>,
+    path: &str,
+    size: u32,
+    modified: Option<SystemTime>,
+    frame: &RawFrame,
+) {
+    let Some(key) = cache::video_key(path, size, modified) else {
+        return;
+    };
+    let Some(stride) = frame.width.checked_mul(4) else {
+        return;
+    };
+    cache::write_entry(
+        root,
+        &key,
+        frame.width,
+        frame.height,
+        stride,
+        false,
+        true,
+        &frame.bytes,
+    );
+}
+
+fn raw_thumbnail(frame: RawFrame) -> Thumbnail {
+    let stride = frame.width.saturating_mul(4);
+    Thumbnail {
+        mime: "image/bgra8",
+        bytes: frame.bytes,
+        path: None,
+        bitmap: Some(BitmapLayout {
+            width: frame.width,
+            height: frame.height,
+            stride,
+            premultiplied: false,
+        }),
+        bgra: true,
+    }
+}
+
+/// Hardware accelerators tried for the ffmpeg raw path, in preference order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HwAccel {
+    Vaapi,
+    Cuda,
+}
+
+impl HwAccel {
+    const ALL: [Self; 2] = [Self::Vaapi, Self::Cuda];
+
+    fn init_device(self) -> &'static str {
+        match self {
+            Self::Vaapi => "vaapi=va",
+            Self::Cuda => "cuda=cu",
+        }
+    }
+
+    fn input_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Vaapi => &["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"],
+            Self::Cuda => &["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+        }
+    }
+
+    fn filter(self, size: u32) -> String {
+        match self {
+            Self::Vaapi => format!(
+                "scale_vaapi=w={size}:h={size}:force_original_aspect_ratio=decrease,hwdownload,format=nv12,format=bgra,showinfo"
+            ),
+            Self::Cuda => format!(
+                "scale_cuda=w={size}:h={size}:force_original_aspect_ratio=decrease,hwdownload,format=nv12,format=bgra,showinfo"
+            ),
+        }
+    }
+}
+
+/// Hardware decode is opt-in: an external ffmpeg process pays its
+/// VA-API/NVDEC initialization on every thumbnail, which on the measured AMD
+/// host costs more wall time than the software raw path even though it cuts
+/// CPU several-fold. `DAE_THUMBNAIL_HWACCEL=1` trades that wall time for CPU.
+fn hardware_accel() -> Option<HwAccel> {
+    static CACHE: LazyLock<Option<HwAccel>> = LazyLock::new(|| {
+        let enabled = std::env::var_os("DAE_THUMBNAIL_HWACCEL")
+            .is_some_and(|value| !value.is_empty() && value != std::ffi::OsStr::new("0"));
+        if !enabled {
+            return None;
+        }
+        let program = ffmpeg_program()?;
+        HwAccel::ALL
+            .into_iter()
+            .find(|accel| probe_hwaccel(program, *accel))
+    });
+
+    *CACHE
+}
+
+fn probe_hwaccel(program: &Path, accel: HwAccel) -> bool {
+    let argv = vec![
+        program.display().to_string(),
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "error".to_owned(),
+        "-init_hw_device".to_owned(),
+        accel.init_device().to_owned(),
+        "-f".to_owned(),
+        "lavfi".to_owned(),
+        "-i".to_owned(),
+        "color=c=black:s=64x64:d=0.04".to_owned(),
+        "-frames:v".to_owned(),
+        "1".to_owned(),
+        "-f".to_owned(),
+        "null".to_owned(),
+        "-".to_owned(),
+    ];
+    matches!(run(&argv), Outcome::Succeeded)
+}
+
+/// The offscreen scale filter for the software raw path.
+fn raw_scale_filter(size: u32) -> String {
+    format!("scale=w={size}:h={size}:force_original_aspect_ratio=decrease,format=bgra,showinfo")
+}
+
+/// One ffmpeg invocation that writes one raw BGRA frame to stdout.
+///
+/// Unlike the PNG fallback this has a single output: the seeked frame is tried
+/// first, and only a clip too short for that seek pays a second run from frame
+/// one. `showinfo` puts the post-scale dimensions on stderr, which is the only
+/// metadata a rawvideo stream carries.
+fn ffmpeg_raw_command(
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    seek: Option<&str>,
+    accel: Option<HwAccel>,
+) -> Vec<String> {
+    let mut arguments = vec![
+        program.display().to_string(),
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "info".to_owned(),
+        "-nostdin".to_owned(),
+        "-y".to_owned(),
+    ];
+    if let Some(accel) = accel {
+        arguments.extend(
+            accel
+                .input_args()
+                .iter()
+                .map(|argument| (*argument).to_owned()),
+        );
+    }
+    if let Some(seek) = seek {
+        arguments.extend(["-ss".to_owned(), seek.to_owned()]);
+    }
+    arguments.extend([
+        "-i".to_owned(),
+        input_uri.to_owned(),
+        "-map".to_owned(),
+        "0:v:0".to_owned(),
+        "-frames:v".to_owned(),
+        "1".to_owned(),
+        "-an".to_owned(),
+        "-vf".to_owned(),
+        accel.map_or_else(|| raw_scale_filter(size), |accel| accel.filter(size)),
+        "-f".to_owned(),
+        "rawvideo".to_owned(),
+        "-pix_fmt".to_owned(),
+        "bgra".to_owned(),
+        "pipe:1".to_owned(),
+    ]);
+    arguments
+}
+
+/// What one captured child wrote to its two pipes.
+struct CapturedRun {
+    succeeded: bool,
+    timed_out: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Default for CapturedRun {
+    fn default() -> Self {
+        Self {
+            succeeded: false,
+            timed_out: false,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }
+    }
+}
+
+fn read_bounded<R: Read>(mut reader: Option<R>, limit: usize) -> Vec<u8> {
+    let Some(reader) = reader.as_mut() else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let room = limit.saturating_sub(bytes.len());
+                if room > 0 {
+                    bytes.extend_from_slice(&chunk[..read.min(room)]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    bytes
+}
+
+/// Runs a producer while draining both pipes, so a frame larger than the pipe
+/// buffer cannot deadlock it. The wait still goes through `wait_within`, which
+/// keeps the pidfd timeout wake-up.
+fn run_captured(argv: &[String]) -> CapturedRun {
+    let Some((program, arguments)) = argv.split_first() else {
+        return CapturedRun::default();
+    };
+    let Ok(mut child) = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return CapturedRun::default();
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let stdout_reader = scope.spawn(move || read_bounded(stdout, RAW_FRAME_MAX_BYTES));
+        let stderr_reader = scope.spawn(move || read_bounded(stderr, PRODUCER_STDERR_MAX_BYTES));
+        let status = wait_within(&mut child);
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        (
+            status,
+            stdout_reader.join().unwrap_or_default(),
+            stderr_reader.join().unwrap_or_default(),
+        )
+    });
+    CapturedRun {
+        succeeded: status.is_some_and(|status| status.success()),
+        timed_out: status.is_none(),
+        stdout,
+        stderr,
+    }
+}
+
+fn parse_showinfo_dimensions(stderr: &[u8]) -> Option<(u32, u32)> {
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().find_map(|line| {
+        if !line.contains("Parsed_showinfo") || !line.contains("fmt:") {
+            return None;
+        }
+        let (_, rest) = line.split_once(" s:")?;
+        let (width, height) = rest.split_once('x')?;
+        let width = width.parse::<u32>().ok()?;
+        let digits: String = height.chars().take_while(char::is_ascii_digit).collect();
+        let height = digits.parse::<u32>().ok()?;
+        (width > 0 && height > 0).then_some((width, height))
+    })
+}
+
+fn parse_rgb_dimensions(stderr: &[u8]) -> Option<(u32, u32)> {
+    let text = String::from_utf8_lossy(stderr);
+    let mut dimensions = None;
+    for line in text.lines() {
+        if !line.contains("thumb_scale") || !line.contains("-> w:") {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once("-> w:") else {
+            continue;
+        };
+        let Some((width, rest)) = rest.split_once(" h:") else {
+            continue;
+        };
+        let Ok(width) = width.parse::<u32>() else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(height) = digits.parse::<u32>() else {
+            continue;
+        };
+        if width > 0 && height > 0 {
+            dimensions = Some((width, height));
+        }
+    }
+    dimensions
+}
+
+fn raw_frame_len(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 || width > RAW_MAX_EDGE || height > RAW_MAX_EDGE {
+        return None;
+    }
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)
+}
+
+fn raw_frame_from_stdout(stdout: Vec<u8>, (width, height): (u32, u32)) -> Option<RawFrame> {
+    let expected = raw_frame_len(width, height)?;
+    (stdout.len() == expected).then_some(RawFrame {
+        width,
+        height,
+        bytes: stdout,
+    })
+}
+
+/// Converts ffmpegthumbnailer's packed RGB24 into the BGRA bytes the DAE1
+/// cache and QImage's little-endian `Format_ARGB32` share, with opaque alpha.
+fn rgb_to_bgra(rgb: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > RAW_MAX_EDGE || height > RAW_MAX_EDGE {
+        return None;
+    }
+    let pixels = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    if rgb.len() != pixels.checked_mul(3)? {
+        return None;
+    }
+    let mut bgra = Vec::with_capacity(pixels.checked_mul(4)?);
+    for pixel in rgb.chunks_exact(3) {
+        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xff]);
+    }
+    Some(bgra)
+}
+
+fn run_ffmpeg_raw_candidate(
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    seek: Option<&str>,
+    accel: Option<HwAccel>,
+) -> RawOutcome {
+    let argv = ffmpeg_raw_command(program, input_uri, size, seek, accel);
+    let run = run_captured(&argv);
+    if run.timed_out {
+        return RawOutcome::TimedOut;
+    }
+    if !run.succeeded || run.stdout.is_empty() {
+        return RawOutcome::Rejected;
+    }
+    let dimensions = parse_showinfo_dimensions(&run.stderr);
+    let Some(dimensions) = dimensions else {
+        return RawOutcome::Rejected;
+    };
+    match raw_frame_from_stdout(run.stdout, dimensions) {
+        Some(frame) => RawOutcome::Frame(frame),
+        None => RawOutcome::Rejected,
+    }
+}
+
+/// One ffmpeg process that emits both candidate frames: the seeked frame on
+/// stdout and the from-start fallback into a staged file. Short clips use this
+/// instead of paying a second cold spawn when the 1 s seek runs past the end.
+fn ffmpeg_raw_pair_command(
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    accel: Option<HwAccel>,
+    fallback: &Path,
+) -> Vec<String> {
+    let filter = accel.map_or_else(|| raw_scale_filter(size), |accel| accel.filter(size));
+    let mut arguments = vec![
+        program.display().to_string(),
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "info".to_owned(),
+        "-nostdin".to_owned(),
+        "-y".to_owned(),
+    ];
+    for (index, (seek, output)) in [
+        (Some("1"), "pipe:1".to_owned()),
+        (None, fallback.display().to_string()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(accel) = accel {
+            arguments.extend(
+                accel
+                    .input_args()
+                    .iter()
+                    .map(|argument| (*argument).to_owned()),
+            );
+        }
+        if let Some(seek) = seek {
+            arguments.extend(["-ss".to_owned(), seek.to_owned()]);
+        }
+        arguments.extend([
+            "-i".to_owned(),
+            input_uri.to_owned(),
+            "-map".to_owned(),
+            format!("{index}:v:0"),
+            "-frames:v".to_owned(),
+            "1".to_owned(),
+            "-an".to_owned(),
+            "-vf".to_owned(),
+            filter.clone(),
+            "-f".to_owned(),
+            "rawvideo".to_owned(),
+            "-pix_fmt".to_owned(),
+            "bgra".to_owned(),
+            output,
+        ]);
+    }
+    arguments
+}
+
+fn run_ffmpeg_raw_pair_candidate(
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    accel: Option<HwAccel>,
+    root: &Path,
+    entry: &CacheEntry,
+) -> RawOutcome {
+    let Some(fallback) = staged_output_with_extension(root, entry, "raw") else {
+        return RawOutcome::Rejected;
+    };
+    let argv = ffmpeg_raw_pair_command(program, input_uri, size, accel, &fallback);
+    let run = run_captured(&argv);
+    let cleanup = || {
+        let _ = std::fs::remove_file(&fallback);
+    };
+    if run.timed_out {
+        cleanup();
+        return RawOutcome::TimedOut;
+    }
+    // ffmpeg exits non-zero when the seeked output is empty even though the
+    // from-start output landed, so the files decide the outcome.
+    let Some(dimensions) = parse_showinfo_dimensions(&run.stderr) else {
+        cleanup();
+        return RawOutcome::Rejected;
+    };
+    let expected = raw_frame_len(dimensions.0, dimensions.1);
+    let from_stdout = expected.is_some_and(|expected| run.stdout.len() == expected);
+    let frame = if from_stdout {
+        raw_frame_from_stdout(run.stdout, dimensions)
+    } else {
+        let bytes = std::fs::read(&fallback).unwrap_or_default();
+        raw_frame_from_stdout(bytes, dimensions)
+    };
+    cleanup();
+    match frame {
+        Some(frame) => RawOutcome::Frame(frame),
+        None => RawOutcome::Rejected,
+    }
+}
+
+/// Container-duration hint for choosing the single-process pair path on clips
+/// too short for the 1 s seek. Unknown containers fall back to the normal
+/// seeked-then-from-start path.
+fn video_is_short(path: &str) -> bool {
+    crate::fs::media_meta::read_media_preview_sync(path)
+        .ok()
+        .and_then(|preview| preview.duration_ms)
+        .is_some_and(|duration_ms| duration_ms <= 1500)
+}
+
+fn ffmpeg_raw_attempt(
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    accel: Option<HwAccel>,
+    short: bool,
+    root: &Path,
+    entry: &CacheEntry,
+) -> RawOutcome {
+    if short {
+        return run_ffmpeg_raw_pair_candidate(program, input_uri, size, accel, root, entry);
+    }
+    match run_ffmpeg_raw_candidate(program, input_uri, size, Some("1"), accel) {
+        RawOutcome::Rejected => {}
+        outcome => return outcome,
+    }
+    run_ffmpeg_raw_candidate(program, input_uri, size, None, accel)
+}
+
+fn raw_ffmpeg_attempt(
+    program: &Path,
+    path: &str,
+    input_uri: &str,
+    size: u32,
+    root: &Path,
+    entry: &CacheEntry,
+) -> RawOutcome {
+    let short = video_is_short(path);
+    if let Some(accel) = hardware_accel() {
+        match ffmpeg_raw_attempt(program, input_uri, size, Some(accel), short, root, entry) {
+            RawOutcome::Rejected => {}
+            outcome => return outcome,
+        }
+    }
+    ffmpeg_raw_attempt(program, input_uri, size, None, short, root, entry)
+}
+
+/// `ffmpegthumbnailer -c rgb` writes the same pixels as its PNG mode without
+/// the PNG encode/decode; `-V` is the only way it reports the scaled dimensions
+/// because the RGB file itself has no header.
+fn ffmpegthumbnailer_raw_attempt(
+    exec: &str,
+    program: &Path,
+    input_uri: &str,
+    size: u32,
+    root: &Path,
+    entry: &CacheEntry,
+) -> RawOutcome {
+    let Some(staged) = staged_output_with_extension(root, entry, "rgb") else {
+        return RawOutcome::Rejected;
+    };
+    let mut argv = expand_exec(exec, program, input_uri, &staged, size);
+    argv.extend(["-c".to_owned(), "rgb".to_owned(), "-V".to_owned()]);
+    let run = run_captured(&argv);
+    let cleanup = || {
+        let _ = std::fs::remove_file(&staged);
+    };
+    if run.timed_out {
+        cleanup();
+        return RawOutcome::TimedOut;
+    }
+    if !run.succeeded {
+        cleanup();
+        return RawOutcome::Rejected;
+    }
+    let Some((width, height)) = parse_rgb_dimensions(&run.stderr) else {
+        cleanup();
+        return RawOutcome::Rejected;
+    };
+    let rgb = std::fs::read(&staged).unwrap_or_default();
+    cleanup();
+    let Some(bytes) = rgb_to_bgra(&rgb, width, height) else {
+        return RawOutcome::Rejected;
+    };
+    RawOutcome::Frame(RawFrame {
+        width,
+        height,
+        bytes,
+    })
+}
+
 /// One producer run, with the distinction [`extract`] needs in order to decide
 /// whether the file itself is at fault.
 #[derive(Debug)]
@@ -700,16 +1313,33 @@ pub(super) fn extract(
     path: &str,
     size: u32,
     modified: Option<SystemTime>,
-    _cache_only: bool,
+    cache_only: bool,
 ) -> Option<Thumbnail> {
     let root = cache_home()?.join(THUMBNAIL_DIR);
     let entry = CacheEntry::for_path(path, size);
+    let edge = entry.bucket.edge();
+    let video = is_video_path(path);
+    let private_root = cache::cache_root();
+
+    // Raw video pixels are the fastest hit: no PNG decode, no shared-cache
+    // file open. A stale or absent entry falls through to the shared cache
+    // and then to a producer. The cache key uses the bucket edge, the same
+    // geometry the shared desktop buckets promise.
+    if video {
+        if let Some(cached) = read_cached_video(private_root, path, edge, modified) {
+            return Some(cached);
+        }
+    }
 
     // Up to date, so nothing is spawned and no decoder is paid for. The file is
     // handed to the renderer as a path: reading it here only to copy it across
     // the bridge would be the round trip this branch no longer pays.
     if let Some(path) = fresh_path(&root.join(&entry.thumbnail), modified) {
         return Some(png_file(path));
+    }
+
+    if cache_only {
+        return None;
     }
 
     // Before the failure directories: a machine with no handler for this type
@@ -727,6 +1357,33 @@ pub(super) fn extract(
     }
 
     let input_uri = file_uri_for(path);
+
+    // Video fast path: skip the shared PNG encode/decode and write raw BGRA
+    // straight into the private DAE1 cache. An installed
+    // `ffmpegthumbnailer` keeps its own seek/overlay semantics; `ffmpeg` uses
+    // hardware decode when a device initializes, then software raw.
+    if video {
+        let raw = match &producer {
+            Producer::Thumbnailer { exec, program } if is_ffmpegthumbnailer(program) => Some(
+                ffmpegthumbnailer_raw_attempt(exec, program, &input_uri, edge, &root, &entry),
+            ),
+            Producer::Ffmpeg { program } => Some(raw_ffmpeg_attempt(
+                program, path, &input_uri, edge, &root, &entry,
+            )),
+            _ => None,
+        };
+        if let Some(outcome) = raw {
+            match outcome {
+                RawOutcome::Frame(frame) => {
+                    write_cached_video(private_root, path, edge, modified, &frame);
+                    return Some(raw_thumbnail(frame));
+                }
+                RawOutcome::TimedOut => return None,
+                RawOutcome::Rejected => {}
+            }
+        }
+    }
+
     let outcome = attempt(
         &producer,
         path,
@@ -1009,6 +1666,7 @@ fn png_file(path: PathBuf) -> Thumbnail {
         bytes: Vec::new(),
         path: Some(path),
         bitmap: None,
+        bgra: false,
     }
 }
 
@@ -1018,6 +1676,7 @@ fn png_bytes(bytes: Vec<u8>) -> Thumbnail {
         bytes,
         path: None,
         bitmap: None,
+        bgra: false,
     }
 }
 
@@ -1047,13 +1706,21 @@ fn publish(root: &Path, entry: &CacheEntry, staged: PathBuf) -> Thumbnail {
 /// reads it as a cached thumbnail — a half-written file must not be the one the
 /// next viewer loads.
 fn staged_output(root: &Path, entry: &CacheEntry) -> Option<PathBuf> {
+    staged_output_with_extension(root, entry, "png")
+}
+
+fn staged_output_with_extension(
+    root: &Path,
+    entry: &CacheEntry,
+    extension: &str,
+) -> Option<PathBuf> {
     let directory = root.join(&entry.thumbnail);
     let directory = directory.parent()?;
     std::fs::create_dir_all(directory).ok()?;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     Some(directory.join(format!(
-        ".dae-thumbnail-{}-{}.png",
+        ".dae-thumbnail-{}-{}.{extension}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )))
@@ -1738,8 +2405,10 @@ mod tests {
     }
 
     /// The whole chain once, against the host's real producers: generate a
-    /// clip, render it through the installed video thumbnailer, and prove both
-    /// the first publish and the following cache hit hand back the file path.
+    /// clip, render it through the installed video thumbnailer, and prove the
+    /// raw frame lands in the private DAE1 cache and is served from it on the
+    /// second request. Hosts without the raw video path still prove the generic
+    /// shared-cache behavior.
     ///
     /// ```bash
     /// cargo test -p dae-core --lib -- --ignored --nocapture an_end_to_end_video_thumbnail_is_a_cache_path
@@ -1752,10 +2421,10 @@ mod tests {
             eprintln!("skipped: no ffmpeg on PATH");
             return;
         };
-        if producer_for("/tmp/x.mp4").is_none() {
+        let Some(producer) = producer_for("/tmp/x.mp4") else {
             eprintln!("skipped: no video thumbnailer installed");
             return;
-        }
+        };
 
         let scratch = Scratch::new("e2e");
         let video = scratch.path("clip.mp4");
@@ -1783,26 +2452,164 @@ mod tests {
         let modified = std::fs::metadata(&video)
             .ok()
             .and_then(|metadata| metadata.modified().ok());
+        let raw_path = matches!(&producer, Producer::Ffmpeg { .. })
+            || matches!(&producer, Producer::Thumbnailer { program, .. } if is_ffmpegthumbnailer(program));
 
-        let first = extract(path, 128, modified, false).expect("the host produced a frame");
         assert!(
-            first.bytes.is_empty(),
-            "a published frame travels as a cache path"
+            extract(path, 128, modified, true).is_none(),
+            "a cache-only miss must not spawn a producer"
         );
-        let cached = first.path.expect("a cache path");
-        assert!(cached.is_file(), "{cached:?}");
+        let first = extract(path, 128, modified, false).expect("the host produced a frame");
+        if raw_path {
+            let bitmap = first.bitmap.expect("raw frame carries its geometry");
+            assert!(bitmap.width > 0 && bitmap.height > 0);
+            assert!(first.bgra);
+            assert!(first.path.is_none());
+            assert_eq!(
+                first.bytes.len(),
+                usize::try_from(bitmap.stride).unwrap() * usize::try_from(bitmap.height).unwrap()
+            );
 
-        let second =
-            extract(path, 128, modified, false).expect("the second request hits the cache");
-        assert_eq!(second.path.as_deref(), Some(cached.as_path()));
-        assert!(second.bytes.is_empty());
+            let private = cache::cache_root().expect("private cache root");
+            let key = cache::video_key(path, 128, modified).expect("video cache key");
+            let cached = private.join(format!("{key}.rgba"));
+            assert!(cached.is_file(), "{cached:?}");
 
-        let _ = std::fs::remove_file(cached);
+            let second =
+                extract(path, 128, modified, false).expect("the second request hits the cache");
+            assert!(second.path.is_none());
+            assert_eq!(second.bytes, first.bytes);
+            assert_eq!(second.bitmap, first.bitmap);
+            let cached_only = extract(path, 128, modified, true)
+                .expect("a cache-only hit serves the raw entry");
+            assert_eq!(cached_only.bytes, first.bytes);
+
+            let _ = std::fs::remove_file(cached);
+        } else {
+            assert!(
+                first.bytes.is_empty(),
+                "a published frame travels as a cache path"
+            );
+            let cached = first.path.expect("a cache path");
+            assert!(cached.is_file(), "{cached:?}");
+
+            let second =
+                extract(path, 128, modified, false).expect("the second request hits the cache");
+            assert_eq!(second.path.as_deref(), Some(cached.as_path()));
+            assert!(second.bytes.is_empty());
+
+            let _ = std::fs::remove_file(cached);
+        }
+
         for failure in CacheEntry::for_path(path, 128)
             .failure_paths(&cache_home().expect("a cache home").join(THUMBNAIL_DIR))
         {
             let _ = std::fs::remove_file(failure);
         }
+    }
+
+    #[test]
+    fn raw_ffmpeg_command_keeps_the_seek_and_bgra_contract() {
+        let vaapi = ffmpeg_raw_command(
+            Path::new("/usr/bin/ffmpeg"),
+            "file:///x.mp4",
+            128,
+            Some("1"),
+            Some(HwAccel::Vaapi),
+        );
+        assert_eq!(
+            &vaapi[vaapi.len() - 5..],
+            ["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]
+        );
+        assert!(vaapi.windows(2).any(|pair| pair == ["-hwaccel", "vaapi"]));
+        let seek = vaapi
+            .iter()
+            .position(|argument| argument == "-ss")
+            .expect("a seek");
+        let input = vaapi
+            .iter()
+            .position(|argument| argument == "-i")
+            .expect("an input");
+        assert!(seek < input, "the seek must precede its input");
+        assert_eq!(&vaapi[seek + 1], "1");
+        let filter = vaapi
+            .windows(2)
+            .find(|pair| pair[0] == "-vf")
+            .map(|pair| pair[1].clone())
+            .expect("a filter");
+        assert!(filter.contains("scale_vaapi=w=128:h=128"));
+        assert!(filter.contains("hwdownload,format=nv12,format=bgra,showinfo"));
+
+        let software = ffmpeg_raw_command(
+            Path::new("/usr/bin/ffmpeg"),
+            "file:///x.mp4",
+            128,
+            None,
+            None,
+        );
+        assert!(!software.iter().any(|argument| argument == "-hwaccel"));
+        assert!(!software.iter().any(|argument| argument == "-ss"));
+        let filter = software
+            .windows(2)
+            .find(|pair| pair[0] == "-vf")
+            .map(|pair| pair[1].clone())
+            .expect("a filter");
+        assert_eq!(
+            filter,
+            "scale=w=128:h=128:force_original_aspect_ratio=decrease,format=bgra,showinfo"
+        );
+    }
+
+    #[test]
+    fn raw_ffmpeg_pair_keeps_both_candidates_in_one_process() {
+        let command = ffmpeg_raw_pair_command(
+            Path::new("/usr/bin/ffmpeg"),
+            "file:///x.mp4",
+            128,
+            None,
+            Path::new("/cache/start.raw"),
+        );
+        assert_eq!(
+            command.iter().filter(|argument| *argument == "-i").count(),
+            2,
+            "one process handles both candidates"
+        );
+        assert_eq!(
+            command.iter().filter(|argument| *argument == "-map").count(),
+            2
+        );
+        let first_input = command.iter().position(|argument| argument == "-i").unwrap();
+        let seek = command.iter().position(|argument| argument == "-ss").unwrap();
+        assert!(seek < first_input, "the seek must precede its input");
+        assert!(command.iter().any(|argument| argument == "pipe:1"));
+        assert!(command.iter().any(|argument| argument == "/cache/start.raw"));
+        assert_eq!(
+            command
+                .iter()
+                .filter(|argument| argument.contains("scale=w=128:h=128"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn parses_raw_frame_dimensions_from_both_decoders() {
+        let showinfo =
+            b"[Parsed_showinfo_4 @ 0x1] n: 1 pts: 0 fmt:bgra cl:left sar:1/1 s:96x54 i:P\n";
+        assert_eq!(parse_showinfo_dimensions(showinfo), Some((96, 54)));
+        assert_eq!(parse_showinfo_dimensions(b"nothing here"), None);
+
+        let thumbnailer = b"[thumb_scale @ 0x1] w:1920 h:1080 -> w:54 h:96 fmt:rgb24 csp:gbr\n";
+        assert_eq!(parse_rgb_dimensions(thumbnailer), Some((54, 96)));
+        assert_eq!(parse_rgb_dimensions(b"[thumb_scale @ 0x1] w:1 h:1\n"), None);
+    }
+
+    #[test]
+    fn rgb_pixels_convert_to_opaque_bgra() {
+        let bgra = rgb_to_bgra(&[1, 2, 3, 4, 5, 6], 2, 1).expect("two pixels");
+        assert_eq!(bgra, vec![3, 2, 1, 0xff, 6, 5, 4, 0xff]);
+        assert!(rgb_to_bgra(&[1, 2, 3], 2, 1).is_none(), "short input");
+        assert!(rgb_to_bgra(&[], 0, 1).is_none(), "empty geometry");
     }
 
     /// The spawn half of the module, which nothing above touches: a producer that

@@ -79,6 +79,7 @@ pub(super) fn extract(
             bytes,
             path: None,
             bitmap: None,
+            bgra: false,
         })
 }
 

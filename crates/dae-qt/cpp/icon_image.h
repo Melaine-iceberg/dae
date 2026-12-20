@@ -17,13 +17,15 @@ namespace dae_qt {
 // value, which dies at the end of the call; the caller keeps a texture, so take
 // one copy here rather than leaving QImage pointing into freed memory.
 inline QImage raw_image(const uchar* data, quint32 width, quint32 height,
-                        quint32 stride, bool premultiplied)
+                        quint32 stride, bool premultiplied, bool bgra = false)
 {
     if (width == 0 || height == 0 || stride == 0)
         return {};
-    const QImage::Format format = premultiplied
-        ? QImage::Format_RGBA8888_Premultiplied
-        : QImage::Format_RGBA8888;
+    const QImage::Format format = bgra
+        ? (premultiplied ? QImage::Format_ARGB32_Premultiplied
+                         : QImage::Format_ARGB32)
+        : (premultiplied ? QImage::Format_RGBA8888_Premultiplied
+                         : QImage::Format_RGBA8888);
     const QImage borrowed(data, int(width), int(height), int(stride), format);
     if (borrowed.isNull())
         return {};
