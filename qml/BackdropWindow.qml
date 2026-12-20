@@ -42,6 +42,9 @@ Window {
                   Theme.inverseSurface.b, 0.85)
         : Theme.glassTint
     readonly property real plateRadius: win.chromeMode === 1 ? win.cornerRadius : 0
+    /// Blur must follow the rounded plate; a rectangular region would show
+    /// through the corner cut-outs.
+    readonly property int popupBlurRadius: Math.round(win.plateRadius)
     readonly property int plateBorderWidth: win.chromeMode === 2 ? 0 : 1
     readonly property color plateBorderColor: win.chromeMode === 2
         ? "transparent"

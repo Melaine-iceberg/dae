@@ -518,6 +518,9 @@ Item {
         /// the Wayland blur region inside the visible plate.
         readonly property int shadowMargin: chromeMode === 1 ? Theme.shadowMargin : 0
         readonly property int popupShadowMargin: shadowMargin
+        /// Rounded plate radius for the Wayland blur region; a square blur
+        /// region shows through the corner cut-outs outside the rounded plate.
+        readonly property int popupBlurRadius: chromeMode === 1 ? Theme.radiusLg : 0
         readonly property real panelWidth: popupContentLoader.item !== null
             // qmllint disable missing-property
             ? Math.max(80, Math.round(popupContentLoader.item.desiredWidth))
@@ -1143,6 +1146,7 @@ Item {
         property int outsideDismissButton: 1
         readonly property int shadowMargin: chromeMode === 1 ? Theme.shadowMargin : 0
         readonly property int popupShadowMargin: shadowMargin
+        readonly property int popupBlurRadius: chromeMode === 1 ? Theme.radiusLg : 0
         readonly property real panelWidth: submenuContentLoader.item !== null
             // qmllint disable missing-property
             ? Math.max(80, Math.round(submenuContentLoader.item.desiredWidth))

@@ -59,6 +59,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -1389,10 +1390,38 @@ inline void update_blur_region(QQuickWindow* window)
     const int margin = qMax(0, window->property("popupShadowMargin").toInt());
     const int blur_width = window->width() - margin * 2;
     const int blur_height = window->height() - margin * 2;
-    if (blur_width > 0 && blur_height > 0)
-        wl_region_add(region, margin, margin, blur_width, blur_height);
-    else
+    if (blur_width <= 0 || blur_height <= 0) {
         wl_region_add(region, 0, 0, qMax(1, window->width()), qMax(1, window->height()));
+    } else {
+        // The plate is a rounded rectangle, so a rectangular blur region lets
+        // the blur show through the corner cut-outs outside the plate. Build
+        // the region as the plate's rounded shape: one horizontal span per
+        // row through each corner arc, matching the QML plate radius.
+        const int radius = qBound(
+            0, window->property("popupBlurRadius").toInt(),
+            qMin(blur_width, blur_height) / 2);
+        if (radius <= 0) {
+            wl_region_add(region, margin, margin, blur_width, blur_height);
+        } else {
+            const auto add_arc_rows = [&](int start_y, int step) {
+                for (int row = 0; row < radius; ++row) {
+                    const double dy = radius - (row + 0.5);
+                    const double chord = std::sqrt(qMax(0.0,
+                        double(radius) * radius - dy * dy));
+                    const int inset = int(std::ceil(radius - chord));
+                    const int span = blur_width - inset * 2;
+                    if (span > 0)
+                        wl_region_add(region, margin + inset,
+                                      start_y + row * step, span, 1);
+                }
+            };
+            add_arc_rows(margin, 1);
+            if (blur_height > radius * 2)
+                wl_region_add(region, margin, margin + radius,
+                              blur_width, blur_height - radius * 2);
+            add_arc_rows(margin + blur_height - 1, -1);
+        }
+    }
     ext_background_effect_surface_v1_set_blur_region(it->effect, region);
     wl_region_destroy(region);
 }
