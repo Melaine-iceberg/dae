@@ -8,7 +8,7 @@ use crate::fs::error::FileSystemError;
 use crate::fs::types::path_to_string;
 use crate::host::{Event as UiEvent, Host};
 use notify::inotify::INotifyWatcher;
-use notify::{Config, EventKind, RecursiveMode, Watcher};
+use notify::{Config, EventKind, EventKindMask, RecursiveMode, Watcher};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -86,13 +86,15 @@ impl DirectoryBroker {
         let callback_wake = Arc::clone(&wake);
         let watcher = INotifyWatcher::new(
             move |result| {
-                callback_state
+                let wake_coalescer = callback_state
                     .lock()
                     .expect("directory broker state poisoned")
                     .handle_event(result);
-                callback_wake.notify_one();
+                if wake_coalescer {
+                    callback_wake.notify_one();
+                }
             },
-            Config::default(),
+            Config::default().with_event_kinds(EventKindMask::CORE),
         )?;
         let flusher_state = Arc::clone(&state);
         let flusher_wake = Arc::clone(&wake);
@@ -177,13 +179,20 @@ struct PendingChange {
 }
 
 impl PendingChange {
-    fn record(&mut self, name: Option<String>, now: Instant) {
+    /// Records a change and reports whether this armed a new deadline the
+    /// coalescer has to wake for.
+    fn record(&mut self, name: Option<String>, now: Instant) -> bool {
         if let Some(name) = name {
             self.names.insert(name);
         } else {
             self.rescan = true;
         }
-        self.deadline.get_or_insert(now + COALESCE_WINDOW);
+        if self.deadline.is_none() {
+            self.deadline = Some(now + COALESCE_WINDOW);
+            true
+        } else {
+            false
+        }
     }
 
     fn take(&mut self) -> (Vec<String>, bool) {
@@ -195,19 +204,22 @@ impl PendingChange {
 }
 
 impl BrokerState {
-    fn handle_event(&mut self, result: Result<notify::Event, notify::Error>) {
+    /// Returns true when this event armed a new deadline, so the callback only
+    /// wakes the coalescer for actual pending work.
+    fn handle_event(&mut self, result: Result<notify::Event, notify::Error>) -> bool {
         if self.stopped {
-            return;
+            return false;
         }
         match result {
             Err(_) => self.record(None),
             Ok(event) if event.need_rescan() => self.record(None),
-            Ok(event) if matches!(event.kind, EventKind::Access(_)) => {}
+            Ok(event) if matches!(event.kind, EventKind::Access(_)) => false,
             Ok(event) => {
                 let now = Instant::now();
+                let mut woke = false;
                 for path in event.paths {
                     if let Some(directory) = self.directories.get_mut(&path) {
-                        directory.pending.record(None, now);
+                        woke |= directory.pending.record(None, now);
                         continue;
                     }
                     let Some(parent) = path.parent() else {
@@ -217,22 +229,25 @@ impl BrokerState {
                         continue;
                     };
                     if matches!(event.kind, EventKind::Any | EventKind::Other) {
-                        directory.pending.record(None, now);
+                        woke |= directory.pending.record(None, now);
                     } else if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                        directory.pending.record(Some(name.to_owned()), now);
+                        woke |= directory.pending.record(Some(name.to_owned()), now);
                     } else {
-                        directory.pending.record(None, now);
+                        woke |= directory.pending.record(None, now);
                     }
                 }
+                woke
             }
         }
     }
 
-    fn record(&mut self, name: Option<String>) {
+    fn record(&mut self, name: Option<String>) -> bool {
         let now = Instant::now();
+        let mut woke = false;
         for directory in self.directories.values_mut() {
-            directory.pending.record(name.clone(), now);
+            woke |= directory.pending.record(name.clone(), now);
         }
+        woke
     }
 
     fn next_deadline(&self) -> Option<Instant> {

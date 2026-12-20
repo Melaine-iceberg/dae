@@ -220,7 +220,6 @@ fn search_local(
                 continue;
             }
 
-            super::file_index::ensure(root);
             let backend = vfs::resolve(root)?;
             let response = backend.search(root, &text, &request.filters, is_current)?;
             truncated |= response.truncated;
@@ -231,6 +230,11 @@ fn search_local(
                     truncated: false,
                 });
             }
+            // Start indexing after the foreground walk rather than before it:
+            // on Linux the feeder's crawl is another full-tree traversal with
+            // inotify watches, and running both at once slows the search the
+            // user is waiting on. `ensure` only spawns the feeder thread.
+            super::file_index::ensure(root);
         }
         let platform_index_wanted = text.chars().count() >= 2;
         if all_roots_covered && !request.roots.is_empty() && platform_index_wanted {
@@ -345,7 +349,6 @@ fn search_local(
             continue;
         }
 
-        super::file_index::ensure(root);
         let backend = vfs::resolve(root)?;
         let response = backend.search(root, &request.text, &request.filters, is_current)?;
         truncated |= response.truncated;
@@ -356,6 +359,8 @@ fn search_local(
                 truncated: false,
             });
         }
+        // See the plain-text branch: never compete with the foreground walk.
+        super::file_index::ensure(root);
     }
 
     let hints = parsed.os_index_hints();
@@ -880,6 +885,45 @@ mod tests {
         };
         assert!(folders.keeps(&entry(EntryKind::Directory, "src", None, None)));
         assert!(!folders.keeps(&entry(EntryKind::File, "src", None, None)));
+    }
+
+    /// First-search latency over an uncovered tree; used for the round 4 A/B.
+    ///
+    /// ```bash
+    /// DAE_SEARCH_BENCH=/tmp/dae-search-bench \
+    ///   cargo test -p dae-core --lib --release -- --ignored --nocapture \
+    ///   reports_first_search_latency
+    /// ```
+    #[test]
+    #[ignore = "prints first-search latency for DAE_SEARCH_BENCH"]
+    fn reports_first_search_latency() {
+        use super::super::file_index;
+        use crate::types::path_to_string;
+        use std::time::Instant;
+
+        let Some(root) = std::env::var_os("DAE_SEARCH_BENCH") else {
+            panic!("set DAE_SEARCH_BENCH to a directory to measure");
+        };
+        let root_path = dunce::canonicalize(&root).expect("canonicalize the benchmark root");
+        let root = path_to_string(&root_path);
+        let db = tempfile::tempdir().expect("create the index db dir");
+        file_index::use_test_dir(db.path().to_path_buf());
+
+        let runtime = tokio::runtime::Runtime::new().expect("create the runtime");
+        let started = Instant::now();
+        let response = runtime
+            .block_on(search(SearchRequest {
+                text: "needle".to_owned(),
+                roots: vec![root.clone()],
+                ..SearchRequest::default()
+            }))
+            .expect("search the uncovered root");
+        let elapsed = started.elapsed();
+        println!(
+            "first-search entries={} elapsed_us={}",
+            response.entries.len(),
+            elapsed.as_micros()
+        );
     }
 
     #[test]

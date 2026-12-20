@@ -554,15 +554,24 @@ impl Store {
     pub fn forget_root(&self, root: &str) -> rusqlite::Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let mut args = Vec::new();
-        let pred = subtree_predicate(root, "path_folded", &mut args);
-        delete_fts_for_predicate(&tx, &pred, &args)?;
-        tx.execute(
-            &format!("DELETE FROM entries WHERE {pred}"),
-            params_from_iter(args.iter()),
-        )?;
-        tx.execute("DELETE FROM roots WHERE root = ?1", params![root])?;
-        tx.execute("DELETE FROM volumes WHERE root = ?1", params![root])?;
+        forget_subtree(&tx, root)?;
+        tx.commit()
+    }
+
+    /// Deletes every named path's subtree in one transaction.
+    ///
+    /// A watcher burst reports many removed children at once; committing each
+    /// path separately turned a delete burst into one SQLite transaction per
+    /// entry. The per-path statements are the same [`forget_root`] runs.
+    pub fn forget_paths(&self, paths: &[String]) -> rusqlite::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        for path in paths {
+            forget_subtree(&tx, path)?;
+        }
         tx.commit()
     }
 
@@ -1189,6 +1198,21 @@ fn upsert_rows(tx: &rusqlite::Transaction<'_>, batch: &[Entry]) -> rusqlite::Res
             OR entries_stage.old_folded IS NOT entries_stage.name_folded",
         [],
     )?;
+    Ok(())
+}
+
+/// Deletes one path's subtree, its FTS rows and any roots/volumes rows named
+/// after it, inside the caller's transaction.
+fn forget_subtree(tx: &rusqlite::Transaction<'_>, path: &str) -> rusqlite::Result<()> {
+    let mut args = Vec::new();
+    let pred = subtree_predicate(path, "path_folded", &mut args);
+    delete_fts_for_predicate(tx, &pred, &args)?;
+    tx.execute(
+        &format!("DELETE FROM entries WHERE {pred}"),
+        params_from_iter(args.iter()),
+    )?;
+    tx.execute("DELETE FROM roots WHERE root = ?1", params![path])?;
+    tx.execute("DELETE FROM volumes WHERE root = ?1", params![path])?;
     Ok(())
 }
 

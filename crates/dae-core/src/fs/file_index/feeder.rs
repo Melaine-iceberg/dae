@@ -24,6 +24,8 @@ use ignore::overrides::{Override, OverrideBuilder};
 #[cfg(target_os = "linux")]
 use notify::event::CreateKind;
 use notify::event::{EventKind, ModifyKind, RenameMode};
+#[cfg(target_os = "linux")]
+use notify::{Config, EventKindMask, RecommendedWatcher};
 use notify::{Event, RecursiveMode, Watcher};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -342,12 +344,26 @@ fn arm_backend(
     notify::Error,
 > {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let watcher = notify::recommended_watcher(move |result| {
+    let handler = move |result| {
         // The send fails only when the reading end is gone, which cannot
         // happen while this watcher is alive; a dropped report is cheaper
         // than a panicking watcher thread.
         let _ = sender.send(result);
-    })?;
+    };
+    // The index only stores path/name/parent/kind. Content writes and
+    // attribute changes cannot alter those, so Linux subscribes only to the
+    // three event families that can: create, delete and rename. `notify`'s
+    // default also asks the kernel for IN_OPEN/IN_CLOSE_WRITE, which would
+    // turn every file open under an indexed root into a wasted wakeup.
+    #[cfg(target_os = "linux")]
+    let watcher = RecommendedWatcher::new(
+        handler,
+        Config::default().with_event_kinds(
+            EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::MODIFY_NAME,
+        ),
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let watcher = notify::recommended_watcher(handler)?;
     // The Linux tree is mounted by `crawl` as it visits directories, so this
     // does not walk the tree. The other platforms mount their recursive watch
     // here, which is a single call and no traversal.
@@ -413,24 +429,18 @@ where
         let mut rescan = false;
 
         for result in &receiver {
-            let mut status = backend.handle(store, root, result, &mut rename_from);
-
-            // Coalesce: drain whatever queued while the previous events were
-            // applied, in arrival order — an upsert deferred past a removal of
-            // the same path would resurrect a deleted row.
-            if status == WatchStatus::Healthy {
-                for _ in 0..COALESCE_LIMIT {
-                    match receiver.try_recv() {
-                        Ok(result) => {
-                            status = backend.handle(store, root, result, &mut rename_from);
-                            if status != WatchStatus::Healthy {
-                                break;
-                            }
-                        }
-                        Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-                    }
+            // Drain whatever queued in the same wakeup, in arrival order, and
+            // hand the whole burst to the backend so consecutive creates or
+            // removes share one SQLite transaction.
+            let mut events = Vec::with_capacity(COALESCE_LIMIT + 1);
+            events.push(result);
+            for _ in 0..COALESCE_LIMIT {
+                match receiver.try_recv() {
+                    Ok(result) => events.push(result),
+                    Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
                 }
             }
+            let status = backend.handle_burst(store, root, events, &mut rename_from);
 
             match status {
                 WatchStatus::Healthy => {
@@ -551,6 +561,7 @@ impl WatchBackend {
     }
 
     /// One watcher report: an event, an overflow/rescan notice, or a watcher error.
+    #[cfg(test)]
     fn handle(
         &mut self,
         store: &Store,
@@ -558,31 +569,52 @@ impl WatchBackend {
         result: Result<Event, notify::Error>,
         rename_from: &mut Option<String>,
     ) -> WatchStatus {
-        match result {
-            Ok(event) => {
-                if event.need_rescan() {
-                    log::warn!("The watcher on {root} reported an event overflow; rescanning");
-                    return WatchStatus::RescanNeeded;
+        self.handle_burst(store, root, vec![result], rename_from)
+    }
+
+    /// Applies one drained watcher burst, batching the rows touched by its
+    /// create/remove events into one store transaction each.
+    ///
+    /// Ordering is preserved against removes and renames: a pending upsert is
+    /// flushed before such an event, and pending removes before an upsert, so
+    /// a deferred create can never resurrect a row a later removal deleted.
+    fn handle_burst(
+        &mut self,
+        store: &Store,
+        root: &str,
+        events: Vec<Result<Event, notify::Error>>,
+        rename_from: &mut Option<String>,
+    ) -> WatchStatus {
+        let mut pending = PendingIndexChanges::default();
+        for result in events {
+            match result {
+                Ok(event) => {
+                    if event.need_rescan() {
+                        log::warn!("The watcher on {root} reported an event overflow; rescanning");
+                        pending.flush(store, root);
+                        return WatchStatus::RescanNeeded;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Err(error) = self.tree.follow(&mut self.watcher, &event) {
+                        if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                            log::warn!("The watcher on {root} hit the OS watch limit: {error}");
+                            pending.flush(store, root);
+                            return WatchStatus::Exhausted;
+                        }
+                    }
+                    apply_event_into(store, root, event, rename_from, &mut pending);
                 }
-                #[cfg(target_os = "linux")]
-                if let Err(error) = self.tree.follow(&mut self.watcher, &event) {
+                Err(error) => {
+                    log::warn!("The watcher on {root} reported: {error}");
                     if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-                        log::warn!("The watcher on {root} hit the OS watch limit: {error}");
+                        pending.flush(store, root);
                         return WatchStatus::Exhausted;
                     }
                 }
-                apply_event(store, root, event, rename_from);
-                WatchStatus::Healthy
-            }
-            Err(error) => {
-                log::warn!("The watcher on {root} reported: {error}");
-                if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-                    WatchStatus::Exhausted
-                } else {
-                    WatchStatus::Healthy
-                }
             }
         }
+        pending.flush(store, root);
+        WatchStatus::Healthy
     }
 }
 
@@ -757,6 +789,49 @@ fn directories_to_watch(target: &Path, overrides: Option<&Override>) -> Vec<Path
     directories
 }
 
+/// Applies one event to the index, committing its batch immediately.
+fn apply_event(store: &Store, root: &str, event: Event, rename_from: &mut Option<String>) {
+    let mut pending = PendingIndexChanges::default();
+    apply_event_into(store, root, event, rename_from, &mut pending);
+    pending.flush(store, root);
+}
+
+/// Pending store work for one burst of watcher events.
+#[derive(Default)]
+struct PendingIndexChanges {
+    entries: Vec<Entry>,
+    removals: Vec<String>,
+}
+
+impl PendingIndexChanges {
+    fn flush(&mut self, store: &Store, root: &str) {
+        if !self.entries.is_empty() {
+            upsert_batch(store, root, std::mem::take(&mut self.entries));
+        }
+        if !self.removals.is_empty() {
+            let removals = std::mem::take(&mut self.removals);
+            remove_paths(store, root, &removals);
+        }
+    }
+
+    fn upsert(&mut self, store: &Store, root: &str, path: &Path) {
+        if !self.removals.is_empty() {
+            let removals = std::mem::take(&mut self.removals);
+            remove_paths(store, root, &removals);
+        }
+        if let Some(entry) = entry_for_path(root, path) {
+            self.entries.push(entry);
+        }
+    }
+
+    fn remove(&mut self, store: &Store, root: &str, path: String) {
+        if !self.entries.is_empty() {
+            upsert_batch(store, root, std::mem::take(&mut self.entries));
+        }
+        self.removals.push(path);
+    }
+}
+
 /// Applies one event to the index.
 ///
 /// A rename arrives as two halves — `From`, then `To` — and only the pair
@@ -765,21 +840,26 @@ fn directories_to_watch(target: &Path, overrides: Option<&Override>) -> Vec<Path
 /// each translated on its own. A `From` that no `To` follows (this burst's
 /// drain, then [`flush_rename`]) left the tree; a lone `To` is an arrival
 /// into it. Reads (`Access`) change no path and index nothing.
-fn apply_event(store: &Store, root: &str, event: Event, rename_from: &mut Option<String>) {
+fn apply_event_into(
+    store: &Store,
+    root: &str,
+    event: Event,
+    rename_from: &mut Option<String>,
+    pending: &mut PendingIndexChanges,
+) {
     match event.kind {
         EventKind::Create(_) => {
             for path in &event.paths {
-                upsert_path(store, root, path);
+                pending.upsert(store, root, path);
             }
         }
         EventKind::Remove(_) => {
-            let paths = event
-                .paths
-                .iter()
-                .map(|path| path_to_string(path))
-                .filter(|path| path != root)
-                .collect::<Vec<_>>();
-            remove_paths(store, root, &paths);
+            for path in &event.paths {
+                let path = path_to_string(path);
+                if path != root {
+                    pending.remove(store, root, path);
+                }
+            }
         }
         EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
             if let Some(from) = event.paths.first() {
@@ -789,23 +869,35 @@ fn apply_event(store: &Store, root: &str, event: Event, rename_from: &mut Option
         EventKind::Modify(ModifyKind::Name(RenameMode::To)) => match rename_from.take() {
             Some(from) => {
                 if let Some(to) = event.paths.first() {
+                    pending.flush(store, root);
                     rename_path(store, root, &from, &path_to_string(to));
                 }
             }
             None => {
                 for path in &event.paths {
-                    upsert_path(store, root, path);
+                    pending.upsert(store, root, path);
                 }
             }
         },
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
             if let (Some(from), Some(to)) = (event.paths.first(), event.paths.get(1)) {
+                pending.flush(store, root);
                 rename_path(store, root, &path_to_string(from), &path_to_string(to));
+            }
+        }
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+            // Content writes and attribute changes do not alter any field the
+            // index stores. On Linux the watcher mask already excludes them;
+            // other backends keep indexing them in case their event kinds are
+            // the only notice of a file that appeared.
+            #[cfg(not(target_os = "linux"))]
+            for path in &event.paths {
+                pending.upsert(store, root, path);
             }
         }
         EventKind::Modify(_) => {
             for path in &event.paths {
-                upsert_path(store, root, path);
+                pending.upsert(store, root, path);
             }
         }
         _ => {}
@@ -823,19 +915,21 @@ fn flush_rename(store: &Store, root: &str, rename_from: &mut Option<String>) {
     }
 }
 
-/// Indexes `path` as it is right now — the stat decides directory-ness, so
-/// a create and a modify of the same path need no distinction here.
-fn upsert_path(store: &Store, root: &str, path: &Path) {
+/// Builds the row for `path` as it is right now — the stat decides
+/// directory-ness, so a create and a modify of the same path need no
+/// distinction here.
+fn entry_for_path(root: &str, path: &Path) -> Option<Entry> {
     let path = path_to_string(path);
     if path == root {
-        return;
+        return None;
     }
     match fs::symlink_metadata(&path) {
-        Ok(metadata) => upsert_batch(store, root, vec![entry_from_path(&path, metadata.is_dir())]),
+        Ok(metadata) => Some(entry_from_path(&path, metadata.is_dir())),
         Err(error) => {
             // A create/modify reported for a path that will not stat was
             // outrun by its own deletion; the removal event is behind it.
             log::warn!("Unable to stat {path} for the file index: {error}");
+            None
         }
     }
 }
@@ -849,10 +943,11 @@ fn upsert_path(store: &Store, root: &str, path: &Path) {
 /// is its own row, this is the exact-path delete the contract's `remove`
 /// case asks for.
 fn remove_paths(store: &Store, root: &str, paths: &[String]) {
-    for path in paths {
-        if let Err(error) = store.forget_root(path) {
-            log::warn!("Unable to drop {path} from the file index under {root}: {error}");
-        }
+    if paths.is_empty() {
+        return;
+    }
+    if let Err(error) = store.forget_paths(paths) {
+        log::warn!("Unable to drop paths from the file index under {root}: {error}");
     }
 }
 
@@ -1296,6 +1391,267 @@ mod tests {
         flush_rename(&store, &root, &mut rename_from);
         assert!(store.query("file", &[root.clone()], 10).is_empty());
         assert!(store.query("renamed", &[root.clone()], 10).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_index_watcher_ignores_file_accesses_and_content_writes() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let existing = root_path.join("existing.txt");
+        fs::write(&existing, b"hello").expect("write existing file");
+
+        let (mut backend, receiver) =
+            super::arm_backend(&root_path).expect("create the production watcher");
+        backend
+            .tree
+            .mount(&mut backend.watcher, &root_path)
+            .expect("mount the root directory");
+
+        for _ in 0..50 {
+            let mut file = std::fs::File::open(&existing).expect("open existing file");
+            let mut byte = [0u8; 1];
+            file.read_exact(&mut byte).expect("read existing file");
+        }
+        for _ in 0..20 {
+            fs::write(&existing, b"updated contents").expect("write existing file");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            receiver.try_recv().is_err(),
+            "file opens and content writes must not reach the index watcher"
+        );
+
+        // The mask still has to let path changes through.
+        let created = root_path.join("created.txt");
+        fs::write(&created, b"").expect("create a file");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_create = false;
+        while Instant::now() < deadline {
+            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(event)) if event.paths.iter().any(|path| path == &created) => {
+                    saw_create = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(saw_create, "a create event must still be delivered");
+    }
+
+    #[test]
+    fn a_batch_preserves_order_across_creates_removes_and_renames() {
+        use super::{WatchBackend, WatchStatus};
+
+        let db = tempfile::tempdir().expect("create the db dir");
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+        fs::create_dir_all(root_path.join("dir")).expect("create directory");
+        let moved_file = root_path.join("dir").join("inside.txt");
+        fs::write(&moved_file, b"").expect("write file");
+        let keep = root_path.join("keep.txt");
+        fs::write(&keep, b"").expect("write keep file");
+
+        let store = super::Store::open(db.path()).expect("open the store");
+        crawl(&store, &root, None);
+        assert!(
+            !store
+                .query("inside", std::slice::from_ref(&root), 10)
+                .is_empty()
+        );
+
+        let mut backend =
+            WatchBackend::new(notify::recommended_watcher(|_| {}).unwrap(), &root_path)
+                .expect("create the backend");
+        let mut rename_from = None;
+
+        // Create then remove the same path in one burst: the row must not
+        // survive the deferred upsert.
+        let transient = root_path.join("transient.txt");
+        fs::write(&transient, b"").expect("write transient file");
+        let status = backend.handle_burst(
+            &store,
+            &root,
+            vec![
+                Ok(event(EventKind::Create(CreateKind::Any), &transient)),
+                Ok(event(EventKind::Remove(RemoveKind::Any), &transient)),
+            ],
+            &mut rename_from,
+        );
+        assert_eq!(status, WatchStatus::Healthy);
+        assert!(
+            store
+                .query("transient", std::slice::from_ref(&root), 10)
+                .is_empty()
+        );
+
+        // Remove then create the same path in one burst: the final row exists.
+        fs::remove_file(&transient).expect("remove transient file");
+        fs::write(&transient, b"").expect("recreate transient file");
+        let status = backend.handle_burst(
+            &store,
+            &root,
+            vec![
+                Ok(event(EventKind::Remove(RemoveKind::Any), &transient)),
+                Ok(event(EventKind::Create(CreateKind::Any), &transient)),
+            ],
+            &mut rename_from,
+        );
+        assert_eq!(status, WatchStatus::Healthy);
+        assert_eq!(
+            store.query("transient", std::slice::from_ref(&root), 10),
+            vec![path_to_string(&transient)]
+        );
+
+        // A pending create before a rename flushes before the move, and the
+        // From/To pair re-paths the existing subtree.
+        let from = root_path.join("dir");
+        let to = root_path.join("moved");
+        fs::rename(&from, &to).expect("rename directory");
+        let new_file = root_path.join("keep-created.txt");
+        fs::write(&new_file, b"").expect("write new file");
+        let status = backend.handle_burst(
+            &store,
+            &root,
+            vec![
+                Ok(event(EventKind::Create(CreateKind::Any), &new_file)),
+                Ok(event(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                    &from,
+                )),
+                Ok(event(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                    &to,
+                )),
+            ],
+            &mut rename_from,
+        );
+        assert_eq!(status, WatchStatus::Healthy);
+        assert_eq!(
+            store.query("keep-created", std::slice::from_ref(&root), 10),
+            vec![path_to_string(&new_file)]
+        );
+        assert_eq!(
+            store.query("inside", std::slice::from_ref(&root), 10),
+            vec![path_to_string(&to.join("inside.txt"))]
+        );
+        assert_eq!(
+            store.query("moved", std::slice::from_ref(&root), 10).len(),
+            1
+        );
+    }
+
+    /// Measures the per-event transaction cost the round 4 batching removes.
+    ///
+    /// ```bash
+    /// cargo test -p dae-core --lib --release -- --ignored --nocapture \
+    ///   reports_event_batch_apply_cost
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints per-event vs batched index apply cost"]
+    fn reports_event_batch_apply_cost() {
+        use super::{WatchBackend, WatchStatus};
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        const N: usize = 2_000;
+        let tree = tempfile::tempdir().expect("create the tree");
+        let root_path = dunce::canonicalize(tree.path()).expect("canonicalize the tree");
+        let root = path_to_string(&root_path);
+        let files: Vec<PathBuf> = (0..N)
+            .map(|index| {
+                let path = root_path.join(format!("file-{index:05}.txt"));
+                fs::write(&path, b"x").expect("write fixture file");
+                path
+            })
+            .collect();
+        let create_events: Vec<Event> = files
+            .iter()
+            .map(|path| event(EventKind::Create(CreateKind::Any), path))
+            .collect();
+        let paths: Vec<String> = files.iter().map(|path| path_to_string(path)).collect();
+
+        let mut create_single = Vec::new();
+        let mut create_batch = Vec::new();
+        let mut remove_single = Vec::new();
+        let mut remove_batch = Vec::new();
+
+        for round in 0..3 {
+            let db_single = tempfile::tempdir().expect("create the single db dir");
+            let db_batch = tempfile::tempdir().expect("create the batch db dir");
+            let store_single = super::Store::open(db_single.path()).expect("open single store");
+            let store_batch = super::Store::open(db_batch.path()).expect("open batch store");
+            let mut backend =
+                WatchBackend::new(notify::recommended_watcher(|_| {}).unwrap(), &root_path)
+                    .expect("create the backend");
+
+            let run_create_single = || {
+                let started = Instant::now();
+                for event in &create_events {
+                    let mut rename_from = None;
+                    apply_event(&store_single, &root, event.clone(), &mut rename_from);
+                }
+                started.elapsed()
+            };
+            let mut run_create_batch = || {
+                let mut rename_from = None;
+                let started = Instant::now();
+                assert_eq!(
+                    backend.handle_burst(
+                        &store_batch,
+                        &root,
+                        create_events.iter().cloned().map(Ok).collect(),
+                        &mut rename_from,
+                    ),
+                    WatchStatus::Healthy
+                );
+                started.elapsed()
+            };
+            let run_remove_single = || {
+                let started = Instant::now();
+                for path in &paths {
+                    store_single.forget_root(path).expect("forget single path");
+                }
+                started.elapsed()
+            };
+            let run_remove_batch = || {
+                let started = Instant::now();
+                super::remove_paths(&store_batch, &root, &paths);
+                started.elapsed()
+            };
+
+            if round % 2 == 0 {
+                create_single.push(run_create_single());
+                create_batch.push(run_create_batch());
+                remove_single.push(run_remove_single());
+                remove_batch.push(run_remove_batch());
+            } else {
+                create_batch.push(run_create_batch());
+                create_single.push(run_create_single());
+                remove_batch.push(run_remove_batch());
+                remove_single.push(run_remove_single());
+            }
+        }
+        let median = |mut samples: Vec<std::time::Duration>| {
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        };
+        let (cs, cb) = (median(create_single), median(create_batch));
+        let (rs, rb) = (median(remove_single), median(remove_batch));
+        println!(
+            "events={N} create: per_event={cs:?} batched={cb:?} speedup={:.1}x",
+            cs.as_secs_f64() / cb.as_secs_f64()
+        );
+        println!(
+            "events={N} remove: per_event={rs:?} batched={rb:?} speedup={:.1}x",
+            rs.as_secs_f64() / rb.as_secs_f64()
+        );
     }
 
     /// A directory created after the watcher armed must be mounted, or every
