@@ -138,6 +138,10 @@ struct StoredPrefs {
     /// (`QSG_RHI_BACKEND=vulkan`, set before `QGuiApplication` exists).
     /// Off by default; read once at startup, so toggling needs a restart.
     vulkan_rhi: bool,
+    /// Linux only: list rows from `d_type` first and fill metadata in a
+    /// background worker. Off by default (~20% more process CPU for only a
+    /// small wall-clock gain); applies to directories loaded afterwards.
+    lazy_metadata: bool,
 }
 
 impl Default for StoredPrefs {
@@ -200,6 +204,7 @@ impl Default for StoredPrefs {
             search_history: Vec::new(),
             saved_searches: Vec::new(),
             vulkan_rhi: false,
+            lazy_metadata: false,
         }
     }
 }
@@ -287,6 +292,7 @@ impl StoredPrefs {
         string("gridThumb", GRID_THUMBS, &mut self.grid_thumb);
         boolean("restoreSession", &mut self.restore_session);
         boolean("vulkanRhi", &mut self.vulkan_rhi);
+        boolean("lazyMetadata", &mut self.lazy_metadata);
         if let Some(value) = fields.get("hiddenHomeSections") {
             self.hidden_home_sections = (*value).to_owned();
         }
@@ -388,6 +394,7 @@ impl StoredPrefs {
         write(&mut out, "gridThumb", &self.grid_thumb);
         write(&mut out, "restoreSession", bool_text(self.restore_session));
         write(&mut out, "vulkanRhi", bool_text(self.vulkan_rhi));
+        write(&mut out, "lazyMetadata", bool_text(self.lazy_metadata));
         write(&mut out, "hiddenHomeSections", &self.hidden_home_sections);
         write(
             &mut out,
@@ -656,6 +663,15 @@ pub fn vulkan_rhi_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the user opted into lazy Linux directory metadata. The model reads
+/// this on each listing load, so changing the setting applies to directories
+/// opened afterwards without restarting the app.
+pub fn lazy_metadata_enabled() -> bool {
+    preferences_path()
+        .map(|path| StoredPrefs::read(&path).lazy_metadata)
+        .unwrap_or(false)
+}
+
 fn preferences_path() -> Option<PathBuf> {
     dae_core::paths::config_dir()
         .ok()
@@ -700,6 +716,7 @@ pub struct ExplorerPrefs {
     grid_thumb: String,
     restore_session: bool,
     vulkan_rhi: bool,
+    lazy_metadata: bool,
     hidden_home_sections: String,
     folded_sidebar_sections: String,
     split_enabled: bool,
@@ -766,6 +783,7 @@ impl ExplorerPrefs {
             grid_thumb: String::from(prefs.grid_thumb.as_str()),
             restore_session: prefs.restore_session,
             vulkan_rhi: prefs.vulkan_rhi,
+            lazy_metadata: prefs.lazy_metadata,
             hidden_home_sections: String::from(prefs.hidden_home_sections.as_str()),
             folded_sidebar_sections: String::from(
                 prefs.folded_sidebar_sections.as_str(),
@@ -833,6 +851,7 @@ impl ExplorerPrefs {
             grid_thumb: self.grid_thumb.clone(),
             restore_session: self.restore_session,
             vulkan_rhi: self.vulkan_rhi,
+            lazy_metadata: self.lazy_metadata,
             hidden_home_sections: self.hidden_home_sections.clone(),
             folded_sidebar_sections: self.folded_sidebar_sections.clone(),
             split_enabled: self.split_enabled,
@@ -1003,6 +1022,7 @@ impl ExplorerPrefs {
         set_grid_thumb(String) => grid_thumb, grid_thumb_changed;
         set_restore_session(bool) => restore_session, restore_session_changed;
         set_vulkan_rhi(bool) => vulkan_rhi, vulkan_rhi_changed;
+        set_lazy_metadata(bool) => lazy_metadata, lazy_metadata_changed;
         set_hidden_home_sections(String) => hidden_home_sections, hidden_home_sections_changed;
         set_folded_sidebar_sections(String) => folded_sidebar_sections, folded_sidebar_sections_changed;
         set_split_enabled(bool) => split_enabled, split_enabled_changed;
@@ -1119,6 +1139,11 @@ impl ExplorerPrefs {
         "vulkanRhi",
         Member = vulkan_rhi,
         Notify = vulkan_rhi_changed
+    );
+    qproperty!(
+        "lazyMetadata",
+        Member = lazy_metadata,
+        Notify = lazy_metadata_changed
     );
     qproperty!(
         "hiddenHomeSections",
@@ -1300,6 +1325,8 @@ impl ExplorerPrefs {
     fn restore_session_changed(&mut self);
     #[qsignal]
     fn vulkan_rhi_changed(&mut self);
+    #[qsignal]
+    fn lazy_metadata_changed(&mut self);
     #[qsignal]
     fn hidden_home_sections_changed(&mut self);
     #[qsignal]
@@ -1856,6 +1883,13 @@ impl ExplorerPrefs {
                 self.set_vulkan_rhi(value);
                 true
             }
+            "lazyMetadata" => {
+                if self.lazy_metadata == value {
+                    return;
+                }
+                self.set_lazy_metadata(value);
+                true
+            }
             "singleClickOpen" => {
                 if self.single_click_open == value {
                     return;
@@ -2044,6 +2078,7 @@ mod tests {
         assert!(prefs.sync_layout);
         assert_eq!(prefs.icon_size, 38);
         assert!(!prefs.vulkan_rhi, "Vulkan RHI is opt-in");
+        assert!(!prefs.lazy_metadata, "lazy metadata is opt-in");
     }
 
     #[test]
@@ -2062,6 +2097,24 @@ mod tests {
         assert!(!reparsed.vulkan_rhi);
         reparsed.apply_document("vulkanRhi=yes\n");
         assert!(!reparsed.vulkan_rhi, "only true/false are accepted");
+    }
+
+    #[test]
+    fn lazy_metadata_round_trips_through_the_document() {
+        let mut prefs = StoredPrefs::default();
+        prefs.apply_document("lazyMetadata=true\n");
+        assert!(prefs.lazy_metadata);
+        assert!(
+            prefs.document().contains("lazyMetadata=true\n"),
+            "the written document carries the choice"
+        );
+        let mut reparsed = StoredPrefs::default();
+        reparsed.apply_document(&prefs.document());
+        assert!(reparsed.lazy_metadata);
+        reparsed.apply_document("lazyMetadata=false\n");
+        assert!(!reparsed.lazy_metadata);
+        reparsed.apply_document("lazyMetadata=yes\n");
+        assert!(!reparsed.lazy_metadata, "only true/false are accepted");
     }
 
     #[test]

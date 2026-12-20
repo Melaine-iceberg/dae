@@ -187,6 +187,8 @@ FocusScope {
           keywords: "复制 移动 元数据 权限 ACL 保留完整元数据 preserveCopyMetadata" },
         { page: "general", title: qsTr("图形渲染"),
           keywords: "Vulkan 渲染后端 GPU QSG_RHI_BACKEND vulkanRhi" },
+        { page: "general", title: qsTr("文件列表"),
+          keywords: "懒加载 元数据 statx 大目录 性能 lazyMetadata" },
         { page: "general", title: qsTr("删除与安全确认"),
           keywords: "删除 移到回收站 永久删除 确认 confirmTrash confirmDelete" },
         { page: "general", title: qsTr("工具栏按钮"),
@@ -1426,6 +1428,44 @@ FocusScope {
                             }
                         }
                     }
+                    }
+
+                    Item { width: 1; height: 14 }
+
+                    Text {
+                        height: 34
+                        verticalAlignment: Text.AlignBottom
+                        text: qsTr("文件列表")
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.DemiBold
+                        visible: Qt.platform.os === "linux"
+                    }
+
+                    SettingsCard {
+                        visible: Qt.platform.os === "linux"
+
+                        SettingsRow {
+                            visible: Qt.platform.os === "linux"
+                            label: qsTr("懒加载元数据")
+                            showSeparator: false
+                            description: qsTr("先显示文件名与类型，再在后台补齐大小、时间、权限等元数据。大目录的列表行会更早出现，但会多消耗约 20% CPU；对之后打开的目录生效，仅 Linux 支持。")
+                            onReset: ExplorerPrefs.setBool("lazyMetadata", false)
+
+                            Row {
+                                spacing: 6
+                                ChoiceChip {
+                                    label: qsTr("关闭")
+                                    selected: !ExplorerPrefs.lazyMetadata
+                                    onClicked: ExplorerPrefs.setBool("lazyMetadata", false)
+                                }
+                                ChoiceChip {
+                                    label: qsTr("开启")
+                                    selected: ExplorerPrefs.lazyMetadata
+                                    onClicked: ExplorerPrefs.setBool("lazyMetadata", true)
+                                }
+                            }
+                        }
                     }
 
                     Item { width: 1; height: 14 }

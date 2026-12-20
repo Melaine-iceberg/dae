@@ -608,6 +608,21 @@ fn order_uses_metadata(order: &ViewOrder) -> bool {
         )
 }
 
+/// Lazy metadata is opt-in: the settings row writes `lazyMetadata` to the
+/// explorer preferences, and `DAE_LAZY_METADATA=1` remains an environment
+/// override for testing. It trades roughly 20% more process CPU for faster
+/// row delivery.
+fn lazy_metadata_enabled() -> bool {
+    static ENV_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        lazy_metadata_flag(std::env::var_os("DAE_LAZY_METADATA").as_deref())
+    });
+    *ENV_ENABLED || crate::preferences::lazy_metadata_enabled()
+}
+
+fn lazy_metadata_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == std::ffi::OsStr::new("1"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KindFilter {
     All,
@@ -2692,17 +2707,8 @@ mod rows {
             }
 
             let flattened = self.flattened && !remote;
-            let lazy_metadata = cfg!(target_os = "linux")
-                && !remote
-                && !refreshing
-                && !flattened
-                && self.filter == RowFilter::default()
-                && self.instant_filter.is_empty()
-                && !self.tree_mode
-                && !self.compare_active
-                && !self.compare_diff_only
-                && self.compare_unfiltered.is_none()
-                && !order_uses_metadata(&self.order);
+            let lazy_metadata =
+                self.lazy_metadata_eligible(lazy_metadata_enabled(), remote, refreshing, flattened);
             let target = Arc::new(QtBatchTarget::new(
                 self.get_thread_handle(),
                 generation,
@@ -4048,6 +4054,29 @@ mod rows {
         /// keeps none and seeds the cache when the first filter is applied.
         fn wants_filter_cache(&self) -> bool {
             self.filter != RowFilter::default() || !self.instant_filter.is_empty()
+        }
+
+        /// Lazy metadata is opt-in and only applies to a plain, local,
+        /// name-sorted streaming listing; metadata-driven views stay eager.
+        pub(super) fn lazy_metadata_eligible(
+            &self,
+            enabled: bool,
+            remote: bool,
+            refreshing: bool,
+            flattened: bool,
+        ) -> bool {
+            cfg!(target_os = "linux")
+                && enabled
+                && !remote
+                && !refreshing
+                && !flattened
+                && self.filter == RowFilter::default()
+                && self.instant_filter.is_empty()
+                && !self.tree_mode
+                && !self.compare_active
+                && !self.compare_diff_only
+                && self.compare_unfiltered.is_none()
+                && !order_uses_metadata(&self.order)
         }
 
         fn can_memory_filter(&self) -> bool {
@@ -6443,6 +6472,29 @@ mod tests {
             metadata_loaded: false,
             metadata_token,
         }
+    }
+
+    #[test]
+    fn lazy_metadata_is_opt_in_via_exactly_one() {
+        assert!(!lazy_metadata_flag(None));
+        assert!(!lazy_metadata_flag(Some(std::ffi::OsStr::new(""))));
+        assert!(!lazy_metadata_flag(Some(std::ffi::OsStr::new("0"))));
+        assert!(!lazy_metadata_flag(Some(std::ffi::OsStr::new("true"))));
+        assert!(lazy_metadata_flag(Some(std::ffi::OsStr::new("1"))));
+    }
+
+    #[test]
+    fn lazy_metadata_gate_is_opt_in_and_default_view_only() {
+        let model = DirectoryListModel::default_with_attached_qobject();
+        let state = model.borrow();
+        assert!(!state.lazy_metadata_eligible(false, false, false, false));
+        assert_eq!(
+            state.lazy_metadata_eligible(true, false, false, false),
+            cfg!(target_os = "linux")
+        );
+        assert!(!state.lazy_metadata_eligible(true, true, false, false));
+        assert!(!state.lazy_metadata_eligible(true, false, true, false));
+        assert!(!state.lazy_metadata_eligible(true, false, false, true));
     }
 
     #[test]

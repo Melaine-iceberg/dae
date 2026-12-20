@@ -7806,6 +7806,21 @@
         <translation>グラフィック描画</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="1438"/>
+        <source>文件列表</source>
+        <translation>ファイル一覧</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1450"/>
+        <source>懒加载元数据</source>
+        <translation>メタデータの遅延読み込み</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1452"/>
+        <source>先显示文件名与类型，再在后台补齐大小、时间、权限等元数据。大目录的列表行会更早出现，但会多消耗约 20% CPU；对之后打开的目录生效，仅 Linux 支持。</source>
+        <translation>ファイル名と種類を先に表示し、サイズ・時刻・権限などのメタデータをバックグラウンドで補完します。大規模なフォルダーでは行がより早く表示されますが、CPU を約 20% 多く消費します。この設定以降に開くフォルダーに適用されます。Linux のみ対応。</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="3783"/>
         <source>安装到 PowerShell $PROFILE</source>
         <translation>PowerShell $PROFILE にインストール</translation>

@@ -7806,6 +7806,21 @@
         <translation>圖形渲染</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="1438"/>
+        <source>文件列表</source>
+        <translation>檔案清單</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1450"/>
+        <source>懒加载元数据</source>
+        <translation>延遲載入中繼資料</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1452"/>
+        <source>先显示文件名与类型，再在后台补齐大小、时间、权限等元数据。大目录的列表行会更早出现，但会多消耗约 20% CPU；对之后打开的目录生效，仅 Linux 支持。</source>
+        <translation>先顯示檔案名稱與類型，再於背景補齊大小、時間、權限等中繼資料。大型目錄的列表列會更早出現，但會多耗用約 20% CPU；對之後開啟的目錄生效，僅 Linux 支援。</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="3783"/>
         <source>安装到 PowerShell $PROFILE</source>
         <translation>安裝到 PowerShell $PROFILE</translation>

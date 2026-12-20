@@ -7806,6 +7806,21 @@
         <translation>Renderizado gráfico</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="1438"/>
+        <source>文件列表</source>
+        <translation>Lista de archivos</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1450"/>
+        <source>懒加载元数据</source>
+        <translation>Carga diferida de metadatos</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1452"/>
+        <source>先显示文件名与类型，再在后台补齐大小、时间、权限等元数据。大目录的列表行会更早出现，但会多消耗约 20% CPU；对之后打开的目录生效，仅 Linux 支持。</source>
+        <translation>Mostrar primero los nombres y tipos de archivo y completar después el tamaño, la hora, los permisos y otros metadatos en segundo plano. En carpetas grandes las filas aparecen antes, pero consumen aproximadamente un 20 % más de CPU. Se aplica a las carpetas abiertas posteriormente; solo en Linux.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="3783"/>
         <source>安装到 PowerShell $PROFILE</source>
         <translation>Instalar en PowerShell $PROFILE</translation>
