@@ -460,6 +460,12 @@ QtObject {
     readonly property int motionEaseSpatial: Easing.OutBack
     readonly property int motionEaseEffects: Easing.OutCubic
 
+    /// Periods of the two loops, named so their call sites carry no magic
+    /// number: a skeleton bar's sweep and a busy mark's turn. A loop is not a
+    /// transition, so neither belongs to the fixed tokens above.
+    readonly property int motionSweep: 1400
+    readonly property int motionSpin: 900
+
     /// M3 desktop motion scales with what actually moves: a small thing over a
     /// short distance is quick, a panel crossing the window is not. Returns
     /// 90–330 ms for the animators that cannot spring (a width, a slide, a
@@ -655,6 +661,12 @@ QtObject {
     /// control height, because a pointer target below 24 dp is not a target.
     readonly property real densityScale: ExplorerPrefs.density === "compact"
         ? 0.875 : (ExplorerPrefs.density === "spacious" ? 1.125 : 1)
+
+    /// A row height at the current density, rounded to an even pixel so a row
+    /// and the header above it can never differ by half a pixel.
+    function densityRow(base: int): int {
+        return Math.round(base * theme.densityScale / 2) * 2
+    }
 
     // ── Colour helpers ──────────────────────────────────────────────────────
     /// Linear interpolation in sRGB. `t` is the weight of `a`.

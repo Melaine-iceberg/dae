@@ -33,6 +33,6 @@ ShaderEffect {
         loops: Animation.Infinite
         from: -root.sweep
         to: 1 + root.sweep
-        duration: 1400
+        duration: Theme.motionSweep
     }
 }

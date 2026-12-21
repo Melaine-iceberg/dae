@@ -91,10 +91,17 @@ Window {
     /// `TerminalItem` used to pay simply moved to the first other text item.
     property bool terminalLoaded: false
     property bool sidebarVisible: true
+    /// §B1: the width-class automation only runs until the user says
+    /// otherwise in this window. An explicit switch is session state and never
+    /// a preference, so it cannot fight `ExplorerPrefs`.
+    property bool sidebarUserToggled: false
     /// The inspector is off by default (proposal §11.5): it describes a
     /// selection, and an always-on panel spends 300 dp on "nothing selected".
     /// Ctrl+I or the status bar button opens it, per window.
     property bool inspectorVisible: false
+    /// Set when the user closes the inspector in this window: an extra-large
+    /// window stops opening it for a selection.
+    property bool inspectorUserClosed: false
     /// The second pane's own tabs (§11.4): the pane has a strip and a history
     /// of its own, so it behaves like a second window docked to the right
     /// rather than a preview of the first. Created the first time split view
@@ -210,6 +217,24 @@ Window {
     readonly property bool overviewActive: activeTab !== null && activeTab.overview
     readonly property bool settingsActive: activeTab !== null && activeTab.settings
     readonly property bool folderActive: activeTab !== null && activeTab.folder
+    /// §B1: the M3 width class of this window, and the panel rules that hang
+    /// off it. Compact and medium fold the sidebar away; extra-large has the
+    /// room for the inspector and for a wider column.
+    readonly property string widthClass: Theme.widthClass(root.width)
+    readonly property bool narrowWindow: root.width < Theme.bpExpanded
+    readonly property bool extraLargeWindow: root.width >= Theme.bpExtraLarge
+    readonly property bool sidebarShown: root.sidebarVisible
+        && (!root.narrowWindow || root.sidebarUserToggled)
+    /// §B1: whether a selection may open the inspector on its own. An
+    /// extra-large window has the room for it — unless the user closed the
+    /// pane in this window, which is session state and not a preference.
+    readonly property bool inspectorAutoOpens: root.extraLargeWindow
+        && !root.inspectorUserClosed
+    /// The column's width. At extra-large the default grows from 240 to 280 dp;
+    /// a width the user dragged stays theirs.
+    readonly property int sidebarTargetWidth: (root.extraLargeWindow
+        && Math.round(ExplorerPrefs.sidebarWidth) === Theme.sidebarWidth)
+        ? 280 : ExplorerPrefs.sidebarWidth
     /// The bar's label for the non-folder surfaces. A folder tab keeps
     /// using the breadcrumb trail or the path editor.
     readonly property string surfaceTitle: {
@@ -235,6 +260,9 @@ Window {
     }
     onActivePathChanged: syncFavorite()
     onFolderActiveChanged: syncFavorite()
+    /// §B1: growing into extra-large with something selected opens the
+    /// inspector, unless the user closed it in this window.
+    onExtraLargeWindowChanged: root.syncInspectorForWidth()
     readonly property bool searchActive: folderActive && searchQuery.trim().length > 0
     readonly property bool contentSearchActive: searchActive && searchMode === "content"
     readonly property bool splitActive: ExplorerPrefs.splitEnabled
@@ -3081,7 +3109,7 @@ Window {
         } else if (id === "toggle-inspector") {
             root.toggleInspector()
         } else if (id === "toggle-sidebar") {
-            root.sidebarVisible = !root.sidebarVisible
+            root.toggleSidebar()
         } else if (id === "view-list") {
             ExplorerPrefs.setString("viewMode", "list")
         } else if (id === "view-grid") {
@@ -3159,13 +3187,14 @@ Window {
     }
 
 
-    /// §A3: while the search field is open the trailing extras are folded in
-    /// here, so the field can take the room they used. The rows are read from
-    /// the live delegates: an action that is hidden or cannot run right now
-    /// would be a row that does nothing. `hidden` is left out because this menu
-    /// already carries its toggle.
+    /// §A3: while the search field is open — or the window is too narrow for
+    /// them (§B1) — the trailing extras are folded in here, so the field can
+    /// take the room they used. The rows are read from the live delegates: an
+    /// action that is hidden or cannot run right now would be a row that does
+    /// nothing. `hidden` is left out because this menu already carries its
+    /// toggle.
     function foldedExtraItems() {
-        if (!root.searchOpen)
+        if (!root.searchOpen && !root.narrowWindow)
             return []
         const items = []
         for (let index = 0; index < extraToolbarRepeater.count; index += 1) {
@@ -3323,7 +3352,7 @@ Window {
         } else if (id === "toggleHidden") {
             ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
         } else if (id === "toggleSidebar") {
-            root.sidebarVisible = !root.sidebarVisible
+            root.toggleSidebar()
         } else if (id === "toggleSplit") {
             ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
         } else if (id.indexOf("folderOrder:") === 0) {
@@ -4040,7 +4069,7 @@ Window {
     /// instead of parking focus on a hidden item.
     function focusRegions() {
         const regions = []
-        if (root.sidebarVisible)
+        if (root.sidebarShown)
             regions.push("sidebar")
         if (root.folderActive && !root.contentSearchActive)
             regions.push("list")
@@ -4113,12 +4142,26 @@ Window {
         root.focusRegion(next)
     }
 
+    /// §B1: the sidebar's explicit switches. Each one is the user saying what
+    /// they want in this window, so the width-class automation stops
+    /// overriding it — including when a narrow window had folded the column
+    /// away and the switch asks for it back.
+    function setSidebarVisible(shown: bool): void {
+        root.sidebarUserToggled = true
+        root.sidebarVisible = shown
+    }
+
+    function toggleSidebar(): void {
+        root.setSidebarVisible(!root.sidebarShown)
+    }
+
     /// Ctrl+I and the status bar button (proposal §11.5). Opening with no
     /// selection describes the directory rather than showing an empty pane.
     function toggleInspector() {
         if (!root.folderActive && !root.trashActive)
             return
         root.inspectorVisible = !root.inspectorVisible
+        root.inspectorUserClosed = !root.inspectorVisible
         if (root.inspectorVisible) {
             // Selection changes while the pane is closed are not synced, so
             // opening catches up with the selection it would have shown.
@@ -4134,6 +4177,22 @@ Window {
             fileList.takeFocus()
     }
 
+    /// §B1: an extra-large window has the room for the inspector, so a
+    /// selection opens it unless the user closed it in this window. Runs when
+    /// the window crosses into the class; a selection change asks the same
+    /// question at its own site, where it already knows the paths.
+    function syncInspectorForWidth(): void {
+        if (!root.inspectorAutoOpens || root.inspectorVisible)
+            return
+        if (!root.folderActive || root.actionList === null)
+            return
+        const paths = root.actionList.selectedPathList()
+        if (paths.length === 0)
+            return
+        root.inspectorVisible = true
+        root.syncInspector(paths, root.actionList.selectionModel(paths))
+    }
+
     function toggleFlatten() {
         const target = root.splitActive && root.splitFocused && root.splitTab !== null
             ? root.splitTab : root.activeTab
@@ -4143,8 +4202,8 @@ Window {
     }
 
     function toggleShelf() {
-        if (!ShelfStore.panelOpen && !root.sidebarVisible)
-            root.sidebarVisible = true
+        if (!ShelfStore.panelOpen && !root.sidebarShown)
+            root.setSidebarVisible(true)
         ShelfStore.togglePanel()
     }
 
@@ -4307,17 +4366,20 @@ Window {
     function togglePreview(path) {
         if (root.inspectorShows(path)) {
             root.inspectorVisible = false
+            root.inspectorUserClosed = true
             inspector.showPaths([])
             return
         }
         // A pane that is closed, too narrow to dock, or on another surface has
         // no room to reflow into — Space opens the overlay instead of changing
         // the window's layout behind the user's back.
-        if (!root.inspectorVisible || !root.folderActive || root.width < 840) {
+        if (!root.inspectorVisible || !root.folderActive
+                || root.width < Theme.bpExpanded) {
             quickPreview.show([path])
             return
         }
         root.inspectorVisible = true
+        root.inspectorUserClosed = false
         inspector.showPaths([path], "", root.neighborPaths(path,
             root.activeTab !== null ? root.activeTab.listing : null))
     }
@@ -4685,8 +4747,8 @@ Window {
         case "addToShelf":
             if (!list.remote && paths.length > 0) {
                 ShelfStore.addPaths(paths)
-                if (!root.sidebarVisible)
-                    root.sidebarVisible = true
+                if (!root.sidebarShown)
+                    root.setSidebarVisible(true)
                 toast.show(qsTr("已加入暂存篮（%1 项）").arg(paths.length), false)
             }
             break
@@ -4902,8 +4964,8 @@ Window {
                 const chosen = root.currentSelection()
                 if (chosen.length > 0) {
                     ShelfStore.addPaths(chosen)
-                    if (!root.sidebarVisible)
-                        root.sidebarVisible = true
+                    if (!root.sidebarShown)
+                        root.setSidebarVisible(true)
                     toast.show(qsTr("已加入暂存篮（%1 项）").arg(chosen.length), false)
                 }
             }
@@ -6233,6 +6295,7 @@ Window {
                 Locator {
                     id: locator
                     anchors.fill: parent
+                    compactTrail: root.narrowWindow
                     mode: !root.folderActive ? "surface"
                         : (root.searchOpen ? "search"
                             : (root.pathEditing ? "address" : "breadcrumb"))
@@ -6298,22 +6361,33 @@ Window {
             // The trailing actions are the same model as the leading ones,
             // mirrored on the other side of the address bar. The address field
             // is measured against this box, so the box — not the row — is what
-            // can spring: opening search folds the extras into "更多" and the
-            // field takes the room they used (§A3).
+            // moves: opening search, or a narrow window, folds the extras into
+            // "更多" and the field takes the room they used (§A3, §B1).
             Item {
                 id: trailingToolbar
+
+                readonly property real targetWidth: trailingRow.implicitWidth
+                /// The width the box last left, so the next change knows how far
+                /// it travels (§B2). It only moves when the target does, which
+                /// keeps the duration stable while the animation runs.
+                property real settledWidth: 0
+
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: trailingRow.implicitWidth
+                width: trailingToolbar.targetWidth
                 height: trailingRow.implicitHeight
+
+                onTargetWidthChanged: trailingToolbar.settledWidth = trailingToolbar.width
 
                 Behavior on width {
                     enabled: Theme.motion
-                    SpringAnimation {
-                        spring: Theme.springSpatialFast
-                        damping: Theme.dampSpatialFast
-                        epsilon: 0.25
+                    NumberAnimation {
+                        duration: Theme.motionFor(
+                            Math.abs(trailingToolbar.targetWidth
+                                     - trailingToolbar.settledWidth),
+                            trailingToolbar.targetWidth)
+                        easing.type: Easing.OutCubic
                     }
                 }
 
@@ -6330,7 +6404,7 @@ Window {
                         delegate: Loader {
                             required property string modelData
                             sourceComponent: pathBar.toolbarComponent(modelData)
-                            visible: !root.searchOpen
+                            visible: !root.searchOpen && !root.narrowWindow
                         }
                     }
 
@@ -6428,10 +6502,25 @@ Window {
                 id: sidebar
                 // The settings tab carries its own navigation; the places
                 // sidebar beside it would be a second, competing one.
-                width: root.sidebarVisible && !root.settingsActive
-                    ? ExplorerPrefs.sidebarWidth : 0
+                readonly property bool wanted: root.sidebarShown && !root.settingsActive
+                /// §B2: the column's show and hide travel its own width, so the
+                /// duration scales with it. Dragging the handle writes the
+                /// preference and never touches this factor, so a drag is not
+                /// animated behind the pointer.
+                property real reveal: sidebar.wanted ? 1 : 0
+                width: Math.round(root.sidebarTargetWidth * sidebar.reveal)
                 height: parent.height
                 visible: width > 0
+
+                Behavior on reveal {
+                    enabled: Theme.motion
+                    NumberAnimation {
+                        duration: Theme.motionFor(root.sidebarTargetWidth,
+                                                  root.sidebarTargetWidth)
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
                 dark: root.dark
                 material: root.material
                 dpr: root.dpr
@@ -6510,7 +6599,7 @@ Window {
 
                 Item {
                     width: parent.width
-                    height: parent.height - terminalLoader.height
+                    height: parent.height - terminalHost.height
 
                     Rectangle {
                         id: compareBanner
@@ -6816,9 +6905,16 @@ Window {
                             // A closed pane's preview would read and preload
                             // for nothing: marquee and arrow keys change the
                             // selection far more often than the pane is open.
-                            if (!root.inspectorVisible)
+                            // §B1: an extra-large window is the exception — it
+                            // opens the pane for a selection instead.
+                            if (!root.inspectorVisible && !root.inspectorAutoOpens)
                                 return
                             const paths = fileList.selectedPathList()
+                            if (!root.inspectorVisible) {
+                                if (paths.length === 0)
+                                    return
+                                root.inspectorVisible = true
+                            }
                             root.syncInspector(paths, fileList.selectionModel(paths))
                         }
                         onRemoteDeleteRequested: function (paths) {
@@ -7172,6 +7268,7 @@ Window {
                                 anchors.rightMargin: 12
                                 anchors.verticalCenter: parent.verticalCenter
                                 height: Theme.controlLg
+                                compactTrail: root.narrowWindow
                                 mode: root.splitPathEditing ? "address" : "breadcrumb"
                                 paneFocused: root.splitFocused
                                 names: root.splitTab !== null
@@ -7253,9 +7350,14 @@ Window {
                                 root.showSplitEmptyMenu(x, y)
                             }
                             onSelectionChanged: {
-                                if (!root.inspectorVisible)
+                                if (!root.inspectorVisible && !root.inspectorAutoOpens)
                                     return
                                 const paths = splitListItem.selectedPathList()
+                                if (!root.inspectorVisible) {
+                                    if (paths.length === 0)
+                                        return
+                                    root.inspectorVisible = true
+                                }
                                 root.syncInspector(paths, splitListItem.selectionModel(paths))
                             }
                             onRemoteDeleteRequested: function (paths) {
@@ -7315,6 +7417,7 @@ Window {
                             property real startRatio: 0
 
                             onPressed: function (mouse) {
+                                splitReset.stop()
                                 startPointerX = mapToItem(null, mouse.x, 0).x
                                 startRatio = root.splitRatio
                             }
@@ -7331,7 +7434,27 @@ Window {
                                 root.splitRatio = Math.max(minimum, Math.min(maximum,
                                     startRatio + (now - startPointerX) / space))
                             }
-                            onDoubleClicked: root.splitRatio = 0.5
+                            /// §B2: the reset travels the distance it covers, so
+                            /// a divider dragged far from the middle takes
+                            /// longer to come back than one nudged off it.
+                            onDoubleClicked: {
+                                if (!Theme.motion) {
+                                    root.splitRatio = 0.5
+                                    return
+                                }
+                                const space = splitDivider.parent.width
+                                splitReset.duration = Theme.motionFor(
+                                    Math.abs(0.5 - root.splitRatio) * space, space)
+                                splitReset.to = 0.5
+                                splitReset.restart()
+                            }
+                        }
+
+                        NumberAnimation {
+                            id: splitReset
+                            target: root
+                            property: "splitRatio"
+                            easing.type: Easing.OutCubic
                         }
                     }
 
@@ -7661,11 +7784,37 @@ Window {
 
                 // Built on first use, not with the window: see `terminalLoaded`.
                 // Kept alive afterwards, like the shell it shows.
-                Loader {
-                    id: terminalLoader
+                //
+                // §B2: the panel's show and hide travel its own height. The
+                // panel keeps its full size underneath this clip, so the grid
+                // is not resized — and the shell is not asked to redraw — on
+                // every frame of the slide.
+                Item {
+                    id: terminalHost
+
+                    readonly property bool wanted: root.folderActive && root.terminalActive
+                    property real reveal: terminalHost.wanted ? 1 : 0
+
                     width: parent.width
-                    active: root.terminalLoaded
-                    sourceComponent: terminalPanelComponent
+                    height: Math.round(terminalHost.reveal * terminalLoader.height)
+                    clip: true
+                    visible: height > 0
+
+                    Behavior on reveal {
+                        enabled: Theme.motion
+                        NumberAnimation {
+                            duration: Theme.motionFor(terminalLoader.height,
+                                                      terminalLoader.height)
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+
+                    Loader {
+                        id: terminalLoader
+                        width: parent.width
+                        active: root.terminalLoaded
+                        sourceComponent: terminalPanelComponent
+                    }
                 }
 
                 Component {
@@ -7701,12 +7850,26 @@ Window {
             Item {
                 id: inspector
 
-                width: root.inspectorVisible && (root.folderActive || root.trashActive)
-                    && root.width >= 840
-                    ? Math.min(ExplorerPrefs.previewWidth, Math.max(260, parent.width * 0.5))
-                    : 0
+                readonly property bool wanted: root.inspectorVisible
+                    && (root.folderActive || root.trashActive)
+                    && root.width >= Theme.bpExpanded
+                readonly property int targetWidth: Math.min(ExplorerPrefs.previewWidth,
+                    Math.max(260, parent.width * 0.5))
+                /// §B2: like the sidebar, the pane's show and hide travel its
+                /// own width; the drag handle never touches this factor.
+                property real reveal: inspector.wanted ? 1 : 0
+                width: Math.round(inspector.targetWidth * inspector.reveal)
                 height: parent.height
                 visible: width > 0
+
+                Behavior on reveal {
+                    enabled: Theme.motion
+                    NumberAnimation {
+                        duration: Theme.motionFor(inspector.targetWidth,
+                                                  inspector.targetWidth)
+                        easing.type: Easing.OutCubic
+                    }
+                }
 
                 property bool onceShown: false
                 property list<string> pendingPaths: []
@@ -7790,6 +7953,7 @@ Window {
 
                             onCloseRequested: {
                                 root.inspectorVisible = false
+                                root.inspectorUserClosed = true
                                 if (root.trashActive)
                                     trashView.takeFocus()
                                 else
@@ -7823,7 +7987,7 @@ Window {
             Item {
                 id: sidebarHandle
 
-                readonly property bool live: root.sidebarVisible
+                readonly property bool live: root.sidebarShown && !root.settingsActive
 
                 z: 10
                 x: sidebar.width - 3
@@ -7868,7 +8032,7 @@ Window {
 
                 readonly property bool live: root.inspectorVisible
                     && (root.folderActive || root.trashActive)
-                    && root.width >= 840
+                    && root.width >= Theme.bpExpanded
 
                 z: 10
                 x: parent.width - inspector.width - 3
@@ -8552,14 +8716,14 @@ Window {
         anchors.fill: parent
         dark: root.dark
         accent: root.accent
-        sidebarVisible: root.sidebarVisible
+        sidebarVisible: root.sidebarShown
         inspectorVisible: root.inspectorVisible
         terminalVisible: root.terminalActive
         flattenActive: root.flattenActive
 
         onToggleRequested: function (property) {
             if (property === "sidebarVisible") {
-                root.sidebarVisible = !root.sidebarVisible
+                root.toggleSidebar()
             } else if (property === "inspectorVisible") {
                 root.toggleInspector()
             } else if (property === "terminalVisible") {
@@ -9557,7 +9721,7 @@ Window {
     Shortcut {
         sequence: root.shortcutSequence("app.toggleSidebar")
         enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.sidebarVisible = !root.sidebarVisible
+        onActivated: root.toggleSidebar()
     }
 
     Shortcut {

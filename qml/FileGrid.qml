@@ -120,8 +120,10 @@ Item {
         ? Math.round(thumbWidth * 4 / 3) : thumbWidth
     /// 8 dp above the thumbnail, the thumbnail, 8 dp, two name lines and one
     /// figure line. The cell owns all of it so a two-line name cannot paint
-    /// into the row below.
-    readonly property int tileHeight: thumbHeight + 8 + 8
+    /// into the row below. §B3: the air around the thumbnail is what the
+    /// density preference scales.
+    readonly property int tilePadding: Math.round(Theme.space100 * Theme.densityScale)
+    readonly property int tileHeight: thumbHeight + tilePadding * 2
         + Math.ceil(Theme.typeRow * Theme.leadingTight * 2)
         + Math.ceil(Theme.typeMicro * Theme.leadingBody) + 2
 
@@ -716,7 +718,7 @@ Item {
                 /// Desktop grid tiles stay put under the pointer: the cell
                 /// behind them carries the hover state. A thumbnail that lifts
                 /// is a touch affordance and makes a wall of tiles twitch.
-                y: 8
+                y: root.tilePadding
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: root.thumbWidth
                 height: root.thumbHeight
@@ -787,7 +789,7 @@ Item {
             Text {
                 id: nameText
                 anchors.top: thumb.bottom
-                anchors.topMargin: 8
+                anchors.topMargin: root.tilePadding
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: 2

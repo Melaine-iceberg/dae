@@ -80,7 +80,10 @@ Item {
             : Qt.platform.os === "osx" ? "zsh" : "bash"
     }
 
-    implicitHeight: active ? (liveHeight >= 0 ? liveHeight : panelHeight) : 0
+    /// The height the panel lays out at. It does not collapse when hidden:
+    /// the shell clips it instead (§B2), so the grid keeps its size and
+    /// neither the PTY nor the shell's prompt is resized by a show or a hide.
+    implicitHeight: liveHeight >= 0 ? liveHeight : panelHeight
     height: implicitHeight
     clip: true
 

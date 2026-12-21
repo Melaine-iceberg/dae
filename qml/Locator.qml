@@ -33,6 +33,11 @@ Item {
     property color textColor: Theme.ink
     property color mutedColor: Theme.inkSecondary
 
+    /// §B1: a narrow window folds the trail earlier. The crumbs only get half
+    /// the field, so the bar keeps a readable measure instead of filling up
+    /// with ancestors that leave no room for the path editor.
+    property bool compactTrail: false
+
     property string addressPath: ""
     property string searchMode: "name"
     property bool searchBusy: false
@@ -277,6 +282,7 @@ Item {
         if (count <= 2)
             return { "visible": all, "hidden": [] }
 
+        const budget = bar.compactTrail ? trail.width * 0.5 : trail.width
         const widths = []
         let total = 0
         for (let index = 0; index < count; index += 1) {
@@ -286,13 +292,13 @@ Item {
             if (index < count - 1)
                 total += bar.gapAfter(all[index])
         }
-        if (total <= trail.width)
+        if (total <= budget)
             return { "visible": all, "hidden": [] }
 
         let used = widths[0] + bar.gapAfter(all[0]) + bar.ellipsisWidth + bar.unit
             + widths[count - 1]
         let start = count - 1
-        while (start > 1 && used + widths[start - 1] + bar.gapAfter(all[start - 1]) <= trail.width) {
+        while (start > 1 && used + widths[start - 1] + bar.gapAfter(all[start - 1]) <= budget) {
             used += widths[start - 1] + bar.gapAfter(all[start - 1])
             start -= 1
         }
@@ -385,6 +391,7 @@ Item {
     onPathsChanged: bar.scheduleRebuild()
     onWidthChanged: bar.scheduleRebuild()
     onInteractiveChanged: bar.scheduleRebuild()
+    onCompactTrailChanged: bar.scheduleRebuild()
     onTrailingReserveChanged: bar.scheduleRebuild()
     onBreadcrumbChanged: if (breadcrumb) bar.scheduleRebuild()
     Component.onCompleted: bar.scheduleRebuild()

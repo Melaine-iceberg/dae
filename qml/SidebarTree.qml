@@ -40,7 +40,7 @@ Item {
     /// below the volume jumped up and back down. This must stay equal to the
     /// delegate height below; a shorter figure here lets the last row paint
     /// under the next section's header.
-    readonly property int rowHeight: 32
+    readonly property int rowHeight: Theme.densityRow(Theme.rowDefault)
     readonly property real contentTotalHeight: treeModel.count * root.rowHeight
     readonly property real listHeight: root.maxTreeHeight > 0
         ? Math.min(contentTotalHeight, Math.max(root.rowHeight, root.maxTreeHeight - notice.height))

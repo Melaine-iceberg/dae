@@ -60,7 +60,7 @@ Item {
     property bool submenuFlipXTried: false
     property bool submenuFlipYTried: false
     property bool submenuFlipY: false
-    property real submenuRowHeight: Theme.rowDefault
+    property real submenuRowHeight: Theme.densityRow(Theme.rowDefault)
     property bool compositorPositioned: false
     /// Anchor point in the host window's surface coordinates.
     property real hostX: 0
@@ -92,8 +92,18 @@ Item {
     property real menuOpacity: root.shown ? 1 : 0
     Behavior on menuOpacity {
         enabled: Theme.motion
-        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: root.menuFadeDuration; easing.type: Easing.OutCubic }
     }
+
+    /// §B2: the panel's fade scales with how far it lands from the point it
+    /// was asked for and with its own size — a menu that had to flip away
+    /// from the pointer takes longer to arrive than one that opened under it.
+    readonly property int menuFadeDuration: Theme.motionFor(
+        Math.abs(popupWindow.desiredWindowX + popupWindow.shadowMargin
+                 - root.anchorBounds.gx)
+            + Math.abs(popupWindow.desiredWindowY + popupWindow.shadowMargin
+                       - root.anchorBounds.gy),
+        Math.max(popupWindow.panelWidth, popupWindow.panelHeight))
 
     property real submenuOpacity: (root.shown && root.submenuOpen) ? 1 : 0
     Behavior on submenuOpacity {

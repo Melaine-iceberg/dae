@@ -591,11 +591,13 @@ Item {
                 && list.currentIndex === row.index
             readonly property bool lit: row.focused || row.armed
                 || rowMouse.containsMouse
-            /// Every destination is one 32 dp line; a volume adds a second band
-            /// under it for its capacity rule, which is what keeps the gauge
-            /// out of the selection pill's rounded silhouette.
-            readonly property int rowHeight: row.isVolume ? 40 : 32
-            readonly property int plateHeight: 32
+            /// Every destination is one line at the density preference's row
+            /// height (§B3); a volume adds a second band under it for its
+            /// capacity rule, which is what keeps the gauge out of the
+            /// selection pill's rounded silhouette.
+            readonly property int plateHeight: Theme.densityRow(Theme.rowDefault)
+            readonly property int rowHeight: row.isVolume
+                ? row.plateHeight + 8 : row.plateHeight
 
             /// §A5: the trailing quick action. Only rows that own a plain
             /// secondary verb get one — unpin a favourite, hide a built-in
@@ -734,7 +736,7 @@ Item {
 
                     visible: row.isVolume && row.mounted
                     x: 8
-                    y: 6
+                    y: Math.round((rowBody.height - Theme.controlXs) / 2)
                     width: 16
                     height: Theme.controlXs
                     z: 2
@@ -767,7 +769,7 @@ Item {
                     id: rowIcon
 
                     x: row.isVolume ? 26 : 18
-                    y: 8
+                    y: Math.round((rowBody.height - 16) / 2)
                     width: 16
                     height: 16
                     kind: root.glyphKind(row.icon)
@@ -781,7 +783,7 @@ Item {
 
                     x: row.isVolume ? 46 : 40
                     y: 0
-                    height: 32
+                    height: rowBody.height
                     // A volume's free-space figure owns the right edge, so the
                     // drive name elides only against that one run.
                     width: Math.max(0, (row.isVolume
@@ -808,7 +810,7 @@ Item {
                     visible: row.isVolume
                     anchors.right: parent.right
                     anchors.rightMargin: quickAction.visible ? 34 : 16
-                    height: 32
+                    height: rowBody.height
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
@@ -852,7 +854,7 @@ Item {
                     visible: !row.isVolume
                     anchors.right: parent.right
                     anchors.rightMargin: quickAction.visible ? 34 : 16
-                    height: 32
+                    height: rowBody.height
                     width: Math.min(implicitWidth, 112)
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
@@ -1116,7 +1118,7 @@ Item {
                 required property var modelData
 
                 width: ListView.view.width
-                height: 32
+                height: Theme.densityRow(Theme.rowDefault)
 
                 readonly property bool hovered: serverMouse.containsMouse
                 readonly property string label: modelData.name !== ""
@@ -1245,7 +1247,7 @@ Item {
                 required property var modelData
 
                 width: ListView.view.width
-                height: 32
+                height: Theme.densityRow(Theme.rowDefault)
 
                 readonly property bool hovered: savedMouse.containsMouse
 
@@ -1401,7 +1403,7 @@ Item {
                 required property var modelData
 
                 width: ListView.view.width
-                height: 32
+                height: Theme.densityRow(Theme.rowDefault)
 
                 readonly property bool hovered: tagMouse.containsMouse
                 readonly property bool armed: tagDrop.containsDrag

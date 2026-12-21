@@ -45,8 +45,9 @@ FocusScope {
     signal boundaryReached(int direction)
 
     /// M3 Expressive menu rows are one density step above the old 28: 32 dp
-    /// gives the 14 px label and the 12 dp selection block room to breathe.
-    readonly property int rowHeight: Theme.rowDefault
+    /// gives the 14 px label and the 12 dp selection block room to breathe,
+    /// and the density preference scales that (§B3).
+    readonly property int rowHeight: Theme.densityRow(Theme.rowDefault)
 
     /// Whether these rows draw in the gutter at all — an icon, a mark, or a
     /// tick. The whole list shares the answer: labelling each row from its own

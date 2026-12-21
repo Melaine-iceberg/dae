@@ -229,6 +229,7 @@ Item {
     function scrollStrip(delta: real): void {
         const max = Math.max(0, tabFlick.contentWidth - tabFlick.width)
         const step = delta * (normalTabWidth + tabGap)
+        stripScroll.stop()
         tabFlick.contentX = Math.max(0, Math.min(max,
                                                  tabFlick.contentX + step))
     }
@@ -311,8 +312,8 @@ Item {
     /// target instead of assuming the tree still exists.
     function revealTabLater(): void {
         Qt.callLater(function () {
-            if (tabFlick && typeof tabFlick.revealTab === "function")
-                tabFlick.revealTab(root.activeIndex)
+            if (tabFlick && typeof tabFlick.slideToTab === "function")
+                tabFlick.slideToTab(root.activeIndex)
         })
     }
 
@@ -589,6 +590,7 @@ Item {
                     event.accepted = false
                     return
                 }
+                stripScroll.stop()
                 const step = event.angleDelta.y !== 0
                     ? -event.angleDelta.y / 2 : event.angleDelta.x
                 tabFlick.contentX = Math.max(0, Math.min(
@@ -598,16 +600,47 @@ Item {
             }
         }
 
-        function revealTab(index: int): void {
+        /// The offset that brings a tab into view, or -1 when it already is.
+        function revealTarget(index: int): real {
             if (index < 0 || index >= root.tabs.length || contentWidth <= width)
-                return
+                return -1
             const left = root.flareWidth + root.tabX(index) - root.flareWidth
             const right = root.flareWidth + root.tabX(index)
                 + root.tabWidthFor(root.tabs[index], index) + root.flareWidth
             if (left < contentX)
-                contentX = Math.max(0, left)
-            else if (right > contentX + width)
-                contentX = Math.min(contentWidth - width, right - width)
+                return Math.max(0, left)
+            if (right > contentX + width)
+                return Math.min(contentWidth - width, right - width)
+            return -1
+        }
+
+        function revealTab(index: int): void {
+            const target = revealTarget(index)
+            if (target >= 0)
+                contentX = target
+        }
+
+        /// §B2: switching tabs slides the strip to the tab, over a duration
+        /// that scales with the distance it covers. A resize and the first
+        /// layout stay instant: a strip that trails the window edge while it
+        /// is being dragged reads as lag.
+        function slideToTab(index: int): void {
+            const target = revealTarget(index)
+            if (target < 0 || !Theme.motion) {
+                stripScroll.stop()
+                revealTab(index)
+                return
+            }
+            stripScroll.duration = Theme.motionFor(Math.abs(target - contentX), width)
+            stripScroll.to = target
+            stripScroll.restart()
+        }
+
+        NumberAnimation {
+            id: stripScroll
+            target: tabFlick
+            property: "contentX"
+            easing.type: Easing.OutCubic
         }
 
         onWidthChanged: {

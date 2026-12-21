@@ -901,8 +901,9 @@ FocusScope {
             opacity: rowHover.hovered || resetMouse.containsMouse
                 || resetButton.activeFocus ? 1 : 0
             Behavior on opacity {
+                enabled: Theme.motion
                 NumberAnimation {
-                    duration: 110
+                    duration: Theme.motionFast
                     easing.type: Easing.OutCubic
                 }
             }
@@ -1158,8 +1159,15 @@ FocusScope {
         // ------------------------------------------------------------ content
         Item {
             id: content
-            x: sidebar.width
-            width: parent.width - sidebar.width
+
+            /// §B1: a single-column page keeps a measure and sits centred in
+            /// the space the rail leaves, instead of stretching to a 1920 dp
+            /// window. The pages keep their own narrower caps inside it.
+            readonly property int maxWidth: 1120 + 48
+
+            x: sidebar.width + Math.max(0, Math.round(
+                (parent.width - sidebar.width - content.width) / 2))
+            width: Math.min(content.maxWidth, parent.width - sidebar.width)
             height: parent.height
 
             // --------------------------------------------------------- general
@@ -1647,11 +1655,11 @@ FocusScope {
                             tint: root.faintColor
 
                             RotationAnimator on rotation {
-                                running: Workspace.defaultManagerBusy
+                                running: Workspace.defaultManagerBusy && Theme.motion
                                 loops: Animation.Infinite
                                 from: 0
                                 to: 360
-                                duration: 900
+                                duration: Theme.motionSpin
                             }
                         }
 

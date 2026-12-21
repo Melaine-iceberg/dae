@@ -85,6 +85,19 @@ Item {
 
                 property real pillX: 0
                 property real pillY: 0
+                /// §B2: the pill slides up the last 12 dp into place. The
+                /// distance is small, so the duration comes from its own size.
+                property real entrance: 1
+
+                NumberAnimation {
+                    id: entranceAnim
+                    target: slot
+                    property: "entrance"
+                    from: 0
+                    to: 1
+                    duration: Theme.motionFor(12, slot.pillHeight)
+                    easing.type: Easing.OutCubic
+                }
                 readonly property int maxPillWidth: 440
                 readonly property int pillHeight: 40
                 readonly property int horizontalPadding: 12
@@ -127,6 +140,10 @@ Item {
                 Component.onCompleted: {
                     slot.syncWindowPos()
                     Qt.callLater(slot.syncWindowPos)
+                    if (Theme.motion) {
+                        slot.entrance = 0
+                        entranceAnim.restart()
+                    }
                 }
                 onXChanged: slot.syncWindowPos()
                 onYChanged: slot.syncWindowPos()
@@ -298,7 +315,7 @@ Item {
                     visible: root.useWindowOverlay && root.visible
                         && (root.hostWindow === null || root.hostWindow.visible)
                     x: Math.round(slot.pillX)
-                    y: Math.round(slot.pillY)
+                    y: Math.round(slot.pillY + (1 - slot.entrance) * 12)
                     width: slot.pillWidth
                     height: slot.pillHeight
 
@@ -331,6 +348,7 @@ Item {
                     id: inlineBubble
                     visible: !root.useWindowOverlay
                     anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.round((1 - slot.entrance) * 12)
                     width: slot.pillWidth
                     height: slot.pillHeight
                     radius: Theme.radiusMd

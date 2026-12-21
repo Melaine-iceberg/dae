@@ -2640,6 +2640,7 @@ Item {
                         rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
 
                         Behavior on rotation {
+                            enabled: Theme.motion && !row.reusing
                             NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
                         }
                     }

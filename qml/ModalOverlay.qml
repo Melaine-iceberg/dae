@@ -51,7 +51,9 @@ FocusScope {
         property: "modalOpacity"
         from: 0
         to: 1
-        duration: Theme.motionOverlay
+        /// §B2: a dialog arrives in place, so the duration comes from how
+        /// much of the window it covers.
+        duration: Theme.motionFor(0, Math.max(frame.panelWidth, frame.panelHeight))
         easing.type: Easing.OutCubic
     }
 
