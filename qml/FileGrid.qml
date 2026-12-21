@@ -21,6 +21,9 @@ Item {
     property DirectoryListModel model: null
     property real dpr: Screen.devicePixelRatio
     property string dropTargetPath: ""
+    /// §6.2: the tile a refused drag is over, or -1. The listing owns the
+    /// verdict; the grid only marks the tile.
+    property int dropBlockedIndex: -1
     /// True while this grid is the visible presentation. Prewarming creates
     /// the hidden surface with the model bound; thumbnails and tooltips must
     /// stay dormant until it is actually shown.
@@ -47,6 +50,17 @@ Item {
         dragStartY = 0
         dragPaths = []
         suppressClick = false
+    }
+
+    /// §6.2: one zoom step. Every zoom input — the wheel with Ctrl, a pinch,
+    /// the chords and the ± buttons beside the scroll field — ends in this
+    /// preference, so the four can never disagree about the size.
+    function zoomBy(delta: int): void {
+        const base = root.iconSizeValue
+        const next = Math.max(24, Math.min(96, base + delta))
+        if (next === base)
+            return
+        ExplorerPrefs.setNumber("iconSize", next)
     }
 
     function dragOutMode(modifiers: int): string {
@@ -104,11 +118,17 @@ Item {
     readonly property int padding: 16
     readonly property int gapX: 12
     readonly property int gapY: 12
+    /// A pinch rides this while it is active and writes the preference only on
+    /// release: a preference write is a document write, and a pinch reports
+    /// every frame. -1 means "follow the preference".
+    property int liveIconSize: -1
+    readonly property int iconSizeValue: liveIconSize >= 0
+        ? liveIconSize : ExplorerPrefs.iconSize
     /// Icon size is a real view control, not a stored preference without a
     /// consumer. The 24–96 setting maps to 48–192 dp thumbnails; cells leave
     /// room for a two-line name and expand into the available width.
     readonly property int requestedThumb: Math.max(48,
-        Math.min(192, Math.round(ExplorerPrefs.iconSize * 2)))
+        Math.min(192, Math.round(root.iconSizeValue * 2)))
     /// A tile is at least 104 dp wide whatever the icon size: below that a
     /// source file's name breaks mid-token ("UpdateDialog.q / ml") and every
     /// label in the grid reads as a fragment.
@@ -450,6 +470,12 @@ Item {
         return model.path
     }
 
+    /// The tile under a pane point, or -1. Same geometry as
+    /// `dropDirectoryAt`, so a refused drag marks the tile it would have hit.
+    function indexAtPoint(x: real, y: real): int {
+        return grid.indexAt(x - padding, grid.contentY + y - padding)
+    }
+
     function positionCursor(index: int): void {
         if (index < 0)
             return
@@ -665,6 +691,8 @@ Item {
 
             readonly property bool dropTarget: root.dropTargetPath !== "" && cell.isDir
                 && cell.filePath === root.dropTargetPath
+            /// §6.2: a drag is over this tile and the listing refuses it.
+            readonly property bool dropBlocked: root.dropBlockedIndex === cell.index
             readonly property bool current: grid.currentIndex === cell.index
             readonly property bool focusedCursor: grid.activeFocus
                 && root.keyboardCursor && cell.current
@@ -710,6 +738,21 @@ Item {
                 border.width: (cell.dropTarget || (cell.focusedCursor && !cell.selected)) ? 2 : 0
                 border.color: root.accentColor
                 Accessible.ignored: true
+            }
+
+            /// §6.2: the tile a drag cannot land on wears a dashed frame where
+            /// a valid target's is solid, so "no" reads from the edge's shape
+            /// and not from its colour alone.
+            Loader {
+                anchors.fill: parent
+                active: cell.dropBlocked
+                visible: active
+                Accessible.ignored: true
+
+                sourceComponent: DashedFrame {
+                    stroke: Theme.inkTertiary
+                    radius: root.cardRadius
+                }
             }
 
             Item {
@@ -888,6 +931,32 @@ Item {
         }
     }
 
+    /// §6.2: a pinch zooms the grid too. It rides `liveIconSize` while it is
+    /// active and writes the preference once, on release.
+    PinchHandler {
+        id: zoomPinch
+
+        target: null
+        property int baseSize: 0
+
+        onActiveChanged: {
+            if (active) {
+                zoomPinch.baseSize = root.iconSizeValue
+            } else if (root.liveIconSize >= 0) {
+                ExplorerPrefs.setNumber("iconSize", root.liveIconSize)
+                root.liveIconSize = -1
+            }
+        }
+        onActiveScaleChanged: {
+            if (!active)
+                return
+            const next = Math.round(Math.max(24, Math.min(96,
+                                                        zoomPinch.baseSize * activeScale)))
+            if (next !== root.liveIconSize)
+                root.liveIconSize = next
+        }
+    }
+
     /// Rubber-band selection. The overlay sits above the tiles so a drag that
     /// began on empty space keeps receiving moves over them; a press that
     /// began on a tile is handed down instead.
@@ -938,6 +1007,19 @@ Item {
             root.marqueeY = mouse.y - root.padding + grid.contentY
             root.marqueePointerY = mouse.y
             root.applyMarquee()
+        }
+
+        /// §6.2: Ctrl + wheel is the grid's zoom, the same preference the
+        /// scroll field writes. A wheel without Ctrl is left unaccepted so the
+        /// tiles scroll as before.
+        onWheel: function (wheel) {
+            if ((wheel.modifiers & Qt.ControlModifier) === 0)
+                return
+            const notches = wheel.angleDelta.y / 120
+            if (notches === 0)
+                return
+            root.zoomBy(notches > 0 ? 8 : -8)
+            wheel.accepted = true
         }
 
         onReleased: {

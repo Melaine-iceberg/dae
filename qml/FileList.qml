@@ -784,6 +784,27 @@ Item {
     /// 600 ms it opens (§10.3); moving to another row restarts the wait.
     property string springPath: ""
 
+    /// §6.2: a file drag is over the listing but cannot land here. The row
+    /// under the pointer wears a dashed frame instead of the solid accent one
+    /// a valid target gets, and the sentence the ghost's verb line gives way
+    /// to rides the pointer. Both are empty when the drop is allowed.
+    property string dropBlockedReason: ""
+    property int dropBlockedRow: -1
+    property real dropPointerX: 0
+    property real dropPointerY: 0
+    /// The release of a drag the listing refused: the reason holds for a beat
+    /// and the chip springs back, so a refused drop is explained rather than
+    /// silently swallowed.
+    property bool dropBounce: false
+    property real dropBouncePhase: 0
+    readonly property real dropBounceOffset: dropBounce
+        ? Math.sin(dropBouncePhase * Math.PI * 3) * 6 * (1 - dropBouncePhase) : 0
+
+    /// A column header holding keyboard focus. Alt+←/→ resizes there, so the
+    /// window keeps its history chords out of the way while one is focused.
+    property var headerFocusCell: null
+    readonly property bool headerFocused: headerFocusCell !== null
+
     Timer {
         id: springTimer
         interval: 600
@@ -1664,10 +1685,52 @@ Item {
         return root.model.path
     }
 
+    /// The row under a drag point, in the same geometry `dropTargetAt` uses.
+    /// Miller columns report -1: a column is a pane, not a row.
+    function dropRowAt(x: real, y: real): int {
+        if (root.model === null)
+            return -1
+        if (root.viewMode === "grid")
+            return gridView !== null ? gridView.indexAtPoint(x, y) : -1
+        if (root.viewMode === "column")
+            return -1
+        return list.indexAt(x, list.contentY + y)
+    }
+
+    /// Why the drag under the pointer cannot land, in the words the row and
+    /// the chip show. It mirrors `canDrop`'s refusals one by one, so the
+    /// sentence can never promise a drop the model would then refuse.
+    function dropBlockedText(target: string, action: string): string {
+        if (root.searchModel !== null)
+            return qsTr("搜索结果不支持拖放")
+        if (root.dropSourcePaths.length === 0)
+            return qsTr("无法识别拖入的项目")
+        if (target === "")
+            return qsTr("这里没有可放置的文件夹")
+        for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
+            if (root.dropSourcePaths[index] === target)
+                return qsTr("不能放到自身")
+        }
+        if (action !== "link") {
+            let allHere = true
+            for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
+                if (root.parentPath(root.dropSourcePaths[index]) !== target)
+                    allHere = false
+            }
+            if (allHere)
+                return qsTr("已在该文件夹中")
+        }
+        return qsTr("不能放在这里")
+    }
+
     function updateDropTarget(drag: var): bool {
+        root.dropPointerX = drag.x
+        root.dropPointerY = drag.y
         if (root.searchModel !== null) {
             root.dropTargetPath = ""
             root.dropAction = ""
+            root.dropBlockedReason = root.dropBlockedText("", "")
+            root.dropBlockedRow = -1
             return false
         }
         const target = root.dropTargetAt(drag.x, drag.y)
@@ -1677,8 +1740,15 @@ Item {
             root.dropAction = ""
             root.springPath = ""
             springTimer.stop()
+            // The row and the reason are what the refused drag shows instead
+            // of a target; the area keeps receiving moves so they can follow
+            // the pointer.
+            root.dropBlockedReason = root.dropBlockedText(target, action)
+            root.dropBlockedRow = root.dropRowAt(drag.x, drag.y)
             return false
         }
+        root.dropBlockedReason = ""
+        root.dropBlockedRow = -1
         root.dropTargetPath = target
         root.dropAction = action
         root.armSpring(target)
@@ -1708,6 +1778,47 @@ Item {
         root.dropSourcePaths = []
         root.dropTargetPath = ""
         root.dropAction = ""
+        // A refused drop keeps its reason and its row for the beat the bounce
+        // lasts — the platform sends the leave that follows a drop straight
+        // away, and without this the explanation would never be read.
+        if (root.dropBounce)
+            return
+        root.dropBlockedReason = ""
+        root.dropBlockedRow = -1
+    }
+
+    /// §6.2: the release of a drag the listing refused. The reason holds for a
+    /// beat and the chip springs back toward the row it was over.
+    function bounceDrop(): void {
+        root.dropBounce = true
+        root.dropBouncePhase = 0
+        if (Theme.motion)
+            dropBounceAnimation.restart()
+        else
+            root.dropBouncePhase = 1
+        dropBounceTimer.restart()
+    }
+
+    Timer {
+        id: dropBounceTimer
+        interval: 900
+        repeat: false
+        onTriggered: {
+            root.dropBounce = false
+            root.dropBlockedReason = ""
+            root.dropBlockedRow = -1
+        }
+    }
+
+    NumberAnimation {
+        id: dropBounceAnimation
+        target: root
+        property: "dropBouncePhase"
+        from: 0
+        to: 1
+        duration: 420
+        easing.type: Theme.motionEaseEffects
+        running: false
     }
 
     function copySelection(cut: bool): void {
@@ -2051,6 +2162,55 @@ Item {
 
         signal clicked()
 
+        /// §6.2: a header is a keyboard stop of its own. Hover is no longer
+        /// the only way to reach the resize strip — focus paints the same
+        /// divider the pointer does, and Alt+←/→ moves it by a step. The
+        /// window keeps its history chords away while one is focused.
+        activeFocusOnTab: true
+        onActiveFocusChanged: {
+            if (cell.activeFocus)
+                root.headerFocusCell = cell
+            else if (root.headerFocusCell === cell)
+                root.headerFocusCell = null
+        }
+
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("按%1排序").arg(cell.label)
+        Accessible.description: cell.columnId !== ""
+            ? qsTr("Alt+左右方向键调整列宽") : ""
+        Accessible.onPressAction: cell.clicked()
+
+        Keys.onPressed: function (event) {
+            if ((event.modifiers & Qt.AltModifier) !== 0
+                    && cell.columnId !== ""
+                    && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+                const step = event.key === Qt.Key_Right ? 8 : -8
+                root.setColumnWidth(cell.columnId,
+                                    root.effectiveColumnWidth(cell.columnId) + step,
+                                    false)
+                event.accepted = true
+                return
+            }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                    || event.key === Qt.Key_Space) {
+                cell.clicked()
+                event.accepted = true
+            }
+        }
+
+        /// The keyboard cursor's ring. The pointer has the hover wash; focus
+        /// needs a mark of its own or Alt+←/→ would resize an unmarked column.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Theme.radiusSm
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.accent
+            visible: cell.activeFocus
+            Accessible.ignored: true
+        }
+
         /// The divider on the trailing edge. The label's own click area is
         /// inset so a drag to resize never also sorts.
         Rectangle {
@@ -2061,8 +2221,10 @@ Item {
             width: Theme.ruleWidth(root.dpr)
             /// A column rule inside a 32 dp header is a second edge next to the
             /// one the header already has; the resize strip's cursor is the
-            /// affordance. Painted only while the strip is under the pointer.
-            visible: dividerMouse.containsMouse && cell.columnId !== ""
+            /// affordance. Painted while the strip is under the pointer or the
+            /// header holds keyboard focus — hover is not the only entrance.
+            visible: (dividerMouse.containsMouse || cell.activeFocus)
+                && cell.columnId !== ""
             color: Theme.hairline
         }
 
@@ -2141,8 +2303,9 @@ Item {
 
         MouseArea {
             id: headerMouse
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("按%1排序").arg(cell.label)
+            /// The cell itself is the accessible button now — it is what takes
+            /// keyboard focus — so this surface is only its pointer half.
+            Accessible.ignored: true
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -2476,6 +2639,8 @@ Item {
 
                 readonly property bool dropTarget: root.dropTargetPath !== ""
                     && row.isDir && row.filePath === root.dropTargetPath
+                /// §6.2: a drag is over this row and the listing refuses it.
+                readonly property bool dropBlocked: root.dropBlockedRow === row.index
                 /// §10.4: this row's name cell is the field. The flag is the
                 /// single source for the label, the field and the mouse area,
                 /// so a recycled delegate cannot keep a stale editor.
@@ -2613,6 +2778,22 @@ Item {
                     Behavior on color {
                         enabled: Theme.motion && !row.reusing
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                }
+
+                /// §6.2: the row a drag cannot land on. The frame is dashed
+                /// where a valid target's is solid, so "no" reads from the
+                /// edge's shape and not from its colour alone. Mounted only on
+                /// the one row under the pointer.
+                Loader {
+                    anchors.fill: rowMask
+                    active: row.dropBlocked
+                    visible: active
+                    Accessible.ignored: true
+
+                    sourceComponent: DashedFrame {
+                        stroke: Theme.inkTertiary
+                        radius: Theme.radiusMd
                     }
                 }
 
@@ -3551,6 +3732,7 @@ Item {
                         ? root.tab.listing : null
                     dpr: root.dpr
                     dropTargetPath: root.dropTargetPath
+                    dropBlockedIndex: root.dropBlockedRow
                     keyHandler: root.handleKey
 
                     onActivateRequested: function (path, isDir) {
@@ -3957,7 +4139,11 @@ Item {
         onEntered: function (drag) {
             root.dropSourcePaths = Workspace.localDropPaths(root.dropUrls(drag))
             if (!root.updateDropTarget(drag)) {
-                drag.accepted = false
+                // §6.2: refusing the drag outright would take the area out of
+                // delivery, and with it every later position — the row could
+                // never say why. Ignoring the action keeps the events coming
+                // and puts the platform's no-drop cursor up.
+                drag.accept(Qt.IgnoreAction)
                 return
             }
             drag.accept(root.qtAction(root.dropAction))
@@ -3965,7 +4151,7 @@ Item {
 
         onPositionChanged: function (drag) {
             if (!root.updateDropTarget(drag)) {
-                drag.accepted = false
+                drag.accept(Qt.IgnoreAction)
                 return
             }
             drag.accept(root.qtAction(root.dropAction))
@@ -3977,11 +4163,20 @@ Item {
             const paths = root.dropSourcePaths
             const target = root.dropTargetPath
             const action = root.dropAction
-            root.clearDrop()
             if (paths.length === 0 || target === "" || action === "") {
+                // The platform already showed the no-drop cursor; refusing here
+                // leaves every row untouched and lets the reason finish its
+                // beat instead of vanishing with the ghost.
                 drop.accepted = false
+                root.dropSourcePaths = []
+                root.dropTargetPath = ""
+                root.dropAction = ""
+                springTimer.stop()
+                root.springPath = ""
+                root.bounceDrop()
                 return
             }
+            root.clearDrop()
 
             drop.accept(root.qtAction(action))
             if (action === "link")
@@ -4029,6 +4224,38 @@ Item {
             radius: dropPlate.radius
             border.width: 2
             border.color: Theme.accent
+        }
+
+        /// §6.2: the reason a drag cannot land, drawn where the ghost's verb
+        /// line would have said what it was about to do. The platform owns
+        /// that image and cannot be re-lettered once a drag has started, so
+        /// the sentence is the window's own and follows the pointer.
+        Rectangle {
+            id: dropReasonChip
+
+            readonly property bool shown: root.dropBlockedReason !== ""
+                && (dropArea.containsDrag || root.dropBounce)
+            visible: shown
+            x: Math.max(8, Math.min(dropArea.width - width - 8,
+                                    root.dropPointerX + 14 + root.dropBounceOffset))
+            y: Math.max(8, Math.min(dropArea.height - height - 8,
+                                    root.dropPointerY + 18))
+            width: chipText.implicitWidth + 20
+            height: 26
+            radius: Theme.radiusSm
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: Theme.outlineVariant
+            Accessible.ignored: true
+
+            Text {
+                id: chipText
+                anchors.centerIn: parent
+                text: root.dropBlockedReason
+                color: Theme.ink
+                font.pixelSize: Theme.typeCaption
+                textFormat: Text.PlainText
+            }
         }
     }
 

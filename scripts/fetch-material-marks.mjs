@@ -62,6 +62,7 @@ const INTERFACE = {
     pause: "pause",
     play: "play_arrow",
     plus: "add",
+    minus: "remove",
     clock: "schedule",
     gear: "settings",
     star: "star",
@@ -85,6 +86,9 @@ const INTERFACE = {
     arrowLeft: "arrow_back",
     arrowRight: "arrow_forward",
     arrowUp: "arrow_upward",
+    zoomIn: "zoom_in",
+    zoomOut: "zoom_out",
+    dragHandle: "drag_handle",
 };
 
 // Geometry the file glyph (image://fileglyph) composes: the shared page, the

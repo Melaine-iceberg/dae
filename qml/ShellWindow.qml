@@ -326,6 +326,11 @@ Window {
     readonly property bool reduceMotion: ExplorerPrefs.reduceMotion
     readonly property bool canGoBack: activeTab !== null && activeTab.canGoBack
     readonly property bool canGoForward: activeTab !== null && activeTab.canGoForward
+    /// §6.2: a focused column header resizes with Alt+←/→, which is the
+    /// history chord on Windows and Linux. The window's shortcuts stand down
+    /// while one holds focus, so the header's own keys are what answer.
+    readonly property bool headerResizeFocused: fileList.headerFocused
+        || (splitList !== null && splitList.headerFocused)
     /// `settings.toml` arrives as JSON because QML has no typed map property.
     /// Empty values are deliberate unbinds and therefore stay empty.
     readonly property var shortcutMap: {
@@ -353,6 +358,15 @@ Window {
     }
     function shortcutMatches(event: var, id: string): bool {
         return ShortcutJS.matches(event, root.shortcutBinding(id))
+    }
+
+    /// §6.2: the grid's zoom writes the one preference every zoom input reads
+    /// — the wheel with Ctrl, the pinch, the chords and the ± buttons beside
+    /// the scroll field all end here, so the four can never disagree.
+    function zoomIconSize(delta: int): void {
+        const next = Math.max(24, Math.min(96, ExplorerPrefs.iconSize + delta))
+        if (next !== ExplorerPrefs.iconSize)
+            ExplorerPrefs.setNumber("iconSize", next)
     }
 
     /// A few status lines are formatted in Rust, where the shared model code
@@ -3116,6 +3130,10 @@ Window {
             ExplorerPrefs.setString("viewMode", "grid")
         } else if (id === "view-column") {
             ExplorerPrefs.setString("viewMode", "column")
+        } else if (id === "zoom-in") {
+            root.zoomIconSize(8)
+        } else if (id === "zoom-out") {
+            root.zoomIconSize(-8)
         } else if (id === "sort-name") {
             ExplorerPrefs.setString("sortKey", "name")
             ExplorerPrefs.setString("sortOrder", "asc")
@@ -5446,6 +5464,24 @@ Window {
         id: glassScene
         objectName: "daeGlassScene"
         anchors.fill: parent
+
+        /// §6.2: the zoom chords have to work from anywhere in the window, not
+        /// only from the listing — a sidebar or the inspector holding focus
+        /// must not swallow Ctrl+= / Ctrl+-. They are matched through the
+        /// registry rather than a `Shortcut` sequence so an unparsed chord can
+        /// never leave the keys dead, and they are the last word: everything
+        /// below has already had its refusal.
+        Keys.onPressed: function (event) {
+            if (root.modalOpen)
+                return
+            if (root.shortcutMatches(event, "explorer.zoomIn")) {
+                root.zoomIconSize(8)
+                event.accepted = true
+            } else if (root.shortcutMatches(event, "explorer.zoomOut")) {
+                root.zoomIconSize(-8)
+                event.accepted = true
+            }
+        }
 
     // The frameless window keeps an alpha buffer for the native frame. The
     // canvas is solid everywhere below the tab bar, so the backdrop can only
@@ -8831,13 +8867,13 @@ Window {
     // handler inside one of them.
     Shortcut {
         sequence: root.shortcutSequence("explorer.goBack")
-        enabled: sequence !== "" && root.canGoBack
+        enabled: sequence !== "" && root.canGoBack && !root.headerResizeFocused
         onActivated: root.goBack()
     }
 
     Shortcut {
         sequence: root.shortcutSequence("explorer.goForward")
-        enabled: sequence !== "" && root.canGoForward
+        enabled: sequence !== "" && root.canGoForward && !root.headerResizeFocused
         onActivated: root.goForward()
     }
 

@@ -178,36 +178,99 @@ Menu {
             implicitHeight: 30
 
             Row {
+                id: iconRow
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
                 height: parent.height
-                spacing: 10
+                spacing: 8
 
                 Text {
+                    id: iconLabel
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("图标大小")
                     color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                 }
 
+                /// §6.2: the − / + pair the desktop interaction page asks for
+                /// beside a zoom control, so a pointer never has to drag the
+                /// strip or reach for the wheel.
+                component ZoomStep: Item {
+                    id: step
+
+                    property string glyph: "minus"
+                    property string label: ""
+                    signal clicked()
+
+                    width: 24
+                    height: 24
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: step.label
+                    Accessible.onPressAction: step.clicked()
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusSm
+                        color: stepMouse.containsMouse ? Theme.hover : "transparent"
+                        Accessible.ignored: true
+                    }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        kind: step.glyph
+                        tint: stepMouse.containsMouse ? Theme.ink : Theme.inkSecondary
+                    }
+
+                    MouseArea {
+                        id: stepMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: step.clicked()
+                    }
+                }
+
+                ZoomStep {
+                    glyph: "minus"
+                    label: qsTr("减小图标")
+                    onClicked: iconField.step(-1)
+                }
+
                 ScrollField {
                     id: iconField
-                    width: Math.max(80, parent.width - 120)
+                    width: Math.max(80, iconRow.width - iconLabel.width
+                                   - iconValue.width - 48 - 32)
                     anchors.verticalCenter: parent.verticalCenter
                     label: qsTr("图标大小")
                     from: 24
                     to: 96
                     stepSize: 1
-                    value: ExplorerPrefs.iconSize
+                    /// The field writes `value` itself when it steps, which
+                    /// drops a binding on it — so the preference is read once
+                    /// here and re-read on every change below. Without that the
+                    /// strip would stop following the wheel, the pinch and the
+                    /// chords after the first step.
+                    Component.onCompleted: iconField.value = ExplorerPrefs.iconSize
                     onMoved: function (value) {
                         ExplorerPrefs.setNumber("iconSize", value)
                     }
                 }
 
+                ZoomStep {
+                    glyph: "plus"
+                    label: qsTr("增大图标")
+                    onClicked: iconField.step(1)
+                }
+
                 Text {
+                    id: iconValue
                     anchors.verticalCenter: parent.verticalCenter
                     text: ExplorerPrefs.iconSize
                     color: Theme.inkSecondary
@@ -215,6 +278,14 @@ Menu {
                     font.features: { "tnum": 1 }
                     width: 24
                     horizontalAlignment: Text.AlignRight
+                }
+            }
+
+            Connections {
+                target: ExplorerPrefs
+                function onIconSizeChanged() {
+                    if (iconField.value !== ExplorerPrefs.iconSize)
+                        iconField.value = ExplorerPrefs.iconSize
                 }
             }
         }

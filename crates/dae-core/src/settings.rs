@@ -298,7 +298,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
     } else {
         ("Alt+Left", "Alt+Right")
     };
-    let entries: [(&str, &str); 62] = [
+    let entries: [(&str, &str); 64] = [
         // Global (App.tsx)
         ("app.commandBar", "Mod+K"),
         ("app.pathJump", "Mod+L"),
@@ -350,6 +350,12 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         ("explorer.viewList", "Mod+1"),
         ("explorer.viewGrid", "Mod+2"),
         ("explorer.viewColumn", "Mod+3"),
+        // §6.2: the grid's zoom has four inputs — Ctrl + wheel, a pinch, these
+        // two chords and the −/+ buttons beside the scroll field. They are
+        // actions rather than fixed keys so a user can move them like every
+        // other binding, and an empty value still means "unbound".
+        ("explorer.zoomIn", "Mod+="),
+        ("explorer.zoomOut", "Mod+-"),
         // Rows that used to be menu-only. Only "copy path" gets a chord of its
         // own (the one Windows Explorer trained people to use); the rest are
         // bindable from settings, and an empty string means "unbound".
@@ -710,6 +716,8 @@ mod tests {
             "explorer.viewList",
             "explorer.viewGrid",
             "explorer.viewColumn",
+            "explorer.zoomIn",
+            "explorer.zoomOut",
             "explorer.copyPath",
             "explorer.copyName",
             "explorer.openWith",

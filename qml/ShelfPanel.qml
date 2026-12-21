@@ -32,6 +32,20 @@ Item {
     signal compressRequested(var paths)
     signal bulkRenameRequested(var paths)
 
+    /// §6.2: the row's context menu. It carries the remove action, so the
+    /// mark that used to need a hover has an entrance a pointer reaches
+    /// without one.
+    Menu {
+        id: shelfMenu
+        anchors.fill: parent
+        dark: Theme.dark
+        property int removeIndex: -1
+        onActionTriggered: function (id) {
+            if (id === "remove" && shelfMenu.removeIndex >= 0)
+                ShelfStore.removeAt(shelfMenu.removeIndex)
+        }
+    }
+
     visible: shelf.hasContent
     height: visible ? (shelf.expanded
         ? 36 + (shelf.itemCount > 0 ? Math.min(shelfList.contentHeight, 152) + 34 : 52)
@@ -221,6 +235,11 @@ Item {
             property real pressX: 0
             property real pressY: 0
 
+            /// §6.2: a shelf row is a tab stop, so the remove mark is reachable
+            /// without a pointer over it; Delete removes the focused row.
+            activeFocusOnTab: true
+            Keys.onDeletePressed: ShelfStore.removeAt(shelfRow.index)
+
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -268,6 +287,7 @@ Item {
                 anchors.rightMargin: 24
                 hoverEnabled: true
                 cursorShape: Qt.OpenHandCursor
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 Accessible.role: Accessible.ListItem
                 Accessible.name: qsTr("暂存项 %1").arg(shelfRow.modelData.name)
                 onPressed: function (mouse) {
@@ -292,6 +312,16 @@ Item {
                     }
                 }
                 onReleased: shelfRow.draggingOut = false
+                /// §6.2: the same remove action the hover mark carries.
+                onClicked: function (mouse) {
+                    if (mouse.button !== Qt.RightButton)
+                        return
+                    shelfMenu.removeIndex = shelfRow.index
+                    const point = shelfRowMouse.mapToItem(shelfMenu, mouse.x, mouse.y)
+                    shelfMenu.openAt(point.x, point.y, [
+                        { id: "remove", label: qsTr("从暂存篮移除"), glyph: "close" }
+                    ])
+                }
             }
 
             Item {
@@ -301,7 +331,10 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 18
                 height: 18
+                /// Hover, the pointer over the mark itself, or keyboard focus on
+                /// the row — never hover alone.
                 visible: shelfRowMouse.containsMouse || removeShelfMouse.containsMouse
+                    || shelfRow.activeFocus
 
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("从暂存篮移除 %1").arg(shelfRow.modelData.name)

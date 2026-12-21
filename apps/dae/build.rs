@@ -79,6 +79,8 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/Glyph.qml", "qml/Glyph.qml"),
     ("../../qml/Glass.qml", "qml/Glass.qml"),
     ("../../qml/ScrollField.qml", "qml/ScrollField.qml"),
+    // The dashed frame a row wears while a drag cannot land on it (§6.2).
+    ("../../qml/DashedFrame.qml", "qml/DashedFrame.qml"),
     ("../../qml/material-marks.json", "qml/material-marks.json"),
     ("../../qml/SidebarTree.qml", "qml/SidebarTree.qml"),
     ("../../qml/OverviewView.qml", "qml/OverviewView.qml"),

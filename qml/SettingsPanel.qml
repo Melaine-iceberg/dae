@@ -377,6 +377,10 @@ FocusScope {
                   detail: qsTr("直接切换到图标网格") },
                 { id: "explorer.viewColumn", label: qsTr("分栏视图"),
                   detail: qsTr("直接切换到 Miller 分栏") },
+                { id: "explorer.zoomIn", label: qsTr("放大图标"),
+                  detail: qsTr("调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）") },
+                { id: "explorer.zoomOut", label: qsTr("缩小图标"),
+                  detail: qsTr("调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）") },
                 { id: "explorer.toggleSizeUnits", label: qsTr("切换大小单位"),
                   detail: qsTr("在 KB/MB 与 KiB/MiB 之间切换") },
                 { id: "explorer.toggleFlatten", label: qsTr("压平视图"),
@@ -884,6 +888,27 @@ FocusScope {
             height: childrenRect.height
         }
 
+        /// §6.2: keyboard focus anywhere inside the row shows the reset, not
+        /// only focus on the mark itself. `activeFocus` does not climb to an
+        /// ancestor, so the row asks its own subtree; the reads inside the walk
+        /// are what make the binding below re-evaluate when focus moves.
+        function subtreeFocused(item: var): bool {
+            if (item === null || item === undefined)
+                return false
+            if (item.activeFocus === true)
+                return true
+            const kids = item.children
+            if (kids === undefined)
+                return false
+            for (let index = 0; index < kids.length; index += 1) {
+                if (setting.subtreeFocused(kids[index]))
+                    return true
+            }
+            return false
+        }
+
+        readonly property bool rowFocused: setting.subtreeFocused(setting)
+
         /// The reset is a hint, not a column of its own: a 28 dp undo mark
         /// that fades in on hover or focus. Fourteen "恢复默认" labels stacked
         /// at the right edge turned the page into a wall of grey text and
@@ -899,7 +924,7 @@ FocusScope {
             radius: Theme.radiusFull
             color: resetMouse.containsMouse ? Theme.hover : "transparent"
             opacity: rowHover.hovered || resetMouse.containsMouse
-                || resetButton.activeFocus ? 1 : 0
+                || resetButton.activeFocus || setting.rowFocused ? 1 : 0
             Behavior on opacity {
                 enabled: Theme.motion
                 NumberAnimation {
@@ -953,6 +978,29 @@ FocusScope {
             height: Theme.ruleWidth(Screen.devicePixelRatio)
             color: root.hairline
             opacity: 0.7
+        }
+
+        /// §6.2: the reset's second entrance. Hover and focus show the mark;
+        /// a right click anywhere on the row opens the same action, so the
+        /// secondary operation is never reachable by hover alone.
+        MouseArea {
+            id: rowContextMouse
+            anchors.fill: parent
+            z: -1
+            acceptedButtons: Qt.RightButton
+            /// The row's own control and the reset button carry the keyboard
+            /// path; this surface is the pointer's way to the same action.
+            Accessible.ignored: true
+            onPressed: function (mouse) {
+                mouse.accepted = true
+                if (!setting.showReset)
+                    return
+                rowMenu.resetTarget = setting
+                const point = rowContextMouse.mapToItem(rowMenu, mouse.x, mouse.y)
+                rowMenu.openAt(point.x, point.y, [
+                    { id: "reset", label: qsTr("恢复默认值"), glyph: "undo" }
+                ])
+            }
         }
     }
 
@@ -4024,6 +4072,20 @@ FocusScope {
             dark: root.dark
             onActionTriggered: function (id) {
                 root.pickShellProfile(id)
+            }
+        }
+
+        /// §6.2: the per-row context menu. It carries the reset, so the row's
+        /// secondary operation has an entrance that is neither hover nor a
+        /// tab stop of its own.
+        Menu {
+            id: rowMenu
+            anchors.fill: parent
+            dark: root.dark
+            property var resetTarget: null
+            onActionTriggered: function (id) {
+                if (id === "reset" && rowMenu.resetTarget !== null)
+                    rowMenu.resetTarget.reset()
             }
         }
 
