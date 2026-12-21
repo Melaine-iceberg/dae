@@ -148,8 +148,8 @@ Item {
     function volumeTitle(row: var): string {
         if (!row.isVolume || row.name !== "")
             return row.name
-        if (row.state !== "")
-            return root.stateLabel(row.state)
+        if (row.volumeState !== "")
+            return root.stateLabel(row.volumeState)
         if (row.detail !== "")
             return qsTr("%1 卷").arg(row.detail)
         return qsTr("未挂载的卷")
@@ -547,6 +547,12 @@ Item {
             required property bool removable
             /// A volume whose mount refuses writes; the row says so.
             required property bool readOnly
+            /// Why an unmounted volume cannot be opened: "locked" or
+            /// "disconnected", empty otherwise. The role is named
+            /// `volumeState` because a delegate cannot declare `state`: that
+            /// name belongs to `Item`, and the row would then read the item's
+            /// own empty state and call every volume plain "未挂载".
+            required property string volumeState
             /// NTFS, APFS, ext4… Empty for everything that is not a volume.
             required property string fileSystem
             /// 0..1 for a volume, 0 for everything else.
@@ -639,7 +645,7 @@ Item {
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
                   + (row.mounted
                      ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
-                     : root.stateLabel(row.state))
+                     : root.stateLabel(row.volumeState))
                 : row.detail
             Accessible.selectable: !row.isAction
             Accessible.selected: row.focused
@@ -808,7 +814,7 @@ Item {
                     horizontalAlignment: Text.AlignRight
                     text: row.mounted
                         ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
-                        : root.stateLabel(row.state)
+                        : root.stateLabel(row.volumeState)
                     color: row.focused && !row.armed ? Theme.selectionInk
                         : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro

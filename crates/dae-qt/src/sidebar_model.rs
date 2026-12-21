@@ -155,7 +155,10 @@ mod rows {
             roles.insert(ROLE_MOUNTED, QByteArray::from("mounted"));
             roles.insert(ROLE_FILL, QByteArray::from("fill"));
             roles.insert(ROLE_REMOVABLE, QByteArray::from("removable"));
-            roles.insert(ROLE_STATE, QByteArray::from("state"));
+            // Named `volumeState`, not `state`: a QML delegate cannot declare a
+            // property that overrides `Item.state`, so the row would read the
+            // item's own (empty) state instead of this role.
+            roles.insert(ROLE_STATE, QByteArray::from("volumeState"));
             roles.insert(ROLE_READ_ONLY, QByteArray::from("readOnly"));
             roles
         }
