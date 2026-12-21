@@ -53,5 +53,8 @@ DPR 生成 640×360 dp 的 BMP，检查脚本从 BMP 尺寸自动推导 DPR，�
 - `ShapePath.strokeWidth` 在 8–16 dp 下怎样保持 1.1–1.2 设备像素；
 - 每个图标一个 `Shape` 节点相对当前 `image://glyph` 栅格缓存的显存、解析和帧时间成本。
 
-因此当前图标仍走栅格缓存（见 `docs/decisions/ui-glyph-raster-cache.md`）；只有决定
-采用 Shape 路线时，才需要把后三项做成下一道门槛。
+后三项以及 8/12/16/28 dp 的光学 / 抗锯齿对照已于 2026-12-21 在
+[`bench/shape-glyph-check`](../shape-glyph-check/README.md) 中实测（87 个 Material 标记、
+3 个 DPR、两套 Shape 渲染器、合成 120,000 行列表 / 网格成本）：结论仍是当前图标走栅格缓存
+（见 `docs/decisions/ui-glyph-raster-cache.md`）；Shape 只保留为少量缩放 / 变色 / 动画图标的
+备选，真迁移前需要真实 delegate A/B 与 12 万行滚动测量。

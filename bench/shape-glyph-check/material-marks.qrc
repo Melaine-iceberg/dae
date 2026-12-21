@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/qt/qml/dae/qml">
+        <file alias="material-marks.json">../../qml/material-marks.json</file>
+    </qresource>
+</RCC>

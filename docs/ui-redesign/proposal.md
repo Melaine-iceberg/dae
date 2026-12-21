@@ -949,9 +949,9 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 
 **方案（按优先级）：**
 
-1. **保留 Solar 的路径数据，替换渲染方式。** 三条可选路线，按落地成本排序：
+1. **保留 Material 的路径数据，替换渲染方式。** 三条可选路线，按落地成本排序：
    - **栅格缓存**（推荐先做）：用 Rust 侧的 `resvg`/`tiny-skia` 或 Qt 的 `QSvgRenderer` 把每个 (kind, size, DPR, 主题色) 渲染一次，缓存在 `QQuickImageProvider` 里。行内图标变成普通 `Image`，代价是一张纹理，绘制路径与今天完全一致。
-   - **`Shape` + `PathSvg` + `CurveRenderer`**（6.6+）：一个 `Shape` 放多个 `ShapePath`，可染色、可缩放。`PathSvg` 对 `A` 圆弧命令的支持已实测通过（2026-12-21，Qt 6.12.1 / D3D11，见 `bench/pathsvg-arc-check`）；仍需确认自交路径的填充规则、描边补偿与大量实例的成本。
+   - **`Shape` + `PathSvg` + `CurveRenderer`**（6.6+）：一个 `Shape` 放多个 `ShapePath`，可染色、可缩放。`PathSvg` 对 `A` 圆弧命令的支持已实测通过（2026-12-21，Qt 6.12.1 / D3D11，见 `bench/pathsvg-arc-check`）；自交填充规则、1.2 dp 描边补偿、8–28 dp 光学 / 抗锯齿与实例成本也已于同日实测（`bench/shape-glyph-check`）：Material 路径必须显式 `WindingFill`；描边只有 `CurveRenderer` 能保住亚像素宽度（`GeometryRenderer` 量化到整像素），且 8 dp 在 100%/125% 下覆盖率比栅格多 7–12.5%；Grid 133 个委托时每行一个 Shape 比共享栅格纹理多 17.7–25.4 MB 工作集、CPU 高约 1.8–2.5 倍。**因此当前决定不变：列表与网格继续栅格缓存，Shape 只保留为少量缩放 / 变色 / 动画图标的备选。真要迁，先做 `folder` / `chevron` / `file` 的真实 delegate A/B 与 12 万行滚动测量。**
    - **`VectorImage`**（6.8+）：适合尺寸会变的少量图标；但它没有官方染色 API，官方文档也建议固定尺寸的图标用栅格化，因此不适合作为文件图标的默认路径。
 2. **文件字形**用同一份 20 网格几何按尺寸绘制，栅格缓存键为 `(族, 尺寸, DPR, 主题)`。
 3. **禁止**在 delegate 里创建 `Canvas`。
@@ -1042,7 +1042,7 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 1. **中文字体**：Inter + 系统中文（已定方案 B）在 Windows 100% / 125%、Linux 150% 下的基线、行高、字面大小。这组数据同时是 §14 决策 2 的复核证据——若出现可见差异，重新评估随包 Noto Sans SC。
 2. **文本渲染方式**：`NativeRendering` + `PreferVerticalHinting` 与默认 `QtRendering` 在 12–13 px 中文上的清晰度对比。
 3. **设备像素**：125% / 150% / 175% 三个缩放下的 1 px 线、18 dp 图标、选择块接缝。
-4. **`PathSvg` 圆弧**：Solar 的路径数据大量使用 `A` 命令，走 `Shape` 路线前必须先证明它被支持（图标的渲染方式本身尚未定，见 §12.3 的三条路线）。**已验证（2026-12-21，Qt 6.12.1 / Windows D3D11）：`A/a` 在 `CurveRenderer` 与 `GeometryRenderer` 下均通过，证据与探针在 `bench/pathsvg-arc-check`；不改变当前栅格缓存路线。**
+4. **`PathSvg` 圆弧**：Material 的路径数据大量使用 `A` 命令，走 `Shape` 路线前必须先证明它被支持（图标的渲染方式本身尚未定，见 §12.3 的三条路线）。**已验证（2026-12-21，Qt 6.12.1 / Windows D3D11）：`A/a` 在 `CurveRenderer` 与 `GeometryRenderer` 下均通过，证据与探针在 `bench/pathsvg-arc-check`；后续填充规则 / 描边补偿 / 8–28 dp 光学与抗锯齿 / 实例成本在同日 `bench/shape-glyph-check` 核对，仍不改变当前栅格缓存路线；迁移门槛是 `folder` / `chevron` / `file` 真实 delegate A/B + 12 万行滚动。**
 
 ### 13.5 复核工具
 

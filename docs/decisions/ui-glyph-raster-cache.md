@@ -1,7 +1,8 @@
 # 界面字形改走 C++ 栅格缓存
 
-> 日期：2026-11-15 · 状态：已实施（Windows 本机验证，DPR 1；macOS/Linux 未跑）；2026-12-21 补记 PathSvg 圆弧实测
-> 相关：`qml/Glyph.qml`、`qml/solar-marks.json`、`crates/dae-qt/cpp/solar_marks.cpp`、
+> 日期：2026-11-15 · 状态：已实施（Windows 本机验证，DPR 1；macOS/Linux 未跑）；2026-12-21 补记 PathSvg 圆弧与 Shape 路线四项核对
+> 相关：`qml/Glyph.qml`、`qml/material-marks.json`、`crates/dae-qt/cpp/material_marks.cpp`
+> （2026-12-21 起；2026-11-15 初版为 `solar-marks.json` / `solar_marks.cpp`）、
 > `crates/dae-qt/cpp/image_provider.cpp`、`crates/dae-qt/src/icons.rs`、
 > `docs/ui-redesign/proposal.md` §6.3.1、§12.3、§12.7
 
@@ -53,9 +54,9 @@
 
 ## 为什么不选别的
 
-- **`Shape` + `PathSvg`**：`A` 圆弧已于 2026-12-21 实测通过（见下）；自交填充规则与
-  描边补偿仍未确认，而且 comparison 的代价是每个标记一个场景图节点，而这里要的只是
-  「二十行共用一张纹理」。
+- **`Shape` + `PathSvg`**：`A` 圆弧与其余四项可行性已于 2026-12-21 实测（见下）；
+  它在 8–28 dp 下与栅格并非逐像素一致，且每行一个 `Shape` 的实例内存 / CPU 成本更高，
+  而这里要的只是「二十行共用一张纹理」。仍保留为少量缩放 / 变色 / 动画图标的备选。
 - **`VectorImage`（6.8+）**：没有官方染色 API，官方文档也建议固定尺寸图标走栅格化。
 - **QtSvg 模块**：要把 65 份路径包成 SVG 文档，并给构建链（本机 + 三个 CI 工作流）加一个
   Qt 模块；收益只是「可以用工具看单个图标」。
@@ -69,10 +70,50 @@
 均 `PASS`：面积误差 < 1%，包围盒与 17 个内外/描边采样点全部命中。proposal §13.4
 的「PathSvg 圆弧」一项据此关闭。
 
-这只解除 `PathSvg` 不支持圆弧的风险。自交路径的 `Winding` / `OddEven` 填充规则、
-8–16 dp 下 1.2 设备像素的描边补偿，以及每个图标一个场景图节点相对共享栅格纹理的
-显存和帧时间成本仍未测。因此本决策不变：界面字形继续走栅格缓存，`Shape` 路线保留
-为备选。
+这只解除 `PathSvg` 不支持圆弧的风险。其余四项（自交填充规则、1.2 dp 描边补偿、
+8–28 dp 光学尺寸 / 抗锯齿、每行一个 `Shape` 的实例成本）随后在同日实测，见下一节；
+结论仍是栅格缓存不变，`Shape` 路线只保留为备选。
+
+## 2026-12-21 补充：Shape 路线四项可行性（仍不采用）
+
+当前标记表已换成 Material Symbols：`qml/material-marks.json` 的 87 个标记（81 个
+960 网格 + 6 个 24 网格 legacy）由 `material_marks.cpp` 栅格化。`bench/shape-glyph-check`
+在 Qt 6.12.1 / Windows 11 / D3D11、100% / 125% / 150% DPR 上实测了 proposal §12.3
+剩下的四个问题：
+
+- **填充规则**：`ShapePath` 默认 `OddEvenFill`，必须显式设 `WindingFill`。合成用例中
+  两种规则在反向洞上一致，但在同向洞（Winding 40,000 / OddEven 33,600 单位²）、同向
+  重叠（45,200 / 39,200）和双绕方块（25,600 / 0）上按定义分叉；全表 87 个标记在
+  `GeometryRenderer` 下 0/87 不同，在 `CurveRenderer` 下只有 `drive` 不同（Winding 与
+  当前栅格 IoU 1.000，OddEven 0.931）。`CurveRenderer` 在 Winding 下还会丢失完全重合
+  的双绕轮廓（0 像素）。当前路径数据按 Winding 设计，实际使用必须写 WindingFill。
+- **描边补偿**：目标 `1.2 × max(1, dp/16) × dpr` 设备像素；`Shape` 用 `Item.scale = dp/grid`
+  时设 `strokeWidth = w × max(1, dp/16) × grid / dp`，或 Qt 6.11+ 的
+  `cosmeticStroke: true` + `strokeWidth = w × max(1, dp/16)`，两者逐像素一致。
+  `CurveRenderer` 在 8–28 dp / 3 个 DPR 下与当前栅格目标差 ≤ 0.084 px（约 5.6%）；
+  `GeometryRenderer` 把 1.2/1.8/3.15 px 量化成整数像素（8–16 dp 直接变 2 px，100%/150%），
+  不能用于小图标描边；未补偿的网格单位描边会塌到 0.008–0.047 px。
+- **8/12/16/28 dp 光学尺寸与抗锯齿**：87 标记 × 4 尺寸 × 3 DPR 对照参栅格。`CurveRenderer`
+  平均 IoU 0.927 / 0.952 / 0.968（100% / 125% / 150%），平均覆盖率 +5.2% / +3.5% / +1.4%；
+  12–28 dp 包围盒平均差 0.06–0.32 px，但 8 dp 在 100% 下覆盖率多 12.5%，各 DPR 均有
+  `IoU < 0.8` 的小尺寸 / 细描边格（28 / 12 / 6 个 / 348）。`GeometryRenderer` 平均 IoU
+  只有 0.606 / 0.616 / 0.738，8 dp 的 `plus` / `minus` / `more` 等在 100% / 125% 下
+  直接不出现。不是现有栅格的逐像素等价物。
+- **大量实例成本**：120,000 行模型、120 Hz、5 s 滚动（列表 78 个委托 / 网格 133 个委托，
+  各 3 次）。网格 folder：栅格 image 的滚动 CPU 中位 563 ms、工作集 79.2 MB；
+  Shape + Geometry 1406 ms、96.9 MB（+17.7 MB）；Shape + Curve 1031 ms、104.6 MB
+  （+25.4 MB，folder 剪影含填充 + 描边两份 ShapePath）。列表 file 的差异较小
+  （Shape Curve 工作集 +4.6 MB，CPU 中位与 image 接近；Geometry 中位 +62%）。
+  两种 Shape 的 GPU dedicated 计数反而低约 16 MB（43.4 → 27.5 MB），shared 在 Curve
+  folder 高约 7 MB；帧 p95 大多仍贴 120 Hz 的 8.47–8.55 ms，未在这个规模上稳定掉帧，
+  但 CPU / 工作集随委托数线性增长。把 `cacheBuffer` 放到 2600（647 个网格委托）时
+  folder Shape 工作集 136–142 MB（image 91.8 MB），CPU 也显著更高。
+
+因此决定不变：**文件列表和大网格继续走共享栅格纹理；`Shape` 路线只保留给少量、需要
+连续缩放或频繁变色 / 动画的图标。** 真要迁移，先拿 `folder`、`chevron`、`file` 做真实
+`FileList` / `FileGrid` delegate 的 image vs Shape A/B 原型，并在 120,000 行目录上测
+滚动帧工作、PSS / 工作集和首帧，再决定是否扩大。完整命令、表格与边界见
+`bench/shape-glyph-check/README.md`。
 
 ## 边界
 
