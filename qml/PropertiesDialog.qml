@@ -145,7 +145,9 @@ FocusScope {
         root.recursive = false
         root.copiedAlgorithm = ""
         root.expectedHash = ""
+        expectedInput.text = ""
         root.snapDescription = ""
+        snapDescInput.text = ""
         root.clearSnapConfirm()
         root.aclNewName = ""
         root.aclNewAllow = true
@@ -281,7 +283,7 @@ FocusScope {
             editable: true
         }])
         root.aclNewName = ""
-        aclNameField.reset("")
+        aclNameField.text = ""
     }
 
     /// Writes the draft's explicit entries back. Inherited and base entries
@@ -348,8 +350,8 @@ FocusScope {
         root.draftHidden = controller.hidden
         root.draftArchive = controller.archive
         root.draftSystem = controller.system
-        userField.reset(controller.userName)
-        groupField.reset(controller.groupName)
+        userField.text = controller.userName
+        groupField.text = controller.groupName
     }
 
     /// One commit path for OK and Apply. Every dirty page is written; only OK
@@ -819,18 +821,22 @@ FocusScope {
                             font.pixelSize: Theme.typeMicro
                         }
 
-                        Field {
-                            id: userField
-                            width: 150
-                            placeholder: qsTr("用户名或 uid")
-                            onEdited: function (value) { root.draftUser = value }
-                        }
+                        /// Owner and group are one decision about a file's
+                        /// ownership, so they share one connected group.
+                        M3FieldGroup {
+                            M3TextField {
+                                id: userField
+                                width: 150
+                                placeholder: qsTr("用户名或 uid")
+                                onEdited: root.draftUser = userField.text
+                            }
 
-                        Field {
-                            id: groupField
-                            width: 150
-                            placeholder: qsTr("组名或 gid")
-                            onEdited: function (value) { root.draftGroup = value }
+                            M3TextField {
+                                id: groupField
+                                width: 150
+                                placeholder: qsTr("组名或 gid")
+                                onEdited: root.draftGroup = groupField.text
+                            }
                         }
                     }
                 }
@@ -960,12 +966,12 @@ FocusScope {
                                     }
                                 }
 
-                                Field {
+                                M3TextField {
                                     id: aclNameField
                                     width: root.aclWindows ? 170 : 150
                                     placeholder: root.aclWindows
                                         ? qsTr("用户或组名") : qsTr("名称或 ID")
-                                    onEdited: function (value) { root.aclNewName = value }
+                                    onEdited: root.aclNewName = aclNameField.text
                                 }
 
                                 Item {
@@ -1221,31 +1227,12 @@ FocusScope {
                         visible: root.snapWritable
                         spacing: 8
 
-                        Rectangle {
-                            id: snapDescField
+                        M3TextField {
+                            id: snapDescInput
                             width: parent.width - createSnapBtn.width - 8
-                            height: Theme.controlMd
-                            radius: Theme.radiusSm
-                            color: root.fieldColor
-                            border.width: 1
-                            border.color: Theme.hairline
-
-                            TextInput {
-                                id: snapDescInput
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("快照说明（可选）")
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                                clip: true
-                                enabled: !controller.snapshotBusy
-                                onTextChanged: root.snapDescription = text
-                            }
+                            accessibleName: qsTr("快照说明（可选）")
+                            enabled: !controller.snapshotBusy
+                            onEdited: root.snapDescription = snapDescInput.text
                         }
 
                         Item {
@@ -1458,44 +1445,13 @@ FocusScope {
                         value: controller.hashSha256
                     }
 
-                    Rectangle {
+                    M3TextField {
+                        id: expectedInput
                         width: parent.width
-                        height: Theme.controlMd
-                        radius: Theme.radiusSm
-                        color: root.fieldColor
-                        border.width: 1
-                        border.color: Theme.hairline
-
-                        TextInput {
-                            id: expectedInput
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("期望的校验值")
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            font.family: Theme.monoFamily
-                            selectByMouse: true
-                            clip: true
-                            text: root.expectedHash
-                            onTextEdited: root.expectedHash = text
-                        }
-
-                        Text {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: Text.AlignVCenter
-                            visible: expectedInput.text === ""
-                            text: qsTr("粘贴已知的 MD5 / SHA-1 / SHA-256 以比对")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeCaption
-                            elide: Text.ElideRight
-                        }
+                        mono: true
+                        accessibleName: qsTr("期望的校验值")
+                        placeholder: qsTr("粘贴已知的 MD5 / SHA-1 / SHA-256 以比对")
+                        onEdited: root.expectedHash = expectedInput.text
                     }
 
                     Text {
@@ -1844,108 +1800,22 @@ FocusScope {
         }
     }
 
-    /// A one-line text field for the owner and group names.
-    component Field: Rectangle {
-        id: field
-
-        property string text: ""
-        property string placeholder: ""
-
-        signal edited(string value)
-
-        /// Replaces the live text. Typing breaks a `text:` binding, so a
-        /// reload after loading another entry goes through this instead.
-        function reset(value) {
-            fieldInput.text = value
-        }
-
-        width: 150
-        height: Theme.controlMd
-        radius: Theme.radiusSm
-        color: root.fieldColor
-        border.width: fieldInput.activeFocus ? 2 : 1
-        border.color: fieldInput.activeFocus
-            ? Theme.accent
-            : Theme.outlineVariant
-
-        TextInput {
-            id: fieldInput
-            anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            verticalAlignment: TextInput.AlignVCenter
-            color: root.textColor
-            selectionColor: root.accent
-            selectedTextColor: Theme.inkOnAccent
-            font.pixelSize: Theme.typeCaption
-            selectByMouse: true
-            clip: true
-
-            Accessible.role: Accessible.EditableText
-            Accessible.name: field.placeholder
-
-            onTextEdited: field.edited(text)
-        }
-
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: 13
-            anchors.verticalCenter: parent.verticalCenter
-            visible: fieldInput.text.length === 0
-            text: field.placeholder
-            color: root.mutedColor
-            font.pixelSize: Theme.typeCaption
-        }
-    }
-
     /// One selectable chip in the ACL editor: a rights preset, a verb or a
-    /// principal kind. The same mutually exclusive shape the settings panel
-    /// uses, sized for a dialog row.
-    component AclChip: Rectangle {
+    /// principal kind. It is the shared chip (`M3Chip.qml`) in the status
+    /// band's 24 dp, and its mutually exclusive choice reads from the check it
+    /// leads with, not from the container colour alone. `danger` picks the
+    /// destructive tone, which is what a deny entry is.
+    component AclChip: M3Chip {
         id: aclChip
 
-        property string label: ""
         property bool selected: false
         property bool danger: false
 
-        signal clicked()
-
-        width: aclChipLabel.implicitWidth + 16
         height: Theme.controlSm
-        radius: Theme.radiusSm
-        opacity: enabled ? 1 : 0.55
-        color: aclChip.selected
-            ? (aclChip.danger
-                ? Qt.rgba(root.dangerColor.r, root.dangerColor.g, root.dangerColor.b, 0.15)
-                : Theme.selection)
-            : (aclChipMouse.containsMouse ? Theme.hover : "transparent")
-        border.width: aclChip.selected ? 0 : 1
-        border.color: aclChip.danger ? root.dangerColor : Theme.outlineVariant
-
+        active: aclChip.selected
+        tone: aclChip.danger ? "danger" : "neutral"
+        available: aclChip.enabled
         Accessible.role: Accessible.RadioButton
-        Accessible.name: aclChip.label
-        Accessible.checkable: true
-        Accessible.checked: aclChip.selected
-        Accessible.onPressAction: aclChip.clicked()
-
-        Text {
-            id: aclChipLabel
-            anchors.centerIn: parent
-            text: aclChip.label
-            color: aclChip.selected
-                ? (aclChip.danger ? root.dangerColor : Theme.selectionInk) : root.mutedColor
-            font.pixelSize: Theme.typeMicro
-            font.weight: aclChip.selected ? Theme.weightStrong : Font.Normal
-        }
-
-        MouseArea {
-            id: aclChipMouse
-            anchors.fill: parent
-            enabled: aclChip.enabled
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: aclChip.clicked()
-        }
     }
 
     /// One ACL entry. Editable rows offer the verb (Windows), a rights preset

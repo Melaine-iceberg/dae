@@ -85,7 +85,7 @@ FocusScope {
         modalFrame.activateModal()
         Qt.callLater(function () {
             if (root.visible && root.mode === "generate")
-                outputNameInput.forceActiveFocus()
+                outputNameInput.focusInput()
         })
     }
 
@@ -242,31 +242,12 @@ FocusScope {
                         font.pixelSize: Theme.typeCaption
                     }
 
-                    Rectangle {
+                    M3TextField {
+                        id: outputNameInput
                         width: Math.max(180, parent.width - 104)
-                        height: Theme.controlMd
-                        radius: Theme.radiusSm
-                        color: Theme.field
-                        border.width: outputNameInput.activeFocus ? 1.5 : 1
-                        border.color: outputNameInput.activeFocus ? root.accent : root.hairline
-
-                        TextInput {
-                            id: outputNameInput
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.family: Theme.monoFamily
-                            font.pixelSize: Theme.typeCaption
-                            clip: true
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("输出文件名")
-                            Keys.onReturnPressed: root.startGenerate()
-                            Keys.onEnterPressed: root.startGenerate()
-                        }
+                        mono: true
+                        accessibleName: qsTr("输出文件名")
+                        onAccepted: root.startGenerate()
                     }
                 }
             }

@@ -14,6 +14,9 @@ Item {
     property var quickActions: []
     /// Already-normalized rows. Empty means "derive from `actions`".
     property var rows: []
+    /// §A4: a compact menu keeps the hairline between its groups; every other
+    /// menu separates them with an 8 dp gap. Both lists below read it.
+    property bool compact: false
     property real openX: 0
     property real openY: 0
     /// Anchored above the point rather than below it (toolbar menus).
@@ -95,7 +98,33 @@ Item {
     property real submenuOpacity: (root.shown && root.submenuOpen) ? 1 : 0
     Behavior on submenuOpacity {
         enabled: Theme.motion
-        NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
+        NumberAnimation {
+            duration: root.submenuFadeDuration
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    /// The anchor row's top in global coordinates, kept so the fade can be
+    /// scaled by how far the panel actually lands from it (§4.2).
+    property real submenuRowGlobalY: 0
+    readonly property int submenuFadeDuration: Theme.motionFor(
+        Math.abs(submenuWindow.desiredWindowY + submenuWindow.shadowMargin
+                 - root.submenuRowGlobalY),
+        submenuWindow.panelHeight)
+
+    /// §A4: the submenu leaves its anchor row by 8 dp on the spatial fast
+    /// spring. `submenuFor` parks the panel inside the parent and starts it;
+    /// with motion off the panel starts in place.
+    property real submenuSlide: 0
+    SpringAnimation {
+        id: submenuSlideSpring
+        target: root
+        property: "submenuSlide"
+        from: -8
+        to: 0
+        spring: Theme.springSpatialFast
+        damping: Theme.dampSpatialFast
+        epsilon: 0.25
     }
 
     // qmllint disable incompatible-type
@@ -280,11 +309,12 @@ Item {
         root.close()
     }
 
-    function openAt(x: real, y: real, items: var, quickItems: var): void {
+    function openAt(x: real, y: real, items: var, quickItems: var, compact: bool): void {
         if (root.shouldSuppressToggleReopen(x, y))
             return
         root.actions = items || []
         root.quickActions = quickItems || []
+        root.compact = compact === true
         root.openX = x
         root.openY = y
         root.above = false
@@ -437,11 +467,19 @@ Item {
         root.submenuIndex = index
         root.submenuActions = entry.submenu
         root.submenuFocused = false
+        root.submenuRowGlobalY = bounds.gy
         submenuWindow.ensureAttached()
         submenuWindow.syncNativeBackdrop()
         // Configure the positioner before the popup surface is mapped; Qt
         // reads the extended window type when creating the xdg_popup.
         submenuWindow.applyWindowPosition()
+        if (Theme.motion) {
+            submenuSlideSpring.from = flip ? 8 : -8
+            submenuSlideSpring.restart()
+        } else {
+            submenuSlideSpring.stop()
+            root.submenuSlide = 0
+        }
         root.submenuOpen = true
     }
 
@@ -1093,6 +1131,7 @@ Item {
                         Accessible.ignored: !root.shown
                         menuShown: root.shown
                         hasHeaderBand: root.quickActions.length > 0
+                        compact: root.compact
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
@@ -1320,6 +1359,10 @@ Item {
             Item {
                 id: submenuContent
                 anchors.fill: parent
+                // §A4: the panel arrives 8 dp inside its parent and springs
+                // out to its place, so it reads as coming out of the row
+                // rather than appearing beside it.
+                transform: Translate { x: root.submenuSlide }
 
                 readonly property real desiredWidth: Math.min(
                     Math.max(80, root.submenuBounds.sw - 16),
@@ -1383,6 +1426,7 @@ Item {
                         Accessible.ignored: !root.shown || !root.submenuOpen
                             || root.submenuActions.length === 0
                         menuShown: root.shown && root.submenuOpen
+                        compact: root.compact
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top

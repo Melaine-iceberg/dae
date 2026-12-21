@@ -166,7 +166,7 @@ Item {
         root.createPending = false
         root.createError = ""
         branchInput.text = ""
-        branchInput.forceActiveFocus()
+        branchInput.focusInput()
     }
 
     function submitCreate(): void {
@@ -422,53 +422,20 @@ Item {
                 visible: root.creating
                 clip: true
 
-                Rectangle {
+                M3TextField {
+                    id: branchInput
                     x: 8
                     y: 5
                     width: parent.width - 16 - 60
-                    height: Theme.controlSm
-                    radius: Theme.radiusSm
-                    color: root.fieldColor
-                    border.width: branchInput.activeFocus ? 2 : 1
-                    border.color: branchInput.activeFocus
-                        ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.65)
-                        : root.borderColor
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 7
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: branchInput.text === ""
-                        text: qsTr("分支名称")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                        textFormat: Text.PlainText
-                    }
-
-                    TextInput {
-                        id: branchInput
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("新分支名称")
-                        anchors.fill: parent
-                        anchors.leftMargin: 7
-                        anchors.rightMargin: 7
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: root.textColor
-                        font.family: Theme.monoFamily
-                        font.pixelSize: Theme.typeMicro
-                        selectByMouse: true
-                        focus: root.creating
-                        onTextChanged: {
-                            if (root.createError !== "")
-                                root.createError = ""
-                        }
-                        Keys.onReturnPressed: root.submitCreate()
-                        Keys.onEscapePressed: {
-                            root.creating = false
-                            root.createPending = false
+                    fieldHeight: Theme.controlSm
+                    mono: true
+                    placeholder: qsTr("分支名称")
+                    accessibleName: qsTr("新分支名称")
+                    onEdited: {
+                        if (root.createError !== "")
                             root.createError = ""
-                        }
                     }
+                    onAccepted: root.submitCreate()
                 }
 
                 Rectangle {

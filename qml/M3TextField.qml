@@ -19,6 +19,9 @@ Item {
 
     property string label: ""
     property string placeholder: ""
+    /// The name a reader hears when the field carries no visible label of its
+    /// own — a prompt whose dialog heading is the label.
+    property string accessibleName: ""
     property string text: ""
     /// The line under the field. `errorText` wins over it and turns the
     /// border, the line and the accessible description to `error`.
@@ -37,6 +40,10 @@ Item {
     property string trailingGlyph: ""
     property int fieldHeight: Theme.controlMd
     property int inputHints: Qt.ImhNone
+    /// Whether the live input joins the Tab chain. Most fields are reached by
+    /// the surface that opens them rather than by Tab, which is what the
+    /// fields this one replaced did, so the stop is opt-in.
+    property bool tabStop: false
 
     /// Set by `M3FieldGroup`: the group owns the container, the field keeps
     /// its label, its state layers, its error border and its focus ring.
@@ -49,8 +56,17 @@ Item {
     /// untyped object to the QML compiler.
     property bool focused: false
 
+    /// True while the live input shows nothing at all. The input writes it
+    /// from `displayText`, not `text`: during an IME composition `text` still
+    /// holds the committed string, and a placeholder drawn over the
+    /// composition is the bug that check avoids.
+    property bool inputEmpty: true
+
     signal edited()
     signal accepted()
+    /// Return pressed or focus lost — the moment a field that commits to a
+    /// store has to write.
+    signal editingFinished()
 
     readonly property bool hovered: hover.hovered
     readonly property color hoverLayer: Qt.rgba(Theme.inkOnSurface.r,
@@ -219,6 +235,7 @@ Item {
             Text {
                 anchors.fill: inputLoader
                 visible: root.placeholder !== "" && root.text.length === 0
+                    && root.inputEmpty
                 text: root.placeholder
                 color: Theme.inkOnSurfaceVariant
                 font.pixelSize: Theme.typeCaption
@@ -257,10 +274,12 @@ Item {
             readOnly: root.readOnly
             selectByMouse: true
             clip: true
+            activeFocusOnTab: root.tabStop
             text: root.text
 
             Accessible.role: Accessible.EditableText
-            Accessible.name: root.label !== "" ? root.label : root.placeholder
+            Accessible.name: root.accessibleName !== "" ? root.accessibleName
+                : (root.label !== "" ? root.label : root.placeholder)
             Accessible.editable: !root.readOnly
             Accessible.focusable: true
             Accessible.passwordEdit: root.password
@@ -269,11 +288,13 @@ Item {
                 ? root.errorText : root.supportText
 
             onActiveFocusChanged: root.focused = activeFocus
+            onDisplayTextChanged: root.inputEmpty = displayText.length === 0
             onTextEdited: {
                 root.text = text
                 root.edited()
             }
             onAccepted: root.accepted()
+            onEditingFinished: root.editingFinished()
         }
     }
 
@@ -292,10 +313,12 @@ Item {
             selectByMouse: true
             wrapMode: TextEdit.WrapAnywhere
             clip: true
+            activeFocusOnTab: root.tabStop
             text: root.text
 
             Accessible.role: Accessible.EditableText
-            Accessible.name: root.label !== "" ? root.label : root.placeholder
+            Accessible.name: root.accessibleName !== "" ? root.accessibleName
+                : (root.label !== "" ? root.label : root.placeholder)
             Accessible.editable: !root.readOnly
             Accessible.focusable: true
             Accessible.labelledBy: labelText
@@ -304,13 +327,19 @@ Item {
 
             onActiveFocusChanged: root.focused = activeFocus
             /// `TextEdit` has no `textEdited`, so a write from `root.text` is
-            /// told apart from a keystroke by comparing the two.
+            /// told apart from a keystroke by comparing the two. It has no
+            /// `displayText` either: `text` carries the composition, and
+            /// `inputMethodComposing` covers a composition it does not.
             onTextChanged: {
-                if (text === root.text)
-                    return
-                root.text = text
-                root.edited()
+                if (text !== root.text) {
+                    root.text = text
+                    root.edited()
+                }
+                root.inputEmpty = text.length === 0 && !inputMethodComposing
             }
+            onInputMethodComposingChanged: root.inputEmpty = text.length === 0
+                && !inputMethodComposing
+            onEditingFinished: root.editingFinished()
         }
     }
 }

@@ -19,6 +19,9 @@ Item {
     /// The leading mark of an unselected chip. A selected chip shows the
     /// check in its place, as an M3 filter chip does.
     property string glyph: ""
+    /// A mark after the label, for a chip that opens a menu instead of
+    /// toggling: the chevron is what says this one leads somewhere.
+    property string trailingGlyph: ""
     property bool active: false
     property bool available: true
     /// A fixed square chip for marks like ".*" and "Aa".
@@ -54,6 +57,10 @@ Item {
     Accessible.role: Accessible.Button
     Accessible.name: root.label !== "" ? root.label : root.tip
     Accessible.description: root.label !== "" ? root.tip : ""
+    /// A chip is a toggle, so a reader hears the state rather than only the
+    /// colour that carries it.
+    Accessible.checkable: true
+    Accessible.checked: root.active
     Accessible.onPressAction: root.clicked()
 
     /// Keep the tab stop while it has focus: flipping the binding to false on
@@ -102,6 +109,15 @@ Item {
             color: root.active ? root.containerInk : root.restInk
             font.pixelSize: Theme.typeMicro
             font.weight: root.active ? Theme.weightStrong : Font.Normal
+        }
+
+        Glyph {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.trailingGlyph !== ""
+            width: 10
+            height: 10
+            kind: root.trailingGlyph
+            tint: root.active ? root.containerInk : root.restInk
         }
     }
 

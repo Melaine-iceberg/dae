@@ -397,6 +397,12 @@ Item {
         : (ExplorerPrefs.groupKey !== ""
             && (Object.keys(root.groupCountMap).length > 1
                 || (root.model !== null && !root.model.finished)))
+    /// §A3: a search result list is sectioned by directory, and the group
+    /// boundary is an 8 dp gap rather than a full-width rule — every row
+    /// already carries its own edge, and a rule across each group reads as
+    /// noise. A grouped listing keeps its rule.
+    readonly property int sectionGap: root.searchModel !== null ? Theme.space100 : 0
+    readonly property int sectionHeaderHeight: 30 + root.sectionGap
     /// The label the pinned header shows. It follows the first row under the
     /// column header, so a new section replaces the old label as it arrives.
     property string stickyGroupLabel: ""
@@ -410,7 +416,7 @@ Item {
         // At the exact top of a section `indexAt` can land on the section
         // header itself; the first row below it belongs to the same section.
         if (row < 0)
-            row = list.indexAt(4, list.contentY + 30)
+            row = list.indexAt(4, list.contentY + root.sectionHeaderHeight)
         root.stickyGroupLabel = row >= 0 && root.model.groupLabelAt !== undefined
             ? root.model.groupLabelAt(row) : ""
     }
@@ -2273,7 +2279,7 @@ Item {
                 required property string section
 
                 width: root.contentWidth
-                height: 30
+                height: root.sectionHeaderHeight
 
                 Rectangle {
                     anchors.fill: parent
@@ -2284,6 +2290,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
+                    visible: root.sectionGap === 0
                     height: Theme.ruleWidth(root.dpr)
                     color: root.hairline
                 }
@@ -3426,7 +3433,7 @@ Item {
             x: 0
             y: root.loadingLineVisible ? 10 : 0
             width: root.contentWidth
-            height: 30
+            height: root.sectionHeaderHeight
             color: root.contentColor
             z: 12
             Accessible.ignored: true
@@ -3435,6 +3442,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
+                visible: root.sectionGap === 0
                 height: Theme.ruleWidth(root.dpr)
                 color: root.hairline
             }

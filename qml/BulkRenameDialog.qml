@@ -124,11 +124,11 @@ FocusScope {
         root.presetMessage = ""
         // The fields keep their text between openings; a new selection starts
         // from the defaults, not from the previous entry's names.
-        baseField.reset("")
-        findField.reset("")
-        replacementField.reset("")
-        templateField.reset(root.templatePattern)
-        presetNameField.reset("")
+        baseField.text = ""
+        findField.text = ""
+        replacementField.text = ""
+        templateField.text = root.templatePattern
+        presetNameField.text = ""
         startField.reset(1)
         stepField.reset(1)
         paddingField.reset(2)
@@ -297,7 +297,7 @@ FocusScope {
 
     function insertToken(token: string): void {
         root.templatePattern += token
-        templateField.reset(root.templatePattern)
+        templateField.text = root.templatePattern
         templateField.focusInput()
         root.recompute()
     }
@@ -315,13 +315,13 @@ FocusScope {
         root.caseTransform = preset.caseTransform || "lower"
         root.templatePattern = preset.template || "<EXIF:Date>_<Name>"
         root.includeExtension = preset.includeExtension === true
-        baseField.reset(root.baseName)
+        baseField.text = root.baseName
         startField.reset(root.start)
         stepField.reset(root.step)
         paddingField.reset(root.padding)
-        findField.reset(root.find)
-        replacementField.reset(root.replacement)
-        templateField.reset(root.templatePattern)
+        findField.text = root.find
+        replacementField.text = root.replacement
+        templateField.text = root.templatePattern
         root.presetMessage = ""
         root.recompute()
     }
@@ -352,7 +352,7 @@ FocusScope {
             root.presetMessage = err
             return
         }
-        presetNameField.reset("")
+        presetNameField.text = ""
         root.savingPreset = false
         root.presetMessage = ""
     }
@@ -630,13 +630,12 @@ FocusScope {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 6
 
-                    Field {
+                    M3TextField {
                         id: presetNameField
                         visible: root.savingPreset
                         width: 170
-                        height: 26
                         placeholder: qsTr("预设名称…")
-                        onEdited: function (_v) { root.presetMessage = "" }
+                        onEdited: root.presetMessage = ""
                     }
 
                     Rectangle {
@@ -668,7 +667,7 @@ FocusScope {
                                     root.savingPreset = true
                                     presetNameField.focusInput()
                                 } else {
-                                    root.saveCurrentPreset(presetNameField.currentText())
+                                    root.saveCurrentPreset(presetNameField.text)
                                 }
                             }
                         }
@@ -797,12 +796,12 @@ FocusScope {
                     spacing: 10
                     visible: root.mode === "sequence"
 
-                    Field {
+                    M3TextField {
                         id: baseField
                         width: 190
                         placeholder: qsTr("基础名称")
-                        onEdited: function (value) {
-                            root.baseName = value
+                        onEdited: {
+                            root.baseName = baseField.text
                             root.recompute()
                         }
                     }
@@ -846,27 +845,27 @@ FocusScope {
                     spacing: 8
                     visible: root.mode === "replace"
 
-                    Row {
-                        width: parent.width
-                        height: Theme.controlLg
-                        spacing: 10
+                    /// Find and replace are one decision — what to look for and
+                    /// what to put there — so they share one connected group.
+                    M3FieldGroup {
+                        id: findGroup
 
-                        Field {
+                        M3TextField {
                             id: findField
                             width: 190
                             placeholder: qsTr("查找")
-                            onEdited: function (value) {
-                                root.find = value
+                            onEdited: {
+                                root.find = findField.text
                                 root.recompute()
                             }
                         }
 
-                        Field {
+                        M3TextField {
                             id: replacementField
                             width: 190
                             placeholder: qsTr("替换为")
-                            onEdited: function (value) {
-                                root.replacement = value
+                            onEdited: {
+                                root.replacement = replacementField.text
                                 root.recompute()
                             }
                         }
@@ -959,12 +958,12 @@ FocusScope {
                         height: Theme.controlLg
                         spacing: 10
 
-                        Field {
+                        M3TextField {
                             id: templateField
                             width: Math.max(240, parent.width - (BulkRenameBridge.metadataBusy ? 116 : 0))
                             placeholder: qsTr("例如：<EXIF:Date>_<Name> 或 <Artist>-<Title>")
-                            onEdited: function (value) {
-                                root.templatePattern = value
+                            onEdited: {
+                                root.templatePattern = templateField.text
                                 root.recompute()
                             }
                         }
@@ -1298,65 +1297,6 @@ FocusScope {
     }
 
     // ---- Inline components ------------------------------------------------
-
-    component Field: Rectangle {
-        id: field
-
-        property string placeholder: ""
-
-        signal edited(string value)
-
-        /// Replaces the live text. User typing breaks a `text:` binding, so a
-        /// reopened dialog goes through this instead.
-        function reset(value) {
-            fieldInput.text = value
-        }
-
-        function currentText(): string {
-            return fieldInput.text
-        }
-
-        height: Theme.controlMd
-        radius: Theme.radiusSm
-        color: root.fieldColor
-        border.width: fieldInput.activeFocus ? 1.5 : 1
-        border.color: fieldInput.activeFocus
-            ? Theme.accent
-            : root.hairline
-
-        function focusInput() {
-            fieldInput.forceActiveFocus()
-        }
-
-        TextInput {
-            id: fieldInput
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            verticalAlignment: TextInput.AlignVCenter
-            color: root.textColor
-            selectionColor: root.accent
-            selectedTextColor: Theme.inkOnAccent
-            font.pixelSize: Theme.typeCaption
-            selectByMouse: true
-            clip: true
-
-            Accessible.role: Accessible.EditableText
-            Accessible.name: field.placeholder
-
-            onTextEdited: field.edited(text)
-        }
-
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: 9
-            anchors.verticalCenter: parent.verticalCenter
-            visible: fieldInput.text.length === 0
-            text: field.placeholder
-            color: root.mutedColor
-            font.pixelSize: Theme.typeCaption
-        }
-    }
 
     /// A labelled number input. Kept as text so an empty box does not read as
     /// zero while the user is still typing.

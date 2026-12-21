@@ -52,6 +52,8 @@ Item {
     signal searchEdited(string value)
     signal searchCleared()
     signal searchDismissed()
+    /// The field's trailing chip asked for the other search mode.
+    signal modeRequested(string mode)
     signal favoriteToggled()
     signal copyPathRequested()
 
@@ -129,7 +131,8 @@ Item {
     }
 
     // Leading context icon chip (Chrome's site-info / search pill on the left
-    // of the Omnibox).
+    // of the Omnibox). While searching it is the way out: the query and the
+    // field go together, so the pill turns into a back arrow (§A3).
     Item {
         id: leadingChip
         visible: bar.framed
@@ -158,17 +161,19 @@ Item {
             anchors.centerIn: parent
             width: 13
             height: 13
-            kind: bar.searching ? "search"
+            kind: bar.searching ? "arrowLeft"
                 : (bar.surfaceOnly ? bar.surfaceGlyph
                     : (bar.isRemote ? "cloud" : "folder"))
             tint: (bar.editing || bar.searching) ? bar.accent : Theme.inkSecondary
         }
 
         Accessible.role: Accessible.Button
-        Accessible.name: bar.searching ? qsTr("搜索")
+        Accessible.name: bar.searching ? qsTr("退出搜索")
             : (bar.surfaceOnly ? bar.surfaceTitle : qsTr("编辑路径"))
         Accessible.onPressAction: {
-            if (bar.interactive && bar.breadcrumb)
+            if (bar.searching)
+                bar.searchDismissed()
+            else if (bar.interactive && bar.breadcrumb)
                 bar.addressRequested()
         }
 
@@ -182,7 +187,9 @@ Item {
             onReleased: leadingRipple.release()
             onCanceled: leadingRipple.release()
             onClicked: function (mouse) {
-                if (bar.breadcrumb)
+                if (bar.searching)
+                    bar.searchDismissed()
+                else if (bar.breadcrumb)
                     bar.addressRequested()
                 else if (bar.editing)
                     bar.focusAddress()
@@ -1066,7 +1073,7 @@ Item {
     Text {
         anchors.left: parent.left
         anchors.leftMargin: bar.leadingOffset
-        anchors.right: searchTrailing.left
+        anchors.right: searchModeChip.left
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
         visible: bar.searching && searchInput.text.length === 0
@@ -1081,7 +1088,7 @@ Item {
         id: searchInput
         anchors.left: parent.left
         anchors.leftMargin: bar.leadingOffset
-        anchors.right: searchTrailing.left
+        anchors.right: searchModeChip.left
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
         visible: bar.searching
@@ -1111,6 +1118,23 @@ Item {
             focus = false
             bar.searchDismissed()
         }
+    }
+
+    /// §A3: the mode switch sits at the field's trailing end, so "who is
+    /// answering" is read where the query is typed. It names the mode that is
+    /// live; pressing it asks for the other one.
+    M3Chip {
+        id: searchModeChip
+
+        anchors.right: searchTrailing.left
+        anchors.rightMargin: 2
+        anchors.verticalCenter: parent.verticalCenter
+        height: 24
+        visible: bar.searching
+        label: bar.searchMode === "content" ? qsTr("内容") : qsTr("文件名")
+        tip: bar.searchMode === "content"
+            ? qsTr("切换到文件名搜索") : qsTr("切换到内容搜索")
+        onClicked: bar.modeRequested(bar.searchMode === "content" ? "name" : "content")
     }
 
     Item {

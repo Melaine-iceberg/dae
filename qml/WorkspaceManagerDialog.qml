@@ -70,7 +70,7 @@ FocusScope {
         modalFrame.activateModal()
         Qt.callLater(function () {
             if (root.visible)
-                nameInput.forceActiveFocus()
+                nameInput.focusInput()
         })
     }
 
@@ -133,40 +133,18 @@ FocusScope {
                 height: 36
                 spacing: 8
 
-                Rectangle {
+                Item {
                     width: parent.width - 104
-                    height: 36
-                    radius: Theme.radiusMd
-                    color: Theme.field
-                    border.width: nameInput.activeFocus ? 2 : 1
-                    border.color: nameInput.activeFocus ? root.accent : root.hairline
+                    height: parent.height
 
-                    TextInput {
+                    M3TextField {
                         id: nameInput
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: root.textColor
-                        selectionColor: root.accent
-                        selectedTextColor: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeCaption
-                        clip: true
-
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("新工作区名称")
-                        Keys.onReturnPressed: root.saveNew()
-                        Keys.onEnterPressed: root.saveNew()
-                    }
-
-                    Text {
-                        visible: nameInput.text === ""
+                        width: parent.width
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        text: qsTr("输入名称以保存当前标签页与双栏布局…")
-                        color: root.subtleColor
-                        font.pixelSize: Theme.typeCaption
+                        fieldHeight: Theme.controlLg
+                        accessibleName: qsTr("新工作区名称")
+                        placeholder: qsTr("输入名称以保存当前标签页与双栏布局…")
+                        onAccepted: root.saveNew()
                     }
                 }
 

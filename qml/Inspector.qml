@@ -267,6 +267,7 @@ Item {
     }
     onPathsChanged: {
         root.expectedHash = ""
+        expectedHashInput.text = ""
         root.copiedAlgorithm = ""
         if (root.paths.length === 1) {
             root.pendingPreviewPath = root.paths[0]
@@ -2179,44 +2180,14 @@ Item {
                                 }
                             }
 
-                            Rectangle {
+                            M3TextField {
+                                id: expectedHashInput
                                 width: parent.width
-                                height: Theme.controlSm
-                                radius: Theme.radiusSm
-                                color: Theme.field
-                                border.width: 1
-                                border.color: expectedHashInput.activeFocus ? root.accent : root.hairline
-
-                                TextInput {
-                                    id: expectedHashInput
-                                    Accessible.role: Accessible.EditableText
-                                    Accessible.name: qsTr("期望的校验值")
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    color: root.textColor
-                                    selectionColor: root.accent
-                                    selectedTextColor: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeMicro
-                                    font.family: Theme.monoFamily
-                                    selectByMouse: true
-                                    clip: true
-                                    text: root.expectedHash
-                                    onTextEdited: root.expectedHash = text
-                                }
-
-                                Text {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    verticalAlignment: Text.AlignVCenter
-                                    visible: expectedHashInput.text === ""
-                                    text: qsTr("粘贴期望的 MD5 / SHA-1 / SHA-256 比对")
-                                    color: root.faintColor
-                                    font.pixelSize: Theme.typeMicro
-                                    elide: Text.ElideRight
-                                }
+                                fieldHeight: Theme.controlSm
+                                mono: true
+                                accessibleName: qsTr("期望的校验值")
+                                placeholder: qsTr("粘贴期望的 MD5 / SHA-1 / SHA-256 比对")
+                                onEdited: root.expectedHash = expectedHashInput.text
                             }
 
                             Text {

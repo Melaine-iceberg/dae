@@ -47,7 +47,7 @@ FocusScope {
         Qt.callLater(function () {
             if (root.visible) {
                 modalFrame.activateModal()
-                passwordInput.forceActiveFocus()
+                passwordInput.focusInput()
             }
         })
     }
@@ -117,88 +117,33 @@ FocusScope {
                 wrapMode: Text.Wrap
             }
 
-            Text {
-                width: contentColumn.width
-                text: qsTr("密码")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-            }
+            /// A password and its confirmation are one credential, so they
+            /// share one connected group; the second field only exists while
+            /// a new archive is being protected.
+            M3FieldGroup {
+                vertical: true
 
-            Rectangle {
-                width: contentColumn.width
-                height: Theme.controlMd
-                radius: Theme.radiusSm
-                color: Theme.field
-                border.width: passwordInput.activeFocus ? 1.5 : 1
-                border.color: passwordInput.activeFocus
-                    ? Theme.accent
-                    : Theme.hairline
-
-                TextInput {
+                M3TextField {
                     id: passwordInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 9
-                    anchors.rightMargin: 9
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: Theme.ink
-                    selectionColor: Theme.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeBody
-                    echoMode: TextInput.Password
-                    selectByMouse: true
-                    clip: true
-                    KeyNavigation.tab: confirmInput
-
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("压缩包密码")
-
+                    width: contentColumn.width
+                    label: qsTr("密码")
+                    password: true
+                    accessibleName: qsTr("压缩包密码")
                     onAccepted: {
                         if (root.compressMode && confirmInput.text.length === 0) {
-                            confirmInput.forceActiveFocus()
+                            confirmInput.focusInput()
                             return
                         }
                         root.submit()
                     }
                 }
-            }
 
-            Text {
-                visible: root.compressMode
-                width: contentColumn.width
-                text: qsTr("确认密码")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-            }
-
-            Rectangle {
-                visible: root.compressMode
-                width: contentColumn.width
-                height: Theme.controlMd
-                radius: Theme.radiusSm
-                color: Theme.field
-                border.width: confirmInput.activeFocus ? 1.5 : 1
-                border.color: confirmInput.activeFocus
-                    ? Theme.accent
-                    : Theme.hairline
-
-                TextInput {
+                M3TextField {
                     id: confirmInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 9
-                    anchors.rightMargin: 9
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: Theme.ink
-                    selectionColor: Theme.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeBody
-                    echoMode: TextInput.Password
-                    selectByMouse: true
-                    clip: true
-                    KeyNavigation.tab: passwordInput
-
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("确认密码")
-
+                    visible: root.compressMode
+                    width: contentColumn.width
+                    label: qsTr("确认密码")
+                    password: true
                     onAccepted: root.submit()
                 }
             }

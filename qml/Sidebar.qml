@@ -45,6 +45,10 @@ Item {
     signal mountRequested(string device)
     signal contextRequested(string kind, string path, string device, bool mounted,
                             bool removable, real x, real y)
+    /// A row's trailing quick action ran (§A5). The id is a verb the row's
+    /// context menu offers as well, so the shell resolves it through the same
+    /// table and hover is never the only way to reach it.
+    signal quickActionRequested(string id, string path)
     /// A discovered server was clicked. The shell pre-fills the connect dialog
     /// with protocol, host and port; credentials stay the user's to type.
     signal discoveredActivated(string protocol, string host, string port)
@@ -537,6 +541,10 @@ Item {
             required property string device
             /// False for a device that is present but has no mount point yet.
             required property bool mounted
+            /// Removable media, the gate for eject. It has to be declared: a
+            /// qualified `row.removable` finds no such property on the item and
+            /// answers undefined, so every drive would read as fixed.
+            required property bool removable
             /// A volume whose mount refuses writes; the row says so.
             required property bool readOnly
             /// NTFS, APFS, ext4… Empty for everything that is not a volume.
@@ -582,6 +590,39 @@ Item {
             /// out of the selection pill's rounded silhouette.
             readonly property int rowHeight: row.isVolume ? 40 : 32
             readonly property int plateHeight: 32
+
+            /// §A5: the trailing quick action. Only rows that own a plain
+            /// secondary verb get one — unpin a favourite, hide a built-in
+            /// place, eject a removable volume — and every id below is a row
+            /// the context menu offers too, so the slot is a shortcut and never
+            /// the only entry.
+            readonly property string quickActionId: {
+                if (row.kind === "favorite")
+                    return "removeFavorite"
+                if (row.kind === "place")
+                    return "hidePlace:" + row.icon
+                if (row.isVolume && row.mounted && row.removable === true)
+                    return "ejectDrive"
+                return ""
+            }
+            readonly property string quickActionLabel: {
+                switch (row.quickActionId) {
+                case "removeFavorite": return qsTr("取消固定")
+                case "ejectDrive": return qsTr("弹出")
+                default: return qsTr("从侧栏隐藏")
+                }
+            }
+            readonly property string quickActionGlyph: {
+                switch (row.quickActionId) {
+                case "removeFavorite": return "star"
+                case "ejectDrive": return "drive"
+                default: return "eye"
+                }
+            }
+            /// The keyboard cursor shows it as well: a secondary action that
+            /// only a mouse can reach is not an action (§6.2).
+            readonly property bool quickActionShown: row.quickActionId !== ""
+                && (rowMouse.containsMouse || row.cursor)
 
             width: ListView.view.width
             height: row.folded ? 0 : rowHeight + (row.treeOpen ? treeLoader.height : 0)
@@ -641,9 +682,13 @@ Item {
                 Rectangle {
                     id: plate
 
+                    /// §A5 segmented: every row is its own rounded segment, so
+                    /// two neighbours keep 2 dp between their plates instead of
+                    /// fusing into one block. The shape itself is untouched.
                     x: 8
+                    y: 1
                     width: rowBody.width - 16
-                    height: rowBody.height
+                    height: rowBody.height - 2
                     radius: height / 2
                     /// M3 Navigation Drawer pill (`secondaryContainer`) for the
                     /// active destination, smooth state layer and ink ripple.
@@ -756,7 +801,7 @@ Item {
 
                     visible: row.isVolume
                     anchors.right: parent.right
-                    anchors.rightMargin: 16
+                    anchors.rightMargin: quickAction.visible ? 34 : 16
                     height: 32
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
                     verticalAlignment: Text.AlignVCenter
@@ -800,7 +845,7 @@ Item {
 
                     visible: !row.isVolume
                     anchors.right: parent.right
-                    anchors.rightMargin: 16
+                    anchors.rightMargin: quickAction.visible ? 34 : 16
                     height: 32
                     width: Math.min(implicitWidth, 112)
                     verticalAlignment: Text.AlignVCenter
@@ -812,6 +857,43 @@ Item {
                     font.features: { "tnum": 1 }
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
+                }
+
+                /// §A5: the trailing quick action. It sits above the row's own
+                /// pointer area, so a click on it runs the verb instead of
+                /// opening the destination.
+                Item {
+                    id: quickAction
+
+                    visible: row.quickActionShown
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    z: 3
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: row.quickActionLabel
+                    Accessible.onPressAction: root.quickActionRequested(
+                        row.quickActionId, row.path)
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        width: 12
+                        height: 12
+                        kind: row.quickActionGlyph
+                        dpr: root.dpr
+                        tint: Theme.inkTertiary
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.quickActionRequested(
+                            row.quickActionId, row.path)
+                    }
                 }
 
                 // Files dragged in from the listing or from Explorer. The row

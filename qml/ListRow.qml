@@ -128,8 +128,14 @@ Item {
             : (row.isSelected ? Theme.selection
                 : row.dropTarget ? Theme.accentSoftStrong
                 : (row.hovered || row.highlighted ? Theme.hover : "transparent"))
-        border.width: (row.dropTarget || (row.focusedCursor && !row.isSelected)) ? 2 : 0
-        border.color: Theme.accent
+        /// §A5: the current row that is not selected still has to read as
+        /// "the cursor is here" without leaning on colour alone, so it carries
+        /// a 1 px `outlineVariant` inset. The drop target and the keyboard
+        /// cursor keep the 2 px `primary` ring and outrank it.
+        border.width: (row.dropTarget || (row.focusedCursor && !row.isSelected)) ? 2
+            : (row.isCurrent && !row.isSelected ? 1 : 0)
+        border.color: (row.dropTarget || (row.focusedCursor && !row.isSelected))
+            ? Theme.accent : Theme.outlineVariant
         Accessible.ignored: true
 
         Behavior on color {

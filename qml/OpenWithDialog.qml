@@ -46,6 +46,7 @@ FocusScope {
         root.opening = false
         root.errorText = ""
         filterInput.text = ""
+        apps.setFilter("")
         apps.load(targetPath)
         root.visible = true
         modalFrame.activateModal()
@@ -53,8 +54,8 @@ FocusScope {
             if (!root.visible)
                 return
             modalFrame.activateModal()
-            if (filterField.visible)
-                filterInput.forceActiveFocus()
+            if (filterInput.visible)
+                filterInput.focusInput()
             else
                 appList.forceActiveFocus()
         })
@@ -157,60 +158,28 @@ FocusScope {
 
             Item { width: 1; height: 10 }
 
-            Rectangle {
-                id: filterField
+            M3TextField {
+                id: filterInput
                 width: parent.width
-                height: visible ? 30 : 0
-                radius: Theme.radiusSm
                 visible: apps.needsFilter
-                color: root.fieldColor
-                border.width: filterInput.activeFocus ? 1.5 : 1
-                border.color: filterInput.activeFocus
-                    ? Theme.accent
-                    : root.hairline
+                placeholder: qsTr("筛选应用…")
+                accessibleName: qsTr("筛选应用")
 
-                Text {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: filterInput.text.length === 0
-                    text: qsTr("筛选应用…")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
+                onEdited: {
+                    apps.setFilter(filterInput.text)
+                    Qt.callLater(root.ensureSelection)
                 }
-
-                TextInput {
-                    id: filterInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 9
-                    anchors.rightMargin: 9
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeCaption
-                    selectByMouse: true
-                    clip: true
-
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("筛选应用")
-
-                    onTextChanged: {
-                        apps.setFilter(text)
-                        Qt.callLater(root.ensureSelection)
-                    }
-                    onAccepted: {
-                        if (root.selectedId === "" && appList.count > 0)
-                            root.moveSelection(1)
-                        else
-                            root.confirm()
-                    }
+                onAccepted: {
+                    if (root.selectedId === "" && appList.count > 0)
+                        root.moveSelection(1)
+                    else
+                        root.confirm()
                 }
             }
 
             Item {
                 width: 1
-                height: filterField.visible ? 8 : 0
+                height: filterInput.visible ? 8 : 0
             }
 
             Item {
@@ -219,7 +188,7 @@ FocusScope {
                 // The footer stays at the bottom of the panel; the list takes
                 // whatever the title, filter and error line leave over.
                 height: Math.max(80, parent.height - 90
-                    - (filterField.visible ? 38 : 0)
+                    - (filterInput.visible ? 38 : 0)
                     - (root.errorText !== "" ? errorText.height + 6 : 0))
 
                 ListView {

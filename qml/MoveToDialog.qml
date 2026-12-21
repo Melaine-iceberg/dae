@@ -84,7 +84,7 @@ FocusScope {
         Qt.callLater(function () {
             if (root.visible) {
                 modalFrame.activateModal()
-                pathInput.forceActiveFocus()
+                pathInput.focusInput()
             }
         })
     }
@@ -134,7 +134,7 @@ FocusScope {
         const target = root.normalize(root.picked !== "" ? root.picked : pathInput.text)
         if (target === "") {
             root.pathError = qsTr("请输入目标路径")
-            pathInput.forceActiveFocus()
+            pathInput.focusInput()
             return
         }
         if (!root.extractMode && !Workspace.pathIsDirectory(target)) {
@@ -142,7 +142,7 @@ FocusScope {
             // engine then failed in the status center, which is not where the
             // user is looking after pressing 移动.
             root.pathError = qsTr("目标文件夹不存在")
-            pathInput.forceActiveFocus()
+            pathInput.focusInput()
             return
         }
         if (root.extractSource !== "") {
@@ -236,42 +236,20 @@ FocusScope {
                     }
                 }
 
-                Rectangle {
+                M3TextField {
+                    id: pathInput
                     width: parent.width - 26 - 8
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: root.fieldColor
-                    border.width: pathInput.activeFocus ? 1.5 : 1
-                    border.color: pathInput.activeFocus
-                        ? Theme.accent
-                        : root.hairline
+                    accessibleName: qsTr("目标路径")
 
-                    TextInput {
-                        id: pathInput
-                        anchors.fill: parent
-                        anchors.leftMargin: 9
-                        anchors.rightMargin: 9
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: root.textColor
-                        selectionColor: root.accent
-                        selectedTextColor: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeCaption
-                        selectByMouse: true
-                        clip: true
-
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("目标路径")
-
-                        // `browse()` seeds `picked` with the current folder.
-                        // A typed path must win over that seed, or the dialog
-                        // would ignore every destination the user types.
-                        onTextEdited: {
-                            root.picked = ""
-                            root.pathError = ""
-                        }
-
-                        onAccepted: root.browse(text)
+                    // `browse()` seeds `picked` with the current folder.
+                    // A typed path must win over that seed, or the dialog
+                    // would ignore every destination the user types.
+                    onEdited: {
+                        root.picked = ""
+                        root.pathError = ""
                     }
+
+                    onAccepted: root.browse(pathInput.text)
                 }
             }
 

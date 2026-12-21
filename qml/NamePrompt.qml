@@ -12,11 +12,14 @@ Dialog {
 
     property string hint: ""
     property string submitLabel: qsTr("确定")
+    /// The inline error. It lives in the field's own error line, so the
+    /// border, the line and the accessible description turn with it.
+    property string errorMessage: ""
 
     signal accepted(string text)
     signal canceled()
 
-    /// The field (28) plus the hint line (6 + 14).
+    /// The field (28) plus the hint line (4 + 14).
     bodyHeight: 48
 
     onCancelRequested: root.cancel()
@@ -25,15 +28,15 @@ Dialog {
         root.heading = title
         root.hint = placeholder || ""
         input.text = initial || ""
-        errorText.text = ""
+        root.errorMessage = ""
         root.show()
-        input.forceActiveFocus()
+        input.focusInput()
         // The release that opened the prompt runs after this call; without
         // the second attempt the field is focused but the dialog is not, and
         // Escape goes to the page behind it.
         Qt.callLater(function () {
             if (root.visible)
-                input.forceActiveFocus()
+                input.focusInput()
         })
         input.selectAll()
     }
@@ -45,7 +48,7 @@ Dialog {
     function submit() {
         const value = input.text.trim()
         if (value.length === 0) {
-            errorText.text = qsTr("名称不能为空")
+            root.errorMessage = qsTr("名称不能为空")
             return
         }
         const valueToUse = value
@@ -58,50 +61,16 @@ Dialog {
         root.canceled()
     }
 
-    Rectangle {
-        id: field
+    /// The dialog's heading is this field's label, so a reader hears it even
+    /// though nothing is printed above the well.
+    M3TextField {
+        id: input
 
         width: parent.width
-        height: Theme.controlMd
-        radius: Theme.radiusSm
-        color: Theme.field
-        border.width: 1
-        border.color: input.activeFocus ? Theme.accent : Theme.line
-
-        TextInput {
-            id: input
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            verticalAlignment: TextInput.AlignVCenter
-            color: Theme.ink
-            selectionColor: Theme.accent
-            selectedTextColor: Theme.inkOnAccent
-            font.pixelSize: Theme.typeBody
-            selectByMouse: true
-            clip: true
-
-            Accessible.role: Accessible.EditableText
-            Accessible.name: root.heading
-
-            onAccepted: root.submit()
-        }
-    }
-
-    Text {
-        id: errorText
-        y: field.height + 6
-        text: ""
-        color: Theme.danger
-        font.pixelSize: Theme.typeMicro
-    }
-
-    Text {
-        anchors.baseline: errorText.baseline
-        x: errorText.implicitWidth > 0 ? errorText.implicitWidth + 8 : 0
-        text: errorText.text === "" ? root.hint : ""
-        color: Theme.inkTertiary
-        font.pixelSize: Theme.typeMicro
+        accessibleName: root.heading
+        supportText: root.hint
+        errorText: root.errorMessage
+        onAccepted: root.submit()
     }
 
     footer: Component {

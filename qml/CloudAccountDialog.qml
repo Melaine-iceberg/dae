@@ -39,8 +39,8 @@ Item {
 
     function open() {
         root.provider = "google_drive"
-        clientIdField.value = ""
-        secretField.value = ""
+        clientIdField.text = ""
+        secretField.text = ""
         root.authorizing = false
         root.copied = false
         root.errorText = ""
@@ -49,7 +49,7 @@ Item {
         Qt.callLater(function () {
             if (root.visible) {
                 modalFrame.activateModal()
-                clientIdField.inputItem.forceActiveFocus()
+                clientIdField.focusInput()
             }
         })
     }
@@ -105,13 +105,13 @@ Item {
     function submit() {
         if (root.authorizing)
             return
-        const clientId = clientIdField.value.trim()
+        const clientId = clientIdField.text.trim()
         if (clientId === "") {
             root.errorText = qsTr("请输入 Client ID")
             return
         }
         root.setAuthorizing(true)
-        root.authorizeRequested(root.provider, clientId, secretField.value.trim())
+        root.authorizeRequested(root.provider, clientId, secretField.text.trim())
     }
 
     function copyRedirect() {
@@ -195,26 +195,34 @@ Item {
             }
         }
 
-        Field {
-            id: clientIdField
+        /// A client id and its secret are one credential, so they are one
+        /// connected group rather than two wells that happen to stack.
+        M3FieldGroup {
+            id: credentialGroup
+
             x: 20
             y: 180
-            width: card.width - 40
-            label: "Client ID"
-            placeholder: qsTr("来自服务商控制台的 OAuth 客户端 ID")
-            enabled: !root.authorizing
-            onEdited: root.errorText = ""
-        }
+            vertical: true
 
-        Field {
-            id: secretField
-            x: 20
-            y: 242
-            width: card.width - 40
-            label: root.secretLabel()
-            password: true
-            enabled: !root.authorizing
-            onEdited: root.errorText = ""
+            M3TextField {
+                id: clientIdField
+                width: card.width - 40
+                label: "Client ID"
+                placeholder: qsTr("来自服务商控制台的 OAuth 客户端 ID")
+                enabled: !root.authorizing
+                onEdited: root.errorText = ""
+                onAccepted: root.submit()
+            }
+
+            M3TextField {
+                id: secretField
+                width: card.width - 40
+                label: root.secretLabel()
+                password: true
+                enabled: !root.authorizing
+                onEdited: root.errorText = ""
+                onAccepted: root.submit()
+            }
         }
 
         Rectangle {
@@ -466,71 +474,6 @@ Item {
             cursorShape: Qt.PointingHandCursor
             enabled: !root.authorizing
             onClicked: root.setProvider(providerCard.provider)
-        }
-    }
-
-    component Field: Item {
-        id: field
-
-        property string label: ""
-        property string placeholder: ""
-        property bool password: false
-        property alias value: input.text
-        property alias inputItem: input
-
-        signal edited()
-
-        height: 52
-
-        Text {
-            x: 0
-            y: 0
-            text: field.label
-            color: Theme.inkTertiary
-            font.pixelSize: Theme.typeMicro
-        }
-
-        Rectangle {
-            y: 20
-            width: parent.width
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: root.fieldColor
-            border.width: 1
-            border.color: input.activeFocus ? root.accent : root.hairline
-
-            Text {
-                anchors.left: parent.left
-                anchors.leftMargin: 9
-                anchors.verticalCenter: parent.verticalCenter
-                visible: input.text.length === 0
-                text: field.placeholder
-                color: root.mutedColor
-                font.pixelSize: Theme.typeCaption
-                elide: Text.ElideRight
-                width: parent.width - 18
-            }
-
-            TextInput {
-                id: input
-                anchors.fill: parent
-                anchors.leftMargin: 9
-                anchors.rightMargin: 9
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.textColor
-                selectionColor: root.accent
-                selectedTextColor: Theme.inkOnAccent
-                font.pixelSize: Theme.typeCaption
-                echoMode: field.password ? TextInput.Password : TextInput.Normal
-                selectByMouse: true
-                clip: true
-
-                Accessible.role: Accessible.EditableText
-                Accessible.name: field.label
-
-                onTextEdited: field.edited()
-                onAccepted: root.submit()
-            }
         }
     }
 }

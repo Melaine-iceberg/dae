@@ -494,75 +494,26 @@ Window {
     readonly property color mutedColor: Theme.inkSecondary
     readonly property color hairline: Theme.hairline
 
-    /// A word-and-glyph switch in the 28 dp status strip. §7.3.3 puts tags,
-    /// filters and the sidebar here; they share the existing pane switches'
-    /// focus, hover and checked language instead of growing three copies.
-    component StatusChip: Item {
+    /// A word-and-glyph chip in the 24 dp status strip. §7.3.3 puts tags,
+    /// filters and the sidebar here, and they speak the one chip's language
+    /// (`M3Chip.qml`) rather than growing a third copy: outlined at rest, a
+    /// filled container when on. A status chip's mark is its identity, so an
+    /// active one keeps the mark and takes the strong weight instead of the
+    /// check.
+    component StatusChip: M3Chip {
         id: chip
 
-        property string label: ""
-        property string glyph: "star"
         property bool checked: false
 
         signal activated()
 
-        width: chipRow.implicitWidth + 12
         height: Theme.controlSm
-
-        Accessible.role: Accessible.Button
-        Accessible.name: chip.label
-        Accessible.onPressAction: chip.activated()
-
+        active: chip.checked
+        checkWhenActive: false
         /// Keep the tab stop while it has focus: flipping the binding to false
         /// on the focused item is the one transition Qt refuses.
         activeFocusOnTab: chip.visible || chip.activeFocus
-        Keys.onReturnPressed: chip.activated()
-        Keys.onSpacePressed: chip.activated()
-
-        Rectangle {
-            anchors.fill: parent
-            visible: chip.activeFocus
-            color: "transparent"
-            border.width: 1
-            border.color: Theme.accent
-            radius: Theme.radiusSm
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusSm
-            color: chipMouse.containsMouse ? Theme.hover : "transparent"
-        }
-
-        Row {
-            id: chipRow
-            anchors.centerIn: parent
-            spacing: 4
-
-            Glyph {
-                anchors.verticalCenter: parent.verticalCenter
-                kind: chip.glyph
-                implicitWidth: 13
-                implicitHeight: 13
-                tint: chip.checked ? Theme.ink : Theme.inkTertiary
-            }
-
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: chip.label
-                color: chip.checked ? Theme.ink : Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-                textFormat: Text.PlainText
-            }
-        }
-
-        MouseArea {
-            id: chipMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: chip.activated()
-        }
+        onClicked: chip.activated()
     }
 
     Loader {
@@ -2253,9 +2204,9 @@ Window {
             root.runSearch()
     }
 
-    /// The filter row's mode chips are the one entry point now: the field
-    /// itself only types, so a mode cannot be switched by two different
-    /// controls that disagree about which one is lit.
+    /// The field's trailing chip is the one entry point now (§A3): the field
+    /// types and the filter row narrows, so a mode cannot be switched by two
+    /// different controls that disagree about which one is lit.
     function setSearchMode(mode) {
         if (mode === "content" && root.remoteLocation) {
             toast.show(qsTr("内容搜索只支持本地目录"), false)
@@ -3208,6 +3159,33 @@ Window {
     }
 
 
+    /// §A3: while the search field is open the trailing extras are folded in
+    /// here, so the field can take the room they used. The rows are read from
+    /// the live delegates: an action that is hidden or cannot run right now
+    /// would be a row that does nothing. `hidden` is left out because this menu
+    /// already carries its toggle.
+    function foldedExtraItems() {
+        if (!root.searchOpen)
+            return []
+        const items = []
+        for (let index = 0; index < extraToolbarRepeater.count; index += 1) {
+            const loader = extraToolbarRepeater.itemAt(index)
+            if (loader === null || loader.modelData === "hidden")
+                continue
+            // qmllint disable missing-property
+            const item = loader.item
+            if (item === null || !item.visible)
+                continue
+            items.push({ id: "extra:" + loader.modelData,
+                         glyph: item.glyph,
+                         label: item.tip,
+                         checked: item.active,
+                         enabled: item.available })
+            // qmllint enable missing-property
+        }
+        return items
+    }
+
     /// The nav bar's overflow menu: the actions that used to sit as text in the
     /// status strip, plus the visibility toggles the hamburger used to own and
     /// the sort keys that kept the view menu too tall.
@@ -3253,6 +3231,12 @@ Window {
             // says where updates come from instead.
             items.push({ id: "checkUpdates", glyph: "downloads",
                          label: qsTr("由安装包更新") })
+        const folded = root.foldedExtraItems()
+        if (folded.length > 0) {
+            items.unshift({ separator: true })
+            for (let index = folded.length - 1; index >= 0; index -= 1)
+                items.unshift(folded[index])
+        }
         return items
     }
 
@@ -3315,8 +3299,25 @@ Window {
         return items
     }
 
+    /// A folded row runs the live delegate rather than a second copy of the
+    /// action, so the bar and the menu cannot drift apart.
+    function runToolbarExtra(id) {
+        for (let index = 0; index < extraToolbarRepeater.count; index += 1) {
+            const loader = extraToolbarRepeater.itemAt(index)
+            if (loader === null || loader.modelData !== id)
+                continue
+            // qmllint disable missing-property
+            if (loader.item !== null)
+                loader.item.triggered()
+            // qmllint enable missing-property
+            return
+        }
+    }
+
     function runMoreAction(id) {
-        if (id === "refresh") {
+        if (id.indexOf("extra:") === 0) {
+            root.runToolbarExtra(id.substring(6))
+        } else if (id === "refresh") {
             if (root.activeTab !== null)
                 root.activeTab.listing.reload()
         } else if (id === "toggleHidden") {
@@ -4398,7 +4399,9 @@ Window {
             items.push({ separator: true })
             items.push({ id: "editPath", glyph: "pencil", label: qsTr("编辑路径") })
         }
-        menu.openAt(x, y, root.compactMenuItems(items))
+        // A short menu keeps the hairline between its groups (§A4): with three
+        // rows on one side and one on the other, a gap reads as nothing.
+        menu.openAt(x, y, root.compactMenuItems(items), [], true)
     }
 
     function showTrashRowMenu(id, originalParent, x, y) {
@@ -4413,7 +4416,7 @@ Window {
             { separator: true },
             { id: "trashPurge", glyph: "trash", label: qsTr("永久删除"),
               shortcut: root.chord("Delete"), danger: true }
-        ]))
+        ]), [], true)
     }
 
     function showEmptyMenu(x, y) {
@@ -6280,6 +6283,7 @@ Window {
                     }
                     onSearchCleared: root.acceptSearchText("")
                     onSearchDismissed: root.closeSearch()
+                    onModeRequested: function (mode) { root.setSearchMode(mode) }
                     onFavoriteToggled: {
                         if (root.folderActive && root.activePath !== "")
                             Workspace.toggleFavorite(root.activePath)
@@ -6292,45 +6296,66 @@ Window {
             }
 
             // The trailing actions are the same model as the leading ones,
-            // mirrored on the other side of the address bar.
-            Row {
+            // mirrored on the other side of the address bar. The address field
+            // is measured against this box, so the box — not the row — is what
+            // can spring: opening search folds the extras into "更多" and the
+            // field takes the room they used (§A3).
+            Item {
                 id: trailingToolbar
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: implicitWidth
-                spacing: 2
+                width: trailingRow.implicitWidth
+                height: trailingRow.implicitHeight
 
-                Repeater {
-                    id: extraToolbarRepeater
-                    model: root.toolbarExtraItems
-                    delegate: Loader {
-                        required property string modelData
-                        sourceComponent: pathBar.toolbarComponent(modelData)
+                Behavior on width {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.25
                     }
                 }
 
-                Repeater {
-                    id: trailingToolbarRepeater
-                    model: root.toolbarTrailingItems
-                    delegate: Loader {
-                        id: trailingToolbarLoader
-                        required property int index
-                        required property string modelData
-                        sourceComponent: pathBar.toolbarComponent(modelData)
+                Row {
+                    id: trailingRow
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: implicitWidth
+                    spacing: 2
 
-                        DragHandler {
-                            target: null
-                            xAxis.enabled: true
-                            yAxis.enabled: false
-                            property real pressX: 0
-                            onActiveChanged: {
-                                if (active) {
-                                    pressX = centroid.scenePosition.x
-                                } else {
-                                    root.finishToolbarDrag("trailing",
-                                                           trailingToolbarLoader.index,
-                                                           pressX + activeTranslation.x)
+                    Repeater {
+                        id: extraToolbarRepeater
+                        model: root.toolbarExtraItems
+                        delegate: Loader {
+                            required property string modelData
+                            sourceComponent: pathBar.toolbarComponent(modelData)
+                            visible: !root.searchOpen
+                        }
+                    }
+
+                    Repeater {
+                        id: trailingToolbarRepeater
+                        model: root.toolbarTrailingItems
+                        delegate: Loader {
+                            id: trailingToolbarLoader
+                            required property int index
+                            required property string modelData
+                            sourceComponent: pathBar.toolbarComponent(modelData)
+
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                property real pressX: 0
+                                onActiveChanged: {
+                                    if (active) {
+                                        pressX = centroid.scenePosition.x
+                                    } else {
+                                        root.finishToolbarDrag("trailing",
+                                                               trailingToolbarLoader.index,
+                                                               pressX + activeTranslation.x)
+                                    }
                                 }
                             }
                         }
@@ -6352,7 +6377,6 @@ Window {
                 && (root.searchOpen || root.searchQuery.length > 0)
 
             mode: root.searchMode
-            contentEnabled: !root.remoteLocation
             caseSensitive: root.searchCase
             regex: root.searchRegex
             typeId: root.searchType
@@ -6363,7 +6387,6 @@ Window {
             matchCount: root.searchMatchCount
             query: root.searchQuery.trim()
 
-            onModeRequested: function (mode) { root.setSearchMode(mode) }
             onHistoryRequested: function (x, y) {
                 searchHistoryMenu.openAt(x, y, root.searchHistoryItems())
             }
@@ -6457,6 +6480,20 @@ Window {
                 }
                 onContextRequested: function (kind, path, device, mounted, removable, x, y) {
                     root.showSidebarMenu(kind, path, device, mounted, removable, x, y)
+                }
+                /// §A5: the row's trailing quick action. It seeds the same
+                /// context the row's menu would have left behind, so the verb
+                /// runs through `runMenuAction` and the two entries cannot
+                /// drift apart.
+                onQuickActionRequested: function (id, path) {
+                    root.contextBackgroundPath = ""
+                    root.contextKind = "sidebar"
+                    root.contextTab = null
+                    root.contextList = null
+                    root.contextPath = path
+                    root.contextDevice = ""
+                    root.contextIsDir = true
+                    root.runMenuAction(id)
                 }
                 onDiscoveredActivated: function (protocol, host, port) {
                     connectDialog.openWith(protocol, host, port)

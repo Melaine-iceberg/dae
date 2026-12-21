@@ -54,10 +54,10 @@ Item {
 
     function open() {
         root.protocol = "smb"
-        hostField.value = ""
-        portField.value = ""
-        userField.value = ""
-        passField.value = ""
+        hostField.text = ""
+        portField.text = ""
+        userField.text = ""
+        passField.text = ""
         root.remember = true
         root.testing = false
         root.saving = false
@@ -69,7 +69,7 @@ Item {
         Qt.callLater(function () {
             if (root.visible) {
                 modalFrame.activateModal()
-                hostField.inputItem.forceActiveFocus()
+                hostField.focusInput()
             }
         })
     }
@@ -84,8 +84,8 @@ Item {
     function openWith(protocol: string, host: string, port: var): void {
         root.open()
         root.protocol = protocol
-        hostField.value = host
-        portField.value = port
+        hostField.text = host
+        portField.text = port
         root.clearStatus()
     }
 
@@ -139,7 +139,7 @@ Item {
 
     /// Returns the trimmed port text, or sets `errorText` and returns null.
     function validatedPort() {
-        const raw = portField.value.trim()
+        const raw = portField.text.trim()
         if (raw === "")
             return ""
         const port = parseInt(raw, 10)
@@ -154,7 +154,7 @@ Item {
         if (root.testing || root.saving)
             return
         root.clearStatus()
-        const host = hostField.value.trim()
+        const host = hostField.text.trim()
         if (host === "") {
             root.errorText = qsTr("请输入服务器地址")
             return
@@ -163,14 +163,14 @@ Item {
         if (port === null)
             return
         root.setTesting(true)
-        root.testRequested(root.protocol, host, port, userField.value.trim(), passField.value)
+        root.testRequested(root.protocol, host, port, userField.text.trim(), passField.text)
     }
 
     function submit() {
         if (root.testing || root.saving)
             return
         root.clearStatus()
-        const host = hostField.value.trim()
+        const host = hostField.text.trim()
         if (host === "") {
             root.errorText = qsTr("请输入服务器地址")
             return
@@ -179,8 +179,8 @@ Item {
         if (port === null)
             return
         root.setSaving(true)
-        root.saveRequested(root.protocol, host, port, userField.value.trim(),
-                           passField.value, root.remember)
+        root.saveRequested(root.protocol, host, port, userField.text.trim(),
+                           passField.text, root.remember)
     }
 
     ModalOverlay {
@@ -251,37 +251,46 @@ Item {
             }
         }
 
-        Field {
-            id: hostField
+        /// Host and port are one decision, so they are one connected group:
+        /// a single well, a 1 px rule between the two fields, and the focus
+        /// ring on whichever one is being typed into.
+        M3FieldGroup {
+            id: addressGroup
+
             x: 20
             y: 174
-            width: card.width - 40 - 104 - 12
-            label: qsTr("服务器地址")
-            placeholder: qsTr("例如 nas.local 或 192.168.1.10")
-            onEdited: root.clearStatus()
+
+            M3TextField {
+                id: hostField
+                width: card.width - 40 - 104
+                label: qsTr("服务器地址")
+                placeholder: qsTr("例如 nas.local 或 192.168.1.10")
+                onEdited: root.clearStatus()
+                onAccepted: root.submit()
+            }
+
+            M3TextField {
+                id: portField
+                width: 104
+                label: qsTr("端口")
+                placeholder: root.defaultPort()
+                inputHints: Qt.ImhDigitsOnly
+                onEdited: root.clearStatus()
+                onAccepted: root.submit()
+            }
         }
 
-        Field {
-            id: portField
-            x: hostField.x + hostField.width + 12
-            y: 174
-            width: 104
-            label: qsTr("端口")
-            placeholder: root.defaultPort()
-            inputHints: Qt.ImhDigitsOnly
-            onEdited: root.clearStatus()
-        }
-
-        Field {
+        M3TextField {
             id: userField
             x: 20
             y: 238
             width: (card.width - 40 - 12) / 2
             label: qsTr("账号（可选）")
             onEdited: root.clearStatus()
+            onAccepted: root.submit()
         }
 
-        Field {
+        M3TextField {
             id: passField
             x: userField.x + userField.width + 12
             y: 238
@@ -289,6 +298,7 @@ Item {
             label: qsTr("密码（可选）")
             password: true
             onEdited: root.clearStatus()
+            onAccepted: root.submit()
         }
 
         Item {
@@ -494,80 +504,4 @@ Item {
         }
     }
 
-    component Field: Item {
-        id: field
-
-        property string label: ""
-        property string placeholder: ""
-        property bool password: false
-        property int inputHints: Qt.ImhNone
-        property alias value: input.text
-        property alias inputItem: input
-
-        signal edited()
-
-        height: 52
-
-        Text {
-            id: fieldLabel
-            x: 0
-            y: 0
-            text: field.label
-            color: Theme.inkTertiary
-            font.pixelSize: Theme.typeMicro
-            /// Qt reports a password `TextInput` with role PasswordText but no
-            /// name, so the visible label is the node a reader can announce.
-            Accessible.role: Accessible.StaticText
-            Accessible.name: text
-        }
-
-        Rectangle {
-            id: frame
-            y: 20
-            width: parent.width
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: root.fieldColor
-            border.width: 1
-            border.color: input.activeFocus ? root.accent : root.hairline
-
-            Text {
-                anchors.left: parent.left
-                anchors.leftMargin: 9
-                anchors.verticalCenter: parent.verticalCenter
-                visible: input.text.length === 0
-                text: field.placeholder
-                color: root.mutedColor
-                font.pixelSize: Theme.typeCaption
-                elide: Text.ElideRight
-                width: parent.width - 18
-            }
-
-            TextInput {
-                id: input
-                anchors.fill: parent
-                anchors.leftMargin: 9
-                anchors.rightMargin: 9
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.textColor
-                selectionColor: root.accent
-                selectedTextColor: Theme.inkOnAccent
-                font.pixelSize: Theme.typeCaption
-                echoMode: field.password ? TextInput.Password : TextInput.Normal
-                inputMethodHints: field.inputHints
-                selectByMouse: true
-
-                Accessible.role: Accessible.EditableText
-                Accessible.name: field.label
-                Accessible.editable: true
-                Accessible.focusable: true
-                Accessible.passwordEdit: field.password
-                Accessible.labelledBy: fieldLabel
-                clip: true
-
-                onTextEdited: field.edited()
-                onAccepted: root.submit()
-            }
-        }
-    }
 }

@@ -1141,7 +1141,9 @@ FocusScope {
                 x: 16
                 y: 118
                 width: parent.width - 32
-                spacing: 4
+                /// §A5 segmented: each destination is its own rounded segment,
+                /// and neighbours keep 2 dp between them.
+                spacing: 2
 
                 NavItem { label: qsTr("常规与工具栏"); value: "general"; glyph: "gear" }
                 NavItem { label: qsTr("外观与字体"); value: "appearance"; glyph: "eye" }
@@ -2446,30 +2448,23 @@ FocusScope {
                         Row {
                             spacing: 8
 
-                            Item {
+                            M3TextField {
+                                id: backgroundField
                                 width: 220
-                                height: Theme.controlMd
+                                accessibleName: qsTr("背景图片路径")
+                                Component.onCompleted: text = ExplorerPrefs.backgroundImage
+                                onEditingFinished:
+                                    ExplorerPrefs.setString("backgroundImage", text)
 
-                                FieldFrame {
-                                    anchors.fill: parent
-                                }
-
-                                TextInput {
-                                    Accessible.role: Accessible.EditableText
-                                    Accessible.name: qsTr("背景图片路径")
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    text: ExplorerPrefs.backgroundImage
-                                    color: root.textColor
-                                    selectionColor: root.accent
-                                    selectedTextColor: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeCaption
-                                    selectByMouse: true
-                                    clip: true
-                                    onEditingFinished:
-                                        ExplorerPrefs.setString("backgroundImage", text)
+                                /// The picker, the reset row and the clear
+                                /// button all write the preference. The field
+                                /// cannot bind to it: typing assigns `text`
+                                /// from the inside, which drops a binding.
+                                Connections {
+                                    target: ExplorerPrefs
+                                    function onBackgroundImageChanged() {
+                                        backgroundField.text = ExplorerPrefs.backgroundImage
+                                    }
                                 }
                             }
 
@@ -2595,31 +2590,12 @@ FocusScope {
                             font.pixelSize: Theme.typeRow
                         }
 
-                        Item {
+                        M3TextField {
+                            id: uiFontInput
                             width: Math.min(420, parent.width - 108)
-                            height: Theme.controlLg
-
-                            FieldFrame {
-                                id: uiFontFrame
-                                anchors.fill: parent
-                            }
-
-                            TextInput {
-                                id: uiFontInput
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("界面字体")
-                                anchors.fill: uiFontFrame
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeRow
-                                selectByMouse: true
-                                clip: true
-                                onAccepted: root.saveFonts()
-                            }
+                            fieldHeight: Theme.controlLg
+                            accessibleName: qsTr("界面字体")
+                            onAccepted: root.saveFonts()
                         }
                     }
 
@@ -2648,31 +2624,12 @@ FocusScope {
                             font.pixelSize: Theme.typeRow
                         }
 
-                        Item {
+                        M3TextField {
+                            id: monoFontInput
                             width: Math.min(420, parent.width - 108)
-                            height: Theme.controlLg
-
-                            FieldFrame {
-                                id: monoFontFrame
-                                anchors.fill: parent
-                            }
-
-                            TextInput {
-                                id: monoFontInput
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("等宽字体")
-                                anchors.fill: monoFontFrame
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeRow
-                                selectByMouse: true
-                                clip: true
-                                onAccepted: root.saveFonts()
-                            }
+                            fieldHeight: Theme.controlLg
+                            accessibleName: qsTr("等宽字体")
+                            onAccepted: root.saveFonts()
                         }
                     }
 
@@ -3040,54 +2997,24 @@ FocusScope {
                                 color: root.hairline
                             }
 
-                            Row {
-                                spacing: 8
-
-                                FieldFrame {
+                            M3FieldGroup {
+                                M3TextField {
                                     width: 160
-                                    height: Theme.controlMd
-                                }
-                                TextInput {
-                                    Accessible.role: Accessible.EditableText
-                                    Accessible.name: qsTr("动作名称")
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 152
-                                    height: Theme.controlMd
+                                    accessibleName: qsTr("动作名称")
                                     Synchronizer on text {
                                         sourceObject: actionRow
                                         sourceProperty: "editName"
                                     }
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    color: root.textColor
-                                    selectionColor: root.accent
-                                    selectedTextColor: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeCaption
-                                    selectByMouse: true
-                                    clip: true
                                 }
 
-                                FieldFrame {
+                                M3TextField {
                                     width: 180
-                                    height: Theme.controlMd
-                                }
-                                TextInput {
-                                    Accessible.role: Accessible.EditableText
-                                    Accessible.name: qsTr("动作命令")
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 172
-                                    height: Theme.controlMd
+                                    mono: true
+                                    accessibleName: qsTr("动作命令")
                                     Synchronizer on text {
                                         sourceObject: actionRow
                                         sourceProperty: "editCommand"
                                     }
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    color: root.textColor
-                                    selectionColor: root.accent
-                                    selectedTextColor: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeCaption
-                                    font.family: Theme.monoFamily
-                                    selectByMouse: true
-                                    clip: true
                                 }
                             }
 
@@ -3110,30 +3037,15 @@ FocusScope {
                                 }
                             }
 
-                            FieldFrame {
+                            M3TextField {
                                 width: parent.width
-                                height: 46
-
-                                TextInput {
-                                    Accessible.role: Accessible.EditableText
-                                    Accessible.name: qsTr("动作参数")
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
-                                    Synchronizer on text {
-                                        sourceObject: actionRow
-                                        sourceProperty: "editArgs"
-                                    }
-                                    color: root.textColor
-                                    selectionColor: root.accent
-                                    selectedTextColor: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeCaption
-                                    font.family: Theme.monoFamily
-                                    selectByMouse: true
-                                    clip: true
-                                    wrapMode: TextInput.WrapAnywhere
+                                fieldHeight: 46
+                                multiline: true
+                                mono: true
+                                accessibleName: qsTr("动作参数")
+                                Synchronizer on text {
+                                    sourceObject: actionRow
+                                    sourceProperty: "editArgs"
                                 }
                             }
 
@@ -3141,79 +3053,25 @@ FocusScope {
                                 width: parent.width
                                 spacing: 8
 
-                                FieldFrame {
+                                M3TextField {
                                     width: Math.max(120, (parent.width - 8) / 2)
-                                    height: Theme.controlMd
-
-                                    Text {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        verticalAlignment: Text.AlignVCenter
-                                        text: qsTr("扩展名（如 jpg,png）")
-                                        color: root.faintColor
-                                        font.pixelSize: Theme.typeCaption
-                                        elide: Text.ElideRight
-                                        visible: actionExtInput.displayText === ""
-                                    }
-
-                                    TextInput {
-                                        id: actionExtInput
-                                        Accessible.role: Accessible.EditableText
-                                        Accessible.name: qsTr("动作扩展名")
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        Synchronizer on text {
-                                            sourceObject: actionRow
-                                            sourceProperty: "editExtensions"
-                                        }
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: root.textColor
-                                        selectionColor: root.accent
-                                        selectedTextColor: Theme.inkOnAccent
-                                        font.pixelSize: Theme.typeCaption
-                                        font.family: Theme.monoFamily
-                                        selectByMouse: true
-                                        clip: true
+                                    mono: true
+                                    accessibleName: qsTr("动作扩展名")
+                                    placeholder: qsTr("扩展名（如 jpg,png）")
+                                    Synchronizer on text {
+                                        sourceObject: actionRow
+                                        sourceProperty: "editExtensions"
                                     }
                                 }
 
-                                FieldFrame {
+                                M3TextField {
                                     width: Math.max(120, (parent.width - 8) / 2)
-                                    height: Theme.controlMd
-
-                                    Text {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        verticalAlignment: Text.AlignVCenter
-                                        text: qsTr("类别（如 image,archive）")
-                                        color: root.faintColor
-                                        font.pixelSize: Theme.typeCaption
-                                        elide: Text.ElideRight
-                                        visible: actionCatInput.displayText === ""
-                                    }
-
-                                    TextInput {
-                                        id: actionCatInput
-                                        Accessible.role: Accessible.EditableText
-                                        Accessible.name: qsTr("动作类别")
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        Synchronizer on text {
-                                            sourceObject: actionRow
-                                            sourceProperty: "editCategories"
-                                        }
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: root.textColor
-                                        selectionColor: root.accent
-                                        selectedTextColor: Theme.inkOnAccent
-                                        font.pixelSize: Theme.typeCaption
-                                        font.family: Theme.monoFamily
-                                        selectByMouse: true
-                                        clip: true
+                                    mono: true
+                                    accessibleName: qsTr("动作类别")
+                                    placeholder: qsTr("类别（如 image,archive）")
+                                    Synchronizer on text {
+                                        sourceObject: actionRow
+                                        sourceProperty: "editCategories"
                                     }
                                 }
                             }
@@ -3366,54 +3224,24 @@ FocusScope {
                         font.pixelSize: Theme.typeCaption
                     }
 
-                    Row {
-                        spacing: 8
-
-                        FieldFrame {
+                    M3FieldGroup {
+                        M3TextField {
                             width: 160
-                            height: Theme.controlMd
-                        }
-                        TextInput {
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("新动作名称")
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 152
-                            height: Theme.controlMd
+                            accessibleName: qsTr("新动作名称")
                             Synchronizer on text {
                                 sourceObject: root
                                 sourceProperty: "newActionName"
                             }
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            selectByMouse: true
-                            clip: true
                         }
 
-                        FieldFrame {
+                        M3TextField {
                             width: 180
-                            height: Theme.controlMd
-                        }
-                        TextInput {
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("新动作命令")
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 172
-                            height: Theme.controlMd
+                            mono: true
+                            accessibleName: qsTr("新动作命令")
                             Synchronizer on text {
                                 sourceObject: root
                                 sourceProperty: "newActionCommand"
                             }
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            font.family: Theme.monoFamily
-                            selectByMouse: true
-                            clip: true
                         }
                     }
 
@@ -3436,30 +3264,15 @@ FocusScope {
                         }
                     }
 
-                    FieldFrame {
+                    M3TextField {
                         width: parent.width
-                        height: 46
-
-                        TextInput {
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("新动作参数")
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            anchors.topMargin: 6
-                            anchors.bottomMargin: 6
-                            Synchronizer on text {
-                                sourceObject: root
-                                sourceProperty: "newActionArgs"
-                            }
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            font.family: Theme.monoFamily
-                            selectByMouse: true
-                            clip: true
-                            wrapMode: TextInput.WrapAnywhere
+                        fieldHeight: 46
+                        multiline: true
+                        mono: true
+                        accessibleName: qsTr("新动作参数")
+                        Synchronizer on text {
+                            sourceObject: root
+                            sourceProperty: "newActionArgs"
                         }
                     }
 
@@ -3467,79 +3280,25 @@ FocusScope {
                         width: parent.width
                         spacing: 8
 
-                        FieldFrame {
+                        M3TextField {
                             width: Math.max(120, (parent.width - 8) / 2)
-                            height: Theme.controlMd
-
-                            Text {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                verticalAlignment: Text.AlignVCenter
-                                text: qsTr("扩展名（如 jpg,png）")
-                                color: root.faintColor
-                                font.pixelSize: Theme.typeCaption
-                                elide: Text.ElideRight
-                                visible: newActionExtInput.displayText === ""
-                            }
-
-                            TextInput {
-                                id: newActionExtInput
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("新动作扩展名")
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                Synchronizer on text {
-                                    sourceObject: root
-                                    sourceProperty: "newActionExtensions"
-                                }
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                                font.family: Theme.monoFamily
-                                selectByMouse: true
-                                clip: true
+                            mono: true
+                            accessibleName: qsTr("新动作扩展名")
+                            placeholder: qsTr("扩展名（如 jpg,png）")
+                            Synchronizer on text {
+                                sourceObject: root
+                                sourceProperty: "newActionExtensions"
                             }
                         }
 
-                        FieldFrame {
+                        M3TextField {
                             width: Math.max(120, (parent.width - 8) / 2)
-                            height: Theme.controlMd
-
-                            Text {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                verticalAlignment: Text.AlignVCenter
-                                text: qsTr("类别（如 image,archive）")
-                                color: root.faintColor
-                                font.pixelSize: Theme.typeCaption
-                                elide: Text.ElideRight
-                                visible: newActionCatInput.displayText === ""
-                            }
-
-                            TextInput {
-                                id: newActionCatInput
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("新动作类别")
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                Synchronizer on text {
-                                    sourceObject: root
-                                    sourceProperty: "newActionCategories"
-                                }
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                                font.family: Theme.monoFamily
-                                selectByMouse: true
-                                clip: true
+                            mono: true
+                            accessibleName: qsTr("新动作类别")
+                            placeholder: qsTr("类别（如 image,archive）")
+                            Synchronizer on text {
+                                sourceObject: root
+                                sourceProperty: "newActionCategories"
                             }
                         }
                     }
@@ -3675,29 +3434,18 @@ FocusScope {
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
-                FieldFrame {
-                    id: sizeFrame
-                    x: 130; y: 84
-                    width: 90; height: Theme.controlLg
-                }
-                TextInput {
+                M3TextField {
                     id: sizeInput
-                    anchors.fill: sizeFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
+                    x: 130; y: 84
+                    width: 90
+                    fieldHeight: Theme.controlLg
+                    inputHints: Qt.ImhDigitsOnly
+                    accessibleName: qsTr("字号")
                     onAccepted: root.saveTerminal()
                 }
                 Text {
                     x: 234
-                    anchors.verticalCenter: sizeFrame.verticalCenter
+                    anchors.verticalCenter: sizeInput.verticalCenter
                     text: qsTr("8 – 24")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
@@ -3709,28 +3457,17 @@ FocusScope {
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
-                FieldFrame {
-                    id: heightFrame
-                    x: 130; y: 132
-                    width: 90; height: Theme.controlLg
-                }
-                TextInput {
+                M3TextField {
                     id: heightInput
-                    anchors.fill: heightFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
+                    x: 130; y: 132
+                    width: 90
+                    fieldHeight: Theme.controlLg
+                    accessibleName: qsTr("行高")
                     onAccepted: root.saveTerminal()
                 }
                 Text {
                     x: 234
-                    anchors.verticalCenter: heightFrame.verticalCenter
+                    anchors.verticalCenter: heightInput.verticalCenter
                     text: qsTr("0.80 – 3.00")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
@@ -3742,24 +3479,12 @@ FocusScope {
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
-                FieldFrame {
-                    id: familyFrame
+                M3TextField {
+                    id: familyInput
                     x: 130; y: 180
                     width: Math.min(420, content.width - 178)
-                    height: Theme.controlLg
-                }
-                TextInput {
-                    id: familyInput
-                    anchors.fill: familyFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
+                    fieldHeight: Theme.controlLg
+                    accessibleName: qsTr("字体")
                     onAccepted: root.saveTerminal()
                 }
                 Text {
@@ -3777,33 +3502,21 @@ FocusScope {
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
-                FieldFrame {
-                    id: shellFrame
+                M3TextField {
+                    id: shellInput
                     x: 130; y: 244
                     width: Math.max(120, Math.min(300, content.width - 300))
-                    height: Theme.controlLg
-                }
-                TextInput {
-                    id: shellInput
-                    anchors.fill: shellFrame
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.textColor
-                    selectionColor: root.accent
-                    selectedTextColor: Theme.inkOnAccent
-                    font.pixelSize: Theme.typeRow
-                    selectByMouse: true
-                    clip: true
+                    fieldHeight: Theme.controlLg
+                    accessibleName: qsTr("Shell")
                     onAccepted: root.saveTerminal()
                     /// A hand-typed command is the custom path; picking a
                     /// profile from the menu is the other one.
-                    onTextEdited: ExplorerPrefs.setString("terminalProfile", "")
+                    onEdited: ExplorerPrefs.setString("terminalProfile", "")
                 }
                 SecondaryButton {
                     id: shellPickerButton
-                    x: shellFrame.x + shellFrame.width + 8
-                    anchors.verticalCenter: shellFrame.verticalCenter
+                    x: shellInput.x + shellInput.width + 8
+                    anchors.verticalCenter: shellInput.verticalCenter
                     label: qsTr("已安装的 Shell…")
                     onClicked: root.openShellMenu(shellPickerButton)
                 }
@@ -3947,28 +3660,14 @@ FocusScope {
                     height: Theme.controlLg
                     spacing: 10
 
-                    Rectangle {
+                    M3TextField {
+                        id: draftName
                         width: 180
-                        height: parent.height
-                        radius: Theme.radiusSm
-                        color: Theme.field
-                        border.width: 1
-                        border.color: draftName.activeFocus ? Theme.accent : Theme.line
-
-                        TextInput {
-                            id: draftName
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: Theme.ink
-                            font.pixelSize: Theme.typeBody
-                            selectByMouse: true
-                            activeFocusOnTab: true
-                            Accessible.name: qsTr("新标签名称")
-                            onAccepted: root.createTag(draftName.text,
-                                Theme.tagPaletteLight[root.draftTagIndex])
-                        }
+                        fieldHeight: Theme.controlLg
+                        tabStop: true
+                        accessibleName: qsTr("新标签名称")
+                        onAccepted: root.createTag(draftName.text,
+                            Theme.tagPaletteLight[root.draftTagIndex])
                     }
 
                     Row {
@@ -4624,13 +4323,6 @@ FocusScope {
             cursorShape: Qt.PointingHandCursor
             onClicked: swatch.clicked()
         }
-    }
-
-    component FieldFrame: Rectangle {
-        radius: Theme.radiusSm
-        color: root.fieldColor
-        border.width: 1
-        border.color: Theme.outlineVariant
     }
 
     /// The dialog hands back a URL; the preference stores a native path so the

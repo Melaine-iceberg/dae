@@ -26,6 +26,10 @@ FocusScope {
     property real dpr: Screen.devicePixelRatio
     property bool menuShown: true
     property bool hasHeaderBand: false
+    /// §A4: a menu's groups are separated by an 8 dp gap. A compact menu keeps
+    /// the hairline instead: its rows are few and its groups two rows apart,
+    /// so a gap alone reads as nothing there.
+    property bool compact: false
     property real minWidth: 212
     property real maxWidth: 340
 
@@ -361,7 +365,8 @@ FocusScope {
                         && modelData.checked === true && !hasImage
 
                     width: column.width
-                    height: separator ? 9 : (header ? 28 : root.rowHeight)
+                    height: separator ? (root.compact ? 9 : Theme.space100)
+                        : (header ? 28 : root.rowHeight)
 
                     // The row is the accessible element, not the label inside
                     // it: a screen reader has to be able to say which verb is
@@ -387,10 +392,12 @@ FocusScope {
                             root.triggered(entry.index)
                     }
 
-                    // The rule that splits groups: 1 px of hairline with 4 px of
-                    // air on each side, inset from the panel's own padding.
+                    // The rule that splits groups in a compact menu: 1 px of
+                    // hairline with 4 px of air on each side, inset from the
+                    // panel's own padding. Every other menu leaves the row
+                    // empty, and the 8 dp of air is the group boundary.
                     Rectangle {
-                        visible: entry.separator
+                        visible: entry.separator && root.compact
                         anchors.verticalCenter: parent.verticalCenter
                         x: 8
                         width: Math.max(0, parent.width - 16)
@@ -441,9 +448,14 @@ FocusScope {
                         anchors.topMargin: 1
                         anchors.bottomMargin: 1
                         radius: Theme.radiusMd
-                        color: entry.current ? Theme.selection
-                            : (root.hoverIndex === entry.index ? Theme.hover
-                                                              : "transparent")
+                        // §A4 vibrant: a ticked row carries its own container,
+                        // so "this is the one that is on" never reads as "this
+                        // is where the pointer is". An ordinary current row
+                        // keeps `selection`, and hover stays a state layer.
+                        color: entry.hasCheck ? Theme.tertiaryContainer
+                            : (entry.current ? Theme.selection
+                                : (root.hoverIndex === entry.index ? Theme.hover
+                                                                  : "transparent"))
                         Behavior on color {
                             enabled: Theme.motion
                             ColorAnimation {
@@ -490,7 +502,8 @@ FocusScope {
                         anchors.verticalCenter: parent.verticalCenter
                         kind: "check"
                         dpr: root.dpr
-                        tint: entry.current ? Theme.selectionInk : Theme.accent
+                        tint: entry.barred ? Theme.inkTertiary
+                                           : Theme.inkOnTertiaryContainer
                     }
 
                     Text {
@@ -506,6 +519,8 @@ FocusScope {
                                 return Theme.inkTertiary
                             if (entry.modelData.danger === true)
                                 return Theme.danger
+                            if (entry.hasCheck)
+                                return Theme.inkOnTertiaryContainer
                             return entry.current ? Theme.selectionInk : Theme.ink
                         }
                         font.pixelSize: Theme.typeBody

@@ -1,17 +1,18 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// The search field's filter row: which mode is searching, how strictly, and
-// which kinds of file may answer.
+// The search field's filter row: how far the query reaches, how strictly it
+// matches, and which kinds of file may answer.
 //
 // Before this file the shell carried two different bars. Content search had
 // one — a regex toggle, a case toggle and a free-text glob box — and name
 // search had none, so the cheaper and far more common search could not say how
 // many rows it had found or narrow them at all. The row below is the one bar
-// both modes share: the mode chips say who is answering, and the controls to
-// their right only exist while a content query is running, because that is the
-// only backend that accepts a case flag and a file filter. A toggle that
-// silently does nothing is worse than no toggle.
+// both modes share, and its content-only controls exist only while a content
+// query is running, because that is the only backend that accepts a case flag
+// and a file filter. A toggle that silently does nothing is worse than no
+// toggle. Which mode is answering is the field's own trailing chip now (§A3),
+// so the row does not repeat it.
 //
 // The type menu itself is not built here. The row knows the categories and
 // their glob lists, but a popup has to be anchored in window coordinates, so
@@ -21,10 +22,6 @@ Item {
 
     /// "name" or "content".
     property string mode: "name"
-    /// Content search is a local ripgrep walk. Name search is local-only too,
-    /// so the shell hides this row on network paths; keeping the content chip
-    /// inert here is a second guard rather than the only one.
-    property bool contentEnabled: true
     property bool caseSensitive: false
     property bool regex: false
     /// One of `typeOptions`' ids.
@@ -44,7 +41,6 @@ Item {
     property int matchCount: 0
     property string query: ""
 
-    signal modeRequested(string mode)
     signal caseToggled()
     signal regexToggled()
     /// The chip's own top-left corner, in window coordinates.
@@ -130,63 +126,15 @@ Item {
         color: Theme.hairline
     }
 
-    /// One M3 filter chip: 28 high, pill, label 11. Unselected is outlined;
-    /// selected is a filled `secondaryContainer` chip with emphasized ink,
-    /// which is the same selection language as rows and navigation.
-    component Chip: Rectangle {
+    /// The one chip (`M3Chip.qml`), plus the one behaviour this row owns: a
+    /// keyboard-focused chip scrolls itself into the strip, which is wider
+    /// than the pane on a small window.
+    component Chip: M3Chip {
         id: chip
 
-        property string label: ""
-        property bool active: false
-        property bool available: true
-        /// A fixed square chip for marks like ".*" and "Aa".
-        property bool square: false
-        property string tip: ""
-
-        signal clicked()
-
-        height: Theme.controlMd
-        width: chip.square ? 32 : Math.ceil(chipLabel.implicitWidth) + 18
-        radius: Theme.radiusSm
-        color: chip.active ? Theme.selection
-            : (chipMouse.containsMouse ? Theme.hover : "transparent")
-        border.width: chip.activeFocus ? 2 : (chip.active ? 0 : 1)
-        border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
-        opacity: chip.available ? 1 : 0.45
-
-        Accessible.role: Accessible.Button
-        Accessible.name: chip.label
-        Accessible.onPressAction: chip.clicked()
-
-        activeFocusOnTab: chip.available || chip.activeFocus
-        Keys.onReturnPressed: chip.clicked()
-        Keys.onEnterPressed: chip.clicked()
-        Keys.onSpacePressed: chip.clicked()
         onActiveFocusChanged: {
             if (activeFocus)
                 root.revealChip(chip)
-        }
-
-        Text {
-            id: chipLabel
-            anchors.centerIn: parent
-            text: chip.label
-            color: chip.active ? Theme.selectionInk : Theme.inkSecondary
-            font.pixelSize: Theme.typeMicro
-            font.weight: chip.active ? Theme.weightStrong : Font.Normal
-        }
-
-        ToolTip {
-            text: chip.tip
-        }
-
-        MouseArea {
-            id: chipMouse
-            anchors.fill: parent
-            enabled: chip.available
-            hoverEnabled: true
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: chip.clicked()
         }
     }
 
@@ -209,21 +157,6 @@ Item {
             width: implicitWidth
             height: filterFlick.height
             spacing: 6
-
-        Chip {
-            label: qsTr("文件名")
-            active: root.mode === "name"
-            onClicked: root.modeRequested("name")
-        }
-
-        /// The mode pair stays adjacent: who is answering is one decision, and
-        /// the scope and content controls to its right only apply to one mode.
-        Chip {
-            label: qsTr("内容")
-            active: root.contentMode
-            available: root.contentEnabled
-            onClicked: root.modeRequested("content")
-        }
 
         /// Scope chips: the three places a name search can look (§10.7).
         /// 此文件夹 is the depth-one walk, 子文件夹 the recursive one under the
@@ -289,6 +222,7 @@ Item {
             label: ".*"
             tip: qsTr("使用正则表达式")
             active: root.regex
+            checkWhenActive: false
             onClicked: root.regexToggled()
         }
 
@@ -298,29 +232,23 @@ Item {
             label: "Aa"
             tip: qsTr("区分大小写")
             active: root.caseSensitive
+            checkWhenActive: false
             onClicked: root.caseToggled()
         }
 
-        Rectangle {
+        /// The type menu opens from a chip rather than a toggle, so it keeps
+        /// its file mark and says where it leads with a trailing chevron.
+        M3Chip {
             id: typeChip
 
             visible: root.contentMode
             readonly property bool filtered: root.typeId !== "all"
-            width: visible ? typeRow.implicitWidth + 28 : 0
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: filtered ? Theme.selection
-                : (typeMouse.containsMouse ? Theme.hover : "transparent")
-            border.width: typeChip.activeFocus ? 2 : (filtered ? 0 : 1)
-            border.color: typeChip.activeFocus ? Theme.accent : Theme.outlineVariant
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("按类型筛选：%1").arg(root.typeLabel(root.typeId))
-            Accessible.onPressAction: root.openTypeMenu()
-            activeFocusOnTab: typeChip.visible || typeChip.activeFocus
-            Keys.onReturnPressed: root.openTypeMenu()
-            Keys.onEnterPressed: root.openTypeMenu()
-            Keys.onSpacePressed: root.openTypeMenu()
+            glyph: "file"
+            trailingGlyph: "chevronDown"
+            label: root.typeLabel(root.typeId)
+            tip: qsTr("按类型筛选：%1").arg(root.typeLabel(root.typeId))
+            active: typeChip.filtered
+            onClicked: root.openTypeMenu()
             onActiveFocusChanged: {
                 if (activeFocus)
                     root.revealChip(typeChip)
@@ -328,46 +256,6 @@ Item {
             onVisibleChanged: {
                 if (!visible && activeFocus)
                     focus = false
-            }
-
-            Row {
-                id: typeRow
-                anchors.left: parent.left
-                anchors.leftMargin: 7
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 5
-
-                Glyph {
-                    width: 14
-                    height: 14
-                    kind: "file"
-                    tint: typeChip.filtered ? Theme.selectionInk : Theme.inkSecondary
-                }
-
-                Text {
-                    text: root.typeLabel(root.typeId)
-                    color: typeChip.filtered ? Theme.selectionInk : Theme.ink
-                    font.pixelSize: Theme.typeMicro
-                }
-            }
-
-            Glyph {
-                anchors.right: parent.right
-                anchors.rightMargin: 5
-                anchors.verticalCenter: parent.verticalCenter
-                width: 10
-                height: 10
-                kind: "chevron"
-                rotation: 90
-                tint: Theme.inkTertiary
-            }
-
-            MouseArea {
-                id: typeMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openTypeMenu()
             }
         }
         }
