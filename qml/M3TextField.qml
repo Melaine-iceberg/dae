@@ -1,0 +1,316 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// The one text field (m3.material.io/components/text-fields, 2026-06). The
+// tree carried four hand-written `component Field`s that agreed on 28 dp and
+// `radiusSm` and disagreed on everything else — the label's colour, whether a
+// resting border existed, what focus looked like, whether a reader was told
+// anything. This is the shared one: a `surfaceContainer` well with no resting
+// border (the colour step is the edge), an 8 % on-surface state layer under
+// the pointer, a 2 px `primary` ring on focus, and an error that is a border,
+// a support line and an accessible description at once.
+//
+// Shape stays dae's: `radiusSm`, `controlMd` in a dense dialog and
+// `controlLg` in a form. The fully rounded M3 field is a touch shape and is
+// not adopted here. The caller sets `width`; the height follows the label,
+// the field and the support line.
+Item {
+    id: root
+
+    property string label: ""
+    property string placeholder: ""
+    property string text: ""
+    /// The line under the field. `errorText` wins over it and turns the
+    /// border, the line and the accessible description to `error`.
+    property string supportText: ""
+    property string errorText: ""
+    property bool password: false
+    property bool readOnly: false
+    /// A `TextEdit` in a field as tall as the caller makes it; Enter inserts
+    /// a line break instead of accepting.
+    property bool multiline: false
+    /// Paths, hashes and commands: the fixed-pitch face.
+    property bool mono: false
+    /// Shows the clear button while there is text to clear.
+    property bool clearable: false
+    property string leadingGlyph: ""
+    property string trailingGlyph: ""
+    property int fieldHeight: Theme.controlMd
+    property int inputHints: Qt.ImhNone
+
+    /// Set by `M3FieldGroup`: the group owns the container, the field keeps
+    /// its label, its state layers, its error border and its focus ring.
+    property bool grouped: false
+    property bool groupSeparator: false
+    property bool groupVertical: false
+
+    /// True while the live input holds active focus. The input writes it
+    /// rather than the ring reading through the `Loader`, whose `item` is an
+    /// untyped object to the QML compiler.
+    property bool focused: false
+
+    signal edited()
+    signal accepted()
+
+    readonly property bool hovered: hover.hovered
+    readonly property color hoverLayer: Qt.rgba(Theme.inkOnSurface.r,
+        Theme.inkOnSurface.g, Theme.inkOnSurface.b, 0.08)
+    /// A field inside a group is a straight segment of the group's container;
+    /// the group clips the outer corners.
+    readonly property int cornerRadius: root.grouped ? 0 : Theme.radiusSm
+    readonly property int trailingSlot: root.trailingGlyph !== ""
+        ? 16 + Theme.space100 : 0
+    readonly property int leftInset: root.leadingGlyph !== ""
+        ? 16 + Theme.space200 : Theme.space100
+    readonly property int rightInset: Theme.space100 + root.trailingSlot
+        + (clearButton.visible ? Theme.controlSm + Theme.space050 : 0)
+
+    implicitHeight: column.implicitHeight
+
+    function focusInput() {
+        if (inputLoader.item !== null)
+            // qmllint disable missing-property
+            inputLoader.item.forceActiveFocus()
+            // qmllint enable missing-property
+    }
+
+    function selectAll() {
+        if (inputLoader.item !== null)
+            // qmllint disable missing-property
+            inputLoader.item.selectAll()
+            // qmllint enable missing-property
+    }
+
+    /// Empties the field the way typing does, so a caller that listens to
+    /// `edited` sees the clear.
+    function clear() {
+        if (root.text.length === 0)
+            return
+        root.text = ""
+        root.edited()
+    }
+
+    /// The 1 px rule `M3FieldGroup` puts between a field and the one before
+    /// it; it spans the whole field, label and support line included.
+    Rectangle {
+        visible: root.grouped && root.groupSeparator
+        x: 0
+        y: 0
+        width: root.groupVertical ? root.width : Theme.edgeWidth
+        height: root.groupVertical ? Theme.edgeWidth : root.height
+        color: Theme.outlineVariant
+    }
+
+    Column {
+        id: column
+        width: root.width
+        spacing: Theme.space050
+
+        Text {
+            id: labelText
+            width: parent.width
+            visible: root.label !== ""
+            text: root.label
+            color: Theme.inkOnSurfaceVariant
+            font.pixelSize: Theme.typeMicro
+            elide: Text.ElideRight
+            /// Qt reports a password `TextInput` with role PasswordText but no
+            /// name, so the visible label is the node a reader can announce.
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+
+        Rectangle {
+            id: frame
+            width: parent.width
+            height: root.fieldHeight
+            radius: root.cornerRadius
+            color: root.grouped ? "transparent" : Theme.surfaceContainer
+
+            HoverHandler {
+                id: hover
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: root.cornerRadius
+                color: root.hovered ? root.hoverLayer : "transparent"
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: root.cornerRadius
+                color: "transparent"
+                border.width: root.errorText !== "" ? Theme.edgeWidth : 0
+                border.color: Theme.error
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: root.cornerRadius
+                color: "transparent"
+                border.width: root.focused ? 2 : 0
+                border.color: Theme.primary
+            }
+
+            Glyph {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.space100
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.leadingGlyph !== ""
+                width: 16
+                height: 16
+                kind: root.leadingGlyph
+                tint: Theme.inkOnSurfaceVariant
+            }
+
+            Glyph {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space100
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.trailingGlyph !== ""
+                width: 16
+                height: 16
+                kind: root.trailingGlyph
+                tint: Theme.inkOnSurfaceVariant
+            }
+
+            /// The clear button's hit area is a full 24 dp; the mark inside it
+            /// is 12.
+            Item {
+                id: clearButton
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space100 + root.trailingSlot
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.clearable && !root.readOnly
+                    && root.text.length > 0
+                width: Theme.controlSm
+                height: Theme.controlSm
+
+                Glyph {
+                    anchors.centerIn: parent
+                    width: 12
+                    height: 12
+                    kind: "close"
+                    tint: Theme.inkOnSurfaceVariant
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("清除")
+                    Accessible.onPressAction: root.clear()
+                    onClicked: root.clear()
+                }
+            }
+
+            Loader {
+                id: inputLoader
+                anchors.fill: parent
+                anchors.leftMargin: root.leftInset
+                anchors.rightMargin: root.rightInset
+                anchors.topMargin: root.multiline ? Theme.space050 : 0
+                anchors.bottomMargin: root.multiline ? Theme.space050 : 0
+                sourceComponent: root.multiline ? multilineInput : singleInput
+            }
+
+            Text {
+                anchors.fill: inputLoader
+                visible: root.placeholder !== "" && root.text.length === 0
+                text: root.placeholder
+                color: Theme.inkOnSurfaceVariant
+                font.pixelSize: Theme.typeCaption
+                verticalAlignment: root.multiline ? Text.AlignTop
+                                                  : Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+
+        Text {
+            width: parent.width
+            visible: root.errorText !== "" || root.supportText !== ""
+            text: root.errorText !== "" ? root.errorText : root.supportText
+            color: root.errorText !== "" ? Theme.error
+                                         : Theme.inkOnSurfaceVariant
+            font.pixelSize: Theme.typeMicro
+            elide: Text.ElideRight
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+    }
+
+    Component {
+        id: singleInput
+
+        TextInput {
+            anchors.fill: parent
+            verticalAlignment: TextInput.AlignVCenter
+            color: Theme.ink
+            selectionColor: Theme.primary
+            selectedTextColor: Theme.inkOnPrimary
+            font.pixelSize: Theme.typeCaption
+            font.family: root.mono ? Theme.monoFamily : Theme.uiFamily
+            echoMode: root.password ? TextInput.Password : TextInput.Normal
+            inputMethodHints: root.inputHints
+            readOnly: root.readOnly
+            selectByMouse: true
+            clip: true
+            text: root.text
+
+            Accessible.role: Accessible.EditableText
+            Accessible.name: root.label !== "" ? root.label : root.placeholder
+            Accessible.editable: !root.readOnly
+            Accessible.focusable: true
+            Accessible.passwordEdit: root.password
+            Accessible.labelledBy: labelText
+            Accessible.description: root.errorText !== ""
+                ? root.errorText : root.supportText
+
+            onActiveFocusChanged: root.focused = activeFocus
+            onTextEdited: {
+                root.text = text
+                root.edited()
+            }
+            onAccepted: root.accepted()
+        }
+    }
+
+    Component {
+        id: multilineInput
+
+        TextEdit {
+            anchors.fill: parent
+            color: Theme.ink
+            selectionColor: Theme.primary
+            selectedTextColor: Theme.inkOnPrimary
+            font.pixelSize: Theme.typeCaption
+            font.family: root.mono ? Theme.monoFamily : Theme.uiFamily
+            inputMethodHints: root.inputHints
+            readOnly: root.readOnly
+            selectByMouse: true
+            wrapMode: TextEdit.WrapAnywhere
+            clip: true
+            text: root.text
+
+            Accessible.role: Accessible.EditableText
+            Accessible.name: root.label !== "" ? root.label : root.placeholder
+            Accessible.editable: !root.readOnly
+            Accessible.focusable: true
+            Accessible.labelledBy: labelText
+            Accessible.description: root.errorText !== ""
+                ? root.errorText : root.supportText
+
+            onActiveFocusChanged: root.focused = activeFocus
+            /// `TextEdit` has no `textEdited`, so a write from `root.text` is
+            /// told apart from a keystroke by comparing the two.
+            onTextChanged: {
+                if (text === root.text)
+                    return
+                root.text = text
+                root.edited()
+            }
+        }
+    }
+}

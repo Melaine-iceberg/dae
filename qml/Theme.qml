@@ -460,6 +460,17 @@ QtObject {
     readonly property int motionEaseSpatial: Easing.OutBack
     readonly property int motionEaseEffects: Easing.OutCubic
 
+    /// M3 desktop motion scales with what actually moves: a small thing over a
+    /// short distance is quick, a panel crossing the window is not. Returns
+    /// 90–330 ms for the animators that cannot spring (a width, a slide, a
+    /// panel); the springs above stay for whatever should overshoot into
+    /// place, and the fixed tokens above for a change in place.
+    function motionFor(distance: real, size: real): int {
+        const d = Math.max(0, Math.min(1, distance / 480))
+        const s = Math.max(0, Math.min(1, size / 480))
+        return Math.round(90 + 150 * d + 90 * s)
+    }
+
     // ── Type ────────────────────────────────────────────────────────────────
     /// M3 roles at desktop density. Every value is an integer because Qt's
     /// `font.pixelSize` is an int.
@@ -527,6 +538,19 @@ QtObject {
     readonly property real leadingTight: 1.3
     readonly property real leadingBody: 1.45
     readonly property real leadingProse: 1.6
+
+    // ── Spacing ─────────────────────────────────────────────────────────────
+    /// The M3 spacing scale at desktop density: an 8 dp base (`space100`) plus
+    /// the half step a dense surface needs. Padding, gaps and margins read
+    /// from here. The migration is deliberately gradual — a file that is
+    /// edited for another reason swaps its literals, and the rest of the tree
+    /// keeps its numbers until it is next touched.
+    readonly property int space050: 4
+    readonly property int space100: 8
+    readonly property int space150: 12
+    readonly property int space200: 16
+    readonly property int space300: 24
+    readonly property int space400: 32
 
     // ── Shape ───────────────────────────────────────────────────────────────
     /// The desktop corner scale. Components map to roles:
@@ -599,6 +623,38 @@ QtObject {
 
     /// How far the nine-patch shadow reaches outside its plate.
     readonly property int shadowMargin: 48
+
+    // ── Width classes ───────────────────────────────────────────────────────
+    /// The M3 window-size classes (m3.material.io/foundations/desktop/layout):
+    /// compact < 600, medium 600–839, expanded 840–1199, large 1200–1599,
+    /// extra-large ≥ 1600. `bpExpanded` is the inspector's existing 840 dp
+    /// gate, which is exactly the medium → expanded boundary, so the panel
+    /// rules and the classes cannot drift apart.
+    readonly property int bpMedium: 600
+    readonly property int bpExpanded: 840
+    readonly property int bpLarge: 1200
+    readonly property int bpExtraLarge: 1600
+
+    /// The class a window width (dp) falls in: "compact", "medium",
+    /// "expanded", "large" or "extra-large".
+    function widthClass(w: real): string {
+        if (w >= theme.bpExtraLarge)
+            return "extra-large"
+        if (w >= theme.bpLarge)
+            return "large"
+        if (w >= theme.bpExpanded)
+            return "expanded"
+        if (w >= theme.bpMedium)
+            return "medium"
+        return "compact"
+    }
+
+    /// The density preference as one multiplier: compact 0.875, comfortable 1,
+    /// spacious 1.125. It scales the surfaces that are allowed to breathe —
+    /// list rows, menu rows, sidebar rows, grid tile padding — and never a
+    /// control height, because a pointer target below 24 dp is not a target.
+    readonly property real densityScale: ExplorerPrefs.density === "compact"
+        ? 0.875 : (ExplorerPrefs.density === "spacious" ? 1.125 : 1)
 
     // ── Colour helpers ──────────────────────────────────────────────────────
     /// Linear interpolation in sRGB. `t` is the weight of `a`.

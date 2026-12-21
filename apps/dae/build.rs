@@ -51,6 +51,11 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/ButtonGroup.qml", "qml/ButtonGroup.qml"),
     ("../../qml/M3Switch.qml", "qml/M3Switch.qml"),
     ("../../qml/M3Slider.qml", "qml/M3Slider.qml"),
+    // The shared chip and text field (docs/ui-redesign/m3-2026.md §A1, §A2)
+    // and the connected-fields group that hosts the field.
+    ("../../qml/M3Chip.qml", "qml/M3Chip.qml"),
+    ("../../qml/M3TextField.qml", "qml/M3TextField.qml"),
+    ("../../qml/M3FieldGroup.qml", "qml/M3FieldGroup.qml"),
     // The nine-patch shadow, one texture per theme (proposal §6.5).
     ("../../Assets/shadow-light.png", "qml/assets/shadow-light.png"),
     ("../../Assets/shadow-dark.png", "qml/assets/shadow-dark.png"),

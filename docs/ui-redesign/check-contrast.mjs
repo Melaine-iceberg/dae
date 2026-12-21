@@ -203,6 +203,21 @@ for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   console.log(`\n${name} — semantic text`);
   for (const role of ["danger", "warning", "success"]) check(`${role} / canvas`, t[role], t.canvas, 4.5);
 
+  // The shared chip and text field (m3-2026.md §A1, §A2). The chip's selected
+  // pair is the selection container measured above; what is new here is the
+  // field's own well (`surfaceContainer`, the `field` token) carrying the
+  // error line, the focus ring and the danger tone's container.
+  console.log(`\n${name} — M3 2026 chips and text fields`);
+  check("error / field", t.danger, t.field, 4.5);
+  check("accent / field (non-text ≥3)", t.accent, t.field, 3);
+  const errorContainer = name === "LIGHT" ? "#ffdad6" : "#8c1d18";
+  const errorContainerInk = readableInk(
+    errorContainer,
+    name === "LIGHT" ? "#410e0b" : "#ffdad6",
+  );
+  console.log(`  ${pad("error container", 34)} ${errorContainer}  ink ${errorContainerInk}`);
+  check("errorContainerInk / errorContainer ≥ 4.5", errorContainerInk, errorContainer, 4.5);
+
   console.log(`\n${name} — tag marks (non-text ≥3)`);
   const tags = name === "LIGHT" ? tagPaletteLight : tagPaletteDark;
   tags.forEach((colour, index) => check(`tag ${index + 1} / canvas`, colour, t.canvas, 3));
