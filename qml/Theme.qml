@@ -210,6 +210,13 @@ QtObject {
     /// plate (`Glass.qml`).
     readonly property color glassTint: dark ? Qt.rgba(0.125, 0.125, 0.125, 0.82)
                                             : Qt.rgba(1.0, 1.0, 1.0, 0.86)
+    /// Whether `Glass.qml` composes its frost through `shaders/glass.frag`
+    /// (one SDF pass) instead of the `maskGrab` texture plus a second
+    /// `MultiEffect`. Off until the two have been compared pixel for pixel in
+    /// light and dark at 100% and 150% DPR — see `docs/ui-redesign/m3-2026.md`
+    /// §C1. Flipping it costs nothing else: both paths share the grab and the
+    /// blur, so only the final mask differs.
+    readonly property bool glassShader: false
     /// The hairline edge of a glass plate.
     readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
                                             : Qt.rgba(0, 0, 0, 0.10)

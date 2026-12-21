@@ -78,6 +78,7 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/Sidebar.qml", "qml/Sidebar.qml"),
     ("../../qml/Glyph.qml", "qml/Glyph.qml"),
     ("../../qml/Glass.qml", "qml/Glass.qml"),
+    ("../../qml/ScrollField.qml", "qml/ScrollField.qml"),
     ("../../qml/material-marks.json", "qml/material-marks.json"),
     ("../../qml/SidebarTree.qml", "qml/SidebarTree.qml"),
     ("../../qml/OverviewView.qml", "qml/OverviewView.qml"),
@@ -952,7 +953,11 @@ fn run_tool(command: &mut Command) -> Result<(), String> {
 /// without the addon falls back to the `.qsb` committed next to the source, so
 /// a build never needs the addon — only the fallback copy can go stale, and
 /// only for the machines that cannot rebake it.
-const SHADERS: &[&str] = &["../../qml/shaders/shimmer.frag"];
+const SHADERS: &[&str] = &[
+    "../../qml/shaders/shimmer.frag",
+    "../../qml/shaders/glass.frag",
+    "../../qml/shaders/scrollfield.frag",
+];
 
 fn bake_shaders(out_dir: &Path, manifest: &Path) -> Vec<(String, String)> {
     println!("cargo:rerun-if-env-changed=DAE_QSB");

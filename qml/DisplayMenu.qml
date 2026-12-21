@@ -168,9 +168,11 @@ Menu {
 
     onRowTriggered: function (index) { root.choose(root.items[index]) }
 
-    /// The icon size is a continuous value, so it is a slider rather than
-    /// five radio rows at the foot of the panel: the rows above already carry
-    /// enough discrete ticks, and the band stays put while they scroll.
+    /// The icon size is a discrete choice over a range, so it is a scroll field
+    /// rather than five radio rows or a slider: the rows above already carry
+    /// enough discrete ticks, the band stays put while they scroll, and the
+    /// centre value can be typed directly. The field's own wheel handler takes
+    /// the wheel over the band, so the menu does not scroll under it.
     footer: Component {
         Item {
             implicitHeight: 30
@@ -191,14 +193,17 @@ Menu {
                     font.pixelSize: Theme.typeMicro
                 }
 
-                M3Slider {
-                    id: iconSlider
+                ScrollField {
+                    id: iconField
                     width: Math.max(80, parent.width - 120)
                     anchors.verticalCenter: parent.verticalCenter
-                    value: (ExplorerPrefs.iconSize - 24) / 72
-                    step: 1 / 72
+                    label: qsTr("图标大小")
+                    from: 24
+                    to: 96
+                    stepSize: 1
+                    value: ExplorerPrefs.iconSize
                     onMoved: function (value) {
-                        ExplorerPrefs.setNumber("iconSize", Math.round(24 + value * 72))
+                        ExplorerPrefs.setNumber("iconSize", value)
                     }
                 }
 
