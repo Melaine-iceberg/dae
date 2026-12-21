@@ -167,8 +167,13 @@ Item {
         visible: root.shaderActive
 
         property Item source: stripGrab
+        /// Screen and source footprints are separate: the strip wakes up to
+        /// three pitches wide so it can hold values beyond a narrow field,
+        /// while the cylinder is sized in the field's own device pixels.
         property real texWidth: root.width * root.dpr
         property real texHeight: root.height * root.dpr
+        property real sourceWidth: strip.width * root.dpr
+        property real sourceHeight: strip.height * root.dpr
         /// Wide enough that the strip's visible span stays on the cylinder's
         /// front face: beyond `radius` the `asin` has nothing to return.
         property real radius: root.width * root.dpr * 0.62

@@ -212,11 +212,12 @@ QtObject {
                                             : Qt.rgba(1.0, 1.0, 1.0, 0.86)
     /// Whether `Glass.qml` composes its frost through `shaders/glass.frag`
     /// (one SDF pass) instead of the `maskGrab` texture plus a second
-    /// `MultiEffect`. Off until the two have been compared pixel for pixel in
-    /// light and dark at 100% and 150% DPR — see `docs/ui-redesign/m3-2026.md`
-    /// §C1. Flipping it costs nothing else: both paths share the grab and the
-    /// blur, so only the final mask differs.
-    readonly property bool glassShader: false
+    /// `MultiEffect`. Verified against the old path in light and dark at 100%
+    /// and 150% DPR with `bench/glass-pixel-compare`: every pixel away from
+    /// the antialiased silhouette matches, and only a one-device-pixel edge
+    /// band differs because the SDF antialiases the rim. The old path stays
+    /// behind this flag as the rollback.
+    readonly property bool glassShader: true
     /// The hairline edge of a glass plate.
     readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
                                             : Qt.rgba(0, 0, 0, 0.10)

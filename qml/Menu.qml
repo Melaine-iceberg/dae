@@ -797,7 +797,8 @@ Item {
                 readonly property int quickHeight: quickBar.height
                 readonly property real desiredWidth: Math.min(
                     Math.max(80, root.anchorBounds.sw - 16),
-                    Math.max(list.naturalWidth, root.quickWidth))
+                    Math.max(list.naturalWidth, root.quickWidth,
+                             footerLoader.implicitWidth))
                 readonly property real desiredHeight: Math.min(
                     list.contentHeight + panel.topPadding + panel.bottomPadding
                         + menuContent.footerHeight + menuContent.headerHeight,

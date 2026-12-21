@@ -5,9 +5,9 @@ import QtQuick.Window
 // Exercises `ScrollField`'s inputs and renders the results as text, so the
 // behaviour is read back from a screenshot without a console.
 //
-// The shader is forced off (`shaderEnabled: false`) so this runs on a machine
-// with no GPU: the projection is the only thing that differs between the two
-// renderings, and every input path is shared by both.
+// The fallback (linear strip) is the default so the same assertions run on a
+// machine with no GPU. Pass `--shader` where `ShaderEffect` renders to exercise
+// the cylinder projection; the top-right status line shows whether it loaded.
 Window {
     id: win
 
@@ -18,6 +18,7 @@ Window {
 
     readonly property var args: Qt.application.arguments
     readonly property string shot: argument("--out", "out/field.png")
+    readonly property bool useShader: args.indexOf("--shader") >= 0
 
     function argument(name, fallback) {
         for (let index = 0; index + 1 < args.length; index += 1) {
@@ -38,8 +39,17 @@ Window {
         to: 96
         stepSize: 1
         value: 40
-        shaderEnabled: false
+        shaderEnabled: win.useShader
         onMoved: function (value) { win.note("moved", value) }
+    }
+
+    Text {
+        x: 300
+        y: 20
+        color: "#8fd18f"
+        font.pixelSize: 13
+        font.family: "Consolas"
+        text: "shaderActive=" + field.shaderActive
     }
 
     function note(what, value) {

@@ -388,7 +388,8 @@ Item {
             dragArmed = false
             dragStarted = true
             suppressClick = true
-            const paths = dragPaths
+            // As in the grid: snapshot before the list property is reset.
+            const paths = dragPaths.slice(0)
             dragPaths = []
             if (paths.length > 0)
                 pane.dragOutRequested(paths, modeFor(mouse.modifiers))

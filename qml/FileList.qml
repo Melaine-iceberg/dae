@@ -1579,7 +1579,9 @@ Item {
         root.dragArmed = false
         root.dragStarted = true
         root.suppressClick = true
-        const paths = root.dragPaths
+        // A `list<string>` property hands back its live JS sequence: assigning
+        // `[]` to reset it also empties this alias, so take a snapshot first.
+        const paths = root.dragPaths.slice(0)
         root.dragPaths = []
         if (paths.length > 0)
             root.startDrag(paths, root.dragOutMode(mouse.modifiers))
@@ -1653,6 +1655,33 @@ Item {
         return parent
     }
 
+    /// A drop URL arrives as a forward-slash path (`QUrl.toLocalFile()`),
+    /// while the model speaks native separators. Compare a canonical key so a
+    /// self-drop and a same-folder copy are refused on Windows too.
+    function dropPathKey(path: string): string {
+        let text = String(path)
+        if (text === "")
+            return ""
+        if (Qt.platform.os === "windows") {
+            text = text.replace(/\\/g, "/").toLowerCase()
+            if (text.startsWith("//?/"))
+                text = text.substring(4)
+        }
+        text = text.replace(/\/+$/, "")
+        return text === "" ? "/" : text
+    }
+
+    /// A folder cannot move or copy into a directory below itself, including
+    /// a target reached by spring-loading or a Miller column while dragging.
+    function isInside(path: string, ancestor: string): bool {
+        const childKey = root.dropPathKey(path)
+        const parentKey = root.dropPathKey(ancestor)
+        if (childKey === "" || parentKey === "" || childKey === parentKey)
+            return false
+        return parentKey === "/" ? childKey.startsWith("/")
+            : childKey.startsWith(parentKey + "/")
+    }
+
     /// A copy or move into the folder the sources already live in would only
     /// duplicate the rows on screen; a mixed batch still has something to
     /// transfer. A link drop into the same folder is a normal operation —
@@ -1660,11 +1689,13 @@ Item {
     function canDrop(paths: list<string>, destination: string, action: string): bool {
         if (paths.length === 0 || destination === "")
             return false
+        const destinationKey = root.dropPathKey(destination)
         let allHere = true
         for (let index = 0; index < paths.length; index += 1) {
-            if (paths[index] === destination)
+            if (root.dropPathKey(paths[index]) === destinationKey
+                    || root.isInside(destination, paths[index]))
                 return false
-            if (root.parentPath(paths[index]) !== destination)
+            if (root.dropPathKey(root.parentPath(paths[index])) !== destinationKey)
                 allHere = false
         }
         return action === "link" || !allHere
@@ -1707,14 +1738,17 @@ Item {
             return qsTr("无法识别拖入的项目")
         if (target === "")
             return qsTr("这里没有可放置的文件夹")
+        const targetKey = root.dropPathKey(target)
         for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
-            if (root.dropSourcePaths[index] === target)
+            if (root.dropPathKey(root.dropSourcePaths[index]) === targetKey)
                 return qsTr("不能放到自身")
+            if (root.isInside(target, root.dropSourcePaths[index]))
+                return qsTr("不能放到子文件夹中")
         }
         if (action !== "link") {
             let allHere = true
             for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
-                if (root.parentPath(root.dropSourcePaths[index]) !== target)
+                if (root.dropPathKey(root.parentPath(root.dropSourcePaths[index])) !== targetKey)
                     allHere = false
             }
             if (allHere)
@@ -4160,7 +4194,9 @@ Item {
         onExited: root.clearDrop()
 
         onDropped: function (drop) {
-            const paths = root.dropSourcePaths
+            // `clearDrop()` resets the `list<string>` property; snapshot first
+            // or the transfer/link below receives an emptied list.
+            const paths = root.dropSourcePaths.slice(0)
             const target = root.dropTargetPath
             const action = root.dropAction
             if (paths.length === 0 || target === "" || action === "") {

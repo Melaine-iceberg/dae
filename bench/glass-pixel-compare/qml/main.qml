@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Window
 
-// Drives `GlassProbe` through the four combinations C1 has to clear — light and
-// dark, 100% and 150% DPR — and writes one PNG per path per combination.
+// Drives `GlassProbe` through light and dark at whatever DPR this process was
+// started with, and writes one PNG per path per combination. The filename
+// carries the actual DPR, so running once at 100% and once at 150% produces the
+// four C1 cases.
 //
 // The two paths are rendered in sequence from the same window, never at once:
 // a live `ShaderEffectSource` grabs the whole scene, so having both plates
@@ -32,11 +34,10 @@ Window {
     // dark → the plate's veil and edge are dark-theme values; the probe itself
     // only renders the masked blur, so the theme shows up through `sceneColor`.
     readonly property var cases: [
-        { name: "light-100", dark: false, scale: 1.0 },
-        { name: "dark-100",  dark: true,  scale: 1.0 },
-        { name: "light-150", dark: false, scale: 1.5 },
-        { name: "dark-150",  dark: true,  scale: 1.5 }
+        { name: "light", dark: false },
+        { name: "dark",  dark: true }
     ]
+    readonly property string dprSuffix: String(Math.round(Screen.devicePixelRatio * 100))
 
     property int caseIndex: 0
     property int mode: 0
@@ -67,7 +68,7 @@ Window {
         if (root.phase === "settle") {
             root.phase = "grab"
             probe.grabToImage(function (result) {
-                const name = root.cases[root.caseIndex].name
+                const name = `${root.cases[root.caseIndex].name}-${root.dprSuffix}`
                 const path = root.mode === 0 ? "old" : "new"
                 result.saveToFile(`${root.outDir}/${name}-${path}.png`)
                 root.next()
@@ -84,12 +85,12 @@ Window {
             return
         }
         root.mode = 0
-        root.caseIndex += 1
-        if (root.caseIndex >= root.cases.length) {
+        if (root.caseIndex + 1 >= root.cases.length) {
             root.phase = "done"
             Qt.quit()
             return
         }
+        root.caseIndex += 1
         root.phase = "settle"
         ticker.restart()
     }

@@ -127,6 +127,24 @@ Item {
                             autoPaddingEnabled: false
                         }
 
+                        /// A `ShaderEffect` can only sample a texture provider
+                        /// (`ShaderEffectSource`, `Image`, a layered item), not
+                        /// a `MultiEffect` node directly: binding `blurred`
+                        /// itself compiles but reads transparent everywhere.
+                        /// The wrapper grabs the blurred result at device
+                        /// resolution for the SDF pass, like `grab` does for
+                        /// the scene.
+                        ShaderEffectSource {
+                            id: blurredTexture
+
+                            anchors.fill: parent
+                            sourceItem: blurred
+                            textureSize: Qt.size(Math.max(1, Math.ceil(offscreen.width * root.dpr)),
+                                                 Math.max(1, Math.ceil(offscreen.height * root.dpr)))
+                            live: true
+                            smooth: true
+                        }
+
                         ShaderEffectSource {
                             id: maskGrab
 
@@ -187,8 +205,8 @@ Item {
                             // Declared, not inherited: `ShaderEffect` has no
                             // built-in `source`, and an undeclared name would
                             // silently fail to reach the sampler.
-                            property Item source: blurred
-                            fragmentShader: Qt.resolvedUrl("../../qml/shaders/glass.frag.qsb")
+                            property variant source: blurredTexture
+                            fragmentShader: Qt.resolvedUrl("../../../qml/shaders/glass.frag.qsb")
 
                             property real texWidth: backdrop.width * root.dpr
                             property real texHeight: backdrop.height * root.dpr

@@ -29,9 +29,9 @@ import QtQuick.Effects
 // The final mask has two implementations behind `Theme.glassShader`: the
 // original `maskGrab` texture plus a second `MultiEffect`, and one
 // `ShaderEffect` (`shaders/glass.frag`) that derives the same coverage from a
-// rounded-rectangle SDF and adds the edge light and dither. `Theme.glassShader`
-// stays false until the two have been compared pixel for pixel, so switching is
-// a single flip with the old path intact.
+// rounded-rectangle SDF and adds the edge light and dither. The SDF path was
+// compared in `bench/glass-pixel-compare` and is now the default; the old path
+// stays intact behind the flag as the rollback.
 Item {
     id: root
 
@@ -179,6 +179,30 @@ Item {
                     autoPaddingEnabled: false
                     Accessible.ignored: true
                 }
+
+                /// A `ShaderEffect` samples a texture provider, not a
+                /// `MultiEffect` node directly: binding `blurred` itself
+                /// compiles but reads transparent everywhere. The wrapper
+                /// grabs the blurred output at device resolution for the SDF
+                /// pass. It is loaded only for that path, so the mask path
+                /// does not pay for an extra offscreen texture.
+                Loader {
+                    id: blurredTextureLoader
+
+                    anchors.fill: parent
+                    active: Theme.glassShader
+
+                    sourceComponent: ShaderEffectSource {
+                        anchors.fill: parent
+                        sourceItem: blurred
+                        live: true
+                        smooth: true
+                        textureSize: Qt.size(
+                            Math.max(1, Math.ceil(offscreen.width * root.dpr)),
+                            Math.max(1, Math.ceil(offscreen.height * root.dpr)))
+                        Accessible.ignored: true
+                    }
+                }
             }
 
             Item {
@@ -283,8 +307,9 @@ Item {
                     visible: Theme.glassShader
 
                     // `ShaderEffect` has no built-in `source`; declaring it is
-                    // what binds the texture to the shader's sampler.
-                    property Item source: blurred
+                    // what binds the texture to the shader's sampler. It has
+                    // to be the texture provider above, not the `MultiEffect`.
+                    property variant source: blurredTextureLoader.item
 
                     /// The expanded backdrop in device pixels. The shader works
                     /// in those, so the SDF's one-pixel transition is one device

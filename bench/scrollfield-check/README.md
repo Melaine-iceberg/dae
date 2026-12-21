@@ -5,16 +5,25 @@
 
 ## 怎么跑
 
-被测组件不在仓库里留副本（两份 `ScrollField.qml` 迟早会漂移），跑之前现拷：
+被测组件不在仓库里留副本（两份 `ScrollField.qml` 迟早会漂移），跑之前现拷
+组件和烘焙好的着色器：
 
 ```powershell
 $env:Path = "K:\Qt\6.12.1\msvc2022_64\bin;" + $env:Path
 cd K:\code\dae
+New-Item -ItemType Directory -Force bench\scrollfield-check\qml\shaders | Out-Null
 cp qml\ScrollField.qml bench\scrollfield-check\qml\ScrollField.qml
+cp qml\shaders\scrollfield.frag.qsb bench\scrollfield-check\qml\shaders\scrollfield.frag.qsb
+
+# 线性条回退（任何机器）
 qml.exe bench\scrollfield-check\qml\main.qml -- --out bench\scrollfield-check\out\field.png
+
+# 柱面着色器（需要 ShaderEffect 能渲染的 GPU 机器）
+qml.exe bench\scrollfield-check\qml\main.qml -- --out bench\scrollfield-check\out\field-shader.png --shader
 ```
 
-`out/field.png` 上半是字段本身，下半是断言结果。
+`out/field.png` 上半是字段本身，下半是断言结果；右上角 `shaderActive=`
+显示着色器是否真的加载（`--shader` 下应为 `true`，回退模式为 `false`）。
 
 ## 覆盖
 
@@ -36,18 +45,19 @@ qml.exe bench\scrollfield-check\qml\main.qml -- --out bench\scrollfield-check\ou
 
 | 文件 | 作用 |
 |---|---|
-| `qml/main.qml` | 逐项驱动并截图 |
+| `qml/main.qml` | 逐项驱动并截图；默认线性回退，`--shader` 开柱面 |
 | `qml/Theme.qml` + `qmldir` | `Theme` 的替身，只有 ScrollField 用到的 token |
 
 `Theme.qml` 是替身而非引入真实单例：真的 `qml/Theme.qml` 读 Rust 的
 `Appearance` / `Workspace`，脱离应用跑不起来。
 
-## 只验证了回退路径
+## 两种渲染都验过
 
-这里 `shaderEnabled: false`，跑的是**线性条**回退，不是柱面着色器。
-`scrollfield.frag` 在这台机器上渲染不出来（见
-[`../glass-pixel-compare/README.md`](../glass-pixel-compare/README.md) 的
-"已知限制"），所以柱面投影本身**未经目视验证**。
+- 默认：线性条回退（无 GPU 也能跑）。
+- `--shader`：`shaderActive=true`，柱面投影在 GPU 上实际渲染出来；两侧值
+  收窄变淡、中间选中值保持 1:1，外围 `sourceX` 越出条带纹理时透明而不
+  拉伸边缘像素。`DisplayMenu` 的图标大小 footer 也用同一个组件。
 
-这不影响断言的有效性：两条渲染路径共用同一份条带、同一个 `offset`、
-同一组输入处理，着色器只负责投影。柱面效果仍需在有 GPU 的机器上过目。
+着色器修复过的两处真机问题：反向 `smoothstep(1.0, edgeFade, …)` 在
+D3D11 上会让边缘保持不透明，以及只衰减 alpha 不衰减预乘 RGB 会让两侧
+文字发亮；现在用 `1.0 - smoothstep(edgeFade, 1.0, …)` 并对条带整体衰减。

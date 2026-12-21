@@ -103,7 +103,10 @@ Item {
         dragArmed = false
         dragStarted = true
         suppressClick = true
-        const paths = dragPaths
+        // Snapshot the live `list<string>` before resetting it: assigning `[]`
+        // to the property also empties an alias, which made every tile drag
+        // hand an empty path list to the native drag.
+        const paths = dragPaths.slice(0)
         dragPaths = []
         if (paths.length > 0)
             root.dragOutRequested(paths, root.dragOutMode(mouse.modifiers))

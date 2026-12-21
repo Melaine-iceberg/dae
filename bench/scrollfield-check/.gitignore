@@ -2,3 +2,4 @@
 # test is copied in from qml/ so the two can never drift apart.
 out/
 qml/ScrollField.qml
+qml/shaders/
