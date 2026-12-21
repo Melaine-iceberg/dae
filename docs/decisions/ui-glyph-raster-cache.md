@@ -1,6 +1,6 @@
 # 界面字形改走 C++ 栅格缓存
 
-> 日期：2026-11-15 · 状态：已实施（Windows 本机验证，DPR 1；macOS/Linux 未跑）
+> 日期：2026-11-15 · 状态：已实施（Windows 本机验证，DPR 1；macOS/Linux 未跑）；2026-12-21 补记 PathSvg 圆弧实测
 > 相关：`qml/Glyph.qml`、`qml/solar-marks.json`、`crates/dae-qt/cpp/solar_marks.cpp`、
 > `crates/dae-qt/cpp/image_provider.cpp`、`crates/dae-qt/src/icons.rs`、
 > `docs/ui-redesign/proposal.md` §6.3.1、§12.3、§12.7
@@ -53,13 +53,26 @@
 
 ## 为什么不选别的
 
-- **`Shape` + `PathSvg`**：proposal §12.3 已把它列为「需实测」，`PathSvg` 对 `A` 圆弧与
-  自交填充规则没有逐命令的官方承诺；comparison 的代价是每个标记一个场景图节点，而这里
-  要的只是「二十行共用一张纹理」。
+- **`Shape` + `PathSvg`**：`A` 圆弧已于 2026-12-21 实测通过（见下）；自交填充规则与
+  描边补偿仍未确认，而且 comparison 的代价是每个标记一个场景图节点，而这里要的只是
+  「二十行共用一张纹理」。
 - **`VectorImage`（6.8+）**：没有官方染色 API，官方文档也建议固定尺寸图标走栅格化。
 - **QtSvg 模块**：要把 65 份路径包成 SVG 文档，并给构建链（本机 + 三个 CI 工作流）加一个
   Qt 模块；收益只是「可以用工具看单个图标」。
 - **继续每图标一个 Canvas**：正是 §12.3 要清掉的东西，且悬停换色会重绘。
+
+## 2026-12-21 补充：PathSvg 的 A 圆弧已实测
+
+`bench/pathsvg-arc-check` 在 Qt 6.12.1 / Windows D3D11 上用同一份几何分别跑
+`Shape.CurveRenderer` 与 `Shape.GeometryRenderer`，覆盖绝对 `A`、相对 `a`、不同
+`rx/ry`、圆角矩形，以及 Solar 线性 user 路径的 24 网格肩部。100% 与 150% 两轮
+均 `PASS`：面积误差 < 1%，包围盒与 17 个内外/描边采样点全部命中。proposal §13.4
+的「PathSvg 圆弧」一项据此关闭。
+
+这只解除 `PathSvg` 不支持圆弧的风险。自交路径的 `Winding` / `OddEven` 填充规则、
+8–16 dp 下 1.2 设备像素的描边补偿，以及每个图标一个场景图节点相对共享栅格纹理的
+显存和帧时间成本仍未测。因此本决策不变：界面字形继续走栅格缓存，`Shape` 路线保留
+为备选。
 
 ## 边界
 

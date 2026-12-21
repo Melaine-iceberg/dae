@@ -153,7 +153,7 @@ app.
 | `cargo test -p dae-qt --lib` | The bridge under test (models, appearance, logging, platform reads) |
 | `cargo test -p dae-core --lib` | The domain: filesystem backends, archives, terminal, the update engine |
 | `bun run test:rust` / `test:rust:setup` | The whole workspace through cargo-nextest |
-| `bun run lint:qml` | `qmllint` over `qml/` (needs Qt's `bin/` on `PATH`) |
+| `bun run lint:qml` | Every QML source through the build-time `qmllint` gate (`scripts/lint-qml.mjs` runs `DAE_QML_LINT=1 cargo check -p dae-app`; resolves Qt through `QMAKE`/Qt's tools) |
 | `bun run a11y:audit` | Every QML control must carry an accessible name (`scripts/a11y-audit.mjs`) |
 | `bun run pack:msix` | Windows: builds the Qt shell, deploys Qt with `windeployqt`, packs the tree as MSIX (`scripts/pack-msix.ps1`) |
 | `bun run verify:msix` | Windows: installs a `.msix` and checks the launch, `dae://` and upgrade legs (`scripts/msix-verify.ps1`; `-InspectOnly` reads the manifest and changes nothing) |
