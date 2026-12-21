@@ -23,6 +23,7 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QVariantAnimation>
+#include <QVector>
 
 #include <QtQml/qqml.h>
 
@@ -285,6 +286,81 @@ private:
     QVariantAnimation m_anim;
 };
 
+/// One scene-graph node painting the visible selected-row plates of a
+/// `ListView`. It is the optional P6 GPU path: instead of each recycled
+/// delegate holding a QML `Rectangle` for its selection background, this item
+/// is parented to `list.contentItem`, reads the visible delegates' selection
+/// flags on the GUI thread in `refresh()`, merges contiguous selected rows
+/// into rounded runs and uploads one vertex-colour mesh per frame. Text,
+/// icons, hover, drag and rename stay in the QML delegates, so accessibility
+/// and hit testing do not move.
+class RowSelectionLayerItem : public QQuickItem
+{
+    Q_OBJECT
+    Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY colorChanged)
+    Q_PROPERTY(qreal radius READ radius WRITE setRadius NOTIFY radiusChanged)
+    Q_PROPERTY(qreal horizontalInset READ horizontalInset WRITE setHorizontalInset NOTIFY horizontalInsetChanged)
+    Q_PROPERTY(qreal verticalInset READ verticalInset WRITE setVerticalInset NOTIFY verticalInsetChanged)
+    Q_PROPERTY(qreal bleed READ bleed WRITE setBleed NOTIFY bleedChanged)
+    Q_PROPERTY(qreal pixelRatio READ pixelRatio WRITE setPixelRatio NOTIFY pixelRatioChanged)
+
+public:
+    explicit RowSelectionLayerItem(QQuickItem *parent = nullptr);
+
+    QColor color() const { return m_color; }
+    void setColor(const QColor &color);
+    qreal radius() const { return m_radius; }
+    void setRadius(qreal radius);
+    qreal horizontalInset() const { return m_horizontalInset; }
+    void setHorizontalInset(qreal inset);
+    qreal verticalInset() const { return m_verticalInset; }
+    void setVerticalInset(qreal inset);
+    qreal bleed() const { return m_bleed; }
+    void setBleed(qreal bleed);
+    qreal pixelRatio() const { return m_pixelRatio; }
+    void setPixelRatio(qreal ratio);
+
+    /// Rebuild the visible selected-row runs from the parent content item's
+    /// delegate children. Called by QML when the model, selection, viewport
+    /// geometry or scroll offset changes.
+    Q_INVOKABLE void refresh();
+
+signals:
+    void colorChanged();
+    void radiusChanged();
+    void horizontalInsetChanged();
+    void verticalInsetChanged();
+    void bleedChanged();
+    void pixelRatioChanged();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
+    void componentComplete() override;
+
+private:
+    struct Run
+    {
+        qreal left = 0;
+        qreal top = 0;
+        qreal right = 0;
+        qreal bottom = 0;
+        qreal topLeftRadius = 0;
+        qreal topRightRadius = 0;
+        qreal bottomRightRadius = 0;
+        qreal bottomLeftRadius = 0;
+        qreal bottomBase = 0;
+        bool nextSelected = false;
+    };
+
+    QColor m_color = QColor("#294a5c");
+    qreal m_radius = 8;
+    qreal m_horizontalInset = 6;
+    qreal m_verticalInset = 1;
+    qreal m_bleed = 1;
+    qreal m_pixelRatio = 1;
+    QVector<Run> m_runs;
+};
+
 inline void dae_qt_register_m3_items()
 {
     qmlRegisterType<M3ProgressItem>("dae.m3", 1, 0, "ProgressIndicator");
@@ -292,6 +368,7 @@ inline void dae_qt_register_m3_items()
     qmlRegisterType<ChromeTabShape>("dae.m3", 1, 0, "ChromeTabShape");
     qmlRegisterType<InkRippleItem>("dae.m3", 1, 0, "InkRippleEffect");
     qmlRegisterType<ChromeSpinnerItem>("dae.m3", 1, 0, "ChromeSpinner");
+    qmlRegisterType<RowSelectionLayerItem>("dae.m3", 1, 0, "RowSelectionLayer");
 }
 
 } // namespace dae_qt

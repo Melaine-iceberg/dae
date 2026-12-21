@@ -202,6 +202,13 @@ Work is judged by measurement, and
 what was run, the numbers behind each one, and the conditions that would reopen
 a decision. Measure before changing anything.
 
+Text rendering, bundled fonts, and device-pixel behaviour are recorded in
+[`docs/decisions/platform-performance.md`](docs/decisions/platform-performance.md):
+Windows defaults to `NativeTextRendering` with `PreferVerticalHinting`
+(`DAE_TEXT_RENDER=qt` reverts it), fonts ship inside the binary, and the
+four-DPR pixel audit and optional row-selection GPU layer live under
+`bench/text-render-check` and `bench/pixel-audit`.
+
 Two build-time optimisations sit on top of the release profile: LLVM IR PGO and,
 on Linux, a post-link pass with LLVM BOLT. The cxx-qt C++ bridge joins the
 profile where the compiler is clang with rustc's LLVM major; prebuilt Qt itself

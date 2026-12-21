@@ -1103,4 +1103,252 @@ QSGNode *ChromeSpinnerItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDat
     return updateMeshNode(oldNode, mesh);
 }
 
+
+// ── RowSelectionLayerItem ──────────────────────────────────────────────────
+//
+// One rounded-rectangle mesh per merged selection run, drawn behind the QML
+// delegates in `list.contentItem`. Corners are feathered by one device pixel
+// with the same inner-solid / outer-transparent vertex ring the M3 indicators
+// use, so the plate stays smooth at fractional DPRs without a shader pass.
+
+namespace {
+
+constexpr int RoundedRingSegments = 8;
+
+void featheredRoundedRect(Mesh &mesh,
+                          qreal left, qreal top, qreal right, qreal bottom,
+                          qreal topLeft, qreal topRight,
+                          qreal bottomRight, qreal bottomLeft,
+                          const QColor &color, qreal feather)
+{
+    const qreal width = right - left;
+    const qreal height = bottom - top;
+    if (width <= 0.0 || height <= 0.0)
+        return;
+    const qreal maxRadius = qMin(width, height) * 0.5;
+    topLeft = qBound(0.0, topLeft, maxRadius);
+    topRight = qBound(0.0, topRight, maxRadius);
+    bottomRight = qBound(0.0, bottomRight, maxRadius);
+    bottomLeft = qBound(0.0, bottomLeft, maxRadius);
+
+    const qreal inset = qBound(0.0, feather, qMin(width, height) * 0.5);
+    const qreal innerLeft = left + inset;
+    const qreal innerTop = top + inset;
+    const qreal innerRight = right - inset;
+    const qreal innerBottom = bottom - inset;
+
+    auto ring = [&](qreal l, qreal t, qreal r, qreal b,
+                    qreal tl, qreal tr, qreal br, qreal bl,
+                    qreal alpha) {
+        QVector<int> vertices;
+        vertices.reserve(4 * (RoundedRingSegments + 1));
+        const struct { qreal cx, cy, radius, start, end; } corners[4] = {
+            { l + tl, t + tl, qMax(qreal(0), tl), 180.0, 270.0 },
+            { r - tr, t + tr, qMax(qreal(0), tr), 270.0, 360.0 },
+            { r - br, b - br, qMax(qreal(0), br), 0.0, 90.0 },
+            { l + bl, b - bl, qMax(qreal(0), bl), 90.0, 180.0 },
+        };
+        for (const auto &corner : corners) {
+            for (int i = 0; i <= RoundedRingSegments; ++i) {
+                const qreal angle = (corner.start
+                    + (corner.end - corner.start) * qreal(i) / RoundedRingSegments)
+                    * M_PI / 180.0;
+                const qreal x = corner.cx + std::cos(angle) * corner.radius;
+                const qreal y = corner.cy + std::sin(angle) * corner.radius;
+                vertices << mesh.vert(x, y, color, alpha);
+            }
+        }
+        return vertices;
+    };
+
+    const qreal innerTopLeft = qMax(qreal(0), topLeft - inset);
+    const qreal innerTopRight = qMax(qreal(0), topRight - inset);
+    const qreal innerBottomRight = qMax(qreal(0), bottomRight - inset);
+    const qreal innerBottomLeft = qMax(qreal(0), bottomLeft - inset);
+
+    const int center = mesh.vert((innerLeft + innerRight) * 0.5,
+                                 (innerTop + innerBottom) * 0.5, color);
+    const QVector<int> inner = ring(innerLeft, innerTop, innerRight, innerBottom,
+                                    innerTopLeft, innerTopRight,
+                                    innerBottomRight, innerBottomLeft, 1.0);
+    const QVector<int> outer = ring(left, top, right, bottom,
+                                    topLeft, topRight, bottomRight, bottomLeft, 0.0);
+    const int count = inner.size();
+    for (int i = 0; i < count; ++i) {
+        const int j = (i + 1) % count;
+        mesh.tri(center, inner[i], inner[j]);
+        mesh.quad(inner[i], outer[i], outer[j], inner[j]);
+    }
+}
+
+} // namespace
+
+RowSelectionLayerItem::RowSelectionLayerItem(QQuickItem *parent)
+    : QQuickItem(parent)
+{
+    setFlag(ItemHasContents, true);
+    setAcceptedMouseButtons(Qt::NoButton);
+}
+
+void RowSelectionLayerItem::setColor(const QColor &color)
+{
+    if (m_color == color)
+        return;
+    m_color = color;
+    emit colorChanged();
+    update();
+}
+
+void RowSelectionLayerItem::setRadius(qreal radius)
+{
+    radius = qMax(qreal(0), radius);
+    if (qFuzzyCompare(m_radius, radius))
+        return;
+    m_radius = radius;
+    emit radiusChanged();
+    refresh();
+}
+
+void RowSelectionLayerItem::setHorizontalInset(qreal inset)
+{
+    if (qFuzzyCompare(m_horizontalInset, inset))
+        return;
+    m_horizontalInset = inset;
+    emit horizontalInsetChanged();
+    refresh();
+}
+
+void RowSelectionLayerItem::setVerticalInset(qreal inset)
+{
+    if (qFuzzyCompare(m_verticalInset, inset))
+        return;
+    m_verticalInset = inset;
+    emit verticalInsetChanged();
+    refresh();
+}
+
+void RowSelectionLayerItem::setBleed(qreal bleed)
+{
+    bleed = qMax(qreal(0), bleed);
+    if (qFuzzyCompare(m_bleed, bleed))
+        return;
+    m_bleed = bleed;
+    emit bleedChanged();
+    refresh();
+}
+
+void RowSelectionLayerItem::setPixelRatio(qreal ratio)
+{
+    ratio = qMax(qreal(1), ratio);
+    if (qFuzzyCompare(m_pixelRatio, ratio))
+        return;
+    m_pixelRatio = ratio;
+    emit pixelRatioChanged();
+    update();
+}
+
+void RowSelectionLayerItem::componentComplete()
+{
+    QQuickItem::componentComplete();
+    refresh();
+}
+
+void RowSelectionLayerItem::refresh()
+{
+    if (!isVisible() || !parentItem()) {
+        if (!m_runs.isEmpty()) {
+            m_runs.clear();
+            update();
+        }
+        return;
+    }
+
+    struct Row {
+        qreal x, y, width, height;
+        bool previousSelected;
+        bool nextSelected;
+    };
+    QVector<Row> rows;
+    const QList<QQuickItem *> children = parentItem()->childItems();
+    for (QQuickItem *child : children) {
+        if (child == this || !child->isVisible()
+            || child->width() <= 0 || child->height() <= 0)
+            continue;
+        const QMetaObject *meta = child->metaObject();
+        if (meta->indexOfProperty("selected") < 0
+            || !child->property("selected").toBool())
+            continue;
+        // A drag target keeps its own QML plate: its fill and 2 dp focus ring
+        // are transient states that stay in the delegate.
+        if (meta->indexOfProperty("dropTarget") >= 0
+            && child->property("dropTarget").toBool())
+            continue;
+        const bool previous = meta->indexOfProperty("previousSelected") >= 0
+            && child->property("previousSelected").toBool();
+        const bool next = meta->indexOfProperty("nextSelected") >= 0
+            && child->property("nextSelected").toBool();
+        rows.append({ child->x(), child->y(), child->width(), child->height(),
+                      previous, next });
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const Row &a, const Row &b) { return a.y < b.y; });
+
+    QVector<Run> runs;
+    runs.reserve(rows.size());
+    for (const Row &row : rows) {
+        const qreal left = row.x + m_horizontalInset;
+        const qreal right = row.x + row.width - m_horizontalInset;
+        if (right <= left)
+            continue;
+        const qreal top = row.y + (row.previousSelected ? -m_bleed : m_verticalInset);
+        const qreal bottom = row.y + row.height
+            - (row.nextSelected ? -m_bleed : m_verticalInset);
+        if (!runs.isEmpty()) {
+            Run &last = runs.last();
+            if (last.nextSelected && row.previousSelected
+                && qAbs(row.y - last.bottomBase) < 0.01
+                && qAbs(left - last.left) < 0.01
+                && qAbs(right - last.right) < 0.01) {
+                last.bottom = bottom;
+                last.bottomBase = row.y + row.height;
+                last.bottomLeftRadius = last.bottomRightRadius
+                    = row.nextSelected ? 0.0 : m_radius;
+                last.nextSelected = row.nextSelected;
+                continue;
+            }
+        }
+        Run run;
+        run.left = left;
+        run.top = top;
+        run.right = right;
+        run.bottom = bottom;
+        run.topLeftRadius = run.topRightRadius
+            = row.previousSelected ? 0.0 : m_radius;
+        run.bottomLeftRadius = run.bottomRightRadius
+            = row.nextSelected ? 0.0 : m_radius;
+        run.bottomBase = row.y + row.height;
+        run.nextSelected = row.nextSelected;
+        runs.append(run);
+    }
+    m_runs = runs;
+    update();
+}
+
+QSGNode *RowSelectionLayerItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
+{
+    if (m_runs.isEmpty()) {
+        delete oldNode;
+        return nullptr;
+    }
+    const qreal feather = 1.0 / qMax(qreal(1), m_pixelRatio);
+    Mesh mesh;
+    for (const Run &run : m_runs) {
+        featheredRoundedRect(mesh, run.left, run.top, run.right, run.bottom,
+                             run.topLeftRadius, run.topRightRadius,
+                             run.bottomRightRadius, run.bottomLeftRadius,
+                             m_color, feather);
+    }
+    return updateMeshNode(oldNode, mesh);
+}
+
 } // namespace dae_qt

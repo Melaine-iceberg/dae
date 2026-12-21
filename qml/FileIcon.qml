@@ -30,7 +30,11 @@ Item {
     /// The family mark. Defaults to `Theme.fileColor(category)`.
     property color tint: Theme.fileColor(category)
 
-    readonly property int pixelEdge: Math.max(12, Math.round(edge * dpr))
+    /// Ceil, not round: at 125 % an 18 dp row icon is 22.5 px, and the raster
+    /// has to cover the full 23 px device box. Drawing it at 23 px instead of
+    /// stretching it over 22.5 px keeps the outline on the pixel grid.
+    readonly property int pixelEdge: Math.max(12, Math.ceil(edge * dpr))
+    readonly property real pixelSize: glyph.pixelEdge / Math.max(1, glyph.dpr)
 
     /// The sidebar mark for one of the seven well-known directories. Below
     /// 24 dp the folder is too small to hold a second shape (§6.3.2).
@@ -58,16 +62,17 @@ Item {
     implicitHeight: edge
 
     Image {
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: glyph.pixelSize
+        height: glyph.pixelSize
         source: "image://fileglyph/" + glyph.category
                 + "?size=" + glyph.pixelEdge
                 + "&ink=" + glyph.hex(glyph.outline)
                 + "&fc=" + glyph.hex(glyph.tint)
         sourceSize.width: glyph.pixelEdge
         sourceSize.height: glyph.pixelEdge
-        /// Stretch, not Pad: the raster is `edge * dpr` pixels, and Pad would
-        /// draw it at that many device-independent pixels, clipped to the
-        /// 18 dp box. Stretch maps the raster exactly onto the item.
+        /// The raster is an integer `pixelEdge` and the box is its exact
+        /// `pixelEdge / dpr` size, so Stretch is 1:1 on the device grid.
         fillMode: Image.Stretch
         smooth: true
         cache: true

@@ -398,12 +398,26 @@ $target = Join-Path $env:USERPROFILE 'Documents'
 $link = 'dae://?path=' + [uri]::EscapeDataString($target)
 Write-Host "  opening $link"
 Start-Process $link
-Start-Sleep -Seconds 3
-$instances = @(Get-Process -Name dae -ErrorAction SilentlyContinue)
-# A second process would mean the forwarded launch did not reach the owner, and
-# two file managers would be fighting over the same window.
+# The protocol launch starts a short-lived dae.exe that forwards to the owner
+# and exits. Explorer also activates the package's `-ExplorerCommand`
+# ExeServer for its context menu, and that COM host is a dae.exe with no
+# window that stays alive independently of the shell. Count only shell
+# processes (neither -ExplorerCommand nor an elevated job) and wait for the
+# launcher to finish forwarding.
+$shellProcesses = @()
+$deadline = (Get-Date).AddSeconds(6)
+do {
+  Start-Sleep -Milliseconds 250
+  $shellProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'dae.exe'" |
+    Where-Object {
+      $_.CommandLine -notmatch '(^|\s)-ExplorerCommand(\s|$)' -and
+        $_.CommandLine -notmatch '(^|\s)--elevated-job(\s|$)'
+    })
+} while ($shellProcesses.Count -gt 1 -and (Get-Date) -lt $deadline)
+# A second shell process would mean the forwarded launch did not reach the
+# owner, and two file managers would be fighting over the same window.
 Write-Check 'the deep link went to the running instance' `
-  ($instances.Count -eq 1) ("{0} process(es)" -f $instances.Count)
+  ($shellProcesses.Count -eq 1) ("{0} shell process(es)" -f $shellProcesses.Count)
 
 $command = $null
 try {

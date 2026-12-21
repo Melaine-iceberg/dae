@@ -142,6 +142,10 @@ struct StoredPrefs {
     /// background worker. Off by default (~20% more process CPU for only a
     /// small wall-clock gain); applies to directories loaded afterwards.
     lazy_metadata: bool,
+    /// Paint selected list rows with one scene-graph vertex-colour layer
+    /// instead of one QML `Rectangle` per recycled delegate (P6 optional GPU
+    /// path). Off by default; the QML plate remains the fallback.
+    gpu_row_layer: bool,
 }
 
 impl Default for StoredPrefs {
@@ -205,6 +209,7 @@ impl Default for StoredPrefs {
             saved_searches: Vec::new(),
             vulkan_rhi: false,
             lazy_metadata: false,
+            gpu_row_layer: false,
         }
     }
 }
@@ -293,6 +298,7 @@ impl StoredPrefs {
         boolean("restoreSession", &mut self.restore_session);
         boolean("vulkanRhi", &mut self.vulkan_rhi);
         boolean("lazyMetadata", &mut self.lazy_metadata);
+        boolean("gpuRowLayer", &mut self.gpu_row_layer);
         if let Some(value) = fields.get("hiddenHomeSections") {
             self.hidden_home_sections = (*value).to_owned();
         }
@@ -395,6 +401,7 @@ impl StoredPrefs {
         write(&mut out, "restoreSession", bool_text(self.restore_session));
         write(&mut out, "vulkanRhi", bool_text(self.vulkan_rhi));
         write(&mut out, "lazyMetadata", bool_text(self.lazy_metadata));
+        write(&mut out, "gpuRowLayer", bool_text(self.gpu_row_layer));
         write(&mut out, "hiddenHomeSections", &self.hidden_home_sections);
         write(
             &mut out,
@@ -717,6 +724,7 @@ pub struct ExplorerPrefs {
     restore_session: bool,
     vulkan_rhi: bool,
     lazy_metadata: bool,
+    gpu_row_layer: bool,
     hidden_home_sections: String,
     folded_sidebar_sections: String,
     split_enabled: bool,
@@ -784,6 +792,7 @@ impl ExplorerPrefs {
             restore_session: prefs.restore_session,
             vulkan_rhi: prefs.vulkan_rhi,
             lazy_metadata: prefs.lazy_metadata,
+            gpu_row_layer: prefs.gpu_row_layer,
             hidden_home_sections: String::from(prefs.hidden_home_sections.as_str()),
             folded_sidebar_sections: String::from(
                 prefs.folded_sidebar_sections.as_str(),
@@ -852,6 +861,7 @@ impl ExplorerPrefs {
             restore_session: self.restore_session,
             vulkan_rhi: self.vulkan_rhi,
             lazy_metadata: self.lazy_metadata,
+            gpu_row_layer: self.gpu_row_layer,
             hidden_home_sections: self.hidden_home_sections.clone(),
             folded_sidebar_sections: self.folded_sidebar_sections.clone(),
             split_enabled: self.split_enabled,
@@ -1023,6 +1033,7 @@ impl ExplorerPrefs {
         set_restore_session(bool) => restore_session, restore_session_changed;
         set_vulkan_rhi(bool) => vulkan_rhi, vulkan_rhi_changed;
         set_lazy_metadata(bool) => lazy_metadata, lazy_metadata_changed;
+        set_gpu_row_layer(bool) => gpu_row_layer, gpu_row_layer_changed;
         set_hidden_home_sections(String) => hidden_home_sections, hidden_home_sections_changed;
         set_folded_sidebar_sections(String) => folded_sidebar_sections, folded_sidebar_sections_changed;
         set_split_enabled(bool) => split_enabled, split_enabled_changed;
@@ -1144,6 +1155,11 @@ impl ExplorerPrefs {
         "lazyMetadata",
         Member = lazy_metadata,
         Notify = lazy_metadata_changed
+    );
+    qproperty!(
+        "gpuRowLayer",
+        Member = gpu_row_layer,
+        Notify = gpu_row_layer_changed
     );
     qproperty!(
         "hiddenHomeSections",
@@ -1327,6 +1343,8 @@ impl ExplorerPrefs {
     fn vulkan_rhi_changed(&mut self);
     #[qsignal]
     fn lazy_metadata_changed(&mut self);
+    #[qsignal]
+    fn gpu_row_layer_changed(&mut self);
     #[qsignal]
     fn hidden_home_sections_changed(&mut self);
     #[qsignal]
@@ -1890,6 +1908,13 @@ impl ExplorerPrefs {
                 self.set_lazy_metadata(value);
                 true
             }
+            "gpuRowLayer" => {
+                if self.gpu_row_layer == value {
+                    return;
+                }
+                self.set_gpu_row_layer(value);
+                true
+            }
             "singleClickOpen" => {
                 if self.single_click_open == value {
                     return;
@@ -2079,6 +2104,7 @@ mod tests {
         assert_eq!(prefs.icon_size, 38);
         assert!(!prefs.vulkan_rhi, "Vulkan RHI is opt-in");
         assert!(!prefs.lazy_metadata, "lazy metadata is opt-in");
+        assert!(!prefs.gpu_row_layer, "the GPU row layer is opt-in");
     }
 
     #[test]

@@ -43,6 +43,12 @@ inline void dae_qt_enable_alpha(bool translucent)
 }
 ```
 
+> 2026-12-21 注：P6 起 `dae_qt_enable_alpha()` 里的文本渲染类型改由
+> `dae_text_render_native()` 选择：Windows 默认 `NativeTextRendering` +
+> `PreferVerticalHinting`，Linux/macOS 仍保持 `QtTextRendering`，
+> `DAE_TEXT_RENDER=qt` 可回退。见
+> [`platform-performance.md`](platform-performance.md)。
+
 `window.rs::alpha_buffer_needed()`：
 
 - `DAE_ALPHA_BUFFER` 显式设置时以它为准（A/B 入口）；

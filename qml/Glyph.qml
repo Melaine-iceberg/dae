@@ -52,13 +52,18 @@ Item {
     implicitHeight: 16
 
     /// The raster is asked for at the item's own size times the ratio the
-    /// screen is running at, so a 12 dp chevron on a 150 % display is 18
-    /// device pixels rather than a stretched 12.
+    /// screen is running at, rounded **up** so the device-pixel box always
+    /// covers the logical footprint (18 dp at 125 % is 22.5 px → 23 px). The
+    /// Image below is then drawn at exactly `pixelEdge / dpr` dp — an integer
+    /// number of device pixels — instead of stretching 23 px into 22.5 px.
     readonly property int pixelEdge: Math.max(8,
-        Math.round(Math.max(1, width) * root.dpr))
+        Math.ceil(Math.max(1, width) * root.dpr))
+    readonly property real pixelSize: root.pixelEdge / Math.max(1, root.dpr)
 
     Image {
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: root.pixelSize
+        height: root.pixelSize
         /// A row with no mark passes an empty kind (the command palette's file
         /// results, a chip without one). Nothing is asked of the provider then:
         /// the old canvas simply did not draw, and a transparent raster would

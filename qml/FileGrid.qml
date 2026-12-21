@@ -232,10 +232,10 @@ Item {
     /// the grid's geometry, so they are built once per category here.
     readonly property int glyphEdge: Math.max(32,
         Math.min(56, Math.round(root.thumbWidth * 0.7)))
-    readonly property int glyphPixelEdge: Math.max(12, Math.round(glyphEdge * dpr))
+    readonly property int glyphPixelEdge: Math.max(12, Math.ceil(glyphEdge * dpr))
     readonly property int glyphMarkSize: Math.round(glyphEdge * 0.45)
     readonly property int glyphMarkPixelEdge: Math.max(8,
-        Math.round(glyphMarkSize * dpr))
+        Math.ceil(glyphMarkSize * dpr))
     property var glyphUrlCache: ({})
     property var glyphMarkUrlCache: ({})
 
@@ -791,8 +791,8 @@ Item {
                 Image {
                     anchors.centerIn: parent
                     visible: !cell.showImage
-                    width: root.glyphEdge
-                    height: root.glyphEdge
+                    width: root.glyphPixelEdge / Math.max(1, root.dpr)
+                    height: width
                     source: root.fileGlyphUrl(cell.isDir ? "folder" : cell.category)
                     sourceSize.width: root.glyphPixelEdge
                     sourceSize.height: root.glyphPixelEdge
@@ -804,8 +804,8 @@ Item {
 
                     Loader {
                         anchors.centerIn: parent
-                        width: root.glyphMarkSize
-                        height: root.glyphMarkSize
+                        width: root.glyphMarkPixelEdge / Math.max(1, root.dpr)
+                        height: width
                         property string markKind: cell.knownFolder
                         active: cell.knownFolder !== ""
                         visible: active

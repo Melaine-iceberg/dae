@@ -740,8 +740,8 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 
 | 项           | 做法                                                                                                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 字体         | 自带 Mona Sans VF / Mona Sans Mono VF，中文回落系统（§6.2）                                                                                                                                                                            |
-| 文本渲染方式 | 显式 `QQuickWindow::setTextRenderType(QQuickWindow::NativeRendering)`，让 Windows 走 DirectWrite、Linux 走 FreeType；辅以 `font.hintingPreference: PreferVerticalHinting`（**只在 NativeRendering 下有效**，Qt 文档核实） |
+| 字体         | 自带 Google Sans Flex / Google Sans Code + Symbols Nerd Font Mono，中文回落系统（§6.2；P6 实测见 [`platform-performance.md`](../decisions/platform-performance.md)） |
+| 文本渲染方式 | `NativeRendering` + `PreferVerticalHinting`：Windows 已默认（DirectWrite）；Linux/macOS 待各自真机 A/B 后在 `window.h::dae_text_render_native()` 打开（**PreferVerticalHinting 只在 NativeRendering 下有效**，Qt 文档核实；`DAE_TEXT_RENDER=qt` 可回退） |
 | 文字大小     | 三档 11/12/13 + 标题 15，纯整数像素                                                                                                                                                                                       |
 | 线条         | 1 设备像素（§6.4.3）                                                                                                                                                                                                      |
 | 图标         | 同一份几何按 DPR 栅格缓存（§12.3）                                                                                                                                                                                        |
@@ -959,7 +959,8 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 ### 12.4 文字
 
 - `QQuickWindow::setTextRenderType(NativeRendering)`，配合 `font.hintingPreference: PreferVerticalHinting`。理由：QtRendering 是距离场字形，小字号在 100% 缩放下发虚；NativeRendering 在 Windows 走 DirectWrite、Linux 走 FreeType，最接近用户在编辑器与系统里看到的字形。**注意**：NativeRendering 不适合同一文字做缩放动画（会像素化），本文的动效只动透明度，不违反这条。
-- 12–13 px 中文在两套 hinting 下的清晰度必须在 **100% / 125% / 150%** 三个缩放上实机比对（§13.4 的验收项），而不是只看 200%。
+- **已实施（2026-12-21，Windows）**：Windows 默认开启原生渲染 + `PreferVerticalHinting`，Linux/macOS 保持 `QtTextRendering` 直到各自真机 A/B；`DAE_TEXT_RENDER=qt` 保留旧路径。
+- 12–13 px 中文在两套 hinting 下的清晰度必须在 **100% / 125% / 150%** 三个缩放上实机比对（§13.4 的验收项），而不是只看 200%。**Windows 100/125/150/175% 已完成**（见 §13.4 与 [`platform-performance.md`](../decisions/platform-performance.md)）。
 - 字体通过 `QFontDatabase::addApplicationFont` 从 qrc 加载；回退链见 §6.2.1。
 
 ### 12.5 布局与设备像素
@@ -975,7 +976,7 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 | 候选                                  | 判据                                                                                                                                                          | 结论                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | 高密度网格（缩略图图集 + 实例化绘制） | 一个 1 万张图片的目录，QML delegate 的数量与内存会成为瓶颈；图集 + 一个节点可以把绘制调用压到个位数                                                           | **值得做**（P4 之后），回退到普通 `GridView`      |
-| 列表的选择块与行底统一绘制            | 12 万行滚动时 delegate 的背景矩形是最大的一类节点；一个自定义 `QSGGeometryNode` 画可见区的行底/选择块/分隔线，文字仍用 QML `Text`（保住可访问性与行内重命名） | **值得做**（P6 性能阶段），先用现有 delegate 撑住 |
+| 列表的选择块与行底统一绘制            | 12 万行滚动时 delegate 的背景矩形是最大的一类节点；一个自定义 `QSGGeometryNode` 画可见区的行底/选择块/分隔线，文字仍用 QML `Text`（保住可访问性与行内重命名） | **已实现为可选路径（P6，2026-12-21）**：`RowSelectionLayerItem` 由 `gpuRowLayer=true` 开启，默认关；12 万行全选帧 work 约 −10% 但 CPU 无一致收益，见 [`platform-performance.md`](../decisions/platform-performance.md) |
 | 柔和阴影                              | 菜单/对话框/动作条各 1 个，数量少；`BorderImage` 九宫格已经足够                                                                                               | **不需要** GPU                                    |
 | 终端网格（字形图集）                  | 现有 `TerminalItem` 是 `QQuickPaintedItem`，每帧在 CPU 上 `QPainter` 绘制并上传纹理；高频输出时会占满 GUI 线程                                                | **值得做**（独立议题），改场景图节点 + 字形图集   |
 | 1 px 线与圆角                         | Qt 6 的 `Rectangle` 已能按设备像素对齐，逐角圆角已内置                                                                                                        | **不需要**                                        |
@@ -1023,7 +1024,7 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 | **P3 检查器与动作条** | 检查器默认关、三态内容；动作条接入真实命令                                           | 选中后动作可用；无选择时无空面板、无空条                             |
 | **P4 浮层**           | 菜单、右键菜单、对话框、命令面板、Toast、工具提示                                    | 只有一级阴影；菜单不超出窗口；Esc 全部可关                           |
 | **P5 视图与页面**     | 网格、分栏、分屏、首页、回收站、设置                                                 | 同一行构件在所有列表类页面复用                                       |
-| **P6 平台与性能**     | 字体自带、文本渲染方式、设备像素审计、可选 GPU 路径                                  | §9.2 的清单逐项通过；§12.7 的预算达标                                |
+| **P6 平台与性能**     | 字体自带、文本渲染方式、设备像素审计、可选 GPU 路径（**Windows 已实施并实测，2026-12-21，见 [`platform-performance.md`](../decisions/platform-performance.md)；Linux/macOS 文本 A/B 未做**） | §9.2 的清单逐项通过；§12.7 的预算达标                                |
 
 每个阶段都可以单独发布；P0–P2 完成时界面已经是另一个东西。
 
@@ -1040,8 +1041,8 @@ Git 状态作为一个字母（`M`/`A`/`D`/`?`）紧挨类型列右侧，颜色�
 ### 13.4 必须在真机上量、不能靠推的四件事
 
 1. **中文字体**：Inter + 系统中文（已定方案 B）在 Windows 100% / 125%、Linux 150% 下的基线、行高、字面大小。这组数据同时是 §14 决策 2 的复核证据——若出现可见差异，重新评估随包 Noto Sans SC。
-2. **文本渲染方式**：`NativeRendering` + `PreferVerticalHinting` 与默认 `QtRendering` 在 12–13 px 中文上的清晰度对比。
-3. **设备像素**：125% / 150% / 175% 三个缩放下的 1 px 线、18 dp 图标、选择块接缝。
+2. **文本渲染方式**：`NativeRendering` + `PreferVerticalHinting` 与默认 `QtRendering` 在 12–13 px 中文上的清晰度对比。**已验证（2026-12-21，Windows 11 / Qt 6.12.1，100/125/150/175 %）：原生 + hinting 的边缘梯度高 16.8 / 18.4 / 15.9 / 14.4 %，抗锯齿像素占比 0.856–0.689 → 0.673–0.509；Windows 已默认开启，Linux/macOS 未做同口径真机对比、暂不切换。证据在 `bench/text-render-check` 与 [`platform-performance.md`](../decisions/platform-performance.md)。**
+3. **设备像素**：125% / 150% / 175% 三个缩放下的 1 px 线、18 dp 图标、选择块接缝。**已验证并修复（同前）：四档规则线/侧栏线均为单设备像素；连续选中行在 125/175 % 的 1 px 接缝用 `selectionBleed = 1 / dpr` 消除；18 dp 图标按 `ceil(size × dpr)` 栅格并画在整数设备像素盒；harness 在 `bench/pixel-audit`。**
 4. **`PathSvg` 圆弧**：Material 的路径数据大量使用 `A` 命令，走 `Shape` 路线前必须先证明它被支持（图标的渲染方式本身尚未定，见 §12.3 的三条路线）。**已验证（2026-12-21，Qt 6.12.1 / Windows D3D11）：`A/a` 在 `CurveRenderer` 与 `GeometryRenderer` 下均通过，证据与探针在 `bench/pathsvg-arc-check`；后续填充规则 / 描边补偿 / 8–28 dp 光学与抗锯齿 / 实例成本在同日 `bench/shape-glyph-check` 核对，仍不改变当前栅格缓存路线；迁移门槛是 `folder` / `chevron` / `file` 真实 delegate A/B + 12 万行滚动。**
 
 ### 13.5 复核工具

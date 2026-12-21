@@ -41,6 +41,11 @@ Item {
         && (tab.listing.remote
             || /^(smb|sftp|ftp|webdav|webdavs|cloud):\/\//i.test(tab.listing.path))
     readonly property string viewMode: searchModel !== null ? "list" : ExplorerPrefs.viewMode
+    /// Optional P6 GPU path: selected row plates are painted by one
+    /// `dae.m3` scene-graph node behind the delegates; the QML `rowMask`
+    /// remains for hover, drag, flash, focus and comparison states. Off by
+    /// default (`ExplorerPrefs.gpuRowLayer`); the QML plate is the fallback.
+    readonly property bool gpuRowLayer: ExplorerPrefs.gpuRowLayer
     readonly property string density: ExplorerPrefs.density
     /// Three steps on the 2 px grid. The header takes its paired value below
     /// so a row and the header above it cannot disagree by a half pixel while
@@ -246,7 +251,14 @@ Item {
 
     property real dpr: Screen.devicePixelRatio
     readonly property list<string> emptyList: []
-    readonly property int rowGlyphPixelEdge: Math.max(12, Math.round(18 * root.dpr))
+    readonly property int rowGlyphPixelEdge: Math.max(12, Math.ceil(18 * root.dpr))
+    /// One device pixel of overlap between adjacent selected rows. At 125 %
+    /// and 175 % a 32 dp row is 40 / 56 px, but the row origin can land on a
+    /// half pixel; two abutting masks then snap independently and leave a
+    /// 1 px blended seam. Extending each selected mask by one device pixel
+    /// under its selected neighbour hides that seam without changing the
+    /// block's outer margin or rounded corners.
+    readonly property real selectionBleed: 1 / Math.max(1, root.dpr)
     readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
     readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
     /// Memo tables filled from inside bindings (`extensionAdvance`,
@@ -2788,11 +2800,21 @@ Item {
                 /// ordinary rows allocate one background Rectangle instead of four.
                 Rectangle {
                     id: rowMask
+                    /// With the GPU layer on, ordinary selected rows are
+                    /// painted by `rowSelectionLayer`; only transient states
+                    /// (hover, drag, flash, keyboard ring, compare wash) keep
+                    /// their per-delegate QML plate.
+                    visible: !root.gpuRowLayer
+                        || row.dropTarget || row.focusedCursor || row.flash
+                        || (!row.selected
+                            && (rowHover.containsMouse || row.compareLabel !== ""))
                     anchors.fill: parent
                     anchors.leftMargin: 6
                     anchors.rightMargin: 6
-                    anchors.topMargin: !row.dropTarget && row.selected && row.previousSelected ? 0 : 1
-                    anchors.bottomMargin: !row.dropTarget && row.selected && row.nextSelected ? 0 : 1
+                    anchors.topMargin: !row.dropTarget && row.selected && row.previousSelected
+                        ? -root.selectionBleed : 1
+                    anchors.bottomMargin: !row.dropTarget && row.selected && row.nextSelected
+                        ? -root.selectionBleed : 1
                     topLeftRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
                     topRightRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
                     bottomLeftRadius: !row.dropTarget && row.selected && row.nextSelected ? 0 : Theme.radiusMd
@@ -2889,8 +2911,8 @@ Item {
                 Image {
                     id: glyphIcon
                     x: 16 + row.treeIndent
-                    width: 18
-                    height: 18
+                    width: root.rowGlyphPixelEdge / Math.max(1, root.dpr)
+                    height: width
                     anchors.verticalCenter: parent.verticalCenter
                     /// `wanted` is the row's own decision; `visible` also flips
                     /// whenever an ancestor (an inactive tab, the window) hides
@@ -2935,7 +2957,7 @@ Item {
                 /// §6.3.2's status mark: loaded only on rows that actually have a
                 /// broken-link, lock, cloud or transfer status (~99% stay unloaded).
                 Loader {
-                    x: 16 + row.treeIndent + 18 - 8
+                    x: glyphIcon.x + glyphIcon.width - 8
                     y: glyphIcon.y + glyphIcon.height - 9
                     width: 9
                     height: 9
@@ -3619,6 +3641,56 @@ Item {
                     }
                 }
             }
+        }
+
+        /// One scene-graph node paints every visible selection run for the
+        /// optional GPU path. It lives inside the ListView's content item so
+        /// it scrolls with the rows and stays behind every delegate (z -1).
+        RowSelectionLayer {
+            id: rowSelectionLayer
+            parent: list.contentItem
+            x: 0
+            y: 0
+            width: list.contentItem ? list.contentItem.width : 0
+            height: list.contentItem ? list.contentItem.height : 0
+            z: -1
+            visible: root.gpuRowLayer && list.visible
+            color: Theme.selection
+            radius: Theme.radiusMd
+            horizontalInset: 6
+            verticalInset: 1
+            bleed: root.selectionBleed
+            pixelRatio: root.dpr
+
+            Component.onCompleted: refresh()
+            onVisibleChanged: if (visible) refresh()
+        }
+
+        Connections {
+            target: root
+            enabled: root.gpuRowLayer
+            function onSelectionChanged() { Qt.callLater(rowSelectionLayer.refresh) }
+        }
+
+        Connections {
+            target: root.model
+            enabled: root.gpuRowLayer
+            function onDataChanged() { Qt.callLater(rowSelectionLayer.refresh) }
+            function onModelReset() { Qt.callLater(rowSelectionLayer.refresh) }
+            function onRowsInserted() { Qt.callLater(rowSelectionLayer.refresh) }
+            function onRowsRemoved() { Qt.callLater(rowSelectionLayer.refresh) }
+            function onLayoutChanged() { Qt.callLater(rowSelectionLayer.refresh) }
+        }
+
+        Connections {
+            target: list
+            enabled: root.gpuRowLayer
+            function onContentYChanged() { rowSelectionLayer.refresh() }
+            function onContentHeightChanged() { rowSelectionLayer.refresh() }
+            function onHeightChanged() { rowSelectionLayer.refresh() }
+            function onWidthChanged() { rowSelectionLayer.refresh() }
+            function onCountChanged() { rowSelectionLayer.refresh() }
+            function onModelChanged() { Qt.callLater(rowSelectionLayer.refresh) }
         }
 
         ToolTip {

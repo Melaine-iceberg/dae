@@ -5,6 +5,7 @@
 
 | 文档 | 状态 | 一句话 |
 |---|---|---|
+| [`platform-performance.md`](platform-performance.md) | **已实施并实测（2026-12-21），Windows 11 / Qt 6.12.1；Linux/macOS 未做同口径真机截图** | P6：随包字体与 `NativeRendering` + `PreferVerticalHinting` 的 A/B（四档 DPR 边缘梯度 +14.4%–+18.4%）、设备像素审计与连续选中行 1 px 接缝修复、可选 `gpuRowLayer` 场景图节点（默认关，120k 全选帧 work −10% 但 CPU 无一致收益）、portable/MSIX 真机安装-启动-深链-升级-卸载冒烟及 `msix-verify.ps1` 的 COM 宿主误报修复 |
 | [`idle-prewarm-timer.md`](idle-prewarm-timer.md) | **已实施并实测（2026-12-19），Linux 本机（Qt 6.12.1）** | 列表空闲 1 s 预热隐藏网格后 `QQmlAnimationTimer` 以空列表被 `QUnifiedTimer` 持续驱动，列表空闲 CPU 9.2%（`QSGRenderThread` 6.4%）—— `gridPrewarmTimer` 改为一次性并绑定 `!moving && !flicking` 后稳态 0.0%，隐藏网格仍照常预热（RSS +3.9 MB） |
 | [`gtk-stack-pinned-by-upstream.md`](gtk-stack-pinned-by-upstream.md) | **已定案，等上游** | gtk/gio 被上游锁在 0.18 —— gtk 0.19 连依赖解析都过不去，实测证据在案 |
 | [`completion-io.md`](completion-io.md) | **已实测否决，不改** | 文件 IO 换成 IOCP/io_uring —— 枚举无异步形态、小文件慢 12.6 倍、拷贝输给 `CopyFileExW`；harness 与原始数据在 `bench/io-backends/` |

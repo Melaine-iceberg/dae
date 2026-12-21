@@ -103,4 +103,26 @@ Module {
         Signal { name: "runningChanged" }
         Signal { name: "reduceMotionChanged" }
     }
+    Component {
+        file: "m3_items.h"
+        lineNumber: 296
+        name: "dae_qt::RowSelectionLayerItem"
+        accessSemantics: "reference"
+        prototype: "QQuickItem"
+        exports: ["dae.m3/RowSelectionLayer 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
+        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 1 }
+        Property { name: "horizontalInset"; type: "double"; read: "horizontalInset"; write: "setHorizontalInset"; notify: "horizontalInsetChanged"; index: 2 }
+        Property { name: "verticalInset"; type: "double"; read: "verticalInset"; write: "setVerticalInset"; notify: "verticalInsetChanged"; index: 3 }
+        Property { name: "bleed"; type: "double"; read: "bleed"; write: "setBleed"; notify: "bleedChanged"; index: 4 }
+        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 5 }
+        Signal { name: "colorChanged" }
+        Signal { name: "radiusChanged" }
+        Signal { name: "horizontalInsetChanged" }
+        Signal { name: "verticalInsetChanged" }
+        Signal { name: "bleedChanged" }
+        Signal { name: "pixelRatioChanged" }
+        Method { name: "refresh" }
+    }
 }

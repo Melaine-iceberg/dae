@@ -1732,6 +1732,26 @@ inline void dae_qt_apply_app_identity()
         QGuiApplication::setWindowIcon(icon);
 }
 
+/// Whether the shell renders QML text with native glyph rasterisation
+/// (`QQuickWindow::NativeTextRendering`, DirectWrite on Windows) rather than
+/// Qt's distance-field renderer. `DAE_TEXT_RENDER=qt` restores the old path
+/// for A/B at startup; the measured default is native on Windows (2026-12-21,
+/// `bench/text-render-check`, 100–175 % DPR) and remains QtRendering on
+/// Linux/macOS until those platforms have their own capture.
+inline bool dae_text_render_native()
+{
+    const QByteArray value = qgetenv("DAE_TEXT_RENDER").trimmed().toLower();
+    if (value == "qt" || value == "qtrendering" || value == "default")
+        return false;
+    if (value == "native" || value == "nativetextrendering")
+        return true;
+#if defined(Q_OS_WIN)
+    return true;
+#else
+    return false;
+#endif
+}
+
 /// A translucent QQuickWindow needs its default alpha buffer switched on
 /// before the first window is created. Called from `main` before the engine
 /// loads QML.
@@ -1745,12 +1765,19 @@ inline void dae_qt_apply_app_identity()
 inline void dae_qt_enable_alpha(bool translucent)
 {
     QQuickWindow::setDefaultAlphaBuffer(translucent);
-    // Keep Qt's antialiased distance-field glyphs. NativeTextRendering made
-    // small UI text look unsmoothed on Windows regardless of the font family.
-    // Set this globally before the first window exists so every QML Text uses
-    // the same renderer; the old NativeTextRendering experiment must not return
-    // without an A/B check on a 100%-scale Windows display.
-    QQuickWindow::setTextRenderType(QQuickWindow::QtTextRendering);
+    // Process-wide and read by every QML Text when it is created, so this has
+    // to run before the first window exists. Native glyphs were measured
+    // sharper than distance fields at 11–13 px on Windows (steeper edges,
+    // fewer partial-coverage pixels, fewer subpixel fringes at 100/125/150/
+    // 175 %), with `PreferVerticalHinting` set on the application font in
+    // `dae_qt_set_ui_font` below. `DAE_TEXT_RENDER=qt` restores the old
+    // renderer for a startup A/B.
+    const bool native = dae_text_render_native();
+    QQuickWindow::setTextRenderType(native ? QQuickWindow::NativeTextRendering
+                                           : QQuickWindow::QtTextRendering);
+    dae_qt_startup_mark(QStringLiteral("text-render [%1]")
+                            .arg(native ? QStringLiteral("native+vertical")
+                                        : QStringLiteral("qt")));
 }
 
 /// The platform faces behind the bundled UI family. Google Sans Flex is
@@ -1847,6 +1874,13 @@ inline void dae_qt_set_ui_font(const QString& custom)
 
     QFont font = QGuiApplication::font();
     font.setFamilies(families);
+    // Only has an effect under NativeTextRendering; the distance-field path
+    // ignores it. Vertical hinting snaps horizontal stems without distorting
+    // advances, which is what the 11–13 px UI lines were measured with.
+    if (dae_text_render_native())
+        font.setHintingPreference(QFont::PreferVerticalHinting);
+    else
+        font.setHintingPreference(QFont::PreferDefaultHinting);
     // No variable axis is pinned here. Google Sans Flex already defaults to its
     // text Regular — wght 400, opsz 18, wdth 100, ROND 0, slnt 0 — where Mona
     // Sans VF defaulted to ExtraLight (wght 200) at the display end of `opsz`
