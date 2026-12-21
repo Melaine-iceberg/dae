@@ -1162,8 +1162,11 @@ FocusScope {
 
             /// §B1: a single-column page keeps a measure and sits centred in
             /// the space the rail leaves, instead of stretching to a 1920 dp
-            /// window. The pages keep their own narrower caps inside it.
-            readonly property int maxWidth: 1120 + 48
+            /// window. The pages keep their own narrower caps inside it, so
+            /// the frame matches the widest page plus its 24 dp side margins;
+            /// a wider frame would leave the page and its scrollbar adrift
+            /// from each other at 1920 dp.
+            readonly property int maxWidth: 880 + 48
 
             x: sidebar.width + Math.max(0, Math.round(
                 (parent.width - sidebar.width - content.width) / 2))

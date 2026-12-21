@@ -3203,7 +3203,7 @@ Window {
                 continue
             // qmllint disable missing-property
             const item = loader.item
-            if (item === null || !item.visible)
+            if (item === null || !item.present)
                 continue
             items.push({ id: "extra:" + loader.modelData,
                          glyph: item.glyph,
@@ -4182,7 +4182,12 @@ Window {
     /// the window crosses into the class; a selection change asks the same
     /// question at its own site, where it already knows the paths.
     function syncInspectorForWidth(): void {
-        if (!root.inspectorAutoOpens || root.inspectorVisible)
+        // Read the width class directly: this runs from
+        // `onExtraLargeWindowChanged`, before the derived `inspectorAutoOpens`
+        // binding has re-evaluated, so asking that property here sees the
+        // previous width class and skips the pane.
+        if (!root.extraLargeWindow || root.inspectorUserClosed
+                || root.inspectorVisible)
             return
         if (!root.folderActive || root.actionList === null)
             return
@@ -6125,8 +6130,15 @@ Window {
                 property string tip: ""
                 property bool active: false
                 property bool available: true
+                /// Whether the action belongs on the bar for this surface.
+                /// `visible` is not enough: a narrow window or open search
+                /// hides the Loader, and that hides the child item's
+                /// `visible` too, while the overflow menu still needs to
+                /// know which folded actions exist.
+                property bool present: true
                 signal triggered()
 
+                visible: present
                 width: visible ? Theme.toolbarButton : 0
                 height: Theme.toolbarButton
                 implicitWidth: width
@@ -6180,7 +6192,7 @@ Window {
             Component {
                 id: newFolderToolbarComponent
                 ToolbarExtraButton {
-                    visible: root.folderActive && !root.remoteLocation
+                    present: root.folderActive && !root.remoteLocation
                     glyph: "plus"
                     tip: qsTr("新建文件夹")
                     onTriggered: root.promptCreateIn(root.activePath, true)
@@ -6190,7 +6202,7 @@ Window {
             Component {
                 id: splitToolbarComponent
                 ToolbarExtraButton {
-                    visible: root.folderActive
+                    present: root.folderActive
                     glyph: "split"
                     tip: qsTr("分栏")
                     active: ExplorerPrefs.splitEnabled
@@ -6201,7 +6213,7 @@ Window {
             Component {
                 id: terminalToolbarComponent
                 ToolbarExtraButton {
-                    visible: root.folderActive && !root.remoteLocation
+                    present: root.folderActive && !root.remoteLocation
                     glyph: "terminal"
                     tip: qsTr("终端")
                     active: root.terminalActive
@@ -6212,7 +6224,7 @@ Window {
             Component {
                 id: copyPathToolbarComponent
                 ToolbarExtraButton {
-                    visible: root.folderActive && root.activePath !== ""
+                    present: root.folderActive && root.activePath !== ""
                     glyph: "copy"
                     tip: qsTr("复制当前路径")
                     onTriggered: {
@@ -6225,7 +6237,7 @@ Window {
             Component {
                 id: hiddenToolbarComponent
                 ToolbarExtraButton {
-                    visible: root.folderActive
+                    present: root.folderActive
                     glyph: "eye"
                     tip: qsTr("显示隐藏文件")
                     active: ExplorerPrefs.showHiddenFiles
