@@ -52,12 +52,31 @@ Item {
     /// Where a hovering tab drag would insert, in bar coordinates; -1 while no
     /// tab drag is over this bar. Set by the window's `DropArea`.
     property real dropX: -1
+    /// The dragged chip's width and the pointer's offset inside it, read from
+    /// the in-process drag record so another window's strip can open a gap of
+    /// the same size.
+    property real dropWidth: 0
+    property real dropGrabX: 0
+    /// The slot the gap is drawn at: the dragged tab's final index for a drag
+    /// inside this strip, or 0..tabs.length for another window's tab; -1 when
+    /// the drag is outside the strip and the gap is closed.
+    property int dropSlot: -1
+    /// The source tab's own width and grab offset while a drag runs.
+    property real dragWidth: 0
+    property real dragGrabX: 0
+    /// Tab layout keeps its reorder animation enabled while this holds; the
+    /// hold outlives the drag state so a closing gap or cancel slide finishes.
+    property bool layoutHold: false
+    /// The tab that just landed and the offset it still has to cover to reach
+    /// its slot, matching Chrome's animated drag release.
+    property int landingIndex: -1
+    property real landingShift: 0
 
     signal tabActivated(int index)
     signal tabClosed(int index)
     signal newTabRequested()
     signal tabMoved(int from, int to)
-    signal tabDroppedOnWindow(int index, string token, real localX)
+    signal tabDroppedOnWindow(int index, string token, real localX, int slot)
     signal tabTornOff(int index, real globalX, real globalY)
     /// Right-click on a chip, in bar coordinates.
     signal tabContextRequested(int index, real x, real y)
@@ -124,6 +143,9 @@ Item {
     readonly property int arrowWidth: 26
     /// Reserve dragging caption air before the window buttons when possible.
     readonly property real stripWidth: Math.max(0, width - buttonsWidth - 8)
+    /// `tab_container.cc` animates tab bounds with a 200 ms rich animation
+    /// (`BoundsAnimator`'s default EASE_OUT); the strip reuses those numbers.
+    readonly property int tabReorderDuration: 200
 
     readonly property int pinnedTabCount: {
         let count = 0
@@ -168,6 +190,17 @@ Item {
     readonly property bool tabsOverflow: tabs.length > 0
         && tabsWidth > availableStripForTabs
 
+    /// Tab x positions and extent for the current layout, including the gap a
+    /// drag opens. Chrome computes ideal bounds each frame and lets the
+    /// animator move chips to them; this one pass is that layout.
+    readonly property var tabLayout: root.computeTabLayout()
+    readonly property bool externalDropActive: root.dragIndex < 0
+        && root.dropSlot >= 0 && root.dropWidth > 0
+    /// True while chips animate between layouts. `layoutHold` keeps the
+    /// Behavior armed through the last state change so the settle completes.
+    readonly property bool tabLayoutAnimating: root.layoutHold
+        || root.dragging || root.externalDropActive
+
     readonly property real tabViewportLeft: tabLeft
         + (tabsOverflow ? arrowWidth : 0)
     readonly property real tabViewportWidth: Math.max(0,
@@ -179,7 +212,7 @@ Item {
     readonly property real plusLeft: tabsOverflow
         ? Math.max(tabLeft, stripWidth - plusWidth)
         : Math.max(tabLeft, Math.min(stripWidth - plusWidth,
-                                     tabLeft + tabsWidth + plusGap))
+                                     tabLeft + root.tabLayout.total + plusGap))
     readonly property real plusRight: plusLeft + plusWidth
 
     /// Native hit-test bands in bar coordinates so the leading tab-search pill,
@@ -218,12 +251,129 @@ Item {
         return tabs.length
     }
 
-    function indicatorX(index: int): real {
-        if (index <= 0)
-            return root.flareWidth
-        if (index >= tabs.length)
-            return root.flareWidth + tabsWidth
-        return root.flareWidth + tabX(index)
+    /// Chrome's `TabStrip::CalculateInsertionIndex`: take the candidate slot
+    /// whose ideal left edge for the dragged chip is nearest to the chip's
+    /// current left edge (`contentX`, in `tabRow` coordinates). `ignored` is
+    /// the dragged tab's index in this strip, or -1 when another window's tab
+    /// is hovering (the slot then ranges 0..tabs.length).
+    function insertionSlot(contentX: real, ignored: int): int {
+        const count = root.tabs.length
+        if (count <= 0)
+            return 0
+        let ideal = 0
+        let best = 0
+        let bestDistance = Infinity
+        if (ignored >= 0) {
+            let next = 0
+            for (let slot = 0; slot < count; slot += 1) {
+                const distance = Math.abs(contentX - ideal)
+                if (distance < bestDistance) {
+                    bestDistance = distance
+                    best = slot
+                }
+                if (slot + 1 >= count)
+                    break
+                let source = next
+                if (source >= ignored)
+                    source += 1
+                ideal += root.tabWidthFor(root.tabs[source], source) + root.tabGap
+                next += 1
+            }
+            return best
+        }
+        for (let slot = 0; slot <= count; slot += 1) {
+            const distance = Math.abs(contentX - ideal)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = slot
+            }
+            if (slot < count)
+                ideal += root.tabWidthFor(root.tabs[slot], slot) + root.tabGap
+        }
+        return best
+    }
+
+    /// The `tabRow` x of the gap slot when the dragged tab lands at
+    /// `finalIndex`; the ideal line `insertionSlot` measures against.
+    function slotXForDragged(finalIndex: int): real {
+        let x = 0
+        let placed = 0
+        for (let i = 0; i < root.tabs.length && placed < finalIndex; i += 1) {
+            if (i === root.dragIndex)
+                continue
+            x += root.tabWidthFor(root.tabs[i], i) + root.tabGap
+            placed += 1
+        }
+        return x
+    }
+
+    function computeTabLayout(): var {
+        const count = root.tabs.length
+        const xs = []
+        for (let i = 0; i < count; i += 1)
+            xs.push(0)
+        let cursor = 0
+        if (root.dragIndex >= 0 && root.dragIndex < count) {
+            const slot = root.dropSlot
+            if (slot < 0) {
+                // The drag left this strip: close the gap behind it.
+                let placed = 0
+                for (let i = 0; i < count; i += 1) {
+                    if (i === root.dragIndex)
+                        continue
+                    if (placed > 0)
+                        cursor += root.tabGap
+                    xs[i] = cursor
+                    cursor += root.tabWidthFor(root.tabs[i], i)
+                    placed += 1
+                }
+            } else {
+                const target = Math.max(0, Math.min(slot, count - 1))
+                let next = 0
+                for (let p = 0; p < count; p += 1) {
+                    if (p > 0)
+                        cursor += root.tabGap
+                    if (p === target) {
+                        xs[root.dragIndex] = cursor
+                        cursor += root.dragWidth
+                    } else {
+                        let source = next
+                        if (source >= root.dragIndex)
+                            source += 1
+                        xs[source] = cursor
+                        cursor += root.tabWidthFor(root.tabs[source], source)
+                        next += 1
+                    }
+                }
+            }
+        } else if (root.externalDropActive) {
+            const target = Math.max(0, Math.min(root.dropSlot, count))
+            let tabIndex = 0
+            for (let p = 0; p <= count; p += 1) {
+                if (p > 0)
+                    cursor += root.tabGap
+                if (p === target) {
+                    cursor += root.dropWidth
+                } else {
+                    xs[tabIndex] = cursor
+                    cursor += root.tabWidthFor(root.tabs[tabIndex], tabIndex)
+                    tabIndex += 1
+                }
+            }
+        } else {
+            for (let i = 0; i < count; i += 1) {
+                if (i > 0)
+                    cursor += root.tabGap
+                xs[i] = cursor
+                cursor += root.tabWidthFor(root.tabs[i], i)
+            }
+        }
+        return ({ xs: xs, total: cursor })
+    }
+
+    function tabVisualX(index: int): real {
+        const layout = root.tabLayout
+        return index >= 0 && index < layout.xs.length ? layout.xs[index] : 0
     }
 
     function scrollStrip(delta: real): void {
@@ -302,8 +452,30 @@ Item {
         return "folder"
     }
 
-    function showDrop(x: real): void {
+    function showDrop(x: real, width: real, grabX: real): void {
+        layoutHoldTimer.stop()
+        layoutHold = true
+        if (x < 0) {
+            dropX = -1
+            dropSlot = -1
+            if (!dragging) {
+                dropWidth = 0
+                dropGrabX = 0
+            }
+            return
+        }
         dropX = x
+        if (dragging && dragIndex >= 0 && dragIndex < tabs.length) {
+            const content = x - dragGrabX - tabViewportLeft + tabFlick.contentX
+            dropSlot = insertionSlot(content, dragIndex)
+        } else if (width > 0) {
+            dropWidth = width
+            dropGrabX = grabX
+            const content = x - grabX - tabViewportLeft + tabFlick.contentX
+            dropSlot = insertionSlot(content, -1)
+        } else {
+            dropSlot = -1
+        }
     }
 
     /// `Qt.callLater` outlives the component that scheduled it. Closing a
@@ -321,7 +493,30 @@ Item {
     onTabsChanged: root.revealTabLater()
 
     function clearDrop(): void {
+        const hadGap = dropX >= 0 || dropSlot >= 0 || dropWidth > 0
         dropX = -1
+        dropSlot = -1
+        dropWidth = 0
+        dropGrabX = 0
+        if (hadGap) {
+            layoutHold = true
+            layoutHoldTimer.restart()
+        }
+    }
+
+    /// Drops every transient drag state once the platform loop returns, while
+    /// keeping the layout Behavior armed long enough for the settle to paint.
+    function endDragState(): void {
+        dragging = false
+        dragIndex = -1
+        dragWidth = 0
+        dragGrabX = 0
+        dropX = -1
+        dropWidth = 0
+        dropGrabX = 0
+        dropSlot = -1
+        layoutHold = true
+        layoutHoldTimer.restart()
     }
 
     function beginDrag(index: int, grabX: real, grabY: real): void {
@@ -334,9 +529,20 @@ Item {
         dragArmed = false
         dragging = true
         dragIndex = index
-        dragSuppressClick = true
+        dragWidth = chipW
+        dragGrabX = grabX
         dropX = -1
+        dropSlot = index
+        dropWidth = 0
+        dropGrabX = 0
+        dragSuppressClick = true
+        landingSettle.stop()
+        landingIndex = -1
+        landingShift = 0
+        layoutHoldTimer.stop()
+        layoutHold = true
         ShellState.clearTabDrop()
+        ShellState.recordTabDrag(token, chipW, grabX)
 
         const action = Shell.startTabDrag(token, title, index,
                                           Math.round(grabX), Math.round(grabY),
@@ -348,26 +554,42 @@ Item {
         const globalY = Shell.cursorLogicalY()
         const cancelled = Shell.lastTabDragCancelled() || dropX >= 0
 
-        dragging = false
-        dragIndex = -1
-        dropX = -1
-
         if (drop !== null && drop.sourceToken === token
                 && drop.sourceIndex === index) {
             if (drop.targetToken === token) {
                 if (drop.onStrip) {
-                    let to = indexAt(drop.x)
-                    if (to > index)
-                        to -= 1
-                    if (to !== index && to >= 0)
+                    const draggedLeft = drop.x - dragGrabX
+                    const content = draggedLeft - tabViewportLeft
+                        + tabFlick.contentX
+                    const to = Math.max(0, Math.min(
+                        insertionSlot(content, index), tabs.length - 1))
+                    const shift = content - slotXForDragged(to)
+                    endDragState()
+                    const animateLanding = Theme.motion && Math.abs(shift) >= 0.5
+                    if (animateLanding) {
+                        landingIndex = to
+                        landingShift = shift
+                    }
+                    if (to !== index)
                         tabMoved(index, to)
+                    if (animateLanding)
+                        landingSettle.restart()
+                } else {
+                    endDragState()
                 }
             } else if (drop.targetToken !== "") {
-                tabDroppedOnWindow(index, drop.targetToken, drop.x)
+                endDragState()
+                tabDroppedOnWindow(index, drop.targetToken, drop.x,
+                                   drop.slot !== undefined ? drop.slot : -1)
+            } else {
+                endDragState()
             }
+            ShellState.clearTabDrag()
             return
         }
 
+        endDragState()
+        ShellState.clearTabDrag()
         if (action === Qt.IgnoreAction && !cancelled)
             tabTornOff(index, globalX, globalY)
     }
@@ -385,6 +607,22 @@ Item {
         if (window === null || fullScreen)
             return
         maximized ? window.showNormal() : window.showMaximized()
+    }
+
+    Timer {
+        id: layoutHoldTimer
+        interval: root.tabReorderDuration + 80
+        onTriggered: root.layoutHold = false
+    }
+
+    NumberAnimation {
+        id: landingSettle
+        target: root
+        property: "landingShift"
+        to: 0
+        duration: root.tabReorderDuration
+        easing.type: Easing.OutCubic
+        onFinished: root.landingIndex = -1
     }
 
     Rectangle {
@@ -615,6 +853,9 @@ Item {
         }
 
         function revealTab(index: int): void {
+            const max = Math.max(0, contentWidth - width)
+            if (contentX > max)
+                contentX = max
             const target = revealTarget(index)
             if (target >= 0)
                 contentX = target
@@ -644,23 +885,24 @@ Item {
         }
 
         onWidthChanged: {
-            const max = Math.max(0, contentWidth - width)
-            if (contentX > max)
-                contentX = max
+            // A resize is instant: a running reveal must not keep pulling the
+            // strip toward a target computed for the old viewport.
+            stripScroll.stop()
             revealTab(root.activeIndex)
         }
         onContentWidthChanged: Qt.callLater(function () {
-            if (typeof revealTab === "function" && root)
+            if (typeof revealTab === "function" && root && !root.dragging
+                    && !root.externalDropActive)
                 revealTab(root.activeIndex)
         })
         Component.onCompleted: revealTab(root.activeIndex)
 
-        Row {
+        Item {
             id: tabRow
             x: root.flareWidth
             y: root.tabTop
+            width: root.tabLayout.total
             height: root.tabHeightValue
-            spacing: root.tabGap
 
             Repeater {
                 model: root.tabs
@@ -693,10 +935,32 @@ Item {
                             || ((tabItem.index + 1) !== root.activeIndex
                                 && root.hoveredIndex !== tabItem.index + 1))
 
+                    /// Starts false so a delegate recreated by a model reorder
+                    /// does not animate its initial x; `Behavior` only moves
+                    /// chips that were already laid out.
+                    property bool ready: false
+                    Component.onCompleted: tabItem.ready = true
+
                     width: root.tabWidthFor(tabItem.modelData, tabItem.index)
                     height: root.tabHeightValue
-                    z: tabItem.isActive ? 3 : (tabHover.hovered ? 2 : 1)
-                    opacity: root.dragging && root.dragIndex === index ? 0.45 : 1.0
+                    x: root.tabVisualX(tabItem.index)
+                    visible: !(root.dragging && root.dragIndex === tabItem.index)
+                    z: root.landingIndex === tabItem.index ? 4
+                        : (tabItem.isActive ? 3 : (tabHover.hovered ? 2 : 1))
+
+                    Behavior on x {
+                        enabled: Theme.motion && root.tabLayoutAnimating
+                            && tabItem.ready
+                        NumberAnimation {
+                            duration: root.tabReorderDuration
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+
+                    transform: Translate {
+                        x: root.landingIndex === tabItem.index
+                            ? root.landingShift : 0
+                    }
 
                     HoverHandler {
                         id: tabHover
@@ -1137,17 +1401,6 @@ Item {
                 }
             }
         }
-
-        Rectangle {
-            visible: root.dropX >= 0
-            x: root.indicatorX(root.indexAt(root.dropX))
-            y: root.tabTop + 2
-            width: 2
-            height: root.tabHeightValue - 6
-            radius: 1
-            color: root.accent
-            z: 5
-        }
     }
 
     Item {
@@ -1243,6 +1496,14 @@ Item {
         width: root.plusWidth
         height: root.plusWidth
         z: 2
+
+        Behavior on x {
+            enabled: Theme.motion && root.tabLayoutAnimating
+            NumberAnimation {
+                duration: root.tabReorderDuration
+                easing.type: Easing.OutCubic
+            }
+        }
 
         Rectangle {
             anchors.fill: parent

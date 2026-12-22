@@ -41,15 +41,37 @@ function windowFor(token) {
 // mutated while that modal loop is still dispatching events.
 var tabDrop = null
 
-function recordTabDrop(sourceToken, sourceIndex, targetToken, x, y, onStrip) {
+function recordTabDrop(sourceToken, sourceIndex, targetToken, x, y, onStrip, slot) {
     tabDrop = {
         "sourceToken": sourceToken,
         "sourceIndex": sourceIndex,
         "targetToken": targetToken,
         "x": x,
         "y": y,
-        "onStrip": onStrip
+        "onStrip": onStrip,
+        "slot": slot
     }
+}
+
+// The running tab drag's source metrics. The destination strip needs the
+// dragged chip's width and grab offset to open a gap the size of that tab
+// while the platform drag loop is still running.
+var tabDrag = null
+
+function recordTabDrag(token, width, grabX) {
+    tabDrag = {
+        "token": token,
+        "width": width,
+        "grabX": grabX
+    }
+}
+
+function tabDragFor(token) {
+    return tabDrag !== null && tabDrag.token === token ? tabDrag : null
+}
+
+function clearTabDrag() {
+    tabDrag = null
 }
 
 function takeTabDrop() {

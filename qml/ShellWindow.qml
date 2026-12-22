@@ -1473,12 +1473,15 @@ Window {
     }
 
     /// Receives a tab from another window's drag. `localX` is in this window's
-    /// logical coordinates so the tab lands at the drop position.
-    function adoptTab(tab, localX) {
+    /// logical coordinates; `slot` is the insertion point the strip previewed,
+    /// or -1 when the drop landed off the strip.
+    function adoptTab(tab, localX, slot) {
         if (!tab)
             return
+        topBar.clearDrop()
         const next = root.tabs.slice()
-        let at = topBar.indexAt(localX)
+        let at = (typeof slot === "number" && slot >= 0)
+            ? slot : topBar.indexAt(localX)
         if (at < 0 || at > next.length)
             at = next.length
         next.splice(at, 0, tab)
@@ -1523,7 +1526,7 @@ Window {
             root.close()
     }
 
-    function dropTabOnWindow(index, token, targetLocalX) {
+    function dropTabOnWindow(index, token, targetLocalX, slot) {
         if (index < 0 || index >= root.tabs.length)
             return
         const target = ShellState.windowFor(token)
@@ -1538,7 +1541,8 @@ Window {
         root.tabs = next
         if (!sourceEmpty)
             root.activeIndex = Math.min(index, next.length - 1)
-        target.adoptTab(tab, targetLocalX)
+        target.adoptTab(tab, targetLocalX,
+                        typeof slot === "number" ? slot : -1)
         if (sourceEmpty)
             root.close()
     }
@@ -5582,8 +5586,8 @@ Window {
                 onTabMoved: function (from, to) {
                     root.moveTab(from, to)
                 }
-                onTabDroppedOnWindow: function (index, token, localX) {
-                    root.dropTabOnWindow(index, token, localX)
+                onTabDroppedOnWindow: function (index, token, localX, slot) {
+                    root.dropTabOnWindow(index, token, localX, slot)
                 }
                 onTabTornOff: function (index, globalX, globalY) {
                     root.detachTab(index, globalX, globalY)
@@ -8715,13 +8719,16 @@ Window {
             if (split < 0)
                 return null
             const token = payload.substring(0, split)
+            const metrics = ShellState.tabDragFor(token)
             const onStrip = drag.y >= topBar.y
                 && drag.y < topBar.y + topBar.height
             return {
                 "token": token,
                 "index": parseInt(payload.substring(split + 1), 10),
                 "onStrip": onStrip,
-                "acceptable": token !== root.token || onStrip
+                "acceptable": token !== root.token || onStrip,
+                "width": metrics !== null ? metrics.width : 0,
+                "grabX": metrics !== null ? metrics.grabX : 0
             }
         }
 
@@ -8733,7 +8740,7 @@ Window {
                 return
             }
             drag.accept(Qt.MoveAction)
-            topBar.showDrop(tab.onStrip ? drag.x : -1)
+            topBar.showDrop(tab.onStrip ? drag.x : -1, tab.width, tab.grabX)
         }
         onPositionChanged: function (drag) {
             const tab = draggedTab(drag)
@@ -8743,19 +8750,23 @@ Window {
                 return
             }
             drag.accept(Qt.MoveAction)
-            topBar.showDrop(tab.onStrip ? drag.x : -1)
+            topBar.showDrop(tab.onStrip ? drag.x : -1, tab.width, tab.grabX)
         }
         onExited: topBar.clearDrop()
         onDropped: function (drop) {
             const tab = draggedTab(drop)
-            topBar.clearDrop()
             if (tab === null || !tab.acceptable) {
+                topBar.clearDrop()
                 drop.accepted = false
                 return
             }
             drop.accept(Qt.MoveAction)
+            // Leave the gap in place while the source window applies the move
+            // after the platform loop returns; the destination strips it when
+            // it adopts the tab.
+            const slot = tab.onStrip ? topBar.dropSlot : -1
             ShellState.recordTabDrop(tab.token, tab.index, root.token,
-                                     drop.x, drop.y, tab.onStrip)
+                                     drop.x, drop.y, tab.onStrip, slot)
         }
     }
 

@@ -2372,3 +2372,31 @@ snapshot 页容量、resize 后提示符重绘、search 线程超时崩溃等修
   - `qtbridge` 以 `Rc<RefCell<T>>` 托管对象借用：跨纯 `#[cxx::bridge]` 调用若会同步重入
     Qt/QML（如 `winId()`、嵌套 `QDrag::exec()`）不能持有 `&mut self` 借用，且扁平列表模型
     在 `data()` 中不能调用 `index.parent()` 回调 Rust `parent()`。
+
+## 标签拖动改为 Chromium 式占位动画（2026-12-22）
+
+原来的标签拖动只有原生 `QDrag` 预览和一条 2 px 插入线，松手后直接换序，
+看不出标签是否真的移动。现在按 Chromium 桌面标签条的规则做：
+
+- **插入槽位**用 `TabStrip::CalculateInsertionIndex` 的最近理想边界规则：
+  被拖标签的左缘与每个候选槽位的理想左缘比距离，取最小者；不再用固定中点
+  阈值，槽位随抓取点连续移动。
+- **占位与滑动**：被拖标签从标签流里隐藏，槽位处以被拖标签的宽度撑开空位，
+  其余标签和 `+` 按钮用 200 ms `Easing.OutCubic`（对应 Chromium `tab_container.cc`
+  的 200 ms rich animation 与 `BoundsAnimator` 默认 `EASE_OUT`）滑到新的理想位置；
+  `ExplorerPrefs.reduceMotion` 开启时与 Chromium 关闭 rich animation 一样直接到位。
+- **松手落位**：同一标签条内落下时，重排后的标签从释放时的抓取位置滑回槽位
+  （200 ms `EASE_OUT`）；跨窗口时目标窗口在悬停期间按拖入标签的宽度和抓取偏移
+  预开占位，落下后按预览槽位插入。
+- **取消与撕出**：Esc 取消或被拖到标签条外时占位收回、被拖标签回到原位；
+  撕出和跨窗口合并仍走原来的原生拖放循环，`Shell.js` 只多传了被拖标签的
+  宽度、抓取偏移和目标槽位。
+- **顺带修复**：窗口恢复时若在宽度尚未定型时启动了揭示动画，`contentX` 会
+  停在一个越界值把标签条左端裁掉；现在宽度变化会停掉旧揭示动画，`revealTab`
+  也先把 `contentX` 夹回有效范围。
+
+验证（Windows 11，DPR 1，注入真实鼠标/键盘输入并截图逐帧核对）：同一窗口内
+把首标签拖到末尾，拖动中截到其余标签从旧槽位滑向新槽位的中间帧，松手后截到
+被拖标签从抓取位置滑入末槽的中间帧；Esc 取消保持原序并收回占位；拖出窗口撕出
+新窗口成功；两个 950 px 窗口间拖动时目标标签条先开出同宽占位，落下后按预览
+槽位插入。`DAE_QML_LINT=1 cargo build -p dae-app` 通过。
