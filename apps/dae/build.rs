@@ -8,6 +8,25 @@ use std::process::Command;
 /// units nobody looks up.
 const QML_PREFIX: &str = "/qt/qml/dae";
 
+/// Win32 application manifest for `dae.exe`. The segment heap replaces the NT
+/// heap behind the process heap, which is what the prebuilt Qt DLLs and our
+/// C++ bridge allocate through (`api-ms-win-crt-heap` -> `ucrtbase`); the Rust
+/// mimalloc override cannot reach those DLLs on Windows. MSIX-packaged apps get
+/// the segment heap from the package policy, while the portable zip has no
+/// manifest otherwise. Measured in `docs/decisions/windows-performance-opportunities-round2.md`
+/// §5.1: UCRT small allocations ~18–28% faster; the app startup A/B is small
+/// (first-frame 661 -> 655 ms) but costs no extra DLL or hook.
+const WINDOWS_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="com.melaine.dae" version="{version}" processorArchitecture="*"/>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
 /// The view layer lives at the repository root (`qml/`) so it stays readable
 /// next to the decision docs. The resource aliases keep the import paths
 /// relative to `qml/` even though the files come from `../../qml/`.
@@ -1103,9 +1122,14 @@ fn main() {
         println!("cargo:rerun-if-changed=../../packaging/icons/icon.ico");
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("../../packaging/icons/icon.ico");
+        let manifest = WINDOWS_MANIFEST.replace(
+            "{version}",
+            &format!("{}.0", env!("CARGO_PKG_VERSION")),
+        );
+        resource.set_manifest(&manifest);
         resource
             .compile()
-            .expect("compile packaging/icons/icon.ico into dae.exe");
+            .expect("compile packaging/icons/icon.ico and the SegmentHeap manifest into dae.exe");
     }
 
     // The C++ type descriptions for the two modules registered by hand at run

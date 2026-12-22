@@ -1,6 +1,6 @@
 # Windows 平台专项性能机会（第 2 轮）：名字解码、Nt 目录查询、USN 首扫与相对句柄
 
-> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）与第 2 项（P1）已实施（2026-12-22，见 §1.1 / §2.1），其余待评估**
+> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）、第 2 项（P1）与 portable `SegmentHeap` 清单已实施（见 §1.1 / §2.1 / §5.1），其余待评估**
 >
 > 本文延续 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)、
 > [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、
@@ -275,18 +275,39 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
 
 ## 5. P2/P3：其余候选
 
-### 5.1 Portable exe 的 `SegmentHeap` 应用清单
+### 5.1 Portable exe 的 `SegmentHeap` 应用清单（已实施，2026-12-22）
 
-- `apps/dae/build.rs:1104` 的 `winresource::WindowsResource` 只设置了图标，portable
-  `dae.exe` 没有嵌入 Win32 应用清单。MSIX 打包应用按 Windows AppModel 默认使用
-  Segment Heap；portable 未声明时走 NT heap。
-- Rust 侧有 `#[global_allocator] mimalloc`，但 Qt6 DLL / QML 的 `QString` / `QQuickItem` /
-  场景图对象走预编译 Qt 的 `ucrtbase` 分配，最终落在进程堆。嵌入
-  `<heapType>SegmentHeap</heapType>`（`winresource` 的 `set_manifest` 或
-  `embed-manifest`）是低改动、可回退的 A/B：测启动 `first-frame`、大目录列表、
-  网格滚动 CPU、私有工作集和堆分配计数。
-- 边界：只影响 portable（MSIX 已有清单/包策略）；需要确认 `winresource` 嵌入的
-  manifest 不覆盖 Qt 自己的 DPI/兼容性声明；A/B 无正收益就撤。
+- 现状：`apps/dae/build.rs` 的 `winresource::WindowsResource` 原先只设置了图标，
+  portable `dae.exe` 没有嵌入 Win32 应用清单。MSIX 打包应用按 Windows AppModel
+  默认使用 Segment Heap；portable 未声明时走 NT heap。
+- Rust 侧有 `#[global_allocator] mimalloc`，但 Qt6 DLL / QML 的 `QString` /
+  `QQuickItem` / 场景图对象走预编译 Qt 的 `ucrtbase` 分配，最终落在进程堆。
+  临时微基准（`malloc/free` / 临时 crate、release、单机；单位 ns/op）：
+  
+  | 分配器 | 单次 32 B | 批量 64 B × 1000 | 8 线程 32 B |
+  |---|---:|---:|---:|
+  | UCRT / NT heap | 21.7–22.1 | 25.5–25.8 | 4.5–5.8 |
+  | UCRT + `SegmentHeap` 清单 | **17.8–18.1** | **18.0–18.4** | 3.4–4.7 |
+  | mimalloc（对照） | **3.6** | **4.5** | **~0.9** |
+  
+  SegmentHeap 对 UCRT 小对象分配约 **−18%（单次）/ −28%（批量）**；mimalloc 仍快
+  4–5 倍，但 Windows 上无法靠 Cargo feature 静态覆盖 Qt DLL（见 §5.4）。
+- 应用级 A/B：对 `dist/dae.exe` 副本用 Windows 资源 API 写入同一份 manifest，与原
+  `dist/dae.exe` 做 6 对交替启动（隔离 `APPDATA`/`LOCALAPPDATA`，`DAE_STARTUP_PERF=1`，
+  每轮 2.3 s 后采样并结束）：
+  - `first-frame` 中位 **661.4 → 654.8 ms**（约 −1%；剔除首对冷启动后 ~657 → ~653 ms）；
+  - `qml-first-model` 中位 636.9 → 629.7 ms；进程私有内存 ~299 → ~293 MB（约 −2%）；
+  - 启动主要仍由字体/D3D11/QML 初始化占据，分配器只能摊薄到约 1%；收益小但无额外
+    DLL、无 hook、无导入表改写。
+- 实施：`apps/dae/build.rs` 新增 `WINDOWS_MANIFEST`（`assemblyIdentity` 版本取
+  `CARGO_PKG_VERSION.0`，`<heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>`），
+  在 Windows 资源分支和图标一起 `winresource::set_manifest` 编译进 `dae.exe`。MSIX 载荷
+  里的同一 exe 也带这份清单（包策略本就默认 SegmentHeap，不冲突）。
+- 边界：清单只声明 `heapType`，不覆盖 Qt 自己的 DPI/兼容性设置；A/B 是在现有
+  `dist/dae.exe` 副本上注入同内容 manifest 完成的。新构建的
+  `target/release/dae.exe` 已从资源 `RT_MANIFEST(24)/ID(1)` 读出同一份
+  `SegmentHeap` 清单，并用 `dist` 载荷副本启动冒烟确认 `first-frame` 正常产出、
+  无加载错误。
 
 ### 5.2 后台工作线程 QoS / 混合核调度
 
@@ -312,6 +333,29 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
   改成 thread-local factory / 每线程一次 COM 初始化是微优化，先量每张图的 factory
   占比再动。
 
+### 5.4 Windows 整进程 mimalloc：静态 `override` 不可行，动态 redirect 留作实验
+
+- 二进制核对：`Qt6Core.dll` / `Qt6Gui.dll` / `Qt6Quick.dll` 与 `dae.exe` 的 C++ bridge
+  都从 `api-ms-win-crt-heap-l1-1-0.dll` 导入 `malloc/free/calloc/realloc`（解析到
+  `ucrtbase.dll`）。`libmimalloc-sys` 的 `build.rs` 在 `target_family == "windows"`
+  时跳过 `MI_MALLOC_OVERRIDE`（`alloc-override.c` 也要求 `!defined(_DLL)`），所以只在
+  `apps/dae/Cargo.toml` 里加 `features = ["override"]` 在 Windows 上是空操作，Qt/QML
+  仍走 UCRT。
+- 整进程 mimalloc 只能走 Windows 动态重定向：`mimalloc.dll`（共享库，MI_OVERRIDE）
+  + 同目录 `mimalloc-redirect.dll`，并确保 `mimalloc.dll` 在 exe 导入表靠前
+  （`minject` 或链接 `/include:mi_version`）。用上游 v3.7.2 的二进制作了一次临时原型
+  （`mimalloc.dll` + `mimalloc-redirect.dll` + `minject` 注入 `dist/dae.exe` 副本，
+  `MIMALLOC_VERBOSE=1` 确认 `mimalloc: malloc is redirected.`）：
+  - 6 对交替启动 `first-frame` 中位 **632.9 → 610.6 ms**（约 −3.5%），`qml-first-model`
+    同方向约 −3.5%；
+  - 私有内存约 **295 → 340 MB（+15%）**，与 Linux `override` 的 RSS +15%～19% 同量级；
+  - Rust 的静态 mimalloc（v3.1.6）与 DLL（v3.7.2）是两个独立堆实例；原型没有崩溃，
+    但尚未覆盖插件/IME/终端/图像解码/Shell 扩展回归。
+- 结论：收益约 3% 首帧、代价是两个额外 DLL、导入表改写/打包签名链路和双堆；
+  不做默认方案，留作单独的 opt-in 实验。若将来要做，需要把 Rust 的
+  `#[global_allocator]` 也接到同一个 `mimalloc.dll` 导出上，按 Windows 动态重定向
+  要求把 DLL 放进 portable zip 与 MSIX，并跑全量平台冒烟。
+
 ---
 
 ## 6. 实测否决 / 不投入
@@ -321,6 +365,7 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
 | 非管理员 unprivileged USN 做文件名索引 | **不可行**：本机 build 29728 标准用户用 `FILE_TRAVERSE` 可打开 `\\.\C:` 与 `\\.\K:`，`FSCTL_QUERY_USN_JOURNAL` 成功，`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` 也成功（返回 65,480 字节 / 1,023 条记录），但**所有记录 `FileNameLength = 0`，没有名字**；特权 `FSCTL_READ_USN_JOURNAL` 对 NTFS 与 ReFS 标准用户均返回拒绝访问 5。USN 只能继续走提权路径。 |
 | `NtQueryDirectoryFileEx` 单独替换 `FindFirstFileExW` | 探针里 4.6%–5.1%，与名字快路径合并后才 13%–15%；若不做 §1 / 不需要 128 位 FileId，单独上的性价比低。 |
 | 通用 I/O 换 IOCP、`COPY_FILE_NO_BUFFERING`、内容搜索 `MmapChoice::auto()`、`ReadDirectoryChangesExW` 目录增量补丁 | 均已有实测否决记录（[`completion-io.md`](completion-io.md)、[`windows-performance-opportunities.md`](windows-performance-opportunities.md)），不再回头。 |
+| Windows 上直接启用 mimalloc `override` / 默认动态 redirect | 静态 `override` 在 Windows 为空操作（PE DLL 直接导入 `ucrtbase`）；动态 redirect 原型首帧 −3.5% 但私有内存 +15%、多两个 DLL/导入表改写且 Rust 静态堆与 DLL 堆分离，不默认。 |
 
 ---
 
