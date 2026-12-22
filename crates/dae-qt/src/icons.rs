@@ -24,8 +24,10 @@ const SHARED_CACHE_ENTRIES: usize = 512;
 
 /// Path-shaped icons are the few entries with their own artwork (custom folder
 /// icons, shortcuts, executables). A separate budget is what keeps a refresh
-/// that streams hundreds of those from evicting the type answers.
-const PATH_CACHE_ENTRIES: usize = 128;
+/// that streams hundreds of those from evicting the type answers; it holds a
+/// whole build-output directory of `.exe`/`.lnk` icons without every scroll
+/// round-trip re-running shell extraction.
+const PATH_CACHE_ENTRIES: usize = 1024;
 
 /// The default icon edge in physical pixels, used only when QML did not say.
 const DEFAULT_EDGE: u32 = 36;
@@ -189,6 +191,11 @@ pub mod ffi {
         /// thumbnail provider reads the Cloud Files bits from it before it
         /// opens the file: reading a placeholder hydrates it from the cloud.
         fn dae_qt_file_attributes(path: &str) -> u32;
+
+        /// Marks the calling thread as a background worker with dae-core's
+        /// shared QoS policy (background scheduling, EcoQoS, optional E-core
+        /// pinning). Idempotent; a no-op off Windows.
+        fn dae_qt_begin_background_work();
 
         /// Bounded bytes for a thumbnail over a remote backend: resolve the
         /// scheme, stat, and read up to `max_bytes`. An empty answer is a
@@ -559,6 +566,10 @@ fn dae_qt_is_local_path(path: &str) -> bool {
     dae_core::fs::vfs::is_local_path(path)
 }
 
+fn dae_qt_begin_background_work() {
+    dae_core::fs::local::thread_qos::begin_background_work();
+}
+
 fn dae_qt_file_attributes(path: &str) -> u32 {
     #[cfg(windows)]
     {
@@ -822,7 +833,7 @@ mod tests {
 
     /// A plain Windows folder (no READONLY/`desktop.ini` artwork) shares the
     /// generic folder answer, so a directory of ten thousand project folders
-    /// never touches the 128-entry per-path cache. The path and version
+    /// never touches the per-path cache. The path and version
     /// closures must not run: the URL is the same for every such folder.
     #[cfg(windows)]
     #[test]

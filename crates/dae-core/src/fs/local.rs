@@ -9,6 +9,7 @@ mod ignores;
 mod operations;
 pub(crate) mod properties;
 pub(crate) mod search;
+pub mod thread_qos;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_dir;
@@ -22,6 +23,8 @@ pub(crate) mod linux_watch;
 mod windows_directory;
 #[cfg(windows)]
 pub(crate) mod windows_find;
+#[cfg(windows)]
+pub(crate) mod windows_relative;
 
 pub use content_search::{ContentSearchParams, search_file_contents_sync};
 #[cfg(not(target_os = "linux"))]

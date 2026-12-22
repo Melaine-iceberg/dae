@@ -1,6 +1,6 @@
 # Windows 平台专项性能机会（第 2 轮）：名字解码、Nt 目录查询、USN 首扫与相对句柄
 
-> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）、第 2 项（P1）与 portable `SegmentHeap` 清单已实施（见 §1.1 / §2.1 / §5.1），其余待评估**
+> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研与实施（2026-12-22）；第 1 项（P0）、第 2 项（P1）、USN 区间并行（opt-in，真实 C: 实测默认保持顺序）、相对句柄递归删除/改属性、portable `SegmentHeap` 清单、后台线程 QoS（below-normal + EcoQoS，非 `THREAD_MODE_BACKGROUND_BEGIN`）与图标/WIC 微优化已实施并完成 UAC 提权真机 USN A/B（见 §1.1 / §2.1 / §3.1 / §4.1 / §5.1–§5.3）；仅 Intel 混合核 E-core 绑定仍需混合核真机验证**
 >
 > 本文延续 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)、
 > [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、
@@ -23,11 +23,11 @@
 |---:|---|---|---|---|---|
 | **P0** | Windows 名字 UTF-16→UTF-8 单遍快路径 | `crates/dae-core/src/fs/local/windows_directory.rs::name_of`、`file_index/usn.rs::decode_name` | 每条目 `String::from_utf16_lossy`；混合名目录里解码与分配占 walk 的 10–20% | 35,803 混合名 **19.04 → 16.86 ms（−11.5%）**；120,000 **72.51 → 65.71 ms（−9.4%）**；CJK 仍 −2.9% | **已实施（§1.1）** |
 | **P1** | `NtQueryDirectoryFileEx` + `FileIdExtdDirectoryInformation` | `crates/dae-core/src/fs/local/windows_find.rs` | `FindFirstFileExW(LARGE_FETCH)` 每取一条走一次系统调用并拷贝 592 B 固定记录 | 120,000 条系统调用 **226 → 5**；单独换 API 只快 **4.6%–5.1%**，与 P0 合并后 **−13%～−15%**（16.22 / 63.10 ms） | **已实施（§2.1）** |
-| **P1** | USN 全卷首扫并行化 / 单遍化 | `crates/dae-core/src/fs/file_index/usn.rs`（`MftEnumerator`、`sweep_with_pages`） | 真实 C: 首扫 **39.14 s / 1,008,793 行**（既有记录）；当前单线程两遍 `FSCTL_ENUM_USN_DATA` | 需先拆 `DeviceIoControl` / 解码 / SQLite 时间；按 FRN 区间并行或落盘一遍枚举 | 待提权 A/B |
-| **P2** | 递归删除/改属性改走相对目录句柄 | `local/operations.rs::delete_entry_of`、`local/properties.rs::apply_properties_windows` | 每个子项重新按完整路径 `CreateFileW` / `SetFileAttributesW`，相当于每层重走父路径 | 8,702 条目深层树删除：路径版 140.7 / 147.0 / 166.8 ms → 相对句柄版 **119.6 / 126.0 / 145.8 ms（−13%～−15%）**；4,606 条目 **−16%～−17%** | 待评估 |
-| **P2** | Portable exe 嵌入 `SegmentHeap` 应用清单 | `apps/dae/build.rs`（当前只嵌图标） | portable 没有 Win32 应用清单；Rust 有 mimalloc，但 Qt/UCRT 分配仍走进程堆 | MSIX 打包应用默认 Segment Heap；portable 加清单后 A/B 启动、首帧、网格滚动 CPU / 私有内存 | 待 A/B |
-| **P3** | 后台线程 QoS / 混合核调度 | 索引 feeder/USN watcher、缩略图、目录大小、内容搜索 | 后台 worker 与 GUI/render 同优先级；大索引/搜索时抢 CPU 与 I/O | `ThreadPowerThrottling` / `THREAD_MODE_BACKGROUND_BEGIN` / 低 I/O 优先级；Intel 混合核再评估 E-core CPU set | 待测 |
-| **P3** | 图标/缩略图零散项 | `crates/dae-qt/src/icons.rs`、`cpp/image_provider.cpp` | per-path 图标 LRU 仅 128 槽；WIC 每次解码重建 factory | 扩大/持久化 per-path 图标缓存；thread-local `IWICImagingFactory`；需先计数 miss | 待测 |
+| **P1** | USN 全卷首扫并行化 / 单遍化 | `crates/dae-core/src/fs/file_index/usn.rs`（`MftEnumerator`、`sweep_with_pages`） | 首扫瓶颈是 SQLite/FTS upsert（~60 s），MFT 枚举+解码每遍仅 ~1 s 级；区间并行保留为 `DAE_USN_SWEEP_WORKERS=N` opt-in，**默认恢复单句柄顺序** | UAC 提权 release 真实 C:（1.056M 行）：顺序 **70.48 / 70.33 s**，8 区间并行 **69.57 / 65.92 s**（−1%～−6%），warm resume 0 ms | **已实施并行 opt-in（§3.1），默认顺序** |
+| **P2** | 递归删除/改属性改走相对目录句柄 | `local/operations.rs::delete_entry_at`、`local/properties.rs::apply_properties_windows`、新增 `local/windows_relative.rs` | 每个子项只以父目录句柄为 `RootDirectory` 做 `NtOpenFile` + `FileDispositionInfoEx` / `FileBasicInfo`，不再按完整路径重走父目录；进度仍构造完整路径 | 探针 8,702 条目 −13%～−15%、4,606 条目 −16%～−17%；新增 9 层深树、只读、占用、文件/目录符号链接用例通过 | **已实施（§4.1）** |
+| **P2** | Portable exe 嵌入 `SegmentHeap` 应用清单 | `apps/dae/build.rs` | portable 没有 Win32 应用清单；Rust 有 mimalloc，但 Qt/UCRT 分配仍走进程堆 | MSIX 打包应用默认 Segment Heap；portable 加清单后 A/B 启动、首帧、网格滚动 CPU / 私有内存 | **已实施（§5.1）** |
+| **P3** | 后台线程 QoS / 混合核调度 | 索引 feeder/USN watcher、缩略图、目录大小、内容搜索 | 后台 worker 与 GUI/render 同优先级；大索引/搜索时抢 CPU 与 I/O | 默认 `THREAD_PRIORITY_BELOW_NORMAL` + EcoQoS + 低 I/O 句柄提示（`THREAD_MODE_BACKGROUND_BEGIN` 实测 3.3× 降速，弃用）；异构机 `DAE_BACKGROUND_ECORE=1` 绑最低 `EfficiencyClass` CPU set | **已实施（§5.2），E-core 绑定待混合核真机验证** |
+| **P3** | 图标/缩略图零散项 | `crates/dae-qt/src/icons.rs`、`cpp/image_provider.cpp` | per-path 图标 LRU 仅 128 槽；WIC 每次解码重建 factory | 128 → 1024 槽；thread-local `IWICImagingFactory` 复用；`cargo check -p dae-qt` 通过 | **已实施（§5.3）** |
 
 **不要回头：** 非管理员 unprivileged USN 在本机 build 29728 上能读但**所有记录 name 为空**，
 不能做非管理员文件名索引（§6）；`ReadDirectoryChangesExW`、IOCP 通用 I/O、
@@ -224,6 +224,38 @@
 （记录首扫墙钟、峰值工作集、warm resume 0 ms、行数），并覆盖中断续扫、
 journal 回绕、ReFS crawl 与非提权 feeder 不退化。这是本轮唯一需要管理员真机的项。
 
+### 3.1 实施记录（2026-12-22）
+
+- `usn.rs`：新增 `query_mft_record_count`（`FSCTL_GET_NTFS_VOLUME_DATA` 的
+  `MftValidDataLength / BytesPerFileRecordSegment`）与 `split_mft_ranges`。
+  `sweep_with_parallel_ranges` 把 `[当前游标, 几何上界)` 切成最多 8 段（最后一段延伸到
+  `u64::MAX`，避免扫描期间 MFT 增长漏记录），每个 worker 用 `VolumeHandle::open` 打开
+  自己的卷句柄和 1 MiB `MftEnumerator` 缓冲；`walk_mft_range` 以 FRN 低 48 位做区间
+  过滤与推进。可恢复性：每页先落盘（`append_sweep_dirs` / `upsert`），再把
+  `sweep_scans.next_frn` / `advance_sweep` 推进到全部区间游标的**最小 FRN**，完成区间用
+  `record_count` 哨兵；任意 worker 失败回退到调用方已打开句柄的顺序扫描。ReFS 等不支持
+  枚举的卷仍按原路径 `ERROR_INVALID_FUNCTION` → 并行 crawl。
+- **UAC 提权 release 真机 A/B（2026-12-22，本机 C:，1,056,877–1,057,138 行，warm resume
+  0 ms）**：
+  - 顺序单句柄：**70.48 s**（普通优先级）/ **69.76 s**（below-normal + EcoQoS）；
+  - 8 区间并行（关闭 QoS 隔离）：**69.57 s**；逐 worker 计时显示目录遍每 worker
+    `DeviceIoControl` 枚举约 0.7–0.9 s、落盘约 0.5–2.5 s，文件遍每 worker 枚举约
+    0.6–0.9 s、落盘约 **17.9–48.4 s**（在 SQLite 写连接锁上串行等待）；总墙钟仍 ~69.6 s。
+  - 结论：瓶颈是约 100 万行的 SQLite/FTS upsert（约 60 s），不是 MFT 枚举/解码（每遍
+    1 s 级），区间并行没有实质收益；单遍先把文件记录写临时表还会增加 SQLite 临时写与
+    回放，因此**默认恢复单句柄顺序扫**，并行保留为 `DAE_USN_SWEEP_WORKERS=N` opt-in。
+  - 附带验证：`FSCTL_ENUM_USN_DATA` 接受任意记录索引起点（探针 `start=708096` 首条即
+    `708096`，sequence 0 起点同样生效）；一次并行 worker 曾因
+    `THREAD_MODE_BACKGROUND_BEGIN` 降 I/O 优先级退化到 225.2 / 232.6 s，修复见 §5.2。
+  - 修复 QoS 后最终提权 release 复测：默认顺序（below-normal + EcoQoS 生效）**70.33 s**；
+    显式 `DAE_USN_SWEEP_WORKERS=8` + 同一 QoS **65.92 s**（−6.3%，同轮第二次跑；前一组
+    同条件对比为 −1.3%，即收益在 1%–6% 区间，仍低于默认开启的价值），两次分别索引
+    1,056,665 / 1,056,672 行，warm resume 0 ms。
+- 检查：`cargo test -p dae-core --lib -- --test-threads=1` **655 passed, 0 failed,
+  31 ignored**；新增 `parallel_ranges_index_every_record`（30,000 记录 / 4 区间 / 700 条
+  分页，无回退）与 `a_failed_range_falls_back_to_the_sequential_pager`（区间 worker 首查
+  失败后顺序回退仍 6,000 行完整）。
+
 ---
 
 ## 4. P2：相对目录句柄的递归删除 / 改属性
@@ -271,6 +303,35 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
   新增深层树（≥ 8 层）与符号链接/只读/占用文件的真机用例；同一数据集上 A/B 删除和
   递归改属性墙钟与 `CreateFileW` 调用数。
 
+### 4.1 实施记录（2026-12-22）
+
+- 新增 `crates/dae-core/src/fs/local/windows_relative.rs`：`DirHandle` 封装以
+  `FILE_LIST_DIRECTORY | SYNCHRONIZE` 打开的目录句柄；`NtOpenFile` 以
+  `OBJECT_ATTRIBUTES.RootDirectory = parent` + 相对 `UNICODE_STRING` 打开子目录/文件/链接，
+  统一带 `FILE_OPEN_REPARSE_POINT` 与 `FILE_SYNCHRONOUS_IO_NONALERT`（目录
+  `FILE_DIRECTORY_FILE`、文件 `FILE_NON_DIRECTORY_FILE`、链接不设二者）；删除走
+  `SetFileInformationByHandle(FileDispositionInfoEx, DELETE | POSIX_SEMANTICS)`，改属性走
+  `FileBasicInfo`（时间字段全 0 表示不改）。错误经 `RtlNtStatusToDosError` 转回 Win32 原始码。
+- `windows_find.rs` 新增 `list_directory_handle` / `OwnedEntry`：对已打开目录句柄复用
+  线程本地 1 MiB 缓冲做 `NtQueryDirectoryFileEx(FileIdExtdDirectoryInformation)`；
+  FAT/exFAT 拒绝该信息类时首查回退 `FileFullDirectoryInformation`（无 reparse tag，按
+  链接处理，不跟随）。
+- `operations.rs`：`delete_entry` 打开目标父目录句柄，`delete_entry_at` 递归只做相对
+  打开/枚举/删除，仍保留 `progress.begin_entry` / `advance` 的完整显示路径构造与
+  `par_iter` 并行；只读文件仍拒绝（不设 `IGNORE_READONLY_ATTRIBUTE`）、占用文案经
+  `annotate_path_lock` 保留。顺带修正 Windows `count_entry_units` 把符号链接计入删除
+  进度（链接按 1 单元删除、不下降）。
+- `properties.rs`：`apply_properties_windows` 改为句柄递归（根仍按路径打开并最终应用自身
+  属性），子目录先递归其子项，再经父句柄以 `FILE_WRITE_ATTRIBUTES` 打开写入；属性未变化
+  时不打开句柄。符号链接继续整项跳过。
+- 检查：`cargo test -p dae-core --lib -- --test-threads=1` 655 passed；新增
+  `deletes_a_deep_tree_through_relative_handles`（9 层、27 单元）、
+  `deleting_a_tree_removes_links_without_following_them`（文件/目录符号链接目标均存活）、
+  `applies_attributes_through_a_deep_tree`（9 层、19 项，隐藏置位/清除各一轮）、
+  `recursive_apply_skips_symlinked_entries_on_windows`；既有
+  `deleting_a_read_only_file_still_fails` 与
+  `failed_folder_rename_and_delete_identify_the_holding_app` 通过。
+
 ---
 
 ## 5. P2/P3：其余候选
@@ -309,7 +370,7 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
   `SegmentHeap` 清单，并用 `dist` 载荷副本启动冒烟确认 `first-frame` 正常产出、
   无加载错误。
 
-### 5.2 后台工作线程 QoS / 混合核调度
+### 5.2 后台工作线程 QoS / 混合核调度（已实施，2026-12-22）
 
 - 当前索引 feeder / USN watcher、缩略图池、目录大小、内容搜索线程都是普通优先级。
   可以先用 `SetThreadInformation(ThreadPowerThrottling)` 或
@@ -321,8 +382,25 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
   GUI/render 线程留 P-core。本机 Ryzen 9 7940H 没有异构效率核，只能先测优先级
   部分；没有硬件验证前不默认开启 E-core 绑定。
 - 验收方式不是吞吐，而是后台全盘索引/搜索期间打开大目录的 p95 首行延迟与掉帧次数。
+- 实施：`crates/dae-core/src/fs/local/thread_qos.rs` 提供线程本地幂等的
+  `begin_background_work()`：Win32 `SetThreadPriority(THREAD_PRIORITY_BELOW_NORMAL)` +
+  `SetThreadInformation(ThreadPowerThrottling, EXECUTION_SPEED)`，并对该线程打开的目录/
+  卷句柄设 `FileIoPriorityHintInfo = IoPriorityHintLow`。接入点：USN sweep/watcher/crawl、
+  feeder crawl/watcher、目录大小（含 Windows 并行 worker）、内容搜索 `ignore` worker、
+  Qt 缩略图池任务（经 `dae_qt_begin_background_work` cxx 桥）。异构机通过
+  `GetSystemCpuSetInformation` 读取非 parked CPU set 的 `EfficiencyClass`，仅当存在不同
+  等级且 `DAE_BACKGROUND_ECORE=1` 时 `SetThreadSelectedCpuSets` 绑定最低等级（E-core）；
+  默认关闭，因本机 7940H 同构无法验证。
+- 真机实测（UAC 提权 release，C: 1M 行 USN 首扫，单线程）：无 QoS **70.48 s**；
+  EcoQoS-only 70.73 s；below-normal-only 69.76 s。**不采用
+  `THREAD_MODE_BACKGROUND_BEGIN`**：它同时把线程发出的所有文件 I/O（包括 SQLite 写入）
+  降到 very low，8 worker 并行首扫退化到 **225.2 / 232.6 s**，同条件关闭 QoS 为
+  **69.57 s**（约 3.3× 降速）。最终策略保持吞吐不变（~70 s）同时让后台线程让出 CPU；
+  修复后最终复测默认真实 C: 首扫 **70.33 s**（below-normal + EcoQoS 生效，与无 QoS
+  70.48 s 持平），8 worker 并行 + 同一 QoS **65.92 s**，不再出现 3.3× 退化。
+  `cargo check -p dae-qt`（`QMAKE=K:/Qt/6.12.1/msvc2022_64/bin/qmake.exe`）通过。
 
-### 5.3 图标与缩略图零散项
+### 5.3 图标与缩略图零散项（已实施，2026-12-22）
 
 - `crates/dae-qt/src/icons.rs:28` 的 `PATH_CACHE_ENTRIES = 128` 只缓存 per-path 图标
   （自定义图标目录、快捷方式、`.exe/.lnk/.ico/.msi` 等）；在 `target/debug` 这种有
@@ -332,6 +410,10 @@ ObjectName=0x40 OBJ_CASE_INSENSITIVE)` + `SetFileInformationByHandle(FileDisposi
   `CoCreateInstance(CLSID_WICImagingFactory)` 并在调用末尾 `CoUninitialize`；
   改成 thread-local factory / 每线程一次 COM 初始化是微优化，先量每张图的 factory
   占比再动。
+- 实施：`icons.rs` `PATH_CACHE_ENTRIES` 128 → 1024；`image_provider.cpp`
+  `decodePngWithWic` 改为线程局部 `WicThreadContext`（每线程一次 `CoInitializeEx` +
+  `CoCreateInstance(CLSID_WICImagingFactory)`，线程退出时释放 factory，并在本线程初始化过
+  COM 时 `CoUninitialize`；`RPC_E_CHANGED_MODE` 复用现有 apartment）。
 
 ### 5.4 Windows 整进程 mimalloc：静态 `override` 不可行，动态 redirect 留作实验
 

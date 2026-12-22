@@ -278,6 +278,49 @@ QImage wicFrameImage(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame,
     return {};
 }
 
+/// Per-thread COM apartment and WIC factory. Image requests arrive on a small
+/// pool of long-lived decode threads, so rebuilding COM and
+/// `CoCreateInstance(CLSID_WICImagingFactory)` for every file was paid once
+/// per thumbnail. The destructor releases the factory before uninitializing
+/// COM, and only uninitializes an apartment this context initialized: Qt may
+/// already have put the thread in an STA (`RPC_E_CHANGED_MODE`), in which case
+/// the factory simply runs in that apartment and is left alone.
+struct WicThreadContext
+{
+    bool comInitialized = false;
+    IWICImagingFactory* factory = nullptr;
+
+    WicThreadContext()
+    {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(com))
+            comInitialized = true;
+        else if (com != RPC_E_CHANGED_MODE)
+            return;
+
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+            factory = nullptr;
+        }
+    }
+
+    ~WicThreadContext()
+    {
+        if (factory) {
+            factory->Release();
+            factory = nullptr;
+        }
+        if (comInitialized)
+            CoUninitialize();
+    }
+};
+
+IWICImagingFactory* threadWicFactory()
+{
+    thread_local WicThreadContext context;
+    return context.factory;
+}
+
 /// Decodes a PNG through Windows Imaging Component. Qt's built-in PNG handler
 /// ignores `ScaledSize`, so it decodes the whole bitmap with bundled libpng
 /// before scaling; WIC's PNG codec is 35-55% faster on the measured corpus.
@@ -285,43 +328,34 @@ QImage wicFrameImage(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame,
 /// sources, COM failure, oversized frames) so the caller falls back to Qt.
 QImage decodePngWithWic(const QString& path)
 {
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool uninitialize = SUCCEEDED(com);
-    if (FAILED(com) && com != RPC_E_CHANGED_MODE)
+    IWICImagingFactory* factory = threadWicFactory();
+    if (!factory)
         return {};
 
-    IWICImagingFactory* factory = nullptr;
     QImage result;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    if (SUCCEEDED(hr) && factory) {
-        const std::wstring wide = path.toStdWString();
-        IWICBitmapDecoder* decoder = nullptr;
-        hr = factory->CreateDecoderFromFilename(wide.c_str(), nullptr, GENERIC_READ,
-                                                WICDecodeMetadataCacheOnLoad,
-                                                &decoder);
-        if (SUCCEEDED(hr) && decoder) {
-            IWICBitmapFrameDecode* frame = nullptr;
-            if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
-                WICPixelFormatGUID source = {};
-                UINT width = 0;
-                UINT height = 0;
-                if (!(SUCCEEDED(frame->GetPixelFormat(&source))
-                      && wicFormatIsDeepColor(source))
-                    && SUCCEEDED(frame->GetSize(&width, &height))
-                    && width > 0 && height > 0 && width <= 32768
-                    && height <= 32768
-                    && quint64(width) * height * 4 <= 256ull * 1024 * 1024) {
-                    result = wicFrameImage(factory, frame, width, height);
-                }
-                frame->Release();
+    const std::wstring wide = path.toStdWString();
+    IWICBitmapDecoder* decoder = nullptr;
+    HRESULT hr = factory->CreateDecoderFromFilename(wide.c_str(), nullptr, GENERIC_READ,
+                                                    WICDecodeMetadataCacheOnLoad,
+                                                    &decoder);
+    if (SUCCEEDED(hr) && decoder) {
+        IWICBitmapFrameDecode* frame = nullptr;
+        if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+            WICPixelFormatGUID source = {};
+            UINT width = 0;
+            UINT height = 0;
+            if (!(SUCCEEDED(frame->GetPixelFormat(&source))
+                  && wicFormatIsDeepColor(source))
+                && SUCCEEDED(frame->GetSize(&width, &height))
+                && width > 0 && height > 0 && width <= 32768
+                && height <= 32768
+                && quint64(width) * height * 4 <= 256ull * 1024 * 1024) {
+                result = wicFrameImage(factory, frame, width, height);
             }
-            decoder->Release();
+            frame->Release();
         }
-        factory->Release();
+        decoder->Release();
     }
-    if (uninitialize)
-        CoUninitialize();
     return result;
 }
 
@@ -817,7 +851,10 @@ QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(
     QThreadPool& pool = imageDecodeCandidate(decodedPath(id))
         ? m_store->imagePool
         : m_store->systemPool;
-    pool.start([response]() { response->run(); });
+    pool.start([response]() {
+        dae_qt_begin_background_work();
+        response->run();
+    });
     return response;
 }
 

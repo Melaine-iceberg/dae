@@ -52,8 +52,8 @@ use std::time::{Duration, Instant};
 use std::{mem::size_of, ptr, slice, thread};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
-    ERROR_JOURNAL_ENTRY_DELETED, GENERIC_READ, HANDLE,
+    CloseHandle, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA,
+    ERROR_INVALID_FUNCTION, ERROR_JOURNAL_ENTRY_DELETED, GENERIC_READ, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ExtendedFileIdType, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
@@ -64,10 +64,10 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V1,
-    READ_USN_JOURNAL_DATA_V1, USN_JOURNAL_DATA_V1, USN_JOURNAL_DATA_V2, USN_REASON_FILE_CREATE,
-    USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, USN_RECORD_V2,
-    USN_RECORD_V3,
+    FSCTL_ENUM_USN_DATA, FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL,
+    FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V1, NTFS_VOLUME_DATA_BUFFER, READ_USN_JOURNAL_DATA_V1,
+    USN_JOURNAL_DATA_V1, USN_JOURNAL_DATA_V2, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+    USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, USN_RECORD_V2, USN_RECORD_V3,
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
@@ -100,6 +100,15 @@ const DRIVE_FIXED: u32 = 3;
 /// root record does not point at itself.
 const MFT_INDEX_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const ROOT_RECORD_INDEX: u64 = 5;
+
+/// Below this MFT size a volume is swept on one handle: splitting and opening
+/// extra volume handles would cost more than it saves on a small volume.
+const PARALLEL_MFT_MIN_RECORDS: u64 = 16_384;
+
+/// Upper bound on range workers for the parallel MFT scan. SQLite upserts
+/// still serialize on the store's writer connection, so more threads stop
+/// buying decode/enumeration overlap and only add unparked pressure.
+const MAX_PARALLEL_MFT_WORKERS: usize = 8;
 
 /// The journal reasons that can move a path: creations, deletions and both
 /// halves of a rename. Content writes and metadata churn cannot change a
@@ -219,6 +228,7 @@ pub fn start(store: Store) -> Vec<String> {
         let spawn = thread::Builder::new()
             .name(format!("usn-journal-{}", root.trim_end_matches('\\')))
             .spawn(move || {
+                crate::fs::local::thread_qos::begin_background_work();
                 watch_volume(
                     watcher_store,
                     watcher_root,
@@ -282,6 +292,7 @@ impl VolumeHandle {
                 None,
             )
         }?;
+        crate::fs::local::thread_qos::mark_handle_low_io_priority(handle);
         Ok(Self(handle))
     }
 }
@@ -562,6 +573,7 @@ fn crawl_volume(store: &Store, root: &str) -> rusqlite::Result<()> {
         let mut workers = Vec::with_capacity(threads);
         for _ in 0..threads {
             workers.push(scope.spawn(|| -> rusqlite::Result<()> {
+                crate::fs::local::thread_qos::begin_background_work();
                 while let Some(directory) = queue.pop() {
                     if failed.load(Ordering::Relaxed) {
                         queue.finish(Vec::new(), true);
@@ -739,6 +751,505 @@ impl MftEnumerator {
     }
 }
 
+/// One page source over the MFT, implemented by the real volume enumerator
+/// and by test fixtures. A range worker owns its own pager (and therefore its
+/// own volume handle/query buffer).
+trait MftPager {
+    fn page(
+        &mut self,
+        start_frn: u64,
+        high_usn: i64,
+        scope: DecodeScope,
+    ) -> windows::core::Result<Option<(u64, Vec<Record>)>>;
+}
+
+impl MftPager for MftEnumerator {
+    fn page(
+        &mut self,
+        start_frn: u64,
+        high_usn: i64,
+        scope: DecodeScope,
+    ) -> windows::core::Result<Option<(u64, Vec<Record>)>> {
+        MftEnumerator::page(self, start_frn, high_usn, scope)
+    }
+}
+
+/// One range worker's own volume handle plus its MFT enumerator. `VolumeHandle`
+/// is declared second so the enumerator (which only borrows the raw handle
+/// value) is dropped first.
+struct VolumePager {
+    enumerator: MftEnumerator,
+    _volume: VolumeHandle,
+}
+
+impl VolumePager {
+    fn open(root: &str) -> Result<Self, SweepError> {
+        let volume = VolumeHandle::open(root)?;
+        Ok(Self {
+            enumerator: MftEnumerator::new(volume.0),
+            _volume: volume,
+        })
+    }
+}
+
+impl MftPager for VolumePager {
+    fn page(
+        &mut self,
+        start_frn: u64,
+        high_usn: i64,
+        scope: DecodeScope,
+    ) -> windows::core::Result<Option<(u64, Vec<Record>)>> {
+        self.enumerator.page(start_frn, high_usn, scope)
+    }
+}
+
+/// One inclusive-start / exclusive-end slice of MFT record indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MftRange {
+    start_index: u64,
+    end_index: u64,
+}
+
+/// The 48-bit MFT record index inside an FRN (the high 16 bits are the NTFS
+/// sequence number and are not part of the ordering).
+fn frn_index(frn: u128) -> u64 {
+    (frn as u64) & MFT_INDEX_MASK
+}
+
+/// `MftValidDataLength / BytesPerFileRecordSegment` — an upper bound on the
+/// record indices the pre-scan MFT holds. `None` on a filesystem that does
+/// not answer the NTFS geometry ioctl (ReFS, where enumeration is unsupported
+/// anyway) or when the geometry is degenerate.
+fn query_mft_record_count(handle: HANDLE) -> Option<u64> {
+    let mut data = NTFS_VOLUME_DATA_BUFFER::default();
+    let mut bytes = 0u32;
+    // SAFETY: `data` is a correctly-sized output buffer for the CTL.
+    unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_GET_NTFS_VOLUME_DATA,
+            None,
+            0,
+            Some((&mut data as *mut NTFS_VOLUME_DATA_BUFFER).cast()),
+            size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32,
+            Some(&mut bytes),
+            None,
+        )
+    }
+    .ok()?;
+    let record_bytes = data.BytesPerFileRecordSegment as u64;
+    let valid_bytes = u64::try_from(data.MftValidDataLength).ok()?;
+    if record_bytes == 0 || valid_bytes == 0 {
+        return None;
+    }
+    Some(valid_bytes.div_ceil(record_bytes))
+}
+
+/// How many range workers a sweep may use. Defaults to one: real C: profiling
+/// showed DeviceIoControl+decode at ~1 s per pass while the serialized SQLite
+/// upsert is ~60 s, so range parallelism adds handles and contention without
+/// a wall-clock win. `DAE_USN_SWEEP_WORKERS=N` opts in for A/B measurement.
+fn parallel_mft_workers() -> usize {
+    if let Ok(text) = std::env::var("DAE_USN_SWEEP_WORKERS")
+        && let Ok(count) = text.parse::<usize>()
+    {
+        return count.min(MAX_PARALLEL_MFT_WORKERS);
+    }
+    1
+}
+
+/// Splits `[start_index, ..)` over `workers` ranges. The last range has no
+/// upper bound: the MFT can grow after the geometry query, and those records
+/// should still be seen rather than silently dropped. A start already past
+/// the geometry still yields one unbounded range.
+fn split_mft_ranges(start_index: u64, record_count: u64, workers: usize) -> Vec<MftRange> {
+    let workers = workers.max(1);
+    if start_index >= record_count {
+        return vec![MftRange {
+            start_index,
+            end_index: u64::MAX,
+        }];
+    }
+    let span = record_count - start_index;
+    let chunk = span.div_ceil(workers as u64).max(1);
+    let mut ranges = Vec::new();
+    let mut start = start_index;
+    while start < record_count {
+        let end = start.saturating_add(chunk);
+        if end >= record_count {
+            ranges.push(MftRange {
+                start_index: start,
+                end_index: u64::MAX,
+            });
+            break;
+        }
+        ranges.push(MftRange {
+            start_index: start,
+            end_index: end,
+        });
+        start = end;
+    }
+    ranges
+}
+
+/// The lowest cursor among all ranges, returned as the full FRN that belongs
+/// to it. Every record index below the returned cursor has been staged or
+/// committed, so persisting this cursor is a safe sequential resume point
+/// even when the ranges finish out of order.
+fn min_progress_frn(cursors: &[u64]) -> u64 {
+    let mut best = cursors[0];
+    let mut best_index = frn_index(u128::from(best));
+    for &cursor in &cursors[1..] {
+        let index = frn_index(u128::from(cursor));
+        if index < best_index {
+            best = cursor;
+            best_index = index;
+        }
+    }
+    best
+}
+
+/// Walks one MFT range page by page, keeping only records inside the range.
+/// `on_page` receives the range's new progress cursor and whether the range
+/// is complete; completion uses `record_count` as the "range done" sentinel
+/// so the min-cursor calculation never stalls on a finished lower range.
+fn walk_mft_range(
+    pager: &mut dyn MftPager,
+    range: MftRange,
+    record_count: u64,
+    high_usn: i64,
+    scope: DecodeScope,
+    failed: &AtomicBool,
+    mut on_page: impl FnMut(u64, Vec<Record>, bool) -> Result<(), SweepError>,
+) -> Result<(), SweepError> {
+    let mut cursor = range.start_index;
+    loop {
+        if failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match pager.page(cursor, high_usn, scope) {
+            Ok(None) => {
+                on_page(record_count, Vec::new(), true)?;
+                return Ok(());
+            }
+            Ok(Some((next, records))) => {
+                let next_index = frn_index(u128::from(next));
+                let current_index = frn_index(u128::from(cursor));
+                if next_index <= current_index {
+                    return Err(SweepError::Device(windows::core::Error::from(
+                        ERROR_INVALID_DATA,
+                    )));
+                }
+                let done = next_index >= range.end_index;
+                let records = records
+                    .into_iter()
+                    .filter(|record| {
+                        let index = frn_index(record.frn);
+                        index >= range.start_index && index < range.end_index
+                    })
+                    .collect::<Vec<_>>();
+                let cursor_value = if done { record_count } else { next };
+                on_page(cursor_value, records, done)?;
+                if done || failed.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                cursor = next;
+            }
+            Err(error) => return Err(SweepError::Device(error)),
+        }
+    }
+}
+
+fn record_worker_error(slot: &Mutex<Option<SweepError>>, failed: &AtomicBool, error: SweepError) {
+    failed.store(true, Ordering::Relaxed);
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(error);
+    }
+}
+
+fn take_worker_error(slot: Mutex<Option<SweepError>>) -> Result<(), SweepError> {
+    match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Parallel pass 1: range workers enumerate directories concurrently and
+/// stage each page through the same `append_sweep_dirs` transaction the
+/// sequential path uses, advancing the persisted cursor to the min progress
+/// across ranges after every page.
+fn sweep_dirs_parallel(
+    store: &Store,
+    root: &str,
+    ranges: &[MftRange],
+    record_count: u64,
+    high_usn: i64,
+    open_pager: &(dyn Fn() -> Result<Box<dyn MftPager>, SweepError> + Sync),
+) -> Result<(), SweepError> {
+    let progress = Mutex::new(
+        ranges
+            .iter()
+            .map(|range| range.start_index)
+            .collect::<Vec<u64>>(),
+    );
+    let failed = AtomicBool::new(false);
+    let first_error = Mutex::new(None);
+    thread::scope(|scope| {
+        for (index, range) in ranges.iter().enumerate() {
+            let progress = &progress;
+            let failed = &failed;
+            let first_error = &first_error;
+            let _ = scope.spawn(move || {
+                crate::fs::local::thread_qos::begin_background_work();
+                let mut pager = match open_pager() {
+                    Ok(pager) => pager,
+                    Err(error) => {
+                        record_worker_error(first_error, failed, error);
+                        return;
+                    }
+                };
+                let result = walk_mft_range(
+                    pager.as_mut(),
+                    *range,
+                    record_count,
+                    high_usn,
+                    DecodeScope::DirectoriesOnly,
+                    failed,
+                    |cursor, records, _done| {
+                        let mut page_dirs = Vec::new();
+                        for record in records {
+                            if record.is_dir {
+                                page_dirs.push(SweepDir {
+                                    frn: record.frn,
+                                    parent: record.parent,
+                                    name: record.name,
+                                });
+                            }
+                        }
+                        let mut cursors = progress.lock().unwrap_or_else(|e| e.into_inner());
+                        cursors[index] = cursor;
+                        let next = min_progress_frn(&cursors);
+                        store.append_sweep_dirs(root, &page_dirs, next)?;
+                        Ok(())
+                    },
+                );
+                if let Err(error) = result {
+                    record_worker_error(first_error, failed, error);
+                }
+            });
+        }
+    });
+    take_worker_error(first_error)
+}
+
+/// Parallel pass 2: range workers enumerate files concurrently, resolve their
+/// parents through the shared directory map, and upsert batches. The store's
+/// writer connection still serializes transactions; the parallel win is
+/// DeviceIoControl + decoding + path construction outside that lock.
+#[allow(clippy::too_many_arguments)]
+fn sweep_files_parallel(
+    store: &Store,
+    root: &str,
+    root_frn: u128,
+    paths: &HashMap<u128, String>,
+    ranges: &[MftRange],
+    record_count: u64,
+    high_usn: i64,
+    open_pager: &(dyn Fn() -> Result<Box<dyn MftPager>, SweepError> + Sync),
+) -> Result<(), SweepError> {
+    let progress = Mutex::new(
+        ranges
+            .iter()
+            .map(|range| range.start_index)
+            .collect::<Vec<u64>>(),
+    );
+    let failed = AtomicBool::new(false);
+    let first_error = Mutex::new(None);
+    thread::scope(|scope| {
+        for (index, range) in ranges.iter().enumerate() {
+            let progress = &progress;
+            let failed = &failed;
+            let first_error = &first_error;
+            let _ = scope.spawn(move || {
+                crate::fs::local::thread_qos::begin_background_work();
+                let mut pager = match open_pager() {
+                    Ok(pager) => pager,
+                    Err(error) => {
+                        record_worker_error(first_error, failed, error);
+                        return;
+                    }
+                };
+                let result = walk_mft_range(
+                    pager.as_mut(),
+                    *range,
+                    record_count,
+                    high_usn,
+                    DecodeScope::FilesOnly,
+                    failed,
+                    |cursor, records, _done| {
+                        commit_file_page(store, root_frn, paths, records)?;
+                        let mut cursors = progress.lock().unwrap_or_else(|e| e.into_inner());
+                        cursors[index] = cursor;
+                        let next = min_progress_frn(&cursors);
+                        store.advance_sweep(root, next)?;
+                        Ok(())
+                    },
+                );
+                if let Err(error) = result {
+                    record_worker_error(first_error, failed, error);
+                }
+            });
+        }
+    });
+    take_worker_error(first_error)
+}
+
+/// One pass 2 page: resolve each file through `paths` and commit it in batches.
+fn commit_file_page(
+    store: &Store,
+    root_frn: u128,
+    paths: &HashMap<u128, String>,
+    records: Vec<Record>,
+) -> Result<(), SweepError> {
+    let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
+    for record in records {
+        if record.is_dir || record.frn == root_frn {
+            continue;
+        }
+        let Some(parent) = paths.get(&record.parent) else {
+            continue;
+        };
+        let path = join_component(parent, &record.name);
+        batch.push(Entry {
+            path,
+            name: record.name,
+            parent: parent.clone(),
+            is_dir: false,
+            frn: Some(record.frn),
+        });
+        if batch.len() >= UPSERT_BATCH {
+            store.upsert(&batch)?;
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        store.upsert(&batch)?;
+    }
+    Ok(())
+}
+
+/// Creates or resumes the persisted sweep row for `root` and answers the
+/// replay anchor (`next_usn` captured before the scan). Kept separate so the
+/// sequential and parallel sweeps share one resume policy.
+fn begin_sweep(
+    store: &Store,
+    root: &str,
+    journal: &Journal,
+) -> Result<(SweepScan, i64), SweepError> {
+    let scan = match store.sweep_scan(root) {
+        Some(existing) if resumable_scan(&existing, journal) => existing,
+        existing => {
+            if existing.is_some() {
+                // Partial rows from an abandoned scan must not outlive the
+                // restart: the fresh pass rewrites the volume cleanly.
+                store.forget_root(root)?;
+            }
+            store.clear_sweep(root)?;
+            let fresh = SweepScan {
+                journal_id: journal.id,
+                max_usn: journal.max_usn,
+                next_usn: journal.next_usn,
+                phase: SweepPhase::Dirs,
+                next_frn: 0,
+                root_frn: None,
+            };
+            store.set_sweep_scan(root, &fresh)?;
+            fresh
+        }
+    };
+    let replay_from = scan.next_usn;
+    Ok((scan, replay_from))
+}
+
+/// Finishes pass 1: resolves the root, upserts the directory tree, and moves
+/// the persisted scan to pass 2.
+fn finish_dir_pass(
+    store: &Store,
+    root: &str,
+    root_hint: Option<u128>,
+    dirs: &FrnTree,
+    scan: &mut SweepScan,
+) -> Result<(u128, HashMap<u128, String>), SweepError> {
+    // The real 128-bit root ID is what ReFS V3 records name. NTFS's
+    // enumeration omits the root record itself on some builds, so the
+    // root is also usable when the directory tree only names it as a
+    // parent; the tree-shape fallback covers a missing `FileIdInfo`.
+    let root_frn = root_hint
+        .filter(|frn| tree_names_root(dirs, *frn))
+        .or_else(|| find_root_frn(dirs))
+        .ok_or(SweepError::MissingRoot)?;
+    let paths = upsert_tree(store, root, root_frn, dirs)?;
+    scan.phase = SweepPhase::Files;
+    scan.next_frn = 0;
+    scan.root_frn = Some(root_frn);
+    store.set_sweep_scan(root, scan)?;
+    Ok((root_frn, paths))
+}
+
+/// Sequential pass 1, one page at a time, staging each page and advancing
+/// the persisted cursor atomically.
+fn run_dir_pages(
+    store: &Store,
+    root: &str,
+    scan: &mut SweepScan,
+    page: &mut impl FnMut(u64, i64, DecodeScope) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
+) -> Result<(), SweepError> {
+    loop {
+        match page(scan.next_frn, scan.max_usn, DecodeScope::DirectoriesOnly) {
+            Ok(None) => return Ok(()),
+            Ok(Some((next, records))) => {
+                let mut page_dirs = Vec::new();
+                for record in records {
+                    if !record.is_dir {
+                        continue;
+                    }
+                    page_dirs.push(SweepDir {
+                        frn: record.frn,
+                        parent: record.parent,
+                        name: record.name,
+                    });
+                }
+                store.append_sweep_dirs(root, &page_dirs, next)?;
+                scan.next_frn = next;
+            }
+            Err(error) => return Err(SweepError::Device(error)),
+        }
+    }
+}
+
+/// Sequential pass 2, streaming pages straight into batched upserts.
+fn run_file_pages(
+    store: &Store,
+    root: &str,
+    root_frn: u128,
+    paths: &HashMap<u128, String>,
+    scan: &mut SweepScan,
+    page: &mut impl FnMut(u64, i64, DecodeScope) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
+) -> Result<(), SweepError> {
+    loop {
+        match page(scan.next_frn, scan.max_usn, DecodeScope::FilesOnly) {
+            Ok(None) => return Ok(()),
+            Ok(Some((next, records))) => {
+                commit_file_page(store, root_frn, paths, records)?;
+                store.advance_sweep(root, next)?;
+                scan.next_frn = next;
+            }
+            Err(error) => return Err(SweepError::Device(error)),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum SweepError {
     Device(windows::core::Error),
@@ -795,6 +1306,24 @@ fn sweep_volume(
     root_hint: Option<u128>,
 ) -> Result<(u128, i64), SweepError> {
     let mut enumerator = MftEnumerator::new(handle);
+    let workers = parallel_mft_workers();
+    if let Some(record_count) = query_mft_record_count(handle)
+        && workers > 1
+        && record_count >= PARALLEL_MFT_MIN_RECORDS
+    {
+        let open_pager =
+            || -> Result<Box<dyn MftPager>, SweepError> { Ok(Box::new(VolumePager::open(root)?)) };
+        return sweep_with_parallel_ranges(
+            store,
+            root,
+            root_hint,
+            journal,
+            record_count,
+            workers,
+            &open_pager,
+            |start_frn, high_usn, scope| enumerator.page(start_frn, high_usn, scope),
+        );
+    }
     sweep_with_pages(
         store,
         root,
@@ -824,74 +1353,12 @@ fn sweep_with_pages(
     journal: &Journal,
     mut page: impl FnMut(u64, i64, DecodeScope) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
 ) -> Result<(u128, i64), SweepError> {
-    let mut scan = match store.sweep_scan(root) {
-        Some(existing) if resumable_scan(&existing, journal) => existing,
-        existing => {
-            if existing.is_some() {
-                // Partial rows from an abandoned scan must not outlive the
-                // restart: the fresh pass rewrites the volume cleanly.
-                store.forget_root(root)?;
-            }
-            store.clear_sweep(root)?;
-            let fresh = SweepScan {
-                journal_id: journal.id,
-                max_usn: journal.max_usn,
-                next_usn: journal.next_usn,
-                phase: SweepPhase::Dirs,
-                next_frn: 0,
-                root_frn: None,
-            };
-            store.set_sweep_scan(root, &fresh)?;
-            fresh
-        }
-    };
-    let replay_from = scan.next_usn;
+    let (mut scan, replay_from) = begin_sweep(store, root, journal)?;
 
     let (root_frn, paths) = if scan.phase == SweepPhase::Dirs {
-        let mut dirs = staged_dirs(store, root)?;
-        loop {
-            match page(scan.next_frn, scan.max_usn, DecodeScope::DirectoriesOnly) {
-                Ok(None) => break,
-                Ok(Some((next, records))) => {
-                    let mut page_dirs = Vec::new();
-                    for record in records {
-                        if !record.is_dir {
-                            continue;
-                        }
-                        dirs.insert(
-                            record.frn,
-                            Node {
-                                parent: record.parent,
-                                name: record.name.clone(),
-                                is_dir: true,
-                            },
-                        );
-                        page_dirs.push(SweepDir {
-                            frn: record.frn,
-                            parent: record.parent,
-                            name: record.name,
-                        });
-                    }
-                    store.append_sweep_dirs(root, &page_dirs, next)?;
-                    scan.next_frn = next;
-                }
-                Err(error) => return Err(SweepError::Device(error)),
-            }
-        }
-        // The real 128-bit root ID is what ReFS V3 records name. NTFS's
-        // enumeration omits the root record itself on some builds, so the
-        // root is also usable when the directory tree only names it as a
-        // parent; the tree-shape fallback covers a missing `FileIdInfo`.
-        let root_frn = root_hint
-            .filter(|frn| tree_names_root(&dirs, *frn))
-            .or_else(|| find_root_frn(&dirs))
-            .ok_or(SweepError::MissingRoot)?;
-        let paths = upsert_tree(store, root, root_frn, &dirs)?;
-        scan.phase = SweepPhase::Files;
-        scan.next_frn = 0;
-        scan.root_frn = Some(root_frn);
-        store.set_sweep_scan(root, &scan)?;
-        (root_frn, paths)
+        run_dir_pages(store, root, &mut scan, &mut page)?;
+        let dirs = staged_dirs(store, root)?;
+        finish_dir_pass(store, root, root_hint, &dirs, &mut scan)?
     } else {
         let root_frn = scan.root_frn.ok_or(SweepError::MissingRoot)?;
         let dirs = staged_dirs(store, root)?;
@@ -903,39 +1370,66 @@ fn sweep_with_pages(
         (root_frn, paths)
     };
 
-    loop {
-        match page(scan.next_frn, scan.max_usn, DecodeScope::FilesOnly) {
-            Ok(None) => break,
-            Ok(Some((next, records))) => {
-                let mut batch: Vec<Entry> = Vec::with_capacity(UPSERT_BATCH);
-                for record in records {
-                    if record.is_dir || record.frn == root_frn {
-                        continue;
-                    }
-                    let Some(parent) = paths.get(&record.parent) else {
-                        continue;
-                    };
-                    let path = join_component(parent, &record.name);
-                    batch.push(Entry {
-                        path,
-                        name: record.name,
-                        parent: parent.clone(),
-                        is_dir: false,
-                        frn: Some(record.frn),
-                    });
-                    if batch.len() >= UPSERT_BATCH {
-                        store.upsert(&batch)?;
-                        batch.clear();
-                    }
-                }
-                if !batch.is_empty() {
-                    store.upsert(&batch)?;
-                }
-                store.advance_sweep(root, next)?;
-                scan.next_frn = next;
+    run_file_pages(store, root, root_frn, &paths, &mut scan, &mut page)?;
+    Ok((root_frn, replay_from))
+}
+
+/// The parallel counterpart to [`sweep_with_pages`]: same staged two-pass
+/// state machine and resumability, but each pass splits the remaining MFT
+/// record-index span into ranges that workers enumerate concurrently on their
+/// own volume handles. Progress is persisted as the min cursor across ranges,
+/// so an interrupted run resumes safely from the lowest not-yet-covered
+/// record; any worker error falls back to the sequential page closure on the
+/// caller's already-open handle, keeping a provider quirk from losing data.
+#[allow(clippy::too_many_arguments)]
+fn sweep_with_parallel_ranges(
+    store: &Store,
+    root: &str,
+    root_hint: Option<u128>,
+    journal: &Journal,
+    record_count: u64,
+    workers: usize,
+    open_pager: &(dyn Fn() -> Result<Box<dyn MftPager>, SweepError> + Sync),
+    mut page: impl FnMut(u64, i64, DecodeScope) -> windows::core::Result<Option<(u64, Vec<Record>)>>,
+) -> Result<(u128, i64), SweepError> {
+    let (mut scan, replay_from) = begin_sweep(store, root, journal)?;
+
+    let (root_frn, paths) = if scan.phase == SweepPhase::Dirs {
+        let ranges = split_mft_ranges(frn_index(u128::from(scan.next_frn)), record_count, workers);
+        if let Err(error) =
+            sweep_dirs_parallel(store, root, &ranges, record_count, scan.max_usn, open_pager)
+        {
+            log::info!("Parallel MFT directory scan fell back to sequential: {error:?}");
+            if let Some(progress) = store.sweep_scan(root) {
+                scan.next_frn = progress.next_frn;
             }
-            Err(error) => return Err(SweepError::Device(error)),
+            run_dir_pages(store, root, &mut scan, &mut page)?;
         }
+        let dirs = staged_dirs(store, root)?;
+        finish_dir_pass(store, root, root_hint, &dirs, &mut scan)?
+    } else {
+        let root_frn = scan.root_frn.ok_or(SweepError::MissingRoot)?;
+        let dirs = staged_dirs(store, root)?;
+        let paths = upsert_tree(store, root, root_frn, &dirs)?;
+        (root_frn, paths)
+    };
+
+    let ranges = split_mft_ranges(frn_index(u128::from(scan.next_frn)), record_count, workers);
+    if let Err(error) = sweep_files_parallel(
+        store,
+        root,
+        root_frn,
+        &paths,
+        &ranges,
+        record_count,
+        scan.max_usn,
+        open_pager,
+    ) {
+        log::info!("Parallel MFT file scan fell back to sequential: {error:?}");
+        if let Some(progress) = store.sweep_scan(root) {
+            scan.next_frn = progress.next_frn;
+        }
+        run_file_pages(store, root, root_frn, &paths, &mut scan, &mut page)?;
     }
     Ok((root_frn, replay_from))
 }
@@ -2133,6 +2627,188 @@ mod tests {
         assert!(store.query("ghost.txt", &[root.to_owned()], 10).is_empty());
     }
 
+    struct FakeMftPager {
+        records: std::sync::Arc<Vec<Record>>,
+        page_size: usize,
+        fail_at: Option<u64>,
+    }
+
+    impl MftPager for FakeMftPager {
+        fn page(
+            &mut self,
+            start_frn: u64,
+            _high_usn: i64,
+            scope: DecodeScope,
+        ) -> windows::core::Result<Option<(u64, Vec<Record>)>> {
+            if self.fail_at == Some(start_frn) {
+                return Err(windows::core::Error::from(ERROR_INVALID_FUNCTION));
+            }
+            let start = frn_index(u128::from(start_frn));
+            let position = self
+                .records
+                .partition_point(|record| frn_index(record.frn) < start);
+            if position >= self.records.len() {
+                return Ok(None);
+            }
+            let end = (position + self.page_size).min(self.records.len());
+            let page = self.records[position..end]
+                .iter()
+                .filter(|record| scope.keeps(record.is_dir))
+                .cloned()
+                .collect();
+            let next = if end < self.records.len() {
+                frn_index(self.records[end].frn)
+            } else {
+                frn_index(self.records[end - 1].frn) + 1
+            };
+            Ok(Some((next, page)))
+        }
+    }
+
+    fn synthetic_mft(dirs: usize, files: usize) -> (std::sync::Arc<Vec<Record>>, u64) {
+        let dir_frn = |index: usize| -> u128 {
+            if index == 0 {
+                ROOT
+            } else {
+                0x5000_0000_0000_0000u128 | (5 + index as u64) as u128
+            }
+        };
+        let mut records = Vec::with_capacity(dirs + files);
+        records.push(Record {
+            frn: ROOT,
+            parent: ROOT,
+            name: String::new(),
+            is_dir: true,
+            reason: USN_REASON_FILE_CREATE,
+        });
+        for index in 1..dirs {
+            records.push(Record {
+                frn: dir_frn(index),
+                parent: dir_frn((index - 1) / 3),
+                name: format!("dir-{index}"),
+                is_dir: true,
+                reason: USN_REASON_FILE_CREATE,
+            });
+        }
+        let first_file = 5 + dirs as u64;
+        for index in 0..files {
+            let frn = 0x5000_0000_0000_0000u128 | (first_file + index as u64) as u128;
+            records.push(Record {
+                frn,
+                parent: dir_frn(index % dirs),
+                name: format!("file-{index}.txt"),
+                is_dir: false,
+                reason: USN_REASON_FILE_CREATE,
+            });
+        }
+        let record_count = first_file + files as u64 + 4;
+        (std::sync::Arc::new(records), record_count)
+    }
+
+    #[test]
+    fn parallel_ranges_index_every_record() {
+        let (records, record_count) = synthetic_mft(3_000, 27_000);
+        let dir = tempfile::TempDir::new().expect("create a temp store dir");
+        let store = Store::open(dir.path()).expect("open the store");
+        let root = "C:\\";
+        let journal = Journal {
+            id: 5,
+            next_usn: 10,
+            max_usn: 20,
+            lowest_valid_usn: 0,
+        };
+        let open = {
+            let records = std::sync::Arc::clone(&records);
+            move || -> Result<Box<dyn MftPager>, SweepError> {
+                Ok(Box::new(FakeMftPager {
+                    records: std::sync::Arc::clone(&records),
+                    page_size: 700,
+                    fail_at: None,
+                }))
+            }
+        };
+        let mut fallback_calls = 0usize;
+        let (root_frn, replay_from) = sweep_with_parallel_ranges(
+            &store,
+            root,
+            Some(ROOT),
+            &journal,
+            record_count,
+            4,
+            &open,
+            |start_frn, high_usn, scope| {
+                fallback_calls += 1;
+                FakeMftPager {
+                    records: std::sync::Arc::clone(&records),
+                    page_size: 700,
+                    fail_at: None,
+                }
+                .page(start_frn, high_usn, scope)
+            },
+        )
+        .expect("parallel sweep completes");
+        assert_eq!(fallback_calls, 0, "every range worker must have succeeded");
+        assert_eq!(root_frn, ROOT);
+        assert_eq!(replay_from, 10);
+        assert_eq!(store.count_entries(), 30_000);
+        let found = store.query("file-26999.txt", &[root.to_owned()], 10);
+        assert_eq!(found.len(), 1, "the last file must be indexed");
+        assert!(found[0].starts_with("C:\\dir-"));
+        assert_eq!(
+            store.sweep_scan(root).expect("scan row").phase,
+            SweepPhase::Files
+        );
+    }
+
+    #[test]
+    fn a_failed_range_falls_back_to_the_sequential_pager() {
+        let (records, record_count) = synthetic_mft(600, 5_400);
+        let dir = tempfile::TempDir::new().expect("create a temp store dir");
+        let store = Store::open(dir.path()).expect("open the store");
+        let root = "C:\\";
+        let journal = Journal {
+            id: 9,
+            next_usn: 10,
+            max_usn: 20,
+            lowest_valid_usn: 0,
+        };
+        let ranges = split_mft_ranges(0, record_count, 4);
+        let fail_at = ranges[1].start_index;
+        let open = {
+            let records = std::sync::Arc::clone(&records);
+            move || -> Result<Box<dyn MftPager>, SweepError> {
+                Ok(Box::new(FakeMftPager {
+                    records: std::sync::Arc::clone(&records),
+                    page_size: 500,
+                    fail_at: Some(fail_at),
+                }))
+            }
+        };
+        let mut fallback_calls = 0usize;
+        let (root_frn, _) = sweep_with_parallel_ranges(
+            &store,
+            root,
+            Some(ROOT),
+            &journal,
+            record_count,
+            4,
+            &open,
+            |start_frn, high_usn, scope| {
+                fallback_calls += 1;
+                FakeMftPager {
+                    records: std::sync::Arc::clone(&records),
+                    page_size: 500,
+                    fail_at: None,
+                }
+                .page(start_frn, high_usn, scope)
+            },
+        )
+        .expect("fallback sweep completes");
+        assert_eq!(root_frn, ROOT);
+        assert!(fallback_calls > 0, "the sequential fallback must have run");
+        assert_eq!(store.count_entries(), 6_000);
+    }
+
     #[test]
     fn an_invalidated_journal_discards_staged_sweep_progress() {
         let dir = tempfile::TempDir::new().expect("create a temp store dir");
@@ -2495,6 +3171,9 @@ mod tests {
             format!("{root}\\")
         };
 
+        if std::env::var_os("DAE_USN_TEST_QOS").is_some() {
+            crate::fs::local::thread_qos::begin_background_work();
+        }
         init_test_logger();
         let store_dir = tempfile::tempdir().expect("temp store directory");
         let store = Store::open(store_dir.path()).expect("open store");

@@ -144,6 +144,7 @@ pub fn search_file_contents_sync(
         let lookups = Arc::clone(&lookups);
 
         move || {
+            crate::fs::local::thread_qos::begin_background_work();
             let shared = Arc::clone(&shared);
             let root = Arc::clone(&root);
             let matcher = Arc::clone(&matcher);

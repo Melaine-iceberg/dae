@@ -1931,11 +1931,10 @@ fn count_entry_units(path: &Path) -> Result<u64, FileSystemError> {
             continue;
         };
         while let Some(entry) = entries.next_entry() {
-            if entry.is_symlink() {
-                continue;
-            }
+            // A link is deleted as one entry and never descended, so it is
+            // one progress unit just like a file.
             total += 1;
-            if entry.is_directory() {
+            if entry.is_directory() && !entry.is_symlink() {
                 stack.push(directory.join(entry.name()));
             }
         }
@@ -2678,14 +2677,19 @@ fn delete_entry(
     Ok(())
 }
 
-/// Windows deletes through the same find walk the listing uses: the kind of
-/// every child comes from `WIN32_FIND_DATAW`, so the recursive pass has no
-/// `stat` per entry, and files are unlinked with POSIX semantics.
+/// Windows deletes through directory-relative handles: the parent is opened
+/// once, every child is opened/listed/unlinked with `NtOpenFile` naming it
+/// relative to its parent handle, and the kind of every grandchild comes from
+/// the parent's `NtQueryDirectoryFileEx` record so the recursive pass has no
+/// `stat` per entry. Full child paths are still built for progress display,
+/// never for a syscall.
 #[cfg(windows)]
 fn delete_entry(
     path: &Path,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
+    use std::os::windows::ffi::OsStrExt;
+
     let metadata = fs::symlink_metadata(path)?;
     let kind = if metadata.file_type().is_symlink() {
         DeleteKind::Link
@@ -2695,7 +2699,23 @@ fn delete_entry(
         DeleteKind::File
     };
 
-    delete_entry_of(path, kind, progress)
+    let parent = path.parent().ok_or_else(|| {
+        FileSystemError::InvalidInput("The root of a volume cannot be deleted".into())
+    })?;
+    // A bare relative name (`foo`) has an empty parent, which names the
+    // current directory for the relative open.
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| FileSystemError::InvalidInput("The path has no file name".into()))?;
+    let name: Vec<u16> = name.encode_wide().collect();
+    let directory = super::windows_relative::DirHandle::open_root(parent)
+        .map_err(|error| annotate_path_lock(path, error.into()))?;
+    delete_entry_at(&directory, &name, path, kind, progress)
 }
 
 #[cfg(windows)]
@@ -2708,13 +2728,25 @@ enum DeleteKind {
     Link,
 }
 
-/// Deletes one entry whose kind the parent's enumeration already established.
+/// Deletes one entry whose kind the parent's enumeration already established,
+/// opening and removing it through `parent` rather than by full path.
+///
+/// The display path is still threaded through recursion so checkpoints and
+/// progress report the same spelling as before; only the kernel calls are
+/// relative. A read-only file still refuses (no `IGNORE_READONLY_ATTRIBUTE`),
+/// links are opened with `FILE_OPEN_REPARSE_POINT` so their targets are never
+/// touched, and a held file's error still carries the lock annotation.
 #[cfg(windows)]
-fn delete_entry_of(
-    path: &Path,
+fn delete_entry_at(
+    parent: &super::windows_relative::DirHandle,
+    name: &[u16],
+    display: &Path,
     kind: DeleteKind,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<(), FileSystemError> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
     // The same checkpoint the copy path has: a paused or cancelled delete
     // stops before removing the next entry, so the tree it has already cleared
     // is exactly what happened.
@@ -2722,44 +2754,56 @@ fn delete_entry_of(
         control.gate()?;
     }
 
-    progress.begin_entry(path);
+    progress.begin_entry(display);
 
     match kind {
         DeleteKind::Directory => {
-            let mut entries = super::windows_find::FindEntries::open(path)
-                .map_err(|error| annotate_path_lock(path, error.into()))?;
-            let mut children = Vec::new();
-            while let Some(entry) = entries.next_entry() {
-                let kind = if entry.is_symlink() {
-                    DeleteKind::Link
-                } else if entry.is_directory() {
-                    DeleteKind::Directory
-                } else {
-                    DeleteKind::File
-                };
-                children.push((path.join(entry.name()), kind));
-            }
-            // The enumeration holds a handle to this directory; close it
-            // before the children and then the directory itself are removed.
-            drop(entries);
+            let directory = parent
+                .open_dir(name)
+                .map_err(|error| annotate_path_lock(display, error.into()))?;
+            let entries = directory
+                .entries()
+                .map_err(|error| annotate_path_lock(display, error.into()))?;
+            let children = entries
+                .into_iter()
+                .map(|entry| {
+                    let kind = if entry.is_symlink() {
+                        DeleteKind::Link
+                    } else if entry.is_directory() {
+                        DeleteKind::Directory
+                    } else {
+                        DeleteKind::File
+                    };
+                    let child = display.join(OsString::from_wide(&entry.name));
+                    (entry.name, kind, child)
+                })
+                .collect::<Vec<_>>();
 
-            children
+            let result = children
                 .par_iter()
-                .map(|(child, kind)| delete_entry_of(child, *kind, progress))
-                .collect::<Result<(), _>>()?;
-            fs::remove_dir(path).map_err(|error| annotate_path_lock(path, error.into()))?;
+                .try_for_each(|(child_name, kind, child)| {
+                    delete_entry_at(&directory, child_name, child, *kind, progress)
+                });
+            // Close the directory handle before removing the directory itself.
+            drop(directory);
+            result?;
+            parent
+                .delete_child(name, true, false)
+                .map_err(|error| annotate_path_lock(display, error.into()))?;
         }
         DeleteKind::Link => {
-            fs::remove_file(path)
-                .or_else(|_| fs::remove_dir(path))
-                .map_err(|error| annotate_path_lock(path, error.into()))?;
+            parent
+                .delete_child(name, false, true)
+                .map_err(|error| annotate_path_lock(display, error.into()))?;
         }
         DeleteKind::File => {
-            remove_file_win32(path).map_err(|error| annotate_path_lock(path, error.into()))?;
+            parent
+                .delete_child(name, false, false)
+                .map_err(|error| annotate_path_lock(display, error.into()))?;
         }
     }
 
-    progress.advance(path);
+    progress.advance(display);
     Ok(())
 }
 
@@ -2769,7 +2813,7 @@ fn delete_entry_of(
 /// the name visible until the last handle closes. The read-only attribute is
 /// not ignored, so a file the old `remove_file` refused stays refused with the
 /// same error rather than disappearing silently.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn remove_file_win32(path: &Path) -> std::io::Result<()> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
@@ -6149,6 +6193,68 @@ mod tests {
             "delete 128 dirs / 1024 files: dae {:?}, remove_dir_all {:?}",
             dae_time, std_time
         );
+    }
+
+    /// The recursive delete reaches entries through parent handles, so a tree
+    /// far deeper than the old flat fixtures still removes every level and
+    /// reports the same unit count.
+    #[cfg(windows)]
+    #[test]
+    fn deletes_a_deep_tree_through_relative_handles() {
+        let root = std::env::temp_dir().join(format!("dae-delete-deep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let top = root.join("deep");
+        let mut current = top.clone();
+        for level in 0..9 {
+            fs::create_dir_all(&current).expect("create nested directory");
+            for file in 0..2 {
+                fs::write(current.join(format!("f{level}-{file}.txt")), b"x")
+                    .expect("write nested file");
+            }
+            current = current.join(format!("level-{level}"));
+        }
+        // 9 directories (deep + 8 nested) and 18 files.
+        let progress = TestProgress::new();
+        delete_entries_with_progress(vec![top], &progress).expect("delete the deep tree");
+        assert!(!root.join("deep").exists());
+        assert_eq!(progress.completed.load(AtomicOrdering::Relaxed), 27);
+        assert_eq!(progress.total.load(AtomicOrdering::Relaxed), 27);
+        fs::remove_dir_all(&root).expect("remove the fixture root");
+    }
+
+    /// Deleting a symlink removes the link itself; the target outside the tree
+    /// must survive. Skipped when the machine cannot create symlinks.
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_tree_removes_links_without_following_them() {
+        let root = std::env::temp_dir().join(format!("dae-delete-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        let tree = root.join("tree");
+        fs::create_dir_all(&outside).expect("create outside directory");
+        fs::create_dir_all(&tree).expect("create tree directory");
+        let target = outside.join("kept.txt");
+        fs::write(&target, b"keep").expect("write outside target");
+        let link = tree.join("link-to-target.txt");
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        let outside_dir = outside.join("kept-dir");
+        fs::create_dir_all(&outside_dir).expect("create outside directory");
+        let dir_link = tree.join("link-to-dir");
+        let _ = std::os::windows::fs::symlink_dir(&outside_dir, &dir_link);
+
+        let progress = TestProgress::new();
+        delete_entries_with_progress(vec![tree], &progress).expect("delete tree with link");
+        assert!(!root.join("tree").exists());
+        assert_eq!(fs::read(&target).expect("target survives"), b"keep");
+        assert!(outside_dir.is_dir(), "the linked directory survives");
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            progress.total.load(AtomicOrdering::Relaxed)
+        );
+        fs::remove_dir_all(&root).expect("remove the fixture root");
     }
 
     #[cfg(windows)]

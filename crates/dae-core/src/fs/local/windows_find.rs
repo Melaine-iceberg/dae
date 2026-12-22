@@ -31,12 +31,14 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::{mem::size_of, ptr, slice};
 use windows::Wdk::Storage::FileSystem::{
-    FILE_ID_EXTD_DIR_INFORMATION, FileIdExtdDirectoryInformation, NtQueryDirectoryFileEx,
+    FILE_FULL_DIR_INFORMATION, FILE_ID_EXTD_DIR_INFORMATION, FileFullDirectoryInformation,
+    FileIdExtdDirectoryInformation, NtQueryDirectoryFileEx,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, FILETIME, GetLastError, HANDLE, NTSTATUS,
-    STATUS_BUFFER_OVERFLOW, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_UNSUCCESSFUL,
-    UNICODE_STRING,
+    RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_INFO_CLASS,
+    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_SUPPORTED,
+    STATUS_UNSUCCESSFUL, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -109,6 +111,7 @@ const NT_QUERY_BUFFER_WORDS: usize = NT_QUERY_BUFFER_BYTES / size_of::<u64>();
 const NT_RESTART_SCAN: u32 = 0x1;
 const NT_FILE_NAME_OFFSET: usize =
     std::mem::offset_of!(FILE_ID_EXTD_DIR_INFORMATION, FileName);
+const NT_FULL_DIR_NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFORMATION, FileName);
 
 std::thread_local! {
     /// One buffer per thread is kept for the next directory walk: tree
@@ -164,6 +167,7 @@ impl NtDirectory {
             )
         }
         .ok()?;
+        super::thread_qos::mark_handle_low_io_priority(handle);
 
         let mut directory = Self {
             handle: Some(handle),
@@ -348,6 +352,224 @@ impl Drop for NtDirectory {
     }
 }
 
+/// One entry of an already-open directory handle. Owned so the shared query
+/// buffer returns to the thread-local pool before the caller walks the list.
+pub(crate) struct OwnedEntry {
+    pub(crate) name: Vec<u16>,
+    pub(crate) attributes: u32,
+    pub(crate) reparse_tag: u32,
+}
+
+impl OwnedEntry {
+    pub(crate) fn is_directory(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+    }
+
+    /// Same reparse-tag rule as [`FindEntry::is_symlink`].
+    pub(crate) fn is_symlink(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            && self.reparse_tag & IO_REPARSE_TAG_NAME_SURROGATE != 0
+    }
+}
+
+/// Lists every entry of a directory handle opened for `FILE_LIST_DIRECTORY`.
+///
+/// The recursive delete / property passes open each child relative to its
+/// parent handle, so they cannot use [`FindEntries::open`] (which takes a
+/// path): this is the same `NtQueryDirectoryFileEx` walk over the handle they
+/// already hold, returning owned names and attributes.
+///
+/// `FileIdExtdDirectoryInformation` is tried first; a provider that refuses
+/// that class on the first query (FAT/exFAT lack the 128-bit file ID) retries
+/// with `FileFullDirectoryInformation`. That record has no reparse tag, so a
+/// reparse point met there is treated as a link rather than followed.
+pub(crate) fn list_directory_handle(handle: HANDLE) -> io::Result<Vec<OwnedEntry>> {
+    let mut buffer = take_nt_buffer();
+    let result = list_directory_handle_with(handle, &mut buffer);
+    recycle_nt_buffer(buffer);
+    result
+}
+
+fn list_directory_handle_with(handle: HANDLE, buffer: &mut [u64]) -> io::Result<Vec<OwnedEntry>> {
+    let mut entries = Vec::new();
+    let mut first = true;
+    let mut use_full = false;
+    loop {
+        let mut star = [b'*' as u16];
+        let pattern = UNICODE_STRING {
+            Length: 2,
+            MaximumLength: 2,
+            Buffer: PWSTR(star.as_mut_ptr()),
+        };
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: `handle` is a live directory handle; `pattern` outlives the
+        // call; `buffer` is a writable, 8-byte-aligned allocation; and
+        // `io_status` is a valid out-parameter.
+        let status = unsafe {
+            NtQueryDirectoryFileEx(
+                handle,
+                None,
+                None,
+                None,
+                &mut io_status,
+                buffer.as_mut_ptr().cast(),
+                NT_QUERY_BUFFER_BYTES as u32,
+                if use_full {
+                    FileFullDirectoryInformation
+                } else {
+                    FileIdExtdDirectoryInformation
+                },
+                if first { NT_RESTART_SCAN } else { 0 },
+                Some(&pattern),
+            )
+        };
+        if !use_full
+            && first
+            && matches!(
+                status,
+                STATUS_INVALID_PARAMETER | STATUS_INVALID_INFO_CLASS | STATUS_NOT_SUPPORTED
+            )
+        {
+            use_full = true;
+            continue;
+        }
+        if status == STATUS_NO_MORE_FILES || status == STATUS_NO_SUCH_FILE {
+            break;
+        }
+        if status != STATUS_BUFFER_OVERFLOW && status.0 < 0 {
+            // SAFETY: `status` is an NTSTATUS returned by the query.
+            let code = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io_error(code));
+        }
+        let bytes = io_status.Information;
+        if bytes as usize > NT_QUERY_BUFFER_BYTES {
+            return Err(io_error(windows::Win32::Foundation::ERROR_INVALID_DATA.0));
+        }
+        let bytes = bytes as usize;
+        if bytes == 0 {
+            break;
+        }
+        let base = buffer.as_ptr().cast::<u8>();
+        let mut offset = 0usize;
+        while offset < bytes {
+            let parsed = if use_full {
+                parse_full_dir_record(base, offset, bytes)
+            } else {
+                parse_extd_dir_record(base, offset, bytes)
+            };
+            let Some((next, entry)) = parsed else {
+                break;
+            };
+            if let Some(entry) = entry {
+                entries.push(entry);
+            }
+            if next <= offset || next >= bytes {
+                break;
+            }
+            offset = next;
+        }
+        first = false;
+    }
+    Ok(entries)
+}
+
+fn parse_extd_dir_record(
+    base: *const u8,
+    offset: usize,
+    bytes: usize,
+) -> Option<(usize, Option<OwnedEntry>)> {
+    if offset + NT_FILE_NAME_OFFSET > bytes {
+        return None;
+    }
+    // SAFETY: the header range was bounds-checked above; fields are read
+    // unaligned because the buffer is a byte view.
+    let header = unsafe { base.add(offset).cast::<FILE_ID_EXTD_DIR_INFORMATION>() };
+    let next_entry_offset =
+        unsafe { ptr::read_unaligned(ptr::addr_of!((*header).NextEntryOffset)) } as usize;
+    let attributes = unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileAttributes)) };
+    let name_length =
+        unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileNameLength)) } as usize;
+    let tag = unsafe { ptr::read_unaligned(ptr::addr_of!((*header).ReparsePointTag)) };
+    let name_start = offset + NT_FILE_NAME_OFFSET;
+    // SAFETY: the name range is bounds-checked below before slicing.
+    let name_end = name_start.checked_add(name_length)?;
+    if name_length % 2 != 0 || name_start % 2 != 0 || name_end > bytes {
+        return None;
+    }
+    let next = if next_entry_offset == 0 {
+        bytes
+    } else {
+        let candidate = offset.checked_add(next_entry_offset)?;
+        if next_entry_offset < NT_FILE_NAME_OFFSET || candidate > bytes {
+            return None;
+        }
+        candidate
+    };
+    // SAFETY: the name slice is in bounds, aligned, and even-length.
+    let name =
+        unsafe { slice::from_raw_parts(base.add(name_start).cast::<u16>(), name_length / 2) };
+    let entry = (!is_dot_name(name)).then(|| {
+        let reparse_tag = if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            tag
+        } else {
+            0
+        };
+        OwnedEntry {
+            name: name.to_vec(),
+            attributes,
+            reparse_tag,
+        }
+    });
+    Some((next, entry))
+}
+
+fn parse_full_dir_record(
+    base: *const u8,
+    offset: usize,
+    bytes: usize,
+) -> Option<(usize, Option<OwnedEntry>)> {
+    if offset + NT_FULL_DIR_NAME_OFFSET > bytes {
+        return None;
+    }
+    // SAFETY: the header range was bounds-checked above; fields are read
+    // unaligned because the buffer is a byte view.
+    let header = unsafe { base.add(offset).cast::<FILE_FULL_DIR_INFORMATION>() };
+    let next_entry_offset =
+        unsafe { ptr::read_unaligned(ptr::addr_of!((*header).NextEntryOffset)) } as usize;
+    let attributes = unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileAttributes)) };
+    let name_length =
+        unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileNameLength)) } as usize;
+    let name_start = offset + NT_FULL_DIR_NAME_OFFSET;
+    let name_end = name_start.checked_add(name_length)?;
+    if name_length % 2 != 0 || name_start % 2 != 0 || name_end > bytes {
+        return None;
+    }
+    let next = if next_entry_offset == 0 {
+        bytes
+    } else {
+        let candidate = offset.checked_add(next_entry_offset)?;
+        if next_entry_offset < NT_FULL_DIR_NAME_OFFSET || candidate > bytes {
+            return None;
+        }
+        candidate
+    };
+    // SAFETY: the name slice is in bounds, aligned, and even-length.
+    let name =
+        unsafe { slice::from_raw_parts(base.add(name_start).cast::<u16>(), name_length / 2) };
+    let entry = (!is_dot_name(name)).then(|| OwnedEntry {
+        name: name.to_vec(),
+        attributes,
+        // No reparse tag in this record: a reparse point is treated as a link
+        // so a walk never follows it on a filesystem that answered here.
+        reparse_tag: if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            IO_REPARSE_TAG_NAME_SURROGATE
+        } else {
+            0
+        },
+    });
+    Some((next, entry))
+}
+
 /// The original `FindFirstFileExW(LARGE_FETCH)` walk, used when the NT query
 /// cannot open the directory or the volume refuses the information class.
 struct FindDirectory {
@@ -376,11 +598,14 @@ impl FindDirectory {
         };
 
         match opened {
-            Ok(handle) => Ok(Self {
-                handle: Some(handle),
-                data: first,
-                first: true,
-            }),
+            Ok(handle) => {
+                super::thread_qos::mark_handle_low_io_priority(handle);
+                Ok(Self {
+                    handle: Some(handle),
+                    data: first,
+                    first: true,
+                })
+            }
             Err(_) => {
                 // SAFETY: reading the calling thread's last error is always sound.
                 let code = unsafe { GetLastError() };
@@ -752,7 +977,7 @@ fn search_pattern(directory: &Path) -> Vec<u16> {
 /// The NUL-terminated directory path `CreateFileW` opens for the NT walk.
 /// `\\.\C:` becomes `\\?\C:` above; the root needs its separator or
 /// `CreateFileW` refuses the bare volume spelling.
-fn open_path(directory: &Path) -> Vec<u16> {
+pub(crate) fn open_path(directory: &Path) -> Vec<u16> {
     let mut path = verbatim_path(directory);
     if path.last() == Some(&(b':' as u16))
         && path.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16])

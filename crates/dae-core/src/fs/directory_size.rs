@@ -106,6 +106,7 @@ pub fn start_directory_size_calculation(
     let done_operation_id = operation_id.clone();
 
     std::thread::spawn(move || {
+        crate::fs::local::thread_qos::begin_background_work();
         for directory in directories {
             if cancelled.load(AtomicOrdering::Acquire) {
                 break;
@@ -470,6 +471,7 @@ fn walk_directory_size_windows(
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
+                crate::fs::local::thread_qos::begin_background_work();
                 while let Some(directory) = work.next(cancelled) {
                     let mut children = Vec::new();
                     if let Ok(mut entries) = FindEntries::open(&directory) {

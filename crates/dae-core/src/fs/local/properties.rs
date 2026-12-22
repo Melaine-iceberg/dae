@@ -250,13 +250,16 @@ fn apply_properties_child(
     progress.advance(display);
 }
 
-/// Windows applies and descends in one pass. The find data that named each
-/// entry already carries its DOS attributes, so the walk neither re-stats every
+/// Windows applies and descends in one pass through directory-relative
+/// handles. Each directory is opened once and its children are named relative
+/// to that handle (`NtOpenFile` + `FileBasicInfo`) instead of re-walking the
+/// full path with `SetFileAttributesW` per entry. The enumeration already
+/// carries each entry's DOS attributes, so the walk neither re-stats every
 /// entry nor makes a separate counting pass just to learn the progress
-/// denominator. Directories are queued and applied after their children, the
-/// same order the other platforms use; on Windows it is not required for
-/// traversal (unlike a POSIX mode without `+x`) but keeping one order means the
-/// three platform walks stay comparable.
+/// denominator. Directories are applied after their children, the same order
+/// the other platforms use; on Windows it is not required for traversal
+/// (unlike a POSIX mode without `+x`) but keeping one order means the three
+/// platform walks stay comparable.
 #[cfg(windows)]
 fn apply_properties_windows(
     root: &Path,
@@ -264,47 +267,19 @@ fn apply_properties_windows(
     progress: &dyn FileOperationProgressReporterTrait,
     outcome: &mut RecursivePropertyUpdateOutcome,
 ) -> Result<(), FileSystemError> {
-    use super::windows_find::FindEntries;
+    use super::windows_relative::DirHandle;
 
     progress.start(0);
 
-    let mut directories = vec![root.to_path_buf()];
-    let mut stack = vec![root.to_path_buf()];
-
-    while let Some(directory) = stack.pop() {
-        // Only the root's unreadability is an error, exactly as before: a
-        // subdirectory the walk cannot list still gets its own attributes
-        // applied by the directory pass below.
-        let mut entries = if directory == root {
-            FindEntries::open(&directory)?
-        } else {
-            match FindEntries::open(&directory) {
-                Ok(entries) => entries,
-                Err(_) => continue,
-            }
-        };
-
-        while let Some(entry) = entries.next_entry() {
-            // Symlinks are skipped before either branch: `SetFileAttributesW`
-            // follows links, so touching one would rewrite the target, which
-            // may lie outside the tree.
-            if entry.is_symlink() {
-                continue;
-            }
-
-            let path = directory.join(entry.name());
-            if entry.is_directory() {
-                stack.push(path.clone());
-                directories.push(path);
-            } else {
-                process_entry_with_attributes(&path, entry.attributes(), plan, progress, outcome);
-            }
-        }
-    }
-
-    for directory in directories.into_iter().rev() {
-        process_entry(&directory, plan, progress, outcome);
-    }
+    // Only the root's unreadability is an error, exactly as before: a
+    // subdirectory the walk cannot list still gets its own attributes
+    // applied by [`apply_properties_windows_children`].
+    let directory = DirHandle::open_root(root)?;
+    let entries = directory.entries()?;
+    apply_properties_windows_entries(&directory, entries, root, plan, progress, outcome);
+    drop(directory);
+    // The root itself is applied last, after everything beneath it.
+    process_entry(root, plan, progress, outcome);
 
     // The walk discovered its denominator as it went; publishing it now leaves
     // the reporter's total equal to what this operation actually advanced.
@@ -312,22 +287,91 @@ fn apply_properties_windows(
     Ok(())
 }
 
-/// Applies the plan to an entry whose DOS attributes the enumeration already
-/// read, so the per-entry `symlink_metadata` the generic walk pays for is gone.
+/// Applies the plan to one directory's already-listed children: files are
+/// updated in place, subdirectories are recursed first and updated after
+/// their descendants. Symlinks are skipped before either branch — the
+/// attribute write follows links on the path API and these relative opens do
+/// not want to touch a target outside the tree either, matching the other
+/// platforms.
 #[cfg(windows)]
-fn process_entry_with_attributes(
-    path: &Path,
+fn apply_properties_windows_entries(
+    parent: &super::windows_relative::DirHandle,
+    entries: Vec<super::windows_find::OwnedEntry>,
+    display: &Path,
+    plan: &PropertyPlan,
+    progress: &dyn FileOperationProgressReporterTrait,
+    outcome: &mut RecursivePropertyUpdateOutcome,
+) {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    for entry in entries {
+        if entry.is_symlink() {
+            continue;
+        }
+        let child = display.join(OsString::from_wide(&entry.name));
+        if entry.is_directory() {
+            // A subdirectory the walk cannot list still gets its own attributes
+            // applied below, exactly as the path-based walk did.
+            if let Ok(directory) = parent.open_dir(&entry.name)
+                && let Ok(children) = directory.entries()
+            {
+                apply_properties_windows_entries(
+                    &directory, children, &child, plan, progress, outcome,
+                );
+            }
+            apply_relative_entry(
+                parent,
+                &entry.name,
+                &child,
+                true,
+                entry.attributes,
+                plan,
+                progress,
+                outcome,
+            );
+        } else {
+            apply_relative_entry(
+                parent,
+                &entry.name,
+                &child,
+                false,
+                entry.attributes,
+                plan,
+                progress,
+                outcome,
+            );
+        }
+    }
+}
+
+/// Applies the plan to one child whose DOS attributes the parent's
+/// enumeration already read. When the plan leaves the attributes unchanged no
+/// handle is opened at all.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn apply_relative_entry(
+    parent: &super::windows_relative::DirHandle,
+    name: &[u16],
+    display: &Path,
+    is_dir: bool,
     attributes: u32,
     plan: &PropertyPlan,
     progress: &dyn FileOperationProgressReporterTrait,
     outcome: &mut RecursivePropertyUpdateOutcome,
 ) {
-    progress.begin_entry(path);
-    match plan.apply_with_attributes(path, attributes) {
+    progress.begin_entry(display);
+    let flags = plan.apply_to_attributes(attributes);
+    let result = if flags == attributes {
+        Ok(())
+    } else {
+        parent.set_child_attributes(name, is_dir, flags)
+    };
+    match result {
         Ok(()) => outcome.updated += 1,
         Err(_) => outcome.failed += 1,
     }
-    progress.advance(path);
+    progress.advance(display);
 }
 
 /// Counts the entries a recursive walk reaches: `root` itself plus every
@@ -917,6 +961,106 @@ mod tests {
         }
 
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    /// The relative-handle walk must cover a deep tree and still apply every
+    /// directory after its children, reporting the exact unit count.
+    #[cfg(windows)]
+    #[test]
+    fn applies_attributes_through_a_deep_tree() {
+        let directory = temp_dir("deep-attributes");
+        let _ = fs::remove_dir_all(&directory);
+        let mut current = directory.clone();
+        let mut paths = vec![directory.clone()];
+        for level in 0..9 {
+            current = current.join(format!("level-{level}"));
+            fs::create_dir_all(&current).expect("create deep directory");
+            paths.push(current.clone());
+            let file = current.join(format!("file-{level}.txt"));
+            fs::write(&file, b"x").expect("write deep file");
+            paths.push(file);
+        }
+
+        let progress = TestProgress::new();
+        let outcome = apply_properties_recursive(
+            &directory,
+            &PropertyChanges {
+                hidden: Some(true),
+                ..Default::default()
+            },
+            &progress,
+        )
+        .expect("deep recursive hidden apply");
+        assert_eq!(outcome.updated, 19);
+        assert_eq!(outcome.failed, 0);
+        assert_eq!(
+            progress.completed.load(AtomicOrdering::Relaxed),
+            progress.total.load(AtomicOrdering::Relaxed)
+        );
+        for path in &paths {
+            let properties = read_properties(path).expect("read deep properties");
+            assert!(windows_flags(&properties).hidden, "{path:?} stayed visible");
+        }
+
+        let outcome = apply_properties_recursive(
+            &directory,
+            &PropertyChanges {
+                hidden: Some(false),
+                ..Default::default()
+            },
+            &TestProgress::new(),
+        )
+        .expect("deep recursive hidden clear");
+        assert_eq!(outcome.updated, 19);
+        assert_eq!(outcome.failed, 0);
+        for path in &paths {
+            let properties = read_properties(path).expect("read deep properties");
+            assert!(!windows_flags(&properties).hidden, "{path:?} stayed hidden");
+        }
+        fs::remove_dir_all(&directory).expect("remove test directory");
+    }
+
+    /// The Windows walk must not follow a symlink into its target either.
+    /// Skipped when the machine cannot create symlinks.
+    #[cfg(windows)]
+    #[test]
+    fn recursive_apply_skips_symlinked_entries_on_windows() {
+        let outside_dir = temp_dir("recursive-symlink-outside-win");
+        let directory = temp_dir("recursive-symlink-tree-win");
+        let _ = fs::remove_dir_all(&outside_dir);
+        let _ = fs::remove_dir_all(&directory);
+        let outside_file = outside_dir.join("outside.txt");
+        fs::create_dir_all(&outside_dir).expect("create outside directory");
+        fs::create_dir_all(&directory).expect("create test directory");
+        fs::write(&outside_file, "outside").expect("create outside file");
+        let link = directory.join("link.txt");
+        if std::os::windows::fs::symlink_file(&outside_file, &link).is_err() {
+            let _ = fs::remove_dir_all(&directory);
+            let _ = fs::remove_dir_all(&outside_dir);
+            return;
+        }
+        let before = read_properties(&outside_file).expect("read outside properties");
+
+        let outcome = apply_properties_recursive(
+            &directory,
+            &PropertyChanges {
+                hidden: Some(true),
+                ..Default::default()
+            },
+            &TestProgress::new(),
+        )
+        .expect("recursive hidden apply beside a link");
+        // Only the root directory: the symlink is skipped entirely.
+        assert_eq!(outcome.updated, 1);
+        assert_eq!(outcome.failed, 0);
+        let after = read_properties(&outside_file).expect("read outside properties");
+        assert_eq!(
+            windows_flags(&before).hidden,
+            windows_flags(&after).hidden,
+            "the symlink target outside the tree was modified"
+        );
+        fs::remove_dir_all(&directory).expect("remove test directory");
+        fs::remove_dir_all(&outside_dir).expect("remove outside directory");
     }
 
     #[cfg(unix)]

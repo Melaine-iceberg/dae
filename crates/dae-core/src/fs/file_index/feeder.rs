@@ -62,6 +62,7 @@ const COALESCE_LIMIT: usize = 1_024;
 /// or in the event queue, never in the gap between two traversals.
 pub fn start(store: Store, root: String) -> JoinHandle<()> {
     std::thread::spawn(move || {
+        crate::fs::local::thread_qos::begin_background_work();
         let should_clear = watch(&store, &root);
         if should_clear {
             super::clear_started(&root);
@@ -111,6 +112,7 @@ fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Opti
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
+                crate::fs::local::thread_qos::begin_background_work();
                 while let Some(directory) = work.next() {
                     if aborted.load(Ordering::Relaxed) {
                         work.finish();

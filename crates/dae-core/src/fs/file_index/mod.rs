@@ -334,6 +334,7 @@ fn ensure_windows(store: &store::Store, root: &str) {
     let _ = std::thread::Builder::new()
         .name("file-index-usn".into())
         .spawn(move || {
+            crate::fs::local::thread_qos::begin_background_work();
             // The sweep enumerates whole volumes, which outlives any one
             // search — so it runs here, not on the search's thread.
             for volume in usn::start(sweep_store) {
