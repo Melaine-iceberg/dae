@@ -1,6 +1,6 @@
 # Windows 平台专项性能机会（第 2 轮）：名字解码、Nt 目录查询、USN 首扫与相对句柄
 
-> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项待实施**
+> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）已实施（2026-12-22，见 §1.1），其余待评估**
 >
 > 本文延续 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)、
 > [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、
@@ -21,7 +21,7 @@
 
 | 优先级 | 优化项 | 位置 | 现状 | 实测 / 预期 | 状态 |
 |---:|---|---|---|---|---|
-| **P0** | Windows 名字 UTF-16→UTF-8 单遍快路径 | `crates/dae-core/src/fs/local/windows_directory.rs::name_of`、`file_index/usn.rs::decode_name` | 每条目 `String::from_utf16_lossy`；混合名目录里解码与分配占 walk 的 10–20% | 35,803 混合名 **19.04 → 16.86 ms（−11.5%）**；120,000 **72.51 → 65.71 ms（−9.4%）**；CJK 仍 −2.9% | 待实施 |
+| **P0** | Windows 名字 UTF-16→UTF-8 单遍快路径 | `crates/dae-core/src/fs/local/windows_directory.rs::name_of`、`file_index/usn.rs::decode_name` | 每条目 `String::from_utf16_lossy`；混合名目录里解码与分配占 walk 的 10–20% | 35,803 混合名 **19.04 → 16.86 ms（−11.5%）**；120,000 **72.51 → 65.71 ms（−9.4%）**；CJK 仍 −2.9% | **已实施（§1.1）** |
 | **P1** | `NtQueryDirectoryFileEx` + `FileIdExtdDirectoryInformation` | `crates/dae-core/src/fs/local/windows_find.rs` | `FindFirstFileExW(LARGE_FETCH)` 每取一条走一次系统调用并拷贝 592 B 固定记录 | 120,000 条系统调用 **226 → 5**；单独换 API 只快 **4.6%–5.1%**，与 P0 合并后 **−13%～−15%**（16.22 / 63.10 ms） | 待评估 |
 | **P1** | USN 全卷首扫并行化 / 单遍化 | `crates/dae-core/src/fs/file_index/usn.rs`（`MftEnumerator`、`sweep_with_pages`） | 真实 C: 首扫 **39.14 s / 1,008,793 行**（既有记录）；当前单线程两遍 `FSCTL_ENUM_USN_DATA` | 需先拆 `DeviceIoControl` / 解码 / SQLite 时间；按 FRN 区间并行或落盘一遍枚举 | 待提权 A/B |
 | **P2** | 递归删除/改属性改走相对目录句柄 | `local/operations.rs::delete_entry_of`、`local/properties.rs::apply_properties_windows` | 每个子项重新按完整路径 `CreateFileW` / `SetFileAttributesW`，相当于每层重走父路径 | 8,702 条目深层树删除：路径版 140.7 / 147.0 / 166.8 ms → 相对句柄版 **119.6 / 126.0 / 145.8 ms（−13%～−15%）**；4,606 条目 **−16%～−17%** | 待评估 |
@@ -86,6 +86,25 @@
   `DAE_LISTING_BENCH=K:/dae-listing-bench/big|huge` 跑
   `reports_where_a_large_listing_spends_its_time` 对比 `streamed` 行（注意该测试也是
   系统堆，与探针同口径）。
+
+### 1.1 实施记录（2026-12-22）
+
+- `crates/dae-core/src/fs/local/windows_find.rs` 新增共享的 `Utf16Source` /
+  `utf16_to_string_lossy` / `utf16le_bytes_to_string_lossy`：单遍 ASCII 连续段写字节、
+  BMP 与代理对直接按 UTF-8 写入、孤立代理项写 `U+FFFD`，语义与
+  `String::from_utf16_lossy` 逐字节一致；尾部奇数字节忽略（保留 `chunks_exact(2)` 的旧行为）。
+- `windows_directory.rs::name_of` 与 `file_index/usn.rs::decode_name` 改用共享入口；
+  保留 `FindEntry::name()` 的 `OsString::from_wide`（不改变 WTF-8 路径语义）。
+- 新增 `utf16_decoding_matches_std_lossy_for_every_single_unit_and_surrogate_pair`：
+  覆盖全量 `0..=0xFFFF` 单码元、代理项边界 `D7FF/D800/DBFF/DC00/DFFF/E000` 两两组合、
+  高-高-低 / 低-高、emoji、CJK、ASCII、空串，以及 LE 字节入口与尾部奇数字节；USN 既有
+  `decode_name_matches_std_lossy_for_unicode_and_unpaired_surrogates` 继续通过。
+- **检查**：`cargo test -p dae-core --lib -- --test-threads=1`：**647 passed, 0 failed,
+  31 ignored**；`cargo test -p dae-core --lib --release utf16_decoding`：**1 passed**。
+- **实现后 measured**（release，系统堆，`reports_where_a_large_listing_spends_its_time`，
+  同机当前值）：`streamed` 35,803 混合名 **13.16 ms**、120,000 **41.39 ms**、
+  35,803 全 CJK **16.60 ms**（绝对值含既有优化与机器状态，改动本身的 A/B 见 §1 探针表：
+  −11.5% / −9.4% / −2.9%）。
 
 ---
 

@@ -229,6 +229,117 @@ pub(crate) fn filetime_millis(written: &FILETIME) -> Option<u64> {
         .map(|since_epoch| since_epoch / 10_000)
 }
 
+/// Reads UTF-16 code units from either a native `[u16]` slice or a little-endian
+/// byte buffer, so the lossy decoder below exists once for both directory
+/// records and USN journal records.
+trait Utf16Source {
+    fn len(&self) -> usize;
+    fn unit(&self, index: usize) -> u16;
+}
+
+impl Utf16Source for &[u16] {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        <[u16]>::len(self)
+    }
+
+    #[inline(always)]
+    fn unit(&self, index: usize) -> u16 {
+        self[index]
+    }
+}
+
+struct Utf16LeBytes<'a>(&'a [u8]);
+
+impl Utf16Source for Utf16LeBytes<'_> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.0.len() / 2
+    }
+
+    #[inline(always)]
+    fn unit(&self, index: usize) -> u16 {
+        let offset = index * 2;
+        u16::from_le_bytes([self.0[offset], self.0[offset + 1]])
+    }
+}
+
+/// Decodes UTF-16 code units exactly like `String::from_utf16_lossy`, with a
+/// single pass that writes ASCII runs straight to bytes and encodes surrogate
+/// pairs / BMP scalars without going through `char::decode_utf16`.
+///
+/// Directory listings on Windows allocate one name per entry; the standard
+/// decoder's per-code-unit iterator and `String::push` checks showed up as
+/// ~10% of the walk on mixed-name directories (and ~3% on all-CJK names).
+pub(crate) fn utf16_to_string_lossy(units: &[u16]) -> String {
+    decode_utf16_lossy(units)
+}
+
+/// The little-endian byte form USN records carry. An odd trailing byte is
+/// ignored, matching the `chunks_exact(2)` decoding `decode_name` used before.
+pub(crate) fn utf16le_bytes_to_string_lossy(bytes: &[u8]) -> String {
+    decode_utf16_lossy(Utf16LeBytes(bytes))
+}
+
+fn decode_utf16_lossy<S: Utf16Source>(units: S) -> String {
+    let len = units.len();
+    // One byte per ASCII unit covers the common case; the small extra room
+    // avoids the first growth when a name contains non-ASCII characters.
+    let mut bytes = Vec::with_capacity(len + len / 8);
+    let mut index = 0;
+
+    while index < len {
+        let unit = units.unit(index);
+        if unit < 0x80 {
+            bytes.push(unit as u8);
+            index += 1;
+            while index < len {
+                let next = units.unit(index);
+                if next >= 0x80 {
+                    break;
+                }
+                bytes.push(next as u8);
+                index += 1;
+            }
+        } else if unit < 0x800 {
+            bytes.push(0xC0 | (unit >> 6) as u8);
+            bytes.push(0x80 | (unit & 0x3F) as u8);
+            index += 1;
+        } else if (0xD800..=0xDBFF).contains(&unit) {
+            let low = if index + 1 < len {
+                units.unit(index + 1)
+            } else {
+                0
+            };
+            if (0xDC00..=0xDFFF).contains(&low) {
+                let codepoint =
+                    0x10000 + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                bytes.push(0xF0 | (codepoint >> 18) as u8);
+                bytes.push(0x80 | ((codepoint >> 12) & 0x3F) as u8);
+                bytes.push(0x80 | ((codepoint >> 6) & 0x3F) as u8);
+                bytes.push(0x80 | (codepoint & 0x3F) as u8);
+                index += 2;
+            } else {
+                bytes.extend_from_slice(b"\xEF\xBF\xBD");
+                index += 1;
+            }
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            bytes.extend_from_slice(b"\xEF\xBF\xBD");
+            index += 1;
+        } else {
+            bytes.push(0xE0 | (unit >> 12) as u8);
+            bytes.push(0x80 | ((unit >> 6) & 0x3F) as u8);
+            bytes.push(0x80 | (unit & 0x3F) as u8);
+            index += 1;
+        }
+    }
+
+    // SAFETY: every branch above writes only a valid UTF-8 encoding: ASCII
+    // (< 0x80), 2-byte (< 0x800), 3-byte excluding surrogates, valid surrogate
+    // pairs, or the 3-byte U+FFFD replacement character.
+    unsafe { String::from_utf8_unchecked(bytes) }
+}
+
 /// `std` skips the `.` and `..` entries `FindFirstFileExW` reports, by looking at
 /// the first three UTF-16 units of the name.
 fn is_dot_entry(data: &WIN32_FIND_DATAW) -> bool {
@@ -393,5 +504,55 @@ mod tests {
         );
 
         std::fs::remove_dir_all(directory).expect("remove fixture");
+    }
+
+    /// The shared decoder must agree byte-for-byte with `String::from_utf16_lossy`
+    /// on every BMP unit, surrogate boundary pairs, and mixed text — including
+    /// the little-endian byte path USN records take.
+    #[test]
+    fn utf16_decoding_matches_std_lossy_for_every_single_unit_and_surrogate_pair() {
+        for unit in 0..=u16::MAX {
+            assert_eq!(
+                utf16_to_string_lossy(&[unit]),
+                String::from_utf16_lossy(&[unit]),
+                "single unit {unit:#06X}"
+            );
+        }
+
+        let boundaries = [
+            0x0000, 0x007F, 0x0080, 0x07FF, 0x0800, 0xD7FF, 0xD800, 0xDBFF, 0xDC00, 0xDFFF,
+            0xE000, 0xFFFF,
+        ];
+        for &first in &boundaries {
+            for &second in &boundaries {
+                assert_eq!(
+                    utf16_to_string_lossy(&[first, second]),
+                    String::from_utf16_lossy(&[first, second]),
+                    "pair {first:#06X} {second:#06X}"
+                );
+            }
+        }
+
+        let mixed: &[&[u16]] = &[
+            &[],
+            &[0xD83D, 0xDE00],         // 😀
+            &[0xD800, 0xD83D, 0xDE00], // lone high then a valid pair
+            &[0xDC00, 0xD800],         // lone low then a lone high
+            &[0x6587, 0x4EF6, 0x2D, 0x31, 0x32, 0x33, 0x2E, 0x74, 0x78, 0x74], // 文件-123.txt
+            &[0x00E9, 0x00E8, 0x20AC, 0x0000],
+        ];
+        for units in mixed {
+            let expected = String::from_utf16_lossy(units);
+            assert_eq!(utf16_to_string_lossy(units), expected, "units {units:?}");
+
+            let mut bytes = Vec::with_capacity(units.len() * 2 + 1);
+            for &unit in *units {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            assert_eq!(utf16le_bytes_to_string_lossy(&bytes), expected);
+            // A stray trailing byte is ignored, as `chunks_exact(2)` did.
+            bytes.push(0xFF);
+            assert_eq!(utf16le_bytes_to_string_lossy(&bytes), expected);
+        }
     }
 }

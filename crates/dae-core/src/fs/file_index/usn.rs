@@ -74,7 +74,7 @@ use windows::core::{HRESULT, HSTRING, PCWSTR};
 use crate::fs::file_index::store::{
     Entry, Store, SweepDir, SweepPhase, SweepScan, VolumeCursor, same_path,
 };
-use crate::fs::local::windows_find::FindEntries;
+use crate::fs::local::windows_find::{FindEntries, utf16le_bytes_to_string_lossy};
 
 /// One `DeviceIoControl` output buffer. A megabyte amortizes the round trip
 /// over thousands of records; the watcher parks on a blocking read, so the
@@ -1519,17 +1519,7 @@ fn decode_v3(payload: &[u8], offset: usize, length: usize, scope: DecodeScope) -
 fn decode_name(base: *const u8, length: usize) -> String {
     // SAFETY: `length` bytes at `base` were bounds-checked by the caller.
     let bytes = unsafe { slice::from_raw_parts(base, length) };
-    let units = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
-    let mut name = String::with_capacity(length / 2);
-    for character in char::decode_utf16(units) {
-        match character {
-            Ok(character) => name.push(character),
-            Err(_) => name.push(char::REPLACEMENT_CHARACTER),
-        }
-    }
-    name
+    utf16le_bytes_to_string_lossy(bytes)
 }
 
 #[cfg(test)]

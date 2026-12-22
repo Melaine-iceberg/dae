@@ -56,7 +56,9 @@
 //! `directory.rs` pins that down against the `std` walk on a real directory,
 //! because nothing else would notice if the two drifted.
 
-use super::windows_find::{FindEntries, IO_REPARSE_TAG_NAME_SURROGATE, filetime_millis};
+use super::windows_find::{
+    FindEntries, IO_REPARSE_TAG_NAME_SURROGATE, filetime_millis, utf16_to_string_lossy,
+};
 use crate::fs::entry_codec::ListingRow;
 use crate::fs::error::FileSystemError;
 use crate::fs::types::EntryKind;
@@ -174,7 +176,7 @@ fn name_of(data: &WIN32_FIND_DATAW) -> String {
         .position(|&unit| unit == 0)
         .unwrap_or(data.cFileName.len());
 
-    String::from_utf16_lossy(&data.cFileName[..end])
+    utf16_to_string_lossy(&data.cFileName[..end])
 }
 
 #[cfg(test)]
