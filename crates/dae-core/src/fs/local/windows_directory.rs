@@ -1,4 +1,11 @@
-//! Directory enumeration on Windows, through `FindFirstFileExW`.
+//! Directory enumeration on Windows, through the shared walk in
+//! [`windows_find`](super::windows_find).
+//!
+//! The primary walk is `NtQueryDirectoryFileEx(FileIdExtdDirectoryInformation)`
+//! into a pooled 1 MiB buffer, with `FindFirstFileExW` +
+//! `FIND_FIRST_EX_LARGE_FETCH` as its fallback. The measurements below are the
+//! historical `FindFirstFileExW` walk and row-builder numbers; round 2 numbers
+//! live in `docs/decisions/windows-performance-opportunities-round2.md`.
 //!
 //! `std::fs::read_dir` on Windows already asks for `FindExInfoBasic`, and its
 //! source says why it stops there (`library/std/src/sys/fs/windows.rs`):
@@ -56,17 +63,12 @@
 //! `directory.rs` pins that down against the `std` walk on a real directory,
 //! because nothing else would notice if the two drifted.
 
-use super::windows_find::{
-    FindEntries, IO_REPARSE_TAG_NAME_SURROGATE, filetime_millis, utf16_to_string_lossy,
-};
+use super::windows_find::{FindEntries, FindEntry, utf16_to_string_lossy};
 use crate::fs::entry_codec::ListingRow;
 use crate::fs::error::FileSystemError;
 use crate::fs::types::EntryKind;
 use std::path::Path;
-use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, WIN32_FIND_DATAW,
-};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
 
 /// Ceiling for the rows one batch reserves up front, so a huge batch size cannot
 /// ask the allocator for gigabytes before a single entry has been read. Mirrors
@@ -106,58 +108,44 @@ impl WindowsDirectoryEntries {
                 // then exhaustion, which the listing treats identically.
                 return (rows, true);
             };
-            rows.push(row_from_find_data(entry.data()));
+            rows.push(row_from_entry(&entry));
         }
 
         (rows, false)
     }
 }
 
-/// The row for one `WIN32_FIND_DATAW`, spelled the way
-/// `local::directory::row_from` spells it from the `std::fs::Metadata` that
-/// holds the same struct.
-fn row_from_find_data(data: &WIN32_FIND_DATAW) -> ListingRow {
-    let attributes = data.dwFileAttributes;
-    let is_reparse_point = attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-    // `std` only trusts `dwReserved0` as a reparse tag when the attribute says
-    // the entry is one; otherwise the field is reserved and reads as zero.
-    let reparse_tag = if is_reparse_point {
-        data.dwReserved0
-    } else {
-        0
-    };
-    let is_symlink = is_reparse_point && reparse_tag & IO_REPARSE_TAG_NAME_SURROGATE != 0;
-    let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+/// The row for one decoded entry, spelled the way `local::directory::row_from`
+/// spells it from the `std::fs::Metadata` that holds the same attributes.
+fn row_from_entry(entry: &FindEntry<'_>) -> ListingRow {
+    let attributes = entry.attributes();
 
     // The same sequence `local::directory::entry_kind` runs over `FileType`:
     // `is_dir` and `is_file` are both false for a symlink, whatever it points at.
-    let kind = if !is_symlink && is_directory {
-        EntryKind::Directory
-    } else if !is_symlink && !is_directory {
-        EntryKind::File
-    } else if is_symlink {
+    let kind = if entry.is_symlink() {
         EntryKind::Symlink
+    } else if entry.is_directory() {
+        EntryKind::Directory
     } else {
-        EntryKind::Other
+        EntryKind::File
     };
 
-    let size = matches!(kind, EntryKind::File)
-        .then_some(((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64);
+    let size = matches!(kind, EntryKind::File).then_some(entry.size());
 
     ListingRow {
-        name: name_of(data),
+        name: utf16_to_string_lossy(entry.name_units()),
         // A child of the directory being listed: the packet names the base once.
         path: None,
         kind,
-        modified_at: filetime_millis(&data.ftLastWriteTime),
-        created_at: filetime_millis(&data.ftCreationTime),
+        modified_at: entry.modified_millis(),
+        created_at: entry.created_millis(),
         created_fallback: false,
         size,
         hidden: attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
         read_only: attributes & FILE_ATTRIBUTE_READONLY.0 != 0,
         executable: false,
-        // The find data does not say whether a reparse point's target resolves,
-        // and asking would cost a per-symlink open. The model checks it.
+        // The enumeration does not say whether a reparse point's target
+        // resolves, and asking would cost a per-symlink open. The model checks it.
         broken_link: None,
         // Cloud Files state, SYSTEM, compression and sparse are all in the
         // same kernel-filled mask; handing it on costs one integer per row.
@@ -167,66 +155,53 @@ fn row_from_find_data(data: &WIN32_FIND_DATAW) -> ListingRow {
     }
 }
 
-/// The entry's name as `DirEntry::file_name().to_string_lossy()` would spell it:
-/// the NUL-terminated wide buffer, decoded lossily.
-fn name_of(data: &WIN32_FIND_DATAW) -> String {
-    let end = data
-        .cFileName
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(data.cFileName.len());
-
-    utf16_to_string_lossy(&data.cFileName[..end])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 
     /// The kind rules are the ones with the most ways to be subtly wrong, and
     /// they are the ones `std`'s `FileType` decides from the same two fields.
     #[test]
     fn reads_the_kind_from_the_same_bits_std_reads() {
-        let data = |attributes: u32, reparse_tag: u32| WIN32_FIND_DATAW {
-            dwFileAttributes: attributes,
-            dwReserved0: reparse_tag,
-            ..Default::default()
+        let entry = |attributes: u32, reparse_tag: u32| {
+            FindEntry::test_entry(&[], attributes, reparse_tag, 0)
         };
 
         let directory = FILE_ATTRIBUTE_DIRECTORY.0;
-        let reparse = FILE_ATTRIBUTE_REPARSE_POINT.0;
+        let reparse = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0;
         // `IO_REPARSE_TAG_SYMLINK`, which is a name surrogate;
         // `IO_REPARSE_TAG_DEDUP` is not.
         let symlink_tag = 0xA000_000C;
         let dedup_tag = 0x8000_0013;
 
         assert_eq!(
-            row_from_find_data(&data(directory, 0)).kind,
+            row_from_entry(&entry(directory, 0)).kind,
             EntryKind::Directory
         );
-        assert_eq!(row_from_find_data(&data(0, 0)).kind, EntryKind::File);
+        assert_eq!(row_from_entry(&entry(0, 0)).kind, EntryKind::File);
         // A reparse point that is not a name surrogate is an ordinary entry.
         assert_eq!(
-            row_from_find_data(&data(directory, dedup_tag)).kind,
+            row_from_entry(&entry(directory, dedup_tag)).kind,
             EntryKind::Directory
         );
         assert_eq!(
-            row_from_find_data(&data(0, dedup_tag)).kind,
+            row_from_entry(&entry(0, dedup_tag)).kind,
             EntryKind::File
         );
         // A name surrogate is a symlink whatever it points at — `FileType::is_dir`
         // is false for one, so a directory symlink must not report as a directory.
         assert_eq!(
-            row_from_find_data(&data(reparse | directory, symlink_tag)).kind,
+            row_from_entry(&entry(reparse | directory, symlink_tag)).kind,
             EntryKind::Symlink
         );
         assert_eq!(
-            row_from_find_data(&data(reparse, symlink_tag)).kind,
+            row_from_entry(&entry(reparse, symlink_tag)).kind,
             EntryKind::Symlink
         );
         // The reserved field is only a tag when the attribute says so.
         assert_eq!(
-            row_from_find_data(&data(directory, symlink_tag)).kind,
+            row_from_entry(&entry(directory, symlink_tag)).kind,
             EntryKind::Directory
         );
     }
@@ -235,26 +210,21 @@ mod tests {
     /// flags come from the DOS bits — both as `row_from` does it.
     #[test]
     fn reads_size_and_flags_like_the_std_walk() {
-        let data = WIN32_FIND_DATAW {
-            dwFileAttributes: FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_READONLY.0,
-            nFileSizeHigh: 1,
-            nFileSizeLow: 2,
-            ..Default::default()
-        };
+        let data = FindEntry::test_entry(
+            &[],
+            FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_READONLY.0,
+            0,
+            (1 << 32) | 2,
+        );
 
-        let row = row_from_find_data(&data);
+        let row = row_from_entry(&data);
         assert_eq!(row.size, Some((1 << 32) | 2));
         assert!(row.hidden);
         assert!(row.read_only);
         assert_eq!(row.kind, EntryKind::File);
 
-        let directory = WIN32_FIND_DATAW {
-            dwFileAttributes: FILE_ATTRIBUTE_DIRECTORY.0,
-            nFileSizeHigh: 1,
-            nFileSizeLow: 2,
-            ..Default::default()
-        };
-        assert_eq!(row_from_find_data(&directory).size, None);
+        let directory = FindEntry::test_entry(&[], FILE_ATTRIBUTE_DIRECTORY.0, 0, (1 << 32) | 2);
+        assert_eq!(row_from_entry(&directory).size, None);
     }
 
     /// The full DOS mask travels on the row: the same kernel-filled field
@@ -262,13 +232,9 @@ mod tests {
     /// a second `CreateFileW` per entry.
     #[test]
     fn carries_the_whole_attribute_mask() {
-        let data = WIN32_FIND_DATAW {
-            dwFileAttributes: 0x0040_0000 // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-                | 0x0000_0004,            // FILE_ATTRIBUTE_SYSTEM
-            ..Default::default()
-        };
+        let data = FindEntry::test_entry(&[], 0x0040_0004, 0, 0);
 
-        let row = row_from_find_data(&data);
+        let row = row_from_entry(&data);
         assert_eq!(row.attributes, 0x0040_0004);
         assert!(crate::fs::attributes::is_cloud_placeholder(row.attributes));
         assert_eq!(

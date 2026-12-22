@@ -1,40 +1,51 @@
-//! The `FindFirstFileExW` directory walk every Windows traversal shares.
+//! The directory walk every Windows traversal shares.
 //!
 //! [`WindowsDirectoryEntries`](super::windows_directory) was the first caller:
-//! the explorer listing needs `FIND_FIRST_EX_LARGE_FETCH` (the kernel reads a
-//! much larger block of the directory into its buffer, so `FindNextFileW` is
-//! served from memory) and it needs the 592-byte `WIN32_FIND_DATAW` the find
-//! calls already filled, rather than a `DirEntry` per entry.
+//! the explorer listing needs every entry's name, attributes, size and
+//! timestamps without a `DirEntry` allocation or a `stat` per entry. That is
+//! true of every other tree walk in the app — the file-index crawl, the
+//! recursive attribute apply, the folder-size scan, the delete/count passes —
+//! so this module hands back a borrow of the buffer the OS wrote.
 //!
-//! That is true of every other tree walk in the app — the file-index crawl, the
-//! recursive attribute apply, the folder-size scan, the delete/count passes.
-//! They all ask the same three questions of a directory: what is this entry
-//! named, is it a directory or a link, and how large/what attributes does it
-//! have. `std::fs::read_dir` answers them with a per-entry allocation, a path
-//! rebuild and (for metadata) a second system call per entry; this module hands
-//! back a borrow of the buffer the OS wrote, so those walks stop paying for
-//! answers they already hold.
+//! The primary walk is `NtQueryDirectoryFileEx(FileIdExtdDirectoryInformation)`
+//! into a thread-local 1 MiB buffer: compact records (88-byte header + name,
+//! not the 592-byte `WIN32_FIND_DATAW`), one syscall per buffer instead of one
+//! per entry, and the reparse tag and 128-bit file ID are in the same record.
+//! A directory handle or first query that NT cannot serve — FAT/exFAT, an
+//! unsupported provider, a query error, or an open error whose historical
+//! mapping callers rely on — falls back to `FindFirstFileExW` with
+//! `FIND_FIRST_EX_LARGE_FETCH`, which is also what carries the old
+//! empty/missing/denied error spelling.
 //!
-//! The spelling rules are `std`'s: `FindExInfoBasic` (no short names),
-//! `FindExSearchNameMatch`, the same `.`/`..` skipping, the same verbatim
-//! `\\?\` mapping so a directory past `MAX_PATH` stays readable, and the same
-//! reparse-tag rule that decides whether a point is a symlink. A walk that
-//! cannot read a directory stops there; callers that treat that as an error
-//! (a property walk rooted at an unreadable directory) ask [`FindEntries::open`]
-//! for the root separately.
+//! The spelling rules are `std`'s: the same `.`/`..` skipping, the same
+//! verbatim `\\?\` mapping so a directory past `MAX_PATH` stays readable, and
+//! the same reparse-tag rule that decides whether a point is a symlink. A walk
+//! that cannot read a directory stops there; callers that treat that as an
+//! error (a property walk rooted at an unreadable directory) ask
+//! [`FindEntries::open`] for the root separately.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::{mem::size_of, ptr, slice};
+use windows::Wdk::Storage::FileSystem::{
+    FILE_ID_EXTD_DIR_INFORMATION, FileIdExtdDirectoryInformation, NtQueryDirectoryFileEx,
+};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, FILETIME, GetLastError, HANDLE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, FILETIME, GetLastError, HANDLE, NTSTATUS,
+    STATUS_BUFFER_OVERFLOW, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_UNSUCCESSFUL,
+    UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, FindClose,
-    FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
+    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch,
+    FindFirstFileExW, FindNextFileW, OPEN_EXISTING, SYNCHRONIZE, WIN32_FIND_DATAW,
 };
-use windows::core::PCWSTR;
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows::core::{PCWSTR, PWSTR};
 
 /// `IO_REPARSE_TAG_*` values with this bit set name what the point redirects
 /// to; `std`'s `FileType::new` reports those as symlinks. A reparse point
@@ -45,32 +56,308 @@ pub(crate) const IO_REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
 /// which is what `SystemTime::duration_since(UNIX_EPOCH)` subtracts on Windows.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 
-/// A live directory iteration over `FindFirstFileExW`.
+/// A live directory iteration shared by every Windows traversal.
 ///
 /// Owned by one thread at a time; the `Send` impl is load-bearing for the
 /// listing, which moves its cursor to a reader thread — `std` makes the same
 /// claim for `FindNextFileHandle`.
 pub(crate) struct FindEntries {
-    handle: Option<HANDLE>,
-    /// The buffer the find calls fill. A borrow of it is handed out per entry,
-    /// so nothing is copied unless the caller wants to keep it.
-    data: WIN32_FIND_DATAW,
-    /// Whether `data` already holds the entry `FindFirstFileExW` returned.
-    first: bool,
+    backend: Backend,
 }
 
-// SAFETY: a find handle is not thread-affine — `FindNextFileW` may be called
-// from any thread — and the struct owns it exclusively.
+// SAFETY: both backends own their kernel handle exclusively and hand out no
+// borrowed view of the handle; a directory handle may be used from any thread.
 unsafe impl Send for FindEntries {}
 
 impl FindEntries {
     /// Opens `directory` for iteration.
     ///
-    /// A directory that exists but holds no entries is `Ok` with an exhausted
-    /// iterator, exactly as `FindFirstFileExW` reports it (`ERROR_FILE_NOT_FOUND`
-    /// for the wildcard matched nothing). A directory that cannot be opened —
-    /// missing, denied, not a directory — is the error the OS returned.
+    /// The `NtQueryDirectoryFileEx` backend is tried first; when the volume
+    /// cannot serve `FileIdExtdDirectoryInformation` (or opening its handle
+    /// fails) this falls back to the `FindFirstFileExW` walk, which keeps the
+    /// historical empty/missing/denied error mapping.
     pub(crate) fn open(directory: &Path) -> io::Result<Self> {
+        if let Some(nt) = NtDirectory::open(directory) {
+            return Ok(Self {
+                backend: Backend::Nt(nt),
+            });
+        }
+        Ok(Self {
+            backend: Backend::Find(FindDirectory::open(directory)?),
+        })
+    }
+
+    /// The next entry, or `None` when the directory is exhausted or the call
+    /// that would produce it failed. A mid-listing failure ends the walk rather
+    /// than failing it; traversal callers skip unreadable trees by design.
+    pub(crate) fn next_entry(&mut self) -> Option<FindEntry<'_>> {
+        match &mut self.backend {
+            Backend::Nt(directory) => directory.next_entry(),
+            Backend::Find(directory) => directory.next_entry(),
+        }
+    }
+}
+
+enum Backend {
+    Nt(NtDirectory),
+    Find(FindDirectory),
+}
+
+const NT_QUERY_BUFFER_BYTES: usize = 1024 * 1024;
+const NT_QUERY_BUFFER_WORDS: usize = NT_QUERY_BUFFER_BYTES / size_of::<u64>();
+/// `SL_RESTART_SCAN` from the `NtQueryDirectoryFileEx` query flags.
+const NT_RESTART_SCAN: u32 = 0x1;
+const NT_FILE_NAME_OFFSET: usize =
+    std::mem::offset_of!(FILE_ID_EXTD_DIR_INFORMATION, FileName);
+
+std::thread_local! {
+    /// One buffer per thread is kept for the next directory walk: tree
+    /// traversals open `FindEntries` per directory, and allocating or zeroing
+    /// a megabyte for every small folder would cost more than the walk.
+    static NT_QUERY_BUFFERS: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn take_nt_buffer() -> Vec<u64> {
+    NT_QUERY_BUFFERS
+        .with(|pool| pool.borrow_mut().pop())
+        .unwrap_or_else(|| vec![0u64; NT_QUERY_BUFFER_WORDS])
+}
+
+fn recycle_nt_buffer(buffer: Vec<u64>) {
+    if buffer.is_empty() {
+        return;
+    }
+    NT_QUERY_BUFFERS.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.is_empty() {
+            pool.push(buffer);
+        }
+    });
+}
+
+/// `NtQueryDirectoryFileEx(FileIdExtdDirectoryInformation)` iteration over a
+/// directory handle, with records decoded in place from a pooled 1 MiB buffer.
+struct NtDirectory {
+    handle: Option<HANDLE>,
+    buffer: Vec<u64>,
+    bytes: usize,
+    offset: usize,
+    first_query: bool,
+    exhausted: bool,
+}
+
+impl NtDirectory {
+    fn open(directory: &Path) -> Option<Self> {
+        let path = open_path(directory);
+        // `FILE_LIST_DIRECTORY` is what the directory query needs;
+        // `FILE_FLAG_BACKUP_SEMANTICS` is what lets CreateFileW open a
+        // directory at all.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        }
+        .ok()?;
+
+        let mut directory = Self {
+            handle: Some(handle),
+            buffer: take_nt_buffer(),
+            bytes: 0,
+            offset: 0,
+            first_query: true,
+            exhausted: false,
+        };
+        // Fetch the first page now so an unsupported filesystem/provider or
+        // query failure falls back to FindFirstFileExW before the walk starts,
+        // and an empty directory releases its handle immediately.
+        match directory.query_page() {
+            Ok(()) => Some(directory),
+            Err(_) => None,
+        }
+    }
+
+    fn next_entry(&mut self) -> Option<FindEntry<'_>> {
+        loop {
+            if self.offset >= self.bytes {
+                if self.exhausted {
+                    return None;
+                }
+                if self.query_page().is_err() {
+                    self.exhausted = true;
+                    self.close();
+                    return None;
+                }
+                continue;
+            }
+
+            let offset = self.offset;
+            if offset + NT_FILE_NAME_OFFSET > self.bytes {
+                self.exhausted = true;
+                self.close();
+                return None;
+            }
+            let base = self.buffer.as_ptr().cast::<u8>();
+            let header = unsafe { base.add(offset).cast::<FILE_ID_EXTD_DIR_INFORMATION>() };
+            // The filesystem naturally aligns its records, but reading each
+            // field through an unaligned load keeps this sound for any
+            // provider that packs the buffer.
+            let next_entry_offset =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).NextEntryOffset)) };
+            let creation_time =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).CreationTime)) };
+            let last_write_time =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).LastWriteTime)) };
+            let end_of_file =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).EndOfFile)) };
+            let attributes =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileAttributes)) };
+            let file_name_length =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).FileNameLength)) };
+            let reparse_point_tag =
+                unsafe { ptr::read_unaligned(ptr::addr_of!((*header).ReparsePointTag)) };
+
+            let name_start = offset + NT_FILE_NAME_OFFSET;
+            let name_bytes = file_name_length as usize;
+            let name_end = name_start.checked_add(name_bytes);
+            if name_bytes % 2 != 0
+                || name_start % 2 != 0
+                || name_end.is_none_or(|end| end > self.bytes)
+            {
+                self.exhausted = true;
+                self.close();
+                return None;
+            }
+
+            let next = if next_entry_offset == 0 {
+                self.bytes
+            } else {
+                let step = next_entry_offset as usize;
+                match offset.checked_add(step) {
+                    Some(next) if step >= NT_FILE_NAME_OFFSET && next <= self.bytes => next,
+                    _ => {
+                        self.exhausted = true;
+                        self.close();
+                        return None;
+                    }
+                }
+            };
+            self.offset = next;
+
+            let name_len = name_bytes / 2;
+            // SAFETY: the name range was bounds-checked above, the base is
+            // 8-byte aligned and the start offset is checked even.
+            let name = unsafe {
+                slice::from_raw_parts(base.add(name_start).cast::<u16>(), name_len)
+            };
+            if is_dot_name(name) {
+                continue;
+            }
+
+            let reparse_tag = if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                reparse_point_tag
+            } else {
+                0
+            };
+            return Some(FindEntry {
+                name,
+                attributes,
+                reparse_tag,
+                size: end_of_file as u64,
+                modified: filetime_from_intervals(last_write_time),
+                created: filetime_from_intervals(creation_time),
+            });
+        }
+    }
+
+    /// Fetches the next buffer page. `Ok(())` with no entries marks the walk
+    /// exhausted; an error is a failed query (the first one triggers fallback).
+    fn query_page(&mut self) -> Result<(), NTSTATUS> {
+        let Some(handle) = self.handle else {
+            self.exhausted = true;
+            return Ok(());
+        };
+        let mut star = [b'*' as u16];
+        let pattern = UNICODE_STRING {
+            Length: 2,
+            MaximumLength: 2,
+            Buffer: PWSTR(star.as_mut_ptr()),
+        };
+        let mut io_status = IO_STATUS_BLOCK::default();
+        let restart = self.first_query;
+        self.first_query = false;
+        // SAFETY: `handle` is a live directory handle; `pattern` outlives the
+        // call; `buffer` is a writable, 8-byte-aligned 1 MiB allocation; and
+        // `io_status` is a valid out-parameter.
+        let status = unsafe {
+            NtQueryDirectoryFileEx(
+                handle,
+                None,
+                None,
+                None,
+                &mut io_status,
+                self.buffer.as_mut_ptr().cast(),
+                NT_QUERY_BUFFER_BYTES as u32,
+                FileIdExtdDirectoryInformation,
+                if restart { NT_RESTART_SCAN } else { 0 },
+                Some(&pattern),
+            )
+        };
+        if status == STATUS_NO_MORE_FILES || status == STATUS_NO_SUCH_FILE {
+            self.exhausted = true;
+            self.bytes = 0;
+            self.offset = 0;
+            self.close();
+            return Ok(());
+        }
+        if status != STATUS_BUFFER_OVERFLOW && status.0 < 0 {
+            return Err(status);
+        }
+        let bytes = io_status.Information;
+        if bytes > NT_QUERY_BUFFER_BYTES {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
+        self.bytes = bytes;
+        self.offset = 0;
+        if bytes < NT_FILE_NAME_OFFSET {
+            self.exhausted = true;
+            self.close();
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            // SAFETY: the handle came from CreateFileW and is closed once here.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
+
+impl Drop for NtDirectory {
+    fn drop(&mut self) {
+        self.close();
+        recycle_nt_buffer(std::mem::take(&mut self.buffer));
+    }
+}
+
+/// The original `FindFirstFileExW(LARGE_FETCH)` walk, used when the NT query
+/// cannot open the directory or the volume refuses the information class.
+struct FindDirectory {
+    handle: Option<HANDLE>,
+    data: WIN32_FIND_DATAW,
+    first: bool,
+}
+
+impl FindDirectory {
+    fn open(directory: &Path) -> io::Result<Self> {
         let pattern = search_pattern(directory);
         let mut first = WIN32_FIND_DATAW::default();
 
@@ -113,33 +400,27 @@ impl FindEntries {
         }
     }
 
-    /// The next entry, or `None` when the directory is exhausted or the call
-    /// that would produce it failed. A mid-listing failure ends the walk rather
-    /// than failing it; traversal callers skip unreadable trees by design.
-    pub(crate) fn next_entry(&mut self) -> Option<FindEntry<'_>> {
+    fn next_entry(&mut self) -> Option<FindEntry<'_>> {
         if self.first {
             self.first = false;
             if !is_dot_entry(&self.data) {
-                return Some(FindEntry { data: &self.data });
+                return Some(FindEntry::from_win32(&self.data));
             }
         }
 
         let handle = self.handle?;
-
         loop {
             // SAFETY: `handle` came from `FindFirstFileExW` and is open until
             // `close`; `data` is a correctly-sized out-parameter.
             match unsafe { FindNextFileW(handle, &raw mut self.data) } {
                 Ok(()) => {
                     if !is_dot_entry(&self.data) {
-                        return Some(FindEntry { data: &self.data });
+                        return Some(FindEntry::from_win32(&self.data));
                     }
                 }
                 Err(_) => {
                     // `ERROR_NO_MORE_FILES` is exhaustion; any other code is a
-                    // mid-walk failure. Both end the iteration: the walk keeps
-                    // what it already read, and every caller of this module
-                    // treats a short walk as a partial answer.
+                    // mid-walk failure. Both end the iteration.
                     self.close();
                     return None;
                 }
@@ -158,64 +439,126 @@ impl FindEntries {
     }
 }
 
-impl Drop for FindEntries {
+impl Drop for FindDirectory {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-/// One `WIN32_FIND_DATAW` the OS filled, borrowed from its iterator.
+/// One entry, normalized from either `FILE_ID_EXTD_DIR_INFORMATION` or
+/// `WIN32_FIND_DATAW`. The name is the raw UTF-16 units without a terminator.
 pub(crate) struct FindEntry<'a> {
-    data: &'a WIN32_FIND_DATAW,
+    name: &'a [u16],
+    attributes: u32,
+    reparse_tag: u32,
+    size: u64,
+    modified: FILETIME,
+    created: FILETIME,
 }
 
-impl FindEntry<'_> {
-    /// The raw record, for callers that build their own row shape.
-    pub(crate) fn data(&self) -> &WIN32_FIND_DATAW {
-        self.data
-    }
-
-    /// The entry's name, decoded once from the NUL-terminated wide buffer.
-    /// Owned because Windows has no borrowed `&OsStr` view of a `[u16]`.
-    pub(crate) fn name(&self) -> OsString {
-        let end = self
-            .data
+impl<'a> FindEntry<'a> {
+    fn from_win32(data: &'a WIN32_FIND_DATAW) -> Self {
+        let end = data
             .cFileName
             .iter()
             .position(|&unit| unit == 0)
-            .unwrap_or(self.data.cFileName.len());
-        OsString::from_wide(&self.data.cFileName[..end])
+            .unwrap_or(data.cFileName.len());
+        let attributes = data.dwFileAttributes;
+        Self {
+            name: &data.cFileName[..end],
+            attributes,
+            reparse_tag: if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                data.dwReserved0
+            } else {
+                0
+            },
+            size: ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64,
+            modified: data.ftLastWriteTime,
+            created: data.ftCreationTime,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_entry(
+        name: &'a [u16],
+        attributes: u32,
+        reparse_tag: u32,
+        size: u64,
+    ) -> Self {
+        Self {
+            name,
+            attributes,
+            reparse_tag: if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                reparse_tag
+            } else {
+                0
+            },
+            size,
+            modified: FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            created: FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+        }
+    }
+
+    pub(crate) fn name_units(&self) -> &[u16] {
+        self.name
+    }
+
+    /// The entry's name as an OS string. Owned because Windows has no borrowed
+    /// `&OsStr` view of a `[u16]`.
+    pub(crate) fn name(&self) -> OsString {
+        OsString::from_wide(self.name)
     }
 
     pub(crate) fn attributes(&self) -> u32 {
-        self.data.dwFileAttributes
+        self.attributes
     }
 
     pub(crate) fn is_directory(&self) -> bool {
-        self.data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
     }
 
     /// Whether this is a reparse point, without deciding whether it redirects.
     pub(crate) fn is_reparse_point(&self) -> bool {
-        self.data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
     }
 
     /// Whether `std`'s `FileType::is_symlink` would answer true: a reparse
-    /// point whose tag is a name surrogate. `dwReserved0` is only a tag when
-    /// the attribute says the entry is a reparse point.
+    /// point whose tag is a name surrogate.
     pub(crate) fn is_symlink(&self) -> bool {
-        self.is_reparse_point() && self.data.dwReserved0 & IO_REPARSE_TAG_NAME_SURROGATE != 0
+        self.is_reparse_point() && self.reparse_tag & IO_REPARSE_TAG_NAME_SURROGATE != 0
     }
 
     /// Bytes for a file; the field is zero for a directory, which callers that
     /// sum sizes ignore anyway.
     pub(crate) fn size(&self) -> u64 {
-        ((self.data.nFileSizeHigh as u64) << 32) | self.data.nFileSizeLow as u64
+        self.size
     }
 
     pub(crate) fn modified_millis(&self) -> Option<u64> {
-        filetime_millis(&self.data.ftLastWriteTime)
+        filetime_millis(&self.modified)
     }
+
+    pub(crate) fn created_millis(&self) -> Option<u64> {
+        filetime_millis(&self.created)
+    }
+}
+
+fn filetime_from_intervals(intervals: i64) -> FILETIME {
+    let intervals = u64::try_from(intervals).unwrap_or(0);
+    FILETIME {
+        dwLowDateTime: intervals as u32,
+        dwHighDateTime: (intervals >> 32) as u32,
+    }
+}
+
+fn is_dot_name(name: &[u16]) -> bool {
+    name == [0x2E] || name == [0x2E, 0x2E]
 }
 
 /// A `FILETIME` as milliseconds since the Unix epoch — the same answer
@@ -356,7 +699,7 @@ fn is_dot_entry(data: &WIN32_FIND_DATAW) -> bool {
 /// prefix unconditionally — which is also what keeps a directory past `MAX_PATH`
 /// readable through this walk. A relative path cannot be verbatim and is passed
 /// through as the OS expects it.
-fn search_pattern(directory: &Path) -> Vec<u16> {
+fn verbatim_path(directory: &Path) -> Vec<u16> {
     const SEPARATOR: u16 = b'\\' as u16;
     const ALT_SEPARATOR: u16 = b'/' as u16;
     const COLON: u16 = b':' as u16;
@@ -364,41 +707,60 @@ fn search_pattern(directory: &Path) -> Vec<u16> {
     const DOT: u16 = b'.' as u16;
 
     let units: Vec<u16> = directory.as_os_str().encode_wide().collect();
-    let mut pattern = Vec::with_capacity(units.len() + 8);
+    let mut path = Vec::with_capacity(units.len() + 8);
 
     match units.as_slice() {
         // Already verbatim, or in the NT namespace.
         [SEPARATOR, SEPARATOR, QUERY, SEPARATOR, ..] | [SEPARATOR, QUERY, QUERY, SEPARATOR, ..] => {
-            pattern.extend_from_slice(&units)
+            path.extend_from_slice(&units)
         }
         // `\\.\C:\...` names the volume directly, which `\\?\` also does.
         [SEPARATOR, SEPARATOR, DOT, SEPARATOR, rest @ ..] => {
-            pattern.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
-            pattern.extend_from_slice(rest);
+            path.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
+            path.extend_from_slice(rest);
         }
         // `\\server\share` is `\\?\UNC\server\share`.
         [SEPARATOR, SEPARATOR, rest @ ..] => {
-            pattern.extend(b"\\\\?\\UNC\\".iter().map(|&byte| u16::from(byte)));
-            pattern.extend_from_slice(rest);
+            path.extend(b"\\\\?\\UNC\\".iter().map(|&byte| u16::from(byte)));
+            path.extend_from_slice(rest);
         }
         // `C:\...`: the drive-absolute spelling, which is the one a verbatim
         // prefix applies to.
         [drive, COLON, SEPARATOR, ..] if *drive != SEPARATOR && *drive != ALT_SEPARATOR => {
-            pattern.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
-            pattern.extend_from_slice(&units);
+            path.extend_from_slice(&[SEPARATOR, SEPARATOR, QUERY, SEPARATOR]);
+            path.extend_from_slice(&units);
         }
         // Anything else is relative and cannot be verbatim; it is passed through
         // as the OS expects it.
-        _ => pattern.extend_from_slice(&units),
+        _ => path.extend_from_slice(&units),
     }
 
-    if !matches!(pattern.last(), Some(&unit) if unit == SEPARATOR || unit == ALT_SEPARATOR) {
-        pattern.push(SEPARATOR);
+    path
+}
+
+/// The `directory\*` pattern for the `FindFirstFileExW` fallback.
+fn search_pattern(directory: &Path) -> Vec<u16> {
+    let mut pattern = verbatim_path(directory);
+    if !matches!(pattern.last(), Some(&unit) if unit == b'\\' as u16 || unit == b'/' as u16) {
+        pattern.push(b'\\' as u16);
     }
     pattern.push(b'*' as u16);
     pattern.push(0);
-
     pattern
+}
+
+/// The NUL-terminated directory path `CreateFileW` opens for the NT walk.
+/// `\\.\C:` becomes `\\?\C:` above; the root needs its separator or
+/// `CreateFileW` refuses the bare volume spelling.
+fn open_path(directory: &Path) -> Vec<u16> {
+    let mut path = verbatim_path(directory);
+    if path.last() == Some(&(b':' as u16))
+        && path.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16])
+    {
+        path.push(b'\\' as u16);
+    }
+    path.push(0);
+    path
 }
 
 pub(crate) fn io_error(code: u32) -> io::Error {
@@ -503,6 +865,73 @@ mod tests {
             ]
         );
 
+        std::fs::remove_dir_all(directory).expect("remove fixture");
+    }
+
+    /// The primary walk must really be the NT query, not a silent fallback to
+    /// `FindFirstFileExW`: open a normal directory through `NtDirectory` and
+    /// read its entries.
+    #[test]
+    fn the_nt_query_walk_opens_and_reads_a_directory() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-find-nt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create fixture");
+        std::fs::write(directory.join("file.txt"), b"hello").expect("write fixture");
+
+        let mut entries =
+            NtDirectory::open(&directory).expect("the NT directory query opens a normal directory");
+        let mut names = Vec::new();
+        while let Some(entry) = entries.next_entry() {
+            names.push(entry.name().to_string_lossy().into_owned());
+        }
+        assert_eq!(names, vec!["file.txt".to_owned()]);
+
+        drop(entries);
+        std::fs::remove_dir_all(directory).expect("remove fixture");
+    }
+
+    /// The fallback must spell every field exactly like the NT walk; it is what
+    /// FAT/exFAT, unsupported providers and error paths still use.
+    #[test]
+    fn the_find_fallback_matches_the_nt_walk() {
+        let directory =
+            std::env::temp_dir().join(format!("dae-find-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(directory.join("sub")).expect("create fixture");
+        std::fs::write(directory.join("报告.txt"), b"hello").expect("write fixture");
+
+        let describe = |entries: &mut FindEntries| {
+            let mut rows = Vec::new();
+            while let Some(entry) = entries.next_entry() {
+                rows.push((
+                    entry.name().to_string_lossy().into_owned(),
+                    entry.attributes(),
+                    entry.size(),
+                    entry.modified_millis(),
+                    entry.created_millis(),
+                ));
+            }
+            rows.sort();
+            rows
+        };
+
+        let mut nt = FindEntries {
+            backend: Backend::Nt(
+                NtDirectory::open(&directory).expect("the NT walk opens the fixture"),
+            ),
+        };
+        let nt_rows = describe(&mut nt);
+        let mut find = FindEntries {
+            backend: Backend::Find(
+                FindDirectory::open(&directory).expect("the find fallback opens the fixture"),
+            ),
+        };
+        let find_rows = describe(&mut find);
+        assert_eq!(nt_rows, find_rows);
+
+        drop(nt);
+        drop(find);
         std::fs::remove_dir_all(directory).expect("remove fixture");
     }
 

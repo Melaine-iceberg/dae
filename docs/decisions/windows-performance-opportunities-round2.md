@@ -1,6 +1,6 @@
 # Windows 平台专项性能机会（第 2 轮）：名字解码、Nt 目录查询、USN 首扫与相对句柄
 
-> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）已实施（2026-12-22，见 §1.1），其余待评估**
+> **日期：2026-12-22 · 基线：`933222b7` · 状态：调研完成（2026-12-22）；第 1 项（P0）与第 2 项（P1）已实施（2026-12-22，见 §1.1 / §2.1），其余待评估**
 >
 > 本文延续 [`windows-performance-opportunities.md`](windows-performance-opportunities.md)、
 > [`windows-optimization-opportunities.md`](windows-optimization-opportunities.md)、
@@ -22,7 +22,7 @@
 | 优先级 | 优化项 | 位置 | 现状 | 实测 / 预期 | 状态 |
 |---:|---|---|---|---|---|
 | **P0** | Windows 名字 UTF-16→UTF-8 单遍快路径 | `crates/dae-core/src/fs/local/windows_directory.rs::name_of`、`file_index/usn.rs::decode_name` | 每条目 `String::from_utf16_lossy`；混合名目录里解码与分配占 walk 的 10–20% | 35,803 混合名 **19.04 → 16.86 ms（−11.5%）**；120,000 **72.51 → 65.71 ms（−9.4%）**；CJK 仍 −2.9% | **已实施（§1.1）** |
-| **P1** | `NtQueryDirectoryFileEx` + `FileIdExtdDirectoryInformation` | `crates/dae-core/src/fs/local/windows_find.rs` | `FindFirstFileExW(LARGE_FETCH)` 每取一条走一次系统调用并拷贝 592 B 固定记录 | 120,000 条系统调用 **226 → 5**；单独换 API 只快 **4.6%–5.1%**，与 P0 合并后 **−13%～−15%**（16.22 / 63.10 ms） | 待评估 |
+| **P1** | `NtQueryDirectoryFileEx` + `FileIdExtdDirectoryInformation` | `crates/dae-core/src/fs/local/windows_find.rs` | `FindFirstFileExW(LARGE_FETCH)` 每取一条走一次系统调用并拷贝 592 B 固定记录 | 120,000 条系统调用 **226 → 5**；单独换 API 只快 **4.6%–5.1%**，与 P0 合并后 **−13%～−15%**（16.22 / 63.10 ms） | **已实施（§2.1）** |
 | **P1** | USN 全卷首扫并行化 / 单遍化 | `crates/dae-core/src/fs/file_index/usn.rs`（`MftEnumerator`、`sweep_with_pages`） | 真实 C: 首扫 **39.14 s / 1,008,793 行**（既有记录）；当前单线程两遍 `FSCTL_ENUM_USN_DATA` | 需先拆 `DeviceIoControl` / 解码 / SQLite 时间；按 FRN 区间并行或落盘一遍枚举 | 待提权 A/B |
 | **P2** | 递归删除/改属性改走相对目录句柄 | `local/operations.rs::delete_entry_of`、`local/properties.rs::apply_properties_windows` | 每个子项重新按完整路径 `CreateFileW` / `SetFileAttributesW`，相当于每层重走父路径 | 8,702 条目深层树删除：路径版 140.7 / 147.0 / 166.8 ms → 相对句柄版 **119.6 / 126.0 / 145.8 ms（−13%～−15%）**；4,606 条目 **−16%～−17%** | 待评估 |
 | **P2** | Portable exe 嵌入 `SegmentHeap` 应用清单 | `apps/dae/build.rs`（当前只嵌图标） | portable 没有 Win32 应用清单；Rust 有 mimalloc，但 Qt/UCRT 分配仍走进程堆 | MSIX 打包应用默认 Segment Heap；portable 加清单后 A/B 启动、首帧、网格滚动 CPU / 私有内存 | 待 A/B |
@@ -155,6 +155,37 @@
   SMB 兼容性需在 `windows_find` 层做一次实测（探针只覆盖 K: ReFS 与 C: NTFS 本机卷），
   不支持时回退 `FindFirstFileExW`。若只追求低风险，也可以先只把 P0 的手写解码接到
   现有 `FindFirstFileExW` 路径，拿 9%–11%，把本项留到需要 `FileId` 或再压 120k 目录时。
+
+### 2.1 实施记录（2026-12-22）
+
+- `windows_find.rs`：`FindEntries` 改为 `Backend::{Nt, Find}` 两路。`NtDirectory` 用
+  `CreateFileW(FILE_LIST_DIRECTORY | SYNCHRONIZE, share=R/W/D, OPEN_EXISTING,
+  FILE_FLAG_BACKUP_SEMANTICS)` 打开目录，`open` 时先执行第一页
+  `NtQueryDirectoryFileEx(FileIdExtdDirectoryInformation, FileName="*")`，写入线程本地
+  复用的 1 MiB `Vec<u64>` 缓冲；每个 `FILE_ID_EXTD_DIR_INFORMATION` 用非对齐读解析，
+  跳过 `.`/`..`，`STATUS_NO_MORE_FILES` / `STATUS_NO_SUCH_FILE` 视为枚举结束，
+  `STATUS_BUFFER_OVERFLOW` 视为有效下一批。首次查询失败或 `CreateFileW` 失败时回退到
+  `FindDirectory`（原 `FindFirstFileExW(LARGE_FETCH)` 路径，保留既有的空目录/缺失/
+  拒绝访问错误拼写）；后续页查询失败则与旧 `FindNextFileW` 失败一样结束本次遍历。
+  缓冲在 `NtDirectory::drop` 归还线程本地池（每线程一槽），避免树遍历里每个小目录
+  重新分配/清零 1 MiB。
+- `FindEntry` 不再借用 `WIN32_FIND_DATAW`，改为统一字段（name UTF-16 slice、attributes、
+  normalized reparse_tag、size、modified/created FILETIME），新增 `name_units()` /
+  `created_millis()`；`windows_directory.rs::row_from_entry` 与 `recycle_bin.rs` 改用
+  这些方法，旧的 `data()` 接口移除。`verbatim_path` 抽给 `search_pattern`（回退路径）
+  与 `open_path`（`\\.\C:` 映射后补根分隔符供 `CreateFileW` 使用）共用。
+- **检查**：`cargo test -p dae-core --lib -- --test-threads=1`：**649 passed, 0 failed,
+  31 ignored**；新增 `the_nt_query_walk_opens_and_reads_a_directory`（直接走
+  `NtDirectory`，防止静默回退）与 `the_find_fallback_matches_the_nt_walk`（NT 与
+  `FindFirstFileExW` 回退逐字段一致）；`the_two_walks_build_the_same_rows`、
+  `lists_an_empty_directory_without_a_stream` 以及 Windows 长路径边界测试均通过。
+- **实现后 measured**（release，系统堆，同一机器，每个数据集 3 次
+  `reports_where_a_large_listing_spends_its_time` 的 `streamed` 中位范围）：
+  - 35,803 混合名：12.68 / 12.71 / 12.57 ms，对比 §1.1 的 13.16 ms 约 **−3.6%**；
+  - 120,000 混合名：40.05 / 40.60 / 40.30 ms，对比 §1.1 的 41.39 ms 约 **−2.6%**；
+  - 35,803 全 CJK：16.66 / 16.64 / 16.25 ms，对比 §1.1 的 16.60 ms 在噪声内。
+  探针预测的 API 本身 4.6%–5.1% walk 收益在完整的 `streamed` 形状（排序、行构造都在内）
+  里被摊薄到约 2%–3%；收益方向与探针一致。
 
 ---
 

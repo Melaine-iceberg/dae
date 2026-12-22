@@ -30,9 +30,7 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, GetDriveTypeW, GetLogicalDrives,
-};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -42,7 +40,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
-use crate::fs::local::windows_find::{FindEntries, filetime_millis};
+use crate::fs::local::windows_find::FindEntries;
 
 use super::super::error::FileSystemError;
 use super::super::progress::FileOperationProgressReporterTrait;
@@ -103,7 +101,7 @@ pub(super) fn scan() -> Result<Vec<TrashEntry>, FileSystemError> {
         // what the shell's recycle-bin folder reports, measured field-for-field
         // against the shell's own listing.
         while let Some(entry) = sid_dirs.next_entry() {
-            if entry.data().dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            if !entry.is_directory() {
                 continue;
             }
             collect_bin(&bin_root.join(entry.name()), &mut entries);
@@ -144,7 +142,7 @@ fn collect_bin(sid_dir: &Path, out: &mut Vec<TrashEntry>) {
                 id,
                 Payload {
                     path: sid_dir.join(&file_name),
-                    is_directory: entry.data().dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+                    is_directory: entry.is_directory(),
                 },
             );
         }
@@ -546,7 +544,7 @@ pub(crate) fn ids_since(since: std::time::SystemTime) -> HashMap<String, String>
                 {
                     continue;
                 }
-                let written = filetime_millis(&entry.data().ftLastWriteTime).unwrap_or(0);
+                let written = entry.modified_millis().unwrap_or(0);
                 if written < since_ms {
                     continue;
                 }
