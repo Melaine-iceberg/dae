@@ -75,7 +75,7 @@ Dialog {
 
     footer: Component {
         Item {
-            implicitHeight: Theme.controlMd
+            implicitHeight: Theme.controlLg
 
             DialogButton {
                 id: submitButton

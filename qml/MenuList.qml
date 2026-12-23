@@ -113,7 +113,7 @@ FocusScope {
     Text {
         id: labelMeasure
         visible: false
-        font.pixelSize: Theme.typeBody
+        font.pixelSize: Theme.typeRow
         textFormat: Text.PlainText
     }
 
@@ -449,14 +449,18 @@ FocusScope {
                         anchors.topMargin: 1
                         anchors.bottomMargin: 1
                         radius: Theme.radiusMd
-                        // §A4 vibrant: a ticked row carries its own container,
-                        // so "this is the one that is on" never reads as "this
-                        // is where the pointer is". An ordinary current row
-                        // keeps `selection`, and hover stays a state layer.
-                        color: entry.hasCheck ? Theme.tertiaryContainer
+                        // Restrained Material 2026 checked state: checked rows
+                        // wear `secondaryContainer` + check mark instead of
+                        // loud `tertiaryContainer`, so a menu with 6–8 active
+                        // toggles (DisplayMenu) stays calm and scannable.
+                        // Current keyboard focus adds a crisp `primary` ring
+                        // when it overlaps a checked row.
+                        color: entry.hasCheck ? Theme.secondaryContainer
                             : (entry.current ? Theme.selection
                                 : (root.hoverIndex === entry.index ? Theme.hover
                                                                   : "transparent"))
+                        border.width: (entry.hasCheck && entry.current && root.hoverIndex !== entry.index) ? 1 : 0
+                        border.color: Theme.accent
                         Behavior on color {
                             enabled: Theme.motion
                             ColorAnimation {
@@ -504,7 +508,7 @@ FocusScope {
                         kind: "check"
                         dpr: root.dpr
                         tint: entry.barred ? Theme.inkTertiary
-                                           : Theme.inkOnTertiaryContainer
+                                           : Theme.inkOnSecondaryContainer
                     }
 
                     Text {
@@ -521,15 +525,16 @@ FocusScope {
                             if (entry.modelData.danger === true)
                                 return Theme.danger
                             if (entry.hasCheck)
-                                return Theme.inkOnTertiaryContainer
+                                return Theme.inkOnSecondaryContainer
                             return entry.current ? Theme.selectionInk : Theme.ink
                         }
-                        font.pixelSize: Theme.typeBody
+                        font.pixelSize: Theme.typeRow
                         // Pointer hover also sets `currentIndex`, but it must
                         // not change the label weight; only keyboard selection
-                        // carries the emphasis.
-                        font.weight: entry.current && root.hoverIndex !== entry.index
-                            ? Theme.weightEmphasis : Font.Normal
+                        // or checked state carries the emphasis.
+                        font.weight: (entry.current && root.hoverIndex !== entry.index)
+                            ? Theme.weightEmphasis
+                            : (entry.hasCheck ? Theme.weightStrong : Font.Normal)
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }

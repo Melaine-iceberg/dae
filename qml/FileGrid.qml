@@ -19,6 +19,9 @@ Item {
 
     property var tab: null
     property DirectoryListModel model: null
+    /// True while a floating contextual selection bar hovers over the bottom
+    /// of the listing; the grid adds matching scroll clearance below its last row.
+    property bool floatingBarActive: false
     property real dpr: Screen.devicePixelRatio
     property string dropTargetPath: ""
     /// §6.2: the tile a refused drag is over, or -1. The listing owns the
@@ -634,6 +637,7 @@ Item {
         anchors.topMargin: root.padding
         anchors.rightMargin: root.padding
         anchors.bottomMargin: root.padding
+        bottomMargin: root.floatingBarActive ? Theme.floatingBarClearance : 0
         cellWidth: root.tileWidth + root.gapX
         cellHeight: root.tileHeight + root.gapY
         leftMargin: 0

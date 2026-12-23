@@ -2242,31 +2242,35 @@ Item {
                         lineHeight: Theme.leadingBody
                     }
 
-                    // Quiet text, not buttons: the pane is a read-out, and the one
-                    // saturated colour in it belongs to `全部属性`.
+                    // Unified M3 Expressive action row: tonal primary verb,
+                    // quiet outlined Reveal, and trailing Properties link.
                     Row {
                         id: actionRow
                         width: parent.width
-                        height: Theme.controlMd
-                        spacing: 16
+                        height: Theme.controlLg
+                        spacing: Theme.space100
                         visible: controller.path !== "" && !root.plate
                         enabled: !controller.loading
                         opacity: controller.loading ? 0.4 : 1
 
-                        TextAction {
+                        M3Button {
                             id: openAction
+                            variant: "tonal"
+                            size: "md"
                             label: controller.isDirectory ? qsTr("打开文件夹")
                                 : (root.showsArchive && controller.archiveBrowsable && !root.remote
                                     ? qsTr("浏览压缩包")
                                     : (root.remote ? qsTr("远程文件") : qsTr("打开")))
-                            available: !root.remote || controller.isDirectory
+                            enabled: !root.remote || controller.isDirectory
                             onClicked: root.openRequested(controller.path, controller.isDirectory)
                         }
 
-                        TextAction {
+                        M3Button {
                             id: revealAction
+                            variant: "outlined"
+                            size: "md"
                             label: qsTr("定位")
-                            available: !root.remote
+                            enabled: !root.remote
                             onClicked: Workspace.reveal(controller.path)
                         }
 
@@ -2277,11 +2281,12 @@ Item {
                             height: 1
                         }
 
-                        TextAction {
+                        M3Button {
                             id: propertiesAction
+                            variant: "text"
+                            size: "md"
                             label: qsTr("全部属性")
-                            accent: true
-                            chevron: true
+                            trailingGlyph: "chevron"
                             onClicked: root.propertiesRequested(controller.path)
                         }
                     }
@@ -2374,16 +2379,25 @@ Item {
         signal actionClicked()
 
         width: parent ? parent.width : 0
-        height: Theme.controlSm
+        height: Theme.controlMd
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.topMargin: 1
+            anchors.bottomMargin: 1
+            radius: Theme.radiusSegInner
+            color: metaRow.actionLabel !== "" && actionMouse.containsMouse
+                ? Theme.hover : Theme.surfaceContainerLowest
+            opacity: metaRow.actionLabel !== "" && actionMouse.containsMouse ? 1 : 0.72
+        }
 
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
             /// §12.5: the rule is one device pixel tall, and it has to *sit*
-            /// on one too. The row's bottom is not reliably on the grid — the
-            /// pane's content starts at 14 dp and text heights are fractional
-            /// — so the top is snapped instead of anchored: at 125 % a
-            /// fractional bottom smears a 0.8 dp rule across two rows.
+            /// on one too.
             y: Math.round((parent.height - height) * Screen.devicePixelRatio)
                / Screen.devicePixelRatio
             height: Theme.ruleWidth(Screen.devicePixelRatio)
@@ -2393,6 +2407,7 @@ Item {
         Text {
             id: keyLabel
             anchors.left: parent.left
+            anchors.leftMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, metaRow.width * 0.42)
             text: metaRow.key
@@ -2412,6 +2427,7 @@ Item {
             anchors.left: keyLabel.right
             anchors.leftMargin: 12
             anchors.right: parent.right
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             visible: metaRow.actionLabel === ""
@@ -2428,6 +2444,7 @@ Item {
             anchors.left: keyLabel.right
             anchors.leftMargin: 12
             anchors.right: parent.right
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             visible: metaRow.actionLabel !== ""

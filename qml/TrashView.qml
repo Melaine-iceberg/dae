@@ -202,15 +202,15 @@ Item {
         color: root.contentColor
     }
 
-    // A quiet explanation, not a warning banner: nothing here is in danger,
-    // and a red strip would make an ordinary page feel like a fault.
+    // A quiet explanation bar with the destructive Empty action kept well
+    // away from the floating per-selection restore/delete pill.
     Rectangle {
         id: infoBar
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 36
+        height: 40
         color: Theme.chrome
 
         Rectangle {
@@ -224,8 +224,8 @@ Item {
         Row {
             anchors.left: parent.left
             anchors.leftMargin: 16
-            anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.right: emptyTrashButton.visible ? emptyTrashButton.left : parent.right
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
 
@@ -247,69 +247,18 @@ Item {
                 textFormat: Text.PlainText
             }
         }
-    }
 
-    // Actions. They never move: restore, destroy and empty are on the page's
-    // floor, with the selection figure on the right of the same line.
-    Rectangle {
-        id: actionBar
-
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: 44
-        color: Theme.chrome
-
-        Rectangle {
-            anchors.left: parent.left
+        M3Button {
+            id: emptyTrashButton
             anchors.right: parent.right
-            anchors.top: parent.top
-            height: Theme.ruleWidth(root.dpr)
-            color: root.hairline
-        }
-
-        Row {
-            anchors.left: parent.left
-            anchors.leftMargin: 12
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
-
-            ActionButton {
-                label: qsTr("还原")
-                enabled: root.selectionCount > 0 && !Workspace.busy
-                onClicked: root.restoreRequested(root.selectedIdList())
-            }
-
-            ActionButton {
-                label: qsTr("永久删除")
-                danger: true
-                enabled: root.selectionCount > 0 && !Workspace.busy
-                onClicked: root.purgeRequested(root.selectedIdList())
-            }
-
-            ActionButton {
-                visible: root.model !== null && root.model.count > 0
-                label: qsTr("清空回收站")
-                danger: true
-                enabled: !Workspace.busy
-                onClicked: root.emptyRequested()
-            }
-        }
-
-        Text {
-            anchors.right: parent.right
-            anchors.rightMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            visible: text !== ""
-            text: root.selectionCount > 0
-                ? qsTr("已选 %1 项").arg(root.selectionCount)
-                : (root.model !== null && root.model.error !== ""
-                    ? Localize.message(root.model.error) : "")
-            color: root.mutedColor
-            font.pixelSize: Theme.typeMicro
-            font.features: { "tnum": 1 }
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
+            visible: root.model !== null && root.model.count > 0
+            enabled: !Workspace.busy
+            variant: "danger"
+            size: "sm"
+            label: qsTr("清空回收站…")
+            onClicked: root.emptyRequested()
         }
     }
 
@@ -422,9 +371,10 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: columnHeader.bottom
-        anchors.bottom: actionBar.top
+        anchors.bottom: parent.bottom
         visible: root.model !== null && root.model.loaded
                  && root.model.error === "" && root.model.count === 0
+        glyph: "trash"
         title: qsTr("回收站为空")
         hint: qsTr("删除的文件会先放在这里，可以随时还原。")
     }
@@ -434,7 +384,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: columnHeader.bottom
-        anchors.bottom: actionBar.top
+        anchors.bottom: parent.bottom
         acceptedButtons: Qt.RightButton
         enabled: root.model !== null
         onClicked: root.clearSelection()
@@ -445,7 +395,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: columnHeader.bottom
-        anchors.bottom: actionBar.top
+        anchors.bottom: parent.bottom
+        bottomMargin: root.selectionCount > 0 ? Theme.floatingBarClearance : 0
         model: root.model
         reuseItems: true
         cacheBuffer: 1600
@@ -605,14 +556,33 @@ Item {
         }
     }
 
-    /// The bin is one list between the column header and the fixed action
-    /// strip; its bar covers exactly that range.
+    /// The bin spans from the column header to the floor; its bar matches.
     ScrollBar {
         target: list
         anchors.right: parent.right
         anchors.rightMargin: 2
         anchors.top: columnHeader.bottom
-        anchors.bottom: actionBar.top
+        anchors.bottom: parent.bottom
+    }
+
+    /// Unified M3 Expressive floating contextual toolbar for selected trash rows.
+    FloatingActionBar {
+        id: trashFloatingBar
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 14
+        z: 10
+        mode: "trash"
+        count: root.selectionCount
+        availableWidth: root.width
+        shown: root.selectionCount > 0
+        onClearRequested: root.clearSelection()
+        onActionRequested: function (id) {
+            if (id === "restore")
+                root.restoreRequested(root.selectedIdList())
+            else if (id === "purge")
+                root.purgeRequested(root.selectedIdList())
+        }
     }
 
     Column {
@@ -641,60 +611,15 @@ Item {
             maximumLineCount: 3
         }
 
-        ActionButton {
+        M3Button {
             anchors.horizontalCenter: parent.horizontalCenter
+            variant: "tonal"
+            size: "md"
             label: qsTr("重试")
             onClicked: {
                 if (root.model !== null)
                     root.model.refresh()
             }
-        }
-    }
-
-    component ActionButton: Rectangle {
-        id: button
-
-        property string label: ""
-        property bool danger: false
-
-        signal clicked()
-
-        width: Math.max(58, buttonLabel.implicitWidth + 22)
-        height: Theme.controlSm
-        radius: Theme.radiusSm
-        opacity: enabled ? 1 : 0.45
-        color: danger
-            ? (buttonMouse.containsMouse && enabled ? Theme.dangerSolidHover : Theme.dangerSolid)
-            : (buttonMouse.containsMouse && enabled
-                ? Theme.hover : "transparent")
-        border.width: danger ? 0 : 1
-        border.color: Theme.outlineVariant
-
-        /// The label is the button's name; `danger` is the reason it exists in
-        /// red, so it belongs in the description rather than the name.
-        Accessible.role: Accessible.Button
-        Accessible.name: button.label
-        Accessible.description: button.danger ? qsTr("不可撤销") : ""
-        Accessible.onPressAction: {
-            if (button.enabled)
-                button.clicked()
-        }
-
-        Text {
-            id: buttonLabel
-            anchors.centerIn: parent
-            text: button.label
-            color: button.danger ? Theme.inkOnDanger
-                : (button.enabled ? root.textColor : root.mutedColor)
-            font.pixelSize: Theme.typeMicro
-        }
-
-        MouseArea {
-            id: buttonMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            enabled: button.enabled
-            onClicked: button.clicked()
         }
     }
 }

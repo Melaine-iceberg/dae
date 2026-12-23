@@ -39,7 +39,10 @@ Item {
 
     signal closeRequested()
 
-    implicitHeight: Theme.shellTitle
+    /// Two stacked lines (17 px heading + 11 px subtitle) need 52 dp to breathe
+    /// cleanly without crowding ascenders and descenders; a single-line title
+    /// stays at the compact 40 dp band.
+    implicitHeight: root.subtitle.length > 0 ? 52 : Theme.shellTitle
 
     Column {
         anchors.left: parent.left

@@ -588,6 +588,21 @@ QtObject {
     readonly property int radiusXl: radiusLg
     readonly property int radiusFull: 999
 
+    /// Material 2026 / M3 Expressive desktop-calibrated shape tokens:
+    /// tight joined inner edges inside connected button groups and segmented
+    /// lists, generous outer corners, pill-capable controls that morph to
+    /// `radiusButtonPress` on pointer press, and the floating selection bar.
+    readonly property int radiusSegInner: 4
+    readonly property int radiusSegOuter: 12
+    readonly property int radiusControl: 16
+    readonly property int radiusButtonPress: 8
+    readonly property int radiusToolbarFloat: radiusFull
+
+    /// Floating contextual selection toolbar height and the scroll clearance
+    /// the listing reserves below its last row while the bar is visible.
+    readonly property int floatingBarHeight: 44
+    readonly property int floatingBarClearance: 68
+
     /// The width of a structural rule: one device pixel.
     function ruleWidth(dpr: real): real {
         return 1 / Math.max(1, dpr)

@@ -45,9 +45,11 @@ Item {
     /// fields this one replaced did, so the stop is opt-in.
     property bool tabStop: false
 
-    /// Set by `M3FieldGroup`: the group owns the container, the field keeps
-    /// its label, its state layers, its error border and its focus ring.
+    /// Set by `M3FieldGroup`: the group coordinates joined horizontal input
+    /// wells while keeping labels and support lines outside the filled box.
     property bool grouped: false
+    property bool groupFirst: false
+    property bool groupLast: false
     property bool groupSeparator: false
     property bool groupVertical: false
 
@@ -71,9 +73,12 @@ Item {
     readonly property bool hovered: hover.hovered
     readonly property color hoverLayer: Qt.rgba(Theme.inkOnSurface.r,
         Theme.inkOnSurface.g, Theme.inkOnSurface.b, 0.08)
-    /// A field inside a group is a straight segment of the group's container;
-    /// the group clips the outer corners.
-    readonly property int cornerRadius: root.grouped ? 0 : Theme.radiusSm
+    /// Joined horizontal segments keep outer corners rounded and inner joined
+    /// edges crisp (`0`), while vertical and standalone fields stay rounded.
+    readonly property int leftRadius: (root.grouped && !root.groupFirst)
+        ? 0 : Theme.radiusMd
+    readonly property int rightRadius: (root.grouped && !root.groupLast)
+        ? 0 : Theme.radiusMd
     readonly property int trailingSlot: root.trailingGlyph !== ""
         ? 16 + Theme.space100 : 0
     readonly property int leftInset: root.leadingGlyph !== ""
@@ -106,17 +111,6 @@ Item {
         root.edited()
     }
 
-    /// The 1 px rule `M3FieldGroup` puts between a field and the one before
-    /// it; it spans the whole field, label and support line included.
-    Rectangle {
-        visible: root.grouped && root.groupSeparator
-        x: 0
-        y: 0
-        width: root.groupVertical ? root.width : Theme.edgeWidth
-        height: root.groupVertical ? Theme.edgeWidth : root.height
-        color: Theme.outlineVariant
-    }
-
     Column {
         id: column
         width: root.width
@@ -129,6 +123,7 @@ Item {
             text: root.label
             color: Theme.inkOnSurfaceVariant
             font.pixelSize: Theme.typeMicro
+            font.weight: Theme.weightStrong
             elide: Text.ElideRight
             /// Qt reports a password `TextInput` with role PasswordText but no
             /// name, so the visible label is the node a reader can announce.
@@ -140,22 +135,43 @@ Item {
             id: frame
             width: parent.width
             height: root.fieldHeight
-            radius: root.cornerRadius
-            color: root.grouped ? "transparent" : Theme.surfaceContainer
+            topLeftRadius: root.leftRadius
+            bottomLeftRadius: root.leftRadius
+            topRightRadius: root.rightRadius
+            bottomRightRadius: root.rightRadius
+            color: Theme.surfaceContainer
+            z: root.focused ? 2 : 0
 
             HoverHandler {
                 id: hover
             }
 
+            /// The 1 px rule separating joined horizontal input wells — placed
+            /// strictly inside the well band so labels above stay clean.
+            Rectangle {
+                visible: root.grouped && root.groupSeparator && !root.groupVertical
+                x: 0
+                y: 4
+                width: Theme.edgeWidth
+                height: Math.max(0, parent.height - 8)
+                color: Theme.outlineVariant
+            }
+
             Rectangle {
                 anchors.fill: parent
-                radius: root.cornerRadius
+                topLeftRadius: root.leftRadius
+                bottomLeftRadius: root.leftRadius
+                topRightRadius: root.rightRadius
+                bottomRightRadius: root.rightRadius
                 color: root.hovered ? root.hoverLayer : "transparent"
             }
 
             Rectangle {
                 anchors.fill: parent
-                radius: root.cornerRadius
+                topLeftRadius: root.leftRadius
+                bottomLeftRadius: root.leftRadius
+                topRightRadius: root.rightRadius
+                bottomRightRadius: root.rightRadius
                 color: "transparent"
                 border.width: root.errorText !== "" ? Theme.edgeWidth : 0
                 border.color: Theme.error
@@ -163,7 +179,10 @@ Item {
 
             Rectangle {
                 anchors.fill: parent
-                radius: root.cornerRadius
+                topLeftRadius: root.leftRadius
+                bottomLeftRadius: root.leftRadius
+                topRightRadius: root.rightRadius
+                bottomRightRadius: root.rightRadius
                 color: "transparent"
                 border.width: root.focused ? 2 : 0
                 border.color: Theme.primary

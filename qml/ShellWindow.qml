@@ -293,11 +293,11 @@ Window {
     readonly property var actionList: (splitActive && splitFocused && splitList !== null)
         ? splitList : fileList
     readonly property int actionCount: actionList !== null ? actionList.selectionCount : 0
-    /// A selection turns the 28 dp status strip into the 36 dp action bar in
-    /// place (proposal §7.3.3). The eight extra dp come out of the listing
-    /// above, not out of a floating layer, so the footer never covers a row.
+    /// The status strip stays pinned at `Theme.shellStatus`; selection actions
+    /// float above the listing in `FloatingActionBar` so counts, Git branch,
+    /// filters, transfers, and pane toggles never disappear when selecting.
     readonly property bool actionActive: folderActive && actionCount > 0
-    readonly property int footerHeight: actionActive ? Theme.actionBar : Theme.shellStatus
+    readonly property int footerHeight: Theme.shellStatus
     /// The tab and list a context menu was opened from. `null` means the
     /// primary pane, which is also the only pane when split view is off.
     property var contextTab: null
@@ -550,6 +550,7 @@ Window {
         signal activated()
 
         height: Theme.controlSm
+        pill: true
         active: chip.checked
         checkWhenActive: false
         /// Keep the tab stop while it has focus: flipping the binding to false
@@ -579,7 +580,7 @@ Window {
         || spaceAnalyzerDialog.shown || workspaceManagerDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
-        || displayMenu.shown || filterMenu.shown || moreMenu.shown
+        || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown
         || tagsMenu.shown || searchHistoryMenu.shown || searchTypeMenu.shown
 
     Timer {
@@ -4390,6 +4391,43 @@ Window {
             root.splitTab.listing.setDirectorySize(path, size)
     }
 
+    function previewContext(path) {
+        const list = root.actionList
+        const model = list !== null && list.activeModel !== undefined
+            ? list.activeModel()
+            : (root.activeTab !== null ? root.activeTab.listing : null)
+        if (model === null || model === undefined
+                || typeof model.indexOfPath !== "function")
+            return { index: -1, count: 0, neighbors: [], model: null }
+        const row = model.indexOfPath(path)
+        const total = model.count !== undefined ? model.count : 0
+        return {
+            index: row,
+            count: total,
+            neighbors: root.neighborPaths(path, model),
+            model: model
+        }
+    }
+
+    function stepQuickPreview(delta: int): void {
+        if (!quickPreview.open || quickPreview.paths.length !== 1)
+            return
+        const current = String(quickPreview.paths[0])
+        const ctx = root.previewContext(current)
+        if (ctx.model === null || ctx.index < 0 || ctx.count <= 1)
+            return
+        const nextIndex = ctx.index + delta
+        if (nextIndex < 0 || nextIndex >= ctx.count)
+            return
+        const nextPath = ctx.model.pathAt(nextIndex)
+        if (nextPath === "")
+            return
+        if (typeof ctx.model.selectOnly === "function")
+            ctx.model.selectOnly(nextIndex)
+        quickPreview.show([nextPath], nextIndex, ctx.count,
+                          root.neighborPaths(nextPath, ctx.model))
+    }
+
     function togglePreview(path) {
         if (root.inspectorShows(path)) {
             root.inspectorVisible = false
@@ -4402,7 +4440,8 @@ Window {
         // the window's layout behind the user's back.
         if (!root.inspectorVisible || !root.folderActive
                 || root.width < Theme.bpExpanded) {
-            quickPreview.show([path])
+            const ctx = root.previewContext(path)
+            quickPreview.show([path], ctx.index, ctx.count, ctx.neighbors)
             return
         }
         root.inspectorVisible = true
@@ -4811,6 +4850,29 @@ Window {
         }
         shellCommands.load(root.currentSelection(), paths[0])
         menu.openAt(x, y, root.rowMenuItems(), root.rowQuickMenuItems())
+    }
+
+    function openNewMenu(x: real, y: real): void {
+        root.contextTab = root.activeTab
+        root.contextList = root.actionList
+        root.contextKind = "empty"
+        root.contextBackgroundPath = root.activePath
+        root.contextBackgroundReadOnly = root.remoteLocation
+        const items = [
+            { id: "newFolder", glyph: "folder", label: qsTr("新建文件夹"),
+              enabled: root.folderActive && !root.remoteLocation,
+              shortcut: root.chord("Mod+Shift+N") },
+            { id: "newFile", glyph: "file", label: qsTr("新建文件"),
+              enabled: root.folderActive && !root.remoteLocation },
+            { id: "newFromTemplate", glyph: "file", label: qsTr("从模板新建"),
+              enabled: root.folderActive && !root.remoteLocation,
+              submenu: root.templateSubmenu() },
+            { separator: true },
+            { id: "newTab", glyph: "plus", label: qsTr("新建标签页"),
+              shortcut: root.shortcutDisplay("app.newTab") },
+            { id: "connectNetwork", glyph: "network", label: qsTr("连接网络存储…") }
+        ]
+        newMenu.openAt(x, y, items)
     }
 
     function runMenuAction(id) {
@@ -6285,10 +6347,25 @@ Window {
                 }
             }
 
+            // Narrow-window (< 840 dp) sidebar drawer trigger: gives a clear
+            // top-left affordance whenever the docked rail auto-collapses.
+            M3Button {
+                id: narrowSidebarBtn
+                anchors.left: parent.left
+                anchors.leftMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.narrowWindow && !root.settingsActive
+                variant: root.sidebarShown ? "tonal" : "icon"
+                size: "lg"
+                glyph: "panel"
+                tip: root.sidebarShown ? qsTr("收起侧栏") : qsTr("展开侧栏")
+                onClicked: root.toggleSidebar()
+            }
+
             Row {
                 id: leadingToolbar
-                anchors.left: parent.left
-                anchors.leftMargin: 8
+                anchors.left: narrowSidebarBtn.visible ? narrowSidebarBtn.right : parent.left
+                anchors.leftMargin: narrowSidebarBtn.visible ? 2 : 8
                 anchors.verticalCenter: parent.verticalCenter
                 // A positioner does not take its implicit width as `width`;
                 // the path field anchors to this row's right edge.
@@ -6337,7 +6414,7 @@ Window {
                 id: pathField
                 anchors.left: navSeparator.right
                 anchors.leftMargin: 6
-                anchors.right: trailingToolbar.left
+                anchors.right: toolbarRightCluster.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 // Chrome Desktop Omnibox pill height.
@@ -6415,72 +6492,112 @@ Window {
             // is measured against this box, so the box — not the row — is what
             // moves: opening search, or a narrow window, folds the extras into
             // "更多" and the field takes the room they used (§A3, §B1).
-            Item {
-                id: trailingToolbar
-
-                readonly property real targetWidth: trailingRow.implicitWidth
-                /// The width the box last left, so the next change knows how far
-                /// it travels (§B2). It only moves when the target does, which
-                /// keeps the duration stable while the animation runs.
-                property real settledWidth: 0
+            // Right-side toolbar cluster: wide-screen Expressive connected
+            // view switcher, primary "新建" split button, and the customizable
+            // trailing actions. Secondary chrome yields while searching so the
+            // Omnibox capsule expands smoothly across the bar.
+            Row {
+                id: toolbarRightCluster
 
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: trailingToolbar.targetWidth
-                height: trailingRow.implicitHeight
+                spacing: Theme.space100
 
-                onTargetWidthChanged: trailingToolbar.settledWidth = trailingToolbar.width
-
-                Behavior on width {
-                    enabled: Theme.motion
-                    NumberAnimation {
-                        duration: Theme.motionFor(
-                            Math.abs(trailingToolbar.targetWidth
-                                     - trailingToolbar.settledWidth),
-                            trailingToolbar.targetWidth)
-                        easing.type: Easing.OutCubic
+                ButtonGroup {
+                    id: viewSwitcher
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.width >= Theme.bpLarge
+                        && root.folderActive && !root.searchOpen
+                    segmentHeight: Theme.controlLg
+                    iconEdge: 15
+                    currentId: ExplorerPrefs.viewMode
+                    model: [
+                        { id: "list", glyph: "list", tip: qsTr("列表视图") },
+                        { id: "grid", glyph: "grid", tip: qsTr("网格视图") },
+                        { id: "column", glyph: "column", tip: qsTr("分栏视图") }
+                    ]
+                    onSelected: function (id) {
+                        ExplorerPrefs.setString("viewMode", id)
                     }
                 }
 
-                Row {
-                    id: trailingRow
-                    anchors.right: parent.right
+                M3SplitButton {
+                    id: newSplitButton
                     anchors.verticalCenter: parent.verticalCenter
-                    width: implicitWidth
-                    spacing: 2
+                    visible: root.folderActive && !root.remoteLocation && !root.searchOpen
+                    compact: root.narrowWindow
+                    menuOpen: newMenu.shown
+                    tone: "filled"
+                    onPrimaryClicked: root.promptCreateIn(root.activePath, true)
+                    onMenuRequested: function (x, y) { root.openNewMenu(x, y) }
+                }
 
-                    Repeater {
-                        id: extraToolbarRepeater
-                        model: root.toolbarExtraItems
-                        delegate: Loader {
-                            required property string modelData
-                            sourceComponent: pathBar.toolbarComponent(modelData)
-                            visible: !root.searchOpen && !root.narrowWindow
+                Item {
+                    id: trailingToolbar
+
+                    readonly property real targetWidth: trailingRow.implicitWidth
+                    /// The width the box last left, so the next change knows how far
+                    /// it travels (§B2). It only moves when the target does, which
+                    /// keeps the duration stable while the animation runs.
+                    property real settledWidth: 0
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: trailingToolbar.targetWidth
+                    height: trailingRow.implicitHeight
+
+                    onTargetWidthChanged: trailingToolbar.settledWidth = trailingToolbar.width
+
+                    Behavior on width {
+                        enabled: Theme.motion
+                        NumberAnimation {
+                            duration: Theme.motionFor(
+                                Math.abs(trailingToolbar.targetWidth
+                                         - trailingToolbar.settledWidth),
+                                trailingToolbar.targetWidth)
+                            easing.type: Easing.OutCubic
                         }
                     }
 
-                    Repeater {
-                        id: trailingToolbarRepeater
-                        model: root.toolbarTrailingItems
-                        delegate: Loader {
-                            id: trailingToolbarLoader
-                            required property int index
-                            required property string modelData
-                            sourceComponent: pathBar.toolbarComponent(modelData)
+                    Row {
+                        id: trailingRow
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: implicitWidth
+                        spacing: 2
 
-                            DragHandler {
-                                target: null
-                                xAxis.enabled: true
-                                yAxis.enabled: false
-                                property real pressX: 0
-                                onActiveChanged: {
-                                    if (active) {
-                                        pressX = centroid.scenePosition.x
-                                    } else {
-                                        root.finishToolbarDrag("trailing",
-                                                               trailingToolbarLoader.index,
-                                                               pressX + activeTranslation.x)
+                        Repeater {
+                            id: extraToolbarRepeater
+                            model: root.toolbarExtraItems
+                            delegate: Loader {
+                                required property string modelData
+                                sourceComponent: pathBar.toolbarComponent(modelData)
+                                visible: !root.searchOpen && !root.narrowWindow
+                            }
+                        }
+
+                        Repeater {
+                            id: trailingToolbarRepeater
+                            model: root.toolbarTrailingItems
+                            delegate: Loader {
+                                id: trailingToolbarLoader
+                                required property int index
+                                required property string modelData
+                                sourceComponent: pathBar.toolbarComponent(modelData)
+
+                                DragHandler {
+                                    target: null
+                                    xAxis.enabled: true
+                                    yAxis.enabled: false
+                                    property real pressX: 0
+                                    onActiveChanged: {
+                                        if (active) {
+                                            pressX = centroid.scenePosition.x
+                                        } else {
+                                            root.finishToolbarDrag("trailing",
+                                                                   trailingToolbarLoader.index,
+                                                                   pressX + activeTranslation.x)
+                                        }
                                     }
                                 }
                             }
@@ -8123,30 +8240,41 @@ Window {
                     onDoubleClicked: ExplorerPrefs.setNumber("previewWidth", 300)
                 }
             }
+            // Floating contextual selection toolbar hovering centred over the
+            // listing above the terminal drawer and persistent status bar.
+            FloatingActionBar {
+                id: floatingActionBar
+                x: contentColumn.x + Math.round((contentColumn.width - width) / 2)
+                y: Math.max(8, body.height - terminalHost.height - height - 14)
+                z: 25
+                availableWidth: contentColumn.width
+                shown: root.actionActive
+                count: root.actionCount
+                sizeText: root.actionList !== null ? root.actionList.selectionSizeText : ""
+                remote: root.actionList !== null ? root.actionList.remote : false
+                clipboardReady: Workspace.clipboardMode !== ""
+                    || ((root.actionList === null || !root.actionList.remote)
+                        && Workspace.clipboardPastable)
+
+                onActionRequested: function (id) { root.runActionBarAction(id) }
+                onMenuRequested: function (kind, x, y) { root.openActionBarMenu(kind, x, y) }
+                onClearRequested: {
+                    if (root.actionList !== null)
+                        root.actionList.clearSelection()
+                }
+            }
         }
 
         Rectangle {
             id: statusBar
             width: parent.width
-            // A selection swaps this strip for the action bar at the same edge.
-            // The column still stacks both, so the hidden one takes no height
-            // and the 36 dp one lands exactly where the 28 dp strip was.
-            //
-            // The strip stays `visible` at height 0 instead of being hidden:
-            // a positioner skips invisible items entirely, and the body above
-            // still reserves the strip's height, which would leave a dead band
-            // at the bottom of the window. Clipping at zero height paints
-            // nothing and keeps the column arithmetic exact.
-            height: root.actionActive ? 0 : Theme.shellStatus
+            // Persistent status strip: selection actions now float above the
+            // listing in `FloatingActionBar`, so counts, Git status, filters,
+            // transfers and pane switches remain visible at all times.
+            height: Theme.shellStatus
             clip: true
-            // A clipped strip has no focusable children: without this the
-            // transfer chip and the pane toggles would still answer Tab while
-            // the action bar is the footer on screen.
-            enabled: !root.actionActive
-            /// The strip stays in the tree at height 0 for the column's
-            /// arithmetic, but a reader must not tab into controls the action
-            /// bar replaced. `enabled` alone does not remove them from AT-SPI.
-            Accessible.ignored: root.actionActive
+            enabled: true
+            Accessible.ignored: false
             color: root.chromeColor
 
             // A hairline instead of a colour step: the strip is the same surface
@@ -8670,28 +8798,6 @@ Window {
                 }
             }
         }
-
-        // The same edge, the other state: with a selection the 28 dp strip is
-        // gone and this 36 dp bar stands exactly where it was. Both are
-        // children of the column, so `root.footerHeight` decides how much of
-        // the window the body above them may use.
-        ActionBar {
-            id: actionBar
-            width: parent.width
-            height: root.actionActive ? Theme.actionBar : 0
-            visible: root.actionActive
-            background: root.chromeColor
-            count: root.actionCount
-            sizeText: root.actionList !== null ? root.actionList.selectionSizeText : ""
-            remote: root.actionList !== null ? root.actionList.remote : false
-            clipboardReady: Workspace.clipboardMode !== ""
-                || ((root.actionList === null || !root.actionList.remote)
-                    && Workspace.clipboardPastable)
-
-            onActionRequested: function (id) { root.runActionBarAction(id) }
-            onMenuRequested: function (kind, x, y) { root.openActionBarMenu(kind, x, y) }
-            onTransferRequested: function (x, y) { transferQueue.openAbove(x, y) }
-        }
     }
     }
 
@@ -8841,6 +8947,21 @@ Window {
 
         onActionTriggered: function (id) {
             root.runHistoryEntry(id)
+        }
+    }
+
+    Menu {
+        id: newMenu
+        anchors.fill: parent
+        dark: root.dark
+
+        onActionTriggered: function (id) {
+            if (id === "newTab")
+                root.addTabHere()
+            else if (id === "connectNetwork")
+                connectDialog.open()
+            else
+                root.runMenuAction(id)
         }
     }
 
@@ -9604,6 +9725,9 @@ Window {
         onOpenRequested: function (path, isDir) {
             root.acceptPreview(path, isDir)
         }
+        onStepRequested: function (delta) {
+            root.stepQuickPreview(delta)
+        }
     }
 
     LazySurface {
@@ -9708,6 +9832,8 @@ Window {
             + Math.round((contentColumn.width - width) / 2)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.footerHeight + 8
+            + ((root.actionActive || (root.trashActive && trashView.selectionCount > 0))
+                ? (Theme.floatingBarHeight + 12) : 0)
         dark: root.dark
 
         onUndoRequested: Workspace.undo()

@@ -5,13 +5,9 @@ import QtQuick
 // "selected" four different ways: the search bar filled the container, the
 // status strip only swapped its ink, the ACL editor grew a border, the
 // settings panel filled and emboldened. This is the single expression — an
-// outlined chip at rest, a filled container when selected, and a leading
-// check so the state never rests on colour alone.
-//
-// Shape is dae's, not M3's: `radiusSm`, 28 dp for a filter chip and 24 dp for
-// a status chip, because the fully rounded input chip belongs to a touch
-// list. A caller sets `height` for the smaller band; the chip lays itself out
-// inside whatever box it is given.
+// outlined chip at rest, a filled container when selected, a leading check so
+// the state never rests on colour alone, pointer-originated ink ripple, and
+// Expressive pill morphing when selected or pressed.
 Item {
     id: root
 
@@ -26,6 +22,10 @@ Item {
     property bool available: true
     /// A fixed square chip for marks like ".*" and "Aa".
     property bool square: false
+    /// Whether the resting chip uses a capsule silhouette (status bar chips).
+    /// Filter chips default to `Theme.radiusMd` and morph to a capsule when
+    /// active so selection reads in shape as well as colour.
+    property bool pill: false
     /// "neutral" (the default) or "danger", for a chip whose choice is
     /// destructive.
     property string tone: "neutral"
@@ -46,8 +46,11 @@ Item {
     readonly property color restEdge: root.dangerTone
         ? Theme.error : Theme.outlineVariant
     readonly property bool leadingCheck: root.active && root.checkWhenActive
+    readonly property real targetRadius: chipMouse.pressed && root.available
+        ? Theme.radiusButtonPress
+        : ((root.pill || root.active) && !root.square ? root.height / 2 : Theme.radiusMd)
 
-    implicitWidth: root.square ? 32 : content.implicitWidth + Theme.space200
+    implicitWidth: root.square ? 32 : content.implicitWidth + Theme.space200 + (root.active ? 2 : 0)
     implicitHeight: Theme.controlMd
     width: implicitWidth
     height: implicitHeight
@@ -66,24 +69,43 @@ Item {
     /// Keep the tab stop while it has focus: flipping the binding to false on
     /// the focused item is the one transition Qt refuses.
     activeFocusOnTab: root.available || root.activeFocus
-    Keys.onReturnPressed: root.clicked()
-    Keys.onEnterPressed: root.clicked()
-    Keys.onSpacePressed: root.clicked()
+    Keys.onReturnPressed: { chipRipple.pulse(); root.clicked() }
+    Keys.onEnterPressed: { chipRipple.pulse(); root.clicked() }
+    Keys.onSpacePressed: { chipRipple.pulse(); root.clicked() }
 
     Rectangle {
+        id: plate
         anchors.fill: parent
-        radius: Theme.radiusSm
+        radius: root.targetRadius
         color: root.active ? root.containerColor
             : (chipMouse.containsMouse ? Theme.hover : "transparent")
         border.width: root.active ? 0 : Theme.edgeWidth
         border.color: root.restEdge
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+        Behavior on radius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+
+        InkRipple {
+            id: chipRipple
+            radius: plate.radius
+        }
     }
 
     /// The focus ring: an outer edge in `primary`, visible on the keyboard
     /// path as much as the pointer one.
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radiusSm
+        radius: root.targetRadius
         color: "transparent"
         border.width: root.activeFocus ? 2 : 0
         border.color: Theme.primary
@@ -107,8 +129,9 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: root.label
             color: root.active ? root.containerInk : root.restInk
-            font.pixelSize: Theme.typeMicro
+            font.pixelSize: Theme.typeCaption
             font.weight: root.active ? Theme.weightStrong : Font.Normal
+            textFormat: Text.PlainText
         }
 
         Glyph {
@@ -131,6 +154,12 @@ Item {
         enabled: root.available
         hoverEnabled: true
         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onPressed: function (mouse) {
+            if (root.available)
+                chipRipple.burst(mouse.x, mouse.y)
+        }
+        onReleased: chipRipple.release()
+        onCanceled: chipRipple.release()
         onClicked: root.clicked()
     }
 }

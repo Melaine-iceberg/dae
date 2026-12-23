@@ -3,17 +3,14 @@ import QtQuick
 
 // Connected fields (m3.material.io/components/text-fields, 2026-06): related
 // fields — host and port, find and replace, a password and its confirmation —
-// share one container, so the group reads as one control instead of two
-// wells that happen to sit near each other. The group paints the well and
-// clips its corners; every `M3TextField` inside keeps its own label, its state
-// layers, its error border and its focus ring, so exactly one ring is ever on
-// screen and it sits on the field being typed into. Spacing inside the group
-// is zero — a 1 px `outlineVariant` rule separates the fields — and the
-// caller spaces the group itself by `Theme.space100`.
+// share one visual input band while every field keeps its label and support
+// line cleanly OUTSIDE the filled well. The group itself never paints a box or
+// clips children, so focus rings and error captions can never be cut off.
 //
-// The group is static: it assigns each field its place once, when it is
-// complete, and again if `vertical` changes. A field added later would not be
-// told where it stands.
+// Horizontal groups join the adjacent input wells with tight inner corners and
+// a 1 px `outlineVariant` rule inside the well band. Vertical groups keep a
+// calm `Theme.space100` gap between labelled fields so a label never touches
+// the previous field's filled box.
 Item {
     id: root
 
@@ -22,37 +19,30 @@ Item {
     /// Stacked instead of side by side, for a pair that reads top to bottom.
     property bool vertical: false
 
-    implicitWidth: plate.width
-    implicitHeight: plate.height
+    implicitWidth: flow.implicitWidth
+    implicitHeight: flow.implicitHeight
 
-    Rectangle {
-        id: plate
-        width: flow.implicitWidth
-        height: flow.implicitHeight
-        radius: Theme.radiusSm
-        color: Theme.surfaceContainer
-        clip: true
-
-        Flow {
-            id: flow
-            flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
-            spacing: 0
-        }
+    Flow {
+        id: flow
+        flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
+        spacing: root.vertical ? Theme.space100 : 0
     }
 
     Component.onCompleted: root.assign()
     onVerticalChanged: root.assign()
 
-    /// Tells every field in the group where it stands: the group owns the
-    /// container, and every field but the first carries the rule that
-    /// separates it from the one before it.
+    /// Tells every field in the group where it stands: joined horizontally on
+    /// the input well band only, or cleanly stacked vertically.
     function assign() {
         const items = flow.children
-        for (let index = 0; index < items.length; index += 1) {
+        const count = items.length
+        for (let index = 0; index < count; index += 1) {
             const child = items[index]
             // qmllint disable missing-property
-            child.grouped = true
-            child.groupSeparator = index > 0
+            child.grouped = !root.vertical
+            child.groupFirst = index === 0
+            child.groupLast = index === count - 1
+            child.groupSeparator = !root.vertical && index > 0
             child.groupVertical = root.vertical
             // qmllint enable missing-property
         }

@@ -2476,6 +2476,7 @@ Item {
             /// panes come out in the order the window is laid out.
             activeFocusOnTab: true
             boundsBehavior: Flickable.StopAtBounds
+            bottomMargin: root.selectionCount > 0 ? Theme.floatingBarClearance : 0
             spacing: 0
             currentIndex: -1
             /// Sections come from the model's precomputed `groupLabel`; an
@@ -3837,6 +3838,7 @@ Item {
                         && root.searchModel === null && root.tab !== null
                         ? root.tab.listing : null
                     dpr: root.dpr
+                    floatingBarActive: root.selectionCount > 0
                     dropTargetPath: root.dropTargetPath
                     dropBlockedIndex: root.dropBlockedRow
                     keyHandler: root.handleKey

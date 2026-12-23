@@ -75,6 +75,11 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/M3Chip.qml", "qml/M3Chip.qml"),
     ("../../qml/M3TextField.qml", "qml/M3TextField.qml"),
     ("../../qml/M3FieldGroup.qml", "qml/M3FieldGroup.qml"),
+    // Material 2026 / M3 Expressive desktop primitives: unified button,
+    // split creation button, and floating contextual selection toolbar.
+    ("../../qml/M3Button.qml", "qml/M3Button.qml"),
+    ("../../qml/M3SplitButton.qml", "qml/M3SplitButton.qml"),
+    ("../../qml/FloatingActionBar.qml", "qml/FloatingActionBar.qml"),
     // The nine-patch shadow, one texture per theme (proposal §6.5).
     ("../../Assets/shadow-light.png", "qml/assets/shadow-light.png"),
     ("../../Assets/shadow-dark.png", "qml/assets/shadow-dark.png"),
