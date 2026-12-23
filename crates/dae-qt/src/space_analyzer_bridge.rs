@@ -165,7 +165,7 @@ impl SpaceAnalyzerBridge {
     #[qslot]
     fn scan(&mut self, path: String, aspect_ratio: f64) {
         if path.trim().is_empty() || !vfs::is_local_path(&path) {
-            self.error = "仅支持对本地目录执行空间占用分析。".to_owned();
+            self.error = "Space analysis is only available for local folders".to_owned();
             self.error_changed();
             return;
         }
@@ -293,9 +293,9 @@ impl SpaceAnalyzerBridge {
             let result: Result<(), String> =
                 remove_local_entry(&PathBuf::from(&path), permanent).map_err(|e| {
                     if permanent {
-                        format!("无法删除“{name}”：{e}")
+                        format!("Could not delete \"{name}\": {e}")
                     } else {
-                        format!("无法将“{name}”移入回收站：{e}")
+                        format!("Could not move \"{name}\" to Trash: {e}")
                     }
                 });
             let err = result.err().unwrap_or_default();

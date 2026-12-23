@@ -1224,6 +1224,16 @@
         <source>对比左右目录差异</source>
         <translation>Compare left and right directories</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>放大图标</source>
+        <translation>Zoom in icons</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>缩小图标</source>
+        <translation>Zoom out icons</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1616,6 +1626,16 @@
         <location filename="../DisplayMenu.qml"/>
         <source>树形展开列表（折叠三角）</source>
         <translation>Tree-in-list (expandable folders)</translation>
+    </message>
+    <message>
+        <location filename="../DisplayMenu.qml"/>
+        <source>减小图标</source>
+        <translation>Smaller icons</translation>
+    </message>
+    <message>
+        <location filename="../DisplayMenu.qml"/>
+        <source>增大图标</source>
+        <translation>Larger icons</translation>
     </message>
 </context>
 <context>
@@ -2191,6 +2211,61 @@
         <location filename="../FileList.qml" line="3896"/>
         <source>%1 项</source>
         <translation>%1 items</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>搜索结果不支持拖放</source>
+        <translation>Drag and drop is not supported in search results</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>无法识别拖入的项目</source>
+        <translation>Could not recognize the dropped items</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>这里没有可放置的文件夹</source>
+        <translation>No folder here to drop into</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>不能放到自身</source>
+        <translation>Cannot drop an item onto itself</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>不能放到子文件夹中</source>
+        <translation>Cannot drop a folder into its own subfolder</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>已在该文件夹中</source>
+        <translation>Already in this folder</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>不能放在这里</source>
+        <translation>Cannot drop here</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>Alt+左右方向键调整列宽</source>
+        <translation>Alt+Left/Right to resize column</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>全选</source>
+        <translation>Select all</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>取消全选</source>
+        <translation>Deselect all</translation>
+    </message>
+    <message>
+        <location filename="../FileList.qml"/>
+        <source>全选 (Ctrl+A)</source>
+        <translation>Select all (Ctrl+A)</translation>
     </message>
 </context>
 <context>
@@ -4476,6 +4551,146 @@
         <source>已定位到目标位置</source>
         <translation>Opened target location</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>预设数据格式无效</source>
+        <translation>Invalid preset data</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>预设名称不能为空</source>
+        <translation>Preset name cannot be empty</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>尚未生成外部清单文件</source>
+        <translation>External manifest file has not been generated yet</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>无法编码解析结果</source>
+        <translation>Could not encode parse result</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在校验…</source>
+        <translation>Verifying…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已取消校验</source>
+        <translation>Verification cancelled</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>校验通过：%1 / %2 个文件完整无误</source>
+        <translation>Verification passed: %1 / %2 files intact</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>通过 %1 · 不匹配 %2 · 缺失 %3 · 错误 %4（共 %5）</source>
+        <translation>Matched %1 · Mismatched %2 · Missing %3 · Errors %4 (Total %5)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在计算并写入校验清单…</source>
+        <translation>Calculating and writing checksum manifest…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已生成 %1（共 %2 个文件）</source>
+        <translation>Generated %1 (%2 files)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>仅左侧 %1 · 仅右侧 %2 · 较新 %3 · 不同哈希 %4</source>
+        <translation>Left only %1 · Right only %2 · Newer %3 · Different hash %4</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在对比两栏目录与文件内容哈希…</source>
+        <translation>Comparing directories and file hashes…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在快速对比两栏目录…</source>
+        <translation>Comparing directories…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定要扫描的本地文件夹</source>
+        <translation>No local folder specified to scan</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已取消扫描</source>
+        <translation>Scan cancelled</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已扫描 %1 个文件，未发现重复项</source>
+        <translation>Scanned %1 files, no duplicates found</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已扫描 %1 个文件：%2 组共 %3 个重复副本（可释放 %4）</source>
+        <translation>Scanned %1 files: %2 groups, %3 duplicates (%4 reclaimable)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>硬链接操作参数无效</source>
+        <translation>Invalid hard-link operation parameters</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未选中需要替换的重复副本</source>
+        <translation>No duplicate files selected to replace</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已将 %1 个重复文件替换为硬链接，释放 %2</source>
+        <translation>Replaced %1 duplicates with hard links, reclaiming %2</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>仅支持对本地目录执行空间占用分析。</source>
+        <translation>Space analysis is only available for local folders.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>无法删除“%1”：%2</source>
+        <translation>Could not delete "%1": %2</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>无法将“%1”移入回收站：%2</source>
+        <translation>Could not move "%1" to Trash: %2</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>保存工作区失败：%1</source>
+        <translation>Could not save workspace: %1</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未找到指定工作区。</source>
+        <translation>Workspace not found.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已写入 %1</source>
+        <translation>Wrote %1</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>密码不正确，请重新输入。</source>
+        <translation>Incorrect password. Please try again.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>此压缩包已加密，请输入密码以浏览内容。</source>
+        <translation>This archive is encrypted. Enter the password to browse its contents.</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4535,6 +4750,31 @@
         <location filename="../Locator.qml"/>
         <source>编辑路径</source>
         <translation>Edit path</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>退出搜索</source>
+        <translation>Exit search</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>内容</source>
+        <translation>Content</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>文件名</source>
+        <translation>Filename</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>切换到文件名搜索</source>
+        <translation>Switch to filename search</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>切换到内容搜索</source>
+        <translation>Switch to content search</translation>
     </message>
 </context>
 <context>
@@ -7909,6 +8149,61 @@
         <source>遵循设备强调色</source>
         <translation>Follow device accent color</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>放大图标</source>
+        <translation>Zoom in icons</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Make grid icons larger (shared with Ctrl+wheel, pinch, and ± buttons)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>缩小图标</source>
+        <translation>Zoom out icons</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Make grid icons smaller (shared with Ctrl+wheel, pinch, and ± buttons)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>恢复默认值</source>
+        <translation>Reset to default</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>减小终端字号</source>
+        <translation>Decrease terminal font size</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端字号</source>
+        <translation>Terminal font size</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>增大终端字号</source>
+        <translation>Increase terminal font size</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>VS Code 打开</source>
+        <translation>Open in VS Code</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>用 Code 编辑</source>
+        <translation>Edit with Code</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>查看 Git 状态</source>
+        <translation>View Git status</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -7971,6 +8266,11 @@
         <location filename="../ShelfPanel.qml"/>
         <source>重命名</source>
         <translation>Rename</translation>
+    </message>
+    <message>
+        <location filename="../ShelfPanel.qml"/>
+        <source>从暂存篮移除</source>
+        <translation>Remove from shelf</translation>
     </message>
 </context>
 <context>
@@ -9733,6 +10033,36 @@
         <source>更改会立即生效</source>
         <translation>Changes apply immediately</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>连接网络存储…</source>
+        <translation>Connect to network storage…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>收起侧栏</source>
+        <translation>Collapse sidebar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>展开侧栏</source>
+        <translation>Expand sidebar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>列表视图</source>
+        <translation>List view</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>网格视图</source>
+        <translation>Grid view</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>分栏视图</source>
+        <translation>Column view</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9937,6 +10267,21 @@
         <location filename="../Sidebar.qml" line="161"/>
         <source>未连接</source>
         <translation>Disconnected</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml"/>
+        <source>取消固定</source>
+        <translation>Unpin</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml"/>
+        <source>弹出</source>
+        <translation>Eject</translation>
+    </message>
+    <message>
+        <location filename="../Sidebar.qml"/>
+        <source>从侧栏隐藏</source>
+        <translation>Hide from sidebar</translation>
     </message>
 </context>
 <context>
@@ -10314,6 +10659,11 @@
         <source>，%1</source>
         <translation>, %1</translation>
     </message>
+    <message>
+        <location filename="../TransferChip.qml"/>
+        <source>查看传输队列</source>
+        <translation>View transfer queue</translation>
+    </message>
 </context>
 <context>
     <name>TransferConflictDialog</name>
@@ -10471,6 +10821,26 @@
         <source>准备中</source>
         <translation>Preparing</translation>
     </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>自定义 (MB/s · 0 不限速)</source>
+        <translation>Custom (MB/s · 0 for unlimited)</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>降低限速</source>
+        <translation>Decrease speed limit</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>传输限速 (MB/s)</source>
+        <translation>Transfer speed limit (MB/s)</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>提高限速</source>
+        <translation>Increase speed limit</translation>
+    </message>
 </context>
 <context>
     <name>TrashView</name>
@@ -10593,6 +10963,11 @@
         <location filename="../TrashView.qml"/>
         <source>选择此行</source>
         <translation>Select row</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>清空回收站…</source>
+        <translation>Empty Trash…</translation>
     </message>
 </context>
 <context>
@@ -11195,6 +11570,166 @@
         <location filename="../QuickPreview.qml" line="75"/>
         <source>快速预览</source>
         <translation>Quick preview</translation>
+    </message>
+    <message>
+        <location filename="../QuickPreview.qml"/>
+        <source>上一项 (←)</source>
+        <translation>Previous (←)</translation>
+    </message>
+    <message>
+        <location filename="../QuickPreview.qml"/>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <location filename="../QuickPreview.qml"/>
+        <source>下一项 (→)</source>
+        <translation>Next (→)</translation>
+    </message>
+    <message>
+        <location filename="../QuickPreview.qml"/>
+        <source>打开</source>
+        <translation>Open</translation>
+    </message>
+</context>
+<context>
+    <name>FloatingActionBar</name>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>还原</source>
+        <translation>Restore</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>永久删除</source>
+        <translation>Delete permanently</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>打开</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>剪切</source>
+        <translation>Cut</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>复制</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>粘贴</source>
+        <translation>Paste</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>批量重命名</source>
+        <translation>Batch rename</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>重命名</source>
+        <translation>Rename</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>移动到…</source>
+        <translation>Move to…</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>比较哈希</source>
+        <translation>Compare hashes</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>暂存</source>
+        <translation>Shelf</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>压缩</source>
+        <translation>Compress</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>标签</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>删除</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>更多</source>
+        <translation>More</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>取消选择（已选 %1 项）</source>
+        <translation>Clear selection (%1 selected)</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>已选 %1</source>
+        <translation>%1 selected</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>清空选区 (Esc)</source>
+        <translation>Clear selection (Esc)</translation>
+    </message>
+</context>
+<context>
+    <name>M3Button</name>
+    <message>
+        <location filename="../M3Button.qml"/>
+        <source>不可撤销</source>
+        <translation>Cannot be undone</translation>
+    </message>
+</context>
+<context>
+    <name>M3SplitButton</name>
+    <message>
+        <location filename="../M3SplitButton.qml"/>
+        <source>新建</source>
+        <translation>New</translation>
+    </message>
+    <message>
+        <location filename="../M3SplitButton.qml"/>
+        <source>新建文件夹 (Ctrl+Shift+N)</source>
+        <translation>New folder (Ctrl+Shift+N)</translation>
+    </message>
+    <message>
+        <location filename="../M3SplitButton.qml"/>
+        <source>更多新建选项</source>
+        <translation>More new item options</translation>
+    </message>
+</context>
+<context>
+    <name>M3TextField</name>
+    <message>
+        <location filename="../M3TextField.qml"/>
+        <source>清除</source>
+        <translation>Clear</translation>
+    </message>
+</context>
+<context>
+    <name>ScrollField</name>
+    <message>
+        <location filename="../ScrollField.qml"/>
+        <source>数值</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <location filename="../ScrollField.qml"/>
+        <source>左右方向键调整，点选中值可输入</source>
+        <translation>Use Left/Right keys to adjust, or click value to type</translation>
     </message>
 </context>
 </TS>

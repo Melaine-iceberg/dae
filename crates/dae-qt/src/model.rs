@@ -3879,9 +3879,9 @@ mod rows {
             let archive_target = dae_core::fs::archive_view::archive_target_from_url(&requested_path)
                 .unwrap_or(requested_path);
             let message = if wrong_password {
-                "密码不正确，请重新输入。".to_owned()
+                "Incorrect password. Please try again.".to_owned()
             } else {
-                "此压缩包已加密，请输入密码以浏览内容。".to_owned()
+                "This archive is encrypted. Enter the password to browse its contents.".to_owned()
             };
             self.set_status(message.clone());
             self.set_finished(true);

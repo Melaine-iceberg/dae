@@ -3435,7 +3435,7 @@ mod workspace_impl {
 
         fn install_shell_integration(&mut self) -> String {
             match dae_core::pty::install_shell_integration() {
-                Ok(path) => format!("已写入 {}", path.display()),
+                Ok(path) => format!("Wrote {}", path.display()),
                 Err(error) => error,
             }
         }

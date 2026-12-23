@@ -177,11 +177,11 @@ impl BulkRenameBridge {
     #[qslot]
     fn save_preset(&mut self, preset_json: String) -> String {
         let Ok(mut preset) = serde_json::from_str::<BulkRenamePreset>(&preset_json) else {
-            return "预设数据格式无效".to_owned();
+            return "Invalid preset data".to_owned();
         };
         preset.name = preset.name.trim().to_owned();
         if preset.name.is_empty() {
-            return "预设名称不能为空".to_owned();
+            return "Preset name cannot be empty".to_owned();
         }
         if preset.id.is_empty() {
             let stamp = std::time::SystemTime::now()
@@ -254,7 +254,7 @@ impl BulkRenameBridge {
     #[qslot]
     fn read_external_editor(&mut self, expected_count: i32) -> String {
         if self.external_manifest_path.is_empty() {
-            return "{\"ok\":false,\"names\":[],\"rowErrors\":[],\"error\":\"尚未生成外部清单文件\"}"
+            return "{\"ok\":false,\"names\":[],\"rowErrors\":[],\"error\":\"External manifest file has not been generated yet\"}"
                 .to_owned();
         }
         let count = usize::try_from(expected_count).unwrap_or(0);
@@ -264,7 +264,7 @@ impl BulkRenameBridge {
         );
         self.external_mtime_ms = result.mtime_ms as i64;
         serde_json::to_string(&result).unwrap_or_else(|_| {
-            "{\"ok\":false,\"names\":[],\"rowErrors\":[],\"error\":\"无法编码解析结果\"}"
+            "{\"ok\":false,\"names\":[],\"rowErrors\":[],\"error\":\"Could not encode parse result\"}"
                 .to_owned()
         })
     }

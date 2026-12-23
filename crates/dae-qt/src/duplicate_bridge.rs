@@ -139,7 +139,7 @@ impl DuplicateBridge {
                 generation,
                 "{}".to_owned(),
                 String::new(),
-                "未指定要扫描的本地文件夹".to_owned(),
+                "No local folder specified to scan".to_owned(),
             );
             return;
         }
@@ -222,12 +222,15 @@ impl DuplicateBridge {
                     })
                     .to_string();
                     let summary = if res.cancelled {
-                        "已取消扫描".to_owned()
+                        "Scan cancelled".to_owned()
                     } else if res.group_count == 0 {
-                        format!("已扫描 {} 个文件，未发现重复项", res.scanned_files)
+                        format!(
+                            "Scanned {} files, no duplicates found",
+                            res.scanned_files
+                        )
                     } else {
                         format!(
-                            "已扫描 {} 个文件：{} 组共 {} 个重复副本（可释放 {}）",
+                            "Scanned {} files: {} groups, {} duplicates ({} reclaimable)",
                             res.scanned_files,
                             res.group_count,
                             res.duplicate_file_count,
@@ -261,7 +264,7 @@ impl DuplicateBridge {
             return;
         }
         let Ok(parsed) = serde_json::from_str::<Vec<HardLinkGroup>>(&groups_json) else {
-            self.hardlink_finished(false, "硬链接操作参数无效".to_owned());
+            self.hardlink_finished(false, "Invalid hard-link operation parameters".to_owned());
             return;
         };
         let pairs: Vec<(String, Vec<String>)> = parsed
@@ -270,7 +273,7 @@ impl DuplicateBridge {
             .map(|g| (g.keep, g.targets))
             .collect();
         if pairs.is_empty() {
-            self.hardlink_finished(false, "未选中需要替换的重复副本".to_owned());
+            self.hardlink_finished(false, "No duplicate files selected to replace".to_owned());
             return;
         }
 
@@ -283,7 +286,7 @@ impl DuplicateBridge {
             match outcome {
                 Ok((count, reclaimed)) => {
                     let msg = format!(
-                        "已将 {} 个重复文件替换为硬链接，释放 {}",
+                        "Replaced {} duplicates with hard links, reclaiming {}",
                         count,
                         format::size(reclaimed)
                     );

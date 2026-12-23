@@ -131,7 +131,7 @@ impl CompareBridge {
 
             let newer_total = res.counts.newer_left + res.counts.newer_right;
             self.summary_text = format!(
-                "仅左侧 {} · 仅右侧 {} · 较新 {} · 不同哈希 {}",
+                "Left only {} · Right only {} · Newer {} · Different hash {}",
                 res.counts.only_left, res.counts.only_right, newer_total, res.counts.diff_hash
             );
             self.summary_text_changed();
@@ -165,9 +165,9 @@ impl CompareBridge {
         self.error.clear();
         self.error_changed();
         self.summary_text = if check_hashes {
-            "正在对比两栏目录与文件内容哈希…".to_owned()
+            "Comparing directories and file hashes…".to_owned()
         } else {
-            "正在快速对比两栏目录…".to_owned()
+            "Comparing directories…".to_owned()
         };
         self.summary_text_changed();
         self.busy = true;

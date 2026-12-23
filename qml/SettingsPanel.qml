@@ -565,7 +565,7 @@ FocusScope {
     }
 
     function installShellIntegration(): void {
-        root.terminalStatus = Workspace.installShellIntegration()
+        root.terminalStatus = Localize.message(Workspace.installShellIntegration())
         root.terminalError = ""
         terminalStatusTimer.restart()
     }
@@ -2411,13 +2411,13 @@ FocusScope {
                                     label: modelData.label
                                     selected: Appearance.windowMaterial === modelData.value
                                     onClicked: {
-                                        Appearance.chooseWindowMaterial(modelData.value)
-                                        // A material cannot composite while the
-                                        // background effect is off; picking one
-                                        // is the request to turn it on.
+                                        // Enable the backdrop effect before
+                                        // choosing a material so selecting
+                                        // Acrylic never resolves through `none`.
                                         if (modelData.value !== "none"
                                                 && !Appearance.blurEnabled)
                                             Appearance.chooseBlur(true)
+                                        Appearance.chooseWindowMaterial(modelData.value)
                                     }
                                 }
                             }
@@ -3235,7 +3235,7 @@ FocusScope {
                             model: [
                                 {
                                     label: qsTr("预设：VS Code 打开目录"),
-                                    name: "VS Code 打开",
+                                    name: qsTr("VS Code 打开"),
                                     command: "code",
                                     args: "%d",
                                     selection: "directory",
@@ -3244,7 +3244,7 @@ FocusScope {
                                 },
                                 {
                                     label: qsTr("预设：用文本编辑器打开文件"),
-                                    name: "用 Code 编辑",
+                                    name: qsTr("用 Code 编辑"),
                                     command: "code",
                                     args: "%f",
                                     selection: "file",
@@ -3253,7 +3253,7 @@ FocusScope {
                                 },
                                 {
                                     label: qsTr("预设：Git 状态检查"),
-                                    name: "查看 Git 状态",
+                                    name: qsTr("查看 Git 状态"),
                                     command: "git",
                                     args: "-C\n%d\nstatus",
                                     selection: "any",

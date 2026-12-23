@@ -607,21 +607,14 @@ inline void disable_blur_behind(HWND hwnd)
     DwmEnableBlurBehindWindow(hwnd, &blur);
 }
 
-/// An empty blur region makes DWM composite the desktop behind the client
-/// area instead of the window's own black. This is the same call winit's
-/// `with_transparent(true)` makes for the Tauri shell; Qt's
-/// WA_TranslucentBackground alone leaves the D3D alpha path to the driver.
-inline bool enable_blur_behind(HWND hwnd)
+/// Extends (or resets) the DWM frame into the client area. Windows 11's
+/// `DWMWA_SYSTEMBACKDROP_TYPE` requires an extended frame on frameless windows
+/// whose `WM_NCCALCSIZE` returns 0 so DWM composites Mica/Acrylic behind the
+/// transparent client pixels instead of leaving the area opaque.
+inline void extend_frame_into_client(HWND hwnd, bool enabled)
 {
-    HRGN region = CreateRectRgn(0, 0, -1, -1);
-    DWM_BLURBEHIND blur{};
-    blur.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
-    blur.fEnable = TRUE;
-    blur.hRgnBlur = region;
-    blur.fTransitionOnMaximized = FALSE;
-    const HRESULT result = DwmEnableBlurBehindWindow(hwnd, &blur);
-    DeleteObject(region);
-    return SUCCEEDED(result) != FALSE;
+    const MARGINS margins = enabled ? MARGINS{ -1, -1, -1, -1 } : MARGINS{ 0, 0, 0, 0 };
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
 }
 
 inline void style_window(HWND hwnd)
@@ -669,6 +662,31 @@ inline void set_window_icon(HWND hwnd)
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon));
 }
 
+inline bool set_window_acrylic_composition(
+    HWND hwnd, bool enabled, DWORD gradient_color, int accent_flags = 2)
+{
+    using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttrData*);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32)
+        return false;
+    auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
+        GetProcAddress(user32, "SetWindowCompositionAttribute"));
+    if (!set_wca)
+        return false;
+
+    AccentPolicy accent{};
+    accent.accent_state = enabled ? kAccentEnableAcrylicBlurBehind : kAccentDisabled;
+    accent.accent_flags = enabled ? accent_flags : 0;
+    accent.gradient_color = enabled ? gradient_color : 0;
+    accent.animation_id = 0;
+
+    WindowCompositionAttrData data{};
+    data.attrib = kWcaAccentPolicy;
+    data.pv_data = &accent;
+    data.cb_data = sizeof(accent);
+    return set_wca(hwnd, &data) != FALSE;
+}
+
 inline bool apply_backdrop_to(HWND hwnd, int material, bool dark)
 {
     if (!hwnd)
@@ -677,19 +695,40 @@ inline bool apply_backdrop_to(HWND hwnd, int material, bool dark)
     const BOOL dark_flag = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark_flag, sizeof(dark_flag));
 
+    // Never leave an extended DWM frame behind a WS_CAPTION | WS_SYSMENU
+    // window whose WM_NCCALCSIZE returns 0: DWM draws native ghost caption
+    // buttons beneath QML's painted buttons inside DWMWA_CAPTION_BUTTON_BOUNDS.
+    extend_frame_into_client(hwnd, false);
+    disable_blur_behind(hwnd);
+
     if (material == 2) { // none
+        set_window_acrylic_composition(hwnd, false, 0);
         int none = kDwmsbtNone;
         DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &none, sizeof(none));
         BOOL off = FALSE;
         DwmSetWindowAttribute(hwnd, kDwmwaMicaEffect, &off, sizeof(off));
-        disable_blur_behind(hwnd);
         return true;
     }
 
     if (material == 3) // Wayland-only effect
         return false;
 
-    enable_blur_behind(hwnd);
+    if (material == 1) { // acrylic
+        // Qt's alpha-buffered QQuickWindow carries WS_EX_LAYERED, under which
+        // Windows 11's DWMWA_SYSTEMBACKDROP_TYPE collapses to a flat grey
+        // fallback (#545454). WCA_ACCENT_POLICY (ACCENT_ENABLE_ACRYLICBLURBEHIND
+        // with accent_flags = 0 and a minimal non-zero alpha tint) composites
+        // real live Gaussian blur while keeping WS_EX_LAYERED and avoiding
+        // DWM's ghost caption buttons; TopBar paints its own Theme veil.
+        int none = kDwmsbtNone;
+        DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &none, sizeof(none));
+        BOOL off = FALSE;
+        DwmSetWindowAttribute(hwnd, kDwmwaMicaEffect, &off, sizeof(off));
+        const DWORD tint = dark ? 0x01202020u : 0x01F5F7F8u;
+        return set_window_acrylic_composition(hwnd, true, tint, 0);
+    }
+
+    set_window_acrylic_composition(hwnd, false, 0);
 
     const int type = material == 0 ? kDwmsbtMainWindow
         : material == 4 ? kDwmsbtTabbedWindow
@@ -1012,30 +1051,6 @@ inline bool windows_transparency_enabled()
     if (status == ERROR_SUCCESS)
         return value != 0;
     return true;
-}
-
-inline bool set_window_acrylic_composition(HWND hwnd, bool enabled, DWORD gradient_color)
-{
-    using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttrData*);
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    if (!user32)
-        return false;
-    auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
-        GetProcAddress(user32, "SetWindowCompositionAttribute"));
-    if (!set_wca)
-        return false;
-
-    AccentPolicy accent{};
-    accent.accent_state = enabled ? kAccentEnableAcrylicBlurBehind : kAccentDisabled;
-    accent.accent_flags = enabled ? 2 : 0;
-    accent.gradient_color = enabled ? gradient_color : 0;
-    accent.animation_id = 0;
-
-    WindowCompositionAttrData data{};
-    data.attrib = kWcaAccentPolicy;
-    data.pv_data = &accent;
-    data.cb_data = sizeof(accent);
-    return set_wca(hwnd, &data) != FALSE;
 }
 
 /// Registers an independent popup `Window` (`Qt.Tool` on Windows), binds it
@@ -1734,10 +1749,11 @@ inline void dae_qt_apply_app_identity()
 
 /// Whether the shell renders QML text with native glyph rasterisation
 /// (`QQuickWindow::NativeTextRendering`, DirectWrite on Windows) rather than
-/// Qt's distance-field renderer. `DAE_TEXT_RENDER=qt` restores the old path
-/// for A/B at startup; the measured default is native on Windows (2026-12-21,
-/// `bench/text-render-check`, 100–175 % DPR) and remains QtRendering on
-/// Linux/macOS until those platforms have their own capture.
+/// Qt's distance-field renderer. Defaults to `QtTextRendering` on all platforms:
+/// on Windows, `NativeTextRendering` + `PreferVerticalHinting` over an
+/// alpha-buffered frameless window loses smooth ClearType blending and makes
+/// small UI glyphs look jagged/blurry. `DAE_TEXT_RENDER=native` opts into the
+/// native path for startup A/B comparison.
 inline bool dae_text_render_native()
 {
     const QByteArray value = qgetenv("DAE_TEXT_RENDER").trimmed().toLower();
@@ -1745,11 +1761,7 @@ inline bool dae_text_render_native()
         return false;
     if (value == "native" || value == "nativetextrendering")
         return true;
-#if defined(Q_OS_WIN)
-    return true;
-#else
     return false;
-#endif
 }
 
 /// A translucent QQuickWindow needs its default alpha buffer switched on
@@ -1766,12 +1778,10 @@ inline void dae_qt_enable_alpha(bool translucent)
 {
     QQuickWindow::setDefaultAlphaBuffer(translucent);
     // Process-wide and read by every QML Text when it is created, so this has
-    // to run before the first window exists. Native glyphs were measured
-    // sharper than distance fields at 11–13 px on Windows (steeper edges,
-    // fewer partial-coverage pixels, fewer subpixel fringes at 100/125/150/
-    // 175 %), with `PreferVerticalHinting` set on the application font in
-    // `dae_qt_set_ui_font` below. `DAE_TEXT_RENDER=qt` restores the old
-    // renderer for a startup A/B.
+    // to run before the first window exists. Keep Qt's antialiased
+    // distance-field glyphs by default across transparent alpha-buffered
+    // windows and fractional DPRs; `DAE_TEXT_RENDER=native` opts into
+    // `NativeTextRendering` + `PreferVerticalHinting` for startup A/B.
     const bool native = dae_text_render_native();
     QQuickWindow::setTextRenderType(native ? QQuickWindow::NativeTextRendering
                                            : QQuickWindow::QtTextRendering);
@@ -1851,12 +1861,86 @@ inline QStringList& dae_qt_bundled_ui_families()
     return families;
 }
 
+/// Registers sans-serif CJK fallback families globally per Unicode script
+/// (Qt 6.8+). Individual QML `Text` items that bind `font.family: Theme.uiFamily`
+/// or `Theme.monoFamily` call `QFont::setFamily()`, which replaces the inherited
+/// `QGuiApplication::font().families()` list; without script-level fallbacks,
+/// Han glyphs missing from Google Sans Flex / Google Sans Code fall back to the
+/// OS default Han font (SimSun / serif on Windows) while Latin UI stays crisp.
+inline void dae_qt_register_cjk_fallbacks()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QStringList han;
+    QStringList kana;
+    QStringList hangul;
+#if defined(Q_OS_WIN)
+    const LANGID language = GetUserDefaultUILanguage();
+    const bool traditional = PRIMARYLANGID(language) == LANG_CHINESE
+        && SUBLANGID(language) != SUBLANG_CHINESE_SIMPLIFIED
+        && SUBLANGID(language) != SUBLANG_CHINESE_SINGAPORE;
+    if (PRIMARYLANGID(language) == LANG_JAPANESE) {
+        han << QStringLiteral("Yu Gothic UI")
+            << QStringLiteral("Yu Gothic")
+            << QStringLiteral("Microsoft YaHei UI");
+    } else if (PRIMARYLANGID(language) == LANG_KOREAN) {
+        han << QStringLiteral("Malgun Gothic")
+            << QStringLiteral("Microsoft YaHei UI");
+    } else if (traditional) {
+        han << QStringLiteral("Microsoft JhengHei UI")
+            << QStringLiteral("Microsoft JhengHei")
+            << QStringLiteral("Microsoft YaHei UI");
+    } else {
+        han << QStringLiteral("Microsoft YaHei UI")
+            << QStringLiteral("Microsoft YaHei")
+            << QStringLiteral("Microsoft JhengHei UI");
+    }
+    kana << QStringLiteral("Yu Gothic UI")
+         << QStringLiteral("Yu Gothic")
+         << QStringLiteral("Meiryo UI");
+    hangul << QStringLiteral("Malgun Gothic");
+#elif defined(Q_OS_MACOS)
+    if (QLocale::system().script() == QLocale::TraditionalHanScript) {
+        han << QStringLiteral("PingFang TC")
+            << QStringLiteral("Heiti TC")
+            << QStringLiteral("PingFang SC");
+    } else {
+        han << QStringLiteral("PingFang SC")
+            << QStringLiteral("Hiragino Sans GB")
+            << QStringLiteral("PingFang TC");
+    }
+    kana << QStringLiteral("Hiragino Sans")
+         << QStringLiteral("Hiragino Kaku Gothic ProN");
+    hangul << QStringLiteral("Apple SD Gothic Neo");
+#else
+    if (QLocale::system().script() == QLocale::TraditionalHanScript) {
+        han << QStringLiteral("Noto Sans CJK TC")
+            << QStringLiteral("Noto Sans TC")
+            << QStringLiteral("Noto Sans CJK SC");
+    } else {
+        han << QStringLiteral("Noto Sans CJK SC")
+            << QStringLiteral("Noto Sans SC")
+            << QStringLiteral("Noto Sans CJK TC");
+    }
+    kana << QStringLiteral("Noto Sans CJK JP")
+         << QStringLiteral("Noto Sans JP");
+    hangul << QStringLiteral("Noto Sans CJK KR")
+           << QStringLiteral("Noto Sans KR");
+#endif
+    QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Han, han);
+    QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Hiragana, kana);
+    QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Katakana, kana);
+    QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Hangul, hangul);
+#endif
+}
+
 /// Selects the application font. `custom` is the family from settings.toml;
 /// empty keeps the bundled Google Sans Flex. The platform faces stay after it,
 /// so a custom Latin-only face gets CJK glyphs per glyph instead of a row of
 /// boxes.
 inline void dae_qt_set_ui_font(const QString& custom)
 {
+    dae_qt_register_cjk_fallbacks();
+
     QStringList families;
     const QString trimmed = custom.trimmed();
     if (!trimmed.isEmpty())
@@ -2146,8 +2230,14 @@ inline double dae_qt_measure_advance(
 
     auto buildMetrics = [&] {
         QFont font = QGuiApplication::font();
-        if (!trimmedFamily.isEmpty() && font.family() != trimmedFamily)
-            font.setFamily(trimmedFamily);
+        if (!trimmedFamily.isEmpty()) {
+            QStringList families = font.families();
+            if (families.isEmpty() || families.first() != trimmedFamily) {
+                families.removeAll(trimmedFamily);
+                families.prepend(trimmedFamily);
+                font.setFamilies(families);
+            }
+        }
         font.setPixelSize(pixelSize);
         font.setWeight(static_cast<QFont::Weight>(resolvedWeight));
         return QFontMetricsF(font);

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
 // Renames a whole selection from one rule: a numbered sequence, a find and
 // replace, or a case change.
@@ -349,7 +350,7 @@ FocusScope {
             includeExtension: root.includeExtension
         }))
         if (err !== "") {
-            root.presetMessage = err
+            root.presetMessage = Localize.message(err)
             return
         }
         presetNameField.text = ""
@@ -363,7 +364,7 @@ FocusScope {
             names.push(root.entries[i].name)
         const err = BulkRenameBridge.openExternalEditor(names)
         if (err !== "") {
-            root.externalGlobalError = err
+            root.externalGlobalError = Localize.message(err)
         } else {
             root.externalGlobalError = ""
             root.externalNames = names
@@ -388,7 +389,7 @@ FocusScope {
         }
         root.externalNames = Array.isArray(result.names) ? result.names : []
         root.externalRowErrors = Array.isArray(result.rowErrors) ? result.rowErrors : []
-        root.externalGlobalError = result.error || ""
+        root.externalGlobalError = Localize.message(result.error || "")
         root.recompute()
     }
 

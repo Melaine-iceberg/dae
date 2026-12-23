@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
 // Interactive disk space analyzer with squarified treemap + ranked cleanup lists.
 FocusScope {
@@ -42,7 +43,7 @@ FocusScope {
 
         function onErrorChanged() {
             if (SpaceAnalyzerBridge.error !== "") {
-                root.feedbackText = SpaceAnalyzerBridge.error
+                root.feedbackText = Localize.message(SpaceAnalyzerBridge.error)
                 root.feedbackError = true
             }
         }

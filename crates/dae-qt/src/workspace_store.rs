@@ -71,7 +71,7 @@ impl WorkspaceStore {
         let layout: WorkspaceLayout = match serde_json::from_str(&layout_json) {
             Ok(l) => l,
             Err(err) => {
-                self.error = format!("保存工作区失败：{err}");
+                self.error = format!("Could not save workspace: {err}");
                 self.error_changed();
                 return;
             }
@@ -111,7 +111,7 @@ impl WorkspaceStore {
                 self.workspace_loaded(ws.id, ws.name, json);
             }
             Ok(None) => {
-                self.error = "未找到指定工作区。".to_owned();
+                self.error = "Workspace not found".to_owned();
                 self.error_changed();
             }
             Err(err) => {

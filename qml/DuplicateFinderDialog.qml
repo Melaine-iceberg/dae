@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
 // 3-stage parallel duplicate file finder with smart keep rules, undoable
 // trash cleanup, and safe same-volume hard-link deduplication.
@@ -45,7 +46,7 @@ FocusScope {
         }
 
         function onHardlinkFinished(ok, message) {
-            root.feedbackText = message
+            root.feedbackText = Localize.message(message)
             root.feedbackError = !ok
             if (ok && root.visible && root.rootPath !== "")
                 root.startScan()
@@ -461,10 +462,10 @@ FocusScope {
             Text {
                 width: parent.width
                 text: DuplicateBridge.error !== ""
-                    ? DuplicateBridge.error
+                    ? Localize.message(DuplicateBridge.error)
                     : (DuplicateBridge.scanning
                         ? root.phaseLabel()
-                        : DuplicateBridge.summaryText)
+                        : Localize.message(DuplicateBridge.summaryText))
                 color: DuplicateBridge.error !== "" ? Theme.danger : root.mutedColor
                 font.pixelSize: Theme.typeMicro
                 elide: Text.ElideRight

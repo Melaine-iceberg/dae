@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
 // Save, switch, rename, and delete Named Workspaces (tabs + split layout + locked roots).
 FocusScope {
@@ -53,7 +54,7 @@ FocusScope {
 
         function onErrorChanged() {
             if (WorkspaceStore.error !== "") {
-                root.feedbackText = WorkspaceStore.error
+                root.feedbackText = Localize.message(WorkspaceStore.error)
                 root.feedbackError = true
             }
         }

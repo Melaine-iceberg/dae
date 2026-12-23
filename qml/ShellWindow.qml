@@ -6812,12 +6812,12 @@ Window {
                                 width: Math.max(0, parent.width - 15)
                                 y: Math.round((parent.height - height) / 2)
                                 text: CompareBridge.error !== ""
-                                    ? CompareBridge.error
+                                    ? Localize.message(CompareBridge.error)
                                     : (CompareBridge.busy
                                         ? qsTr("正在对比目录…")
                                         : (CompareBridge.totalDiffs === 0
                                             ? qsTr("两栏目录完全一致")
-                                            : CompareBridge.summaryText))
+                                            : Localize.message(CompareBridge.summaryText)))
                                 color: CompareBridge.error !== "" ? Theme.danger : Theme.ink
                                 font.family: Theme.uiFamily
                                 font.pixelSize: Theme.typeCaption

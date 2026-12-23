@@ -141,7 +141,7 @@ impl ChecksumBridge {
         self.error_changed();
         self.verify_json = "{}".to_owned();
         self.verify_json_changed();
-        self.summary_text = "正在校验…".to_owned();
+        self.summary_text = "Verifying…".to_owned();
         self.summary_text_changed();
         self.progress_done = 0;
         self.progress_done_changed();
@@ -163,12 +163,15 @@ impl ChecksumBridge {
             match outcome {
                 Ok(res) => {
                     let summary = if res.cancelled {
-                        "已取消校验".to_owned()
+                        "Verification cancelled".to_owned()
                     } else if res.mismatch == 0 && res.missing == 0 && res.error == 0 {
-                        format!("校验通过：{} / {} 个文件完整无误", res.matched, res.total)
+                        format!(
+                            "Verification passed: {} / {} files intact",
+                            res.matched, res.total
+                        )
                     } else {
                         format!(
-                            "通过 {} · 不匹配 {} · 缺失 {} · 错误 {}（共 {}）",
+                            "Matched {} · Mismatched {} · Missing {} · Errors {} (Total {})",
                             res.matched, res.mismatch, res.missing, res.error, res.total
                         )
                     };
@@ -199,7 +202,7 @@ impl ChecksumBridge {
         self.mode_changed();
         self.error.clear();
         self.error_changed();
-        self.summary_text = "正在计算并写入校验清单…".to_owned();
+        self.summary_text = "Calculating and writing checksum manifest…".to_owned();
         self.summary_text_changed();
         self.progress_done = 0;
         self.progress_done_changed();
@@ -221,7 +224,7 @@ impl ChecksumBridge {
             });
             match outcome {
                 Ok(count) => {
-                    let summary = format!("已生成 {}（共 {} 个文件）", algo.label(), count);
+                    let summary = format!("Generated {} ({} files)", algo.label(), count);
                     let _ = thread.invoke_mut(move |b| {
                         b.finish_generate(generation, output_path, count as i32, summary, String::new());
                     });

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
+import "Localize.js" as Localize
 
 // Dual-mode batch checksum tool:
 // - "verify": verify a `.sha256`/`.md5`/`.sha1` manifest against sibling files
@@ -107,7 +108,7 @@ FocusScope {
     function copyReport(): void {
         const lines = [
             "Manifest: " + root.manifestPath,
-            ChecksumBridge.summaryText,
+            Localize.message(ChecksumBridge.summaryText),
             ""
         ]
         for (let i = 0; i < root.rows.length; i += 1) {
@@ -256,8 +257,8 @@ FocusScope {
             Text {
                 width: parent.width
                 text: ChecksumBridge.error !== ""
-                    ? ChecksumBridge.error
-                    : (root.statusNote !== "" ? root.statusNote : ChecksumBridge.summaryText)
+                    ? Localize.message(ChecksumBridge.error)
+                    : (root.statusNote !== "" ? root.statusNote : Localize.message(ChecksumBridge.summaryText))
                 color: ChecksumBridge.error !== "" ? Theme.danger : root.mutedColor
                 font.pixelSize: Theme.typeMicro
                 elide: Text.ElideMiddle
