@@ -1001,6 +1001,21 @@ inline bool dae_qt_attach(const QString& token)
     state.controller = find_controller(window);
     window_states().insert(key, state);
 
+    if (!QQuickWindow::hasDefaultAlphaBuffer()) {
+        // Qt's Windows QPA adds WS_EX_LAYERED whenever a frameless window has
+        // a transparent `color`, even with setDefaultAlphaBuffer(false).
+        // When the user opts into an opaque surface (`DAE_ALPHA_BUFFER=0`),
+        // force an opaque clear color and strip WS_EX_LAYERED so DWM treats
+        // the window as genuinely opaque.
+        if (window->color().alpha() < 255) {
+            const bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+            window->setColor(dark ? QColor(0x1d, 0x1d, 0x1d) : QColor(0xf7, 0xf7, 0xf7));
+        }
+        LONG_PTR exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (exstyle & WS_EX_LAYERED)
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~LONG_PTR(WS_EX_LAYERED));
+    }
+
     style_window(hwnd);
     set_window_icon(hwnd);
     // No cloak: the window shows immediately and the QML tree paints into it
@@ -1027,6 +1042,16 @@ inline bool dae_qt_apply_backdrop(const QString& token, int material, bool dark)
 
     state->material = material;
     state->dark = dark;
+    if (!QQuickWindow::hasDefaultAlphaBuffer()) {
+        if (window->color().alpha() < 255)
+            window->setColor(dark ? QColor(0x1d, 0x1d, 0x1d) : QColor(0xf7, 0xf7, 0xf7));
+        LONG_PTR exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (exstyle & WS_EX_LAYERED) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~LONG_PTR(WS_EX_LAYERED));
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
     return apply_backdrop_to(hwnd, material, dark);
 }
 

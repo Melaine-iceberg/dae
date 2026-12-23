@@ -1,6 +1,6 @@
 # Windows 窗口材质（`WS_EX_LAYERED`）、双层标题栏按钮与文本抗锯齿权衡
 
-> 日期：2026-12-23 · 状态：**调研与路线 A 实测完成**（当前基线修复已合入 `16daeca9`；**路线 A 已实测否决为全局默认**，保留 `DAE_TEXT_RENDER=curve` 供 A/B；路线 B 待独立分支评估）
+> 日期：2026-12-23 · 状态：**已定案（沿用 `QtTextRendering` 默认）**（基线修复见 `16daeca9`；路线 A 实测否决为全局默认，保留 `DAE_TEXT_RENDER=curve` 供 A/B；4K 实机对比确认 `native` 感知不强，继续沿用 `qt` 默认）
 > 环境：Windows 11 Insider Dev Build 29728（`UBR 1002`）/ Qt 6.12.1 / D3D11 / `EnableTransparency = 1`
 > 相关提交：`933222b7`（曾切换 `NativeTextRendering`）、`bf3d0ade`（`SegmentHeap` 清单）、`16daeca9`（本次修复）
 > 相关代码：`crates/dae-qt/cpp/window.h`、`apps/dae/build.rs`、`qml/TopBar.qml`、`qml/ShellWindow.qml`、`qml/Theme.qml`
@@ -162,3 +162,10 @@ Qt 6.12.1 已内置 `QQuickWindow::CurveTextRendering`，直接在 GPU 片元着
 | `dae-native@125%` | 6493 | 4913 |
 
 结果表明，即便在真实 `WS_EX_LAYERED` 主窗口上，`qt` 与 `native` 仍保留了 RGB 次像素边缘，并未退化为纯灰度或丢失抗锯齿；且在这组 100%/125% 真机截屏中，`native` 的锐度与笔画均匀度高于 `qt`（偏软且彩边更多）与 `curve`（100% 小字号英文有抖动）。
+
+### 6.4 4K 实机对照与定案
+
+在 4K 显示器上使用 `DAE_TEXT_RENDER=native`、`DAE_ALPHA_BUFFER=0`、`DAE_WINDOW_MATERIAL=none` 实机对比（已同步修正 `crates/dae-qt/cpp/window.h`，仅在 `!QQuickWindow::hasDefaultAlphaBuffer()` 时强制不透明底色并移除 `WS_EX_LAYERED`，实测 `exstyle=0x100 layered=False backdrop=1`、顶部与正文像素均为 `a=255`）。
+
+- 肉眼感知 `native` 与默认 `QtTextRendering` 差异不强（4K 高 PPI 下 `QtTextRendering` 自带的 RGB 次像素边缘基本不可察觉）。
+- **最终定案**：继续沿用 `QQuickWindow::QtTextRendering` 作为全局默认（兼顾 `1.02–1.35 ms` 帧耗时与 `56–76 MB` PSS）；仅保留 `DAE_TEXT_RENDER=native|curve` 与 `DAE_ALPHA_BUFFER=0` 供后续排查或 A/B。
