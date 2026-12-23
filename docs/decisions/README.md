@@ -5,6 +5,7 @@
 
 | 文档 | 状态 | 一句话 |
 |---|---|---|
+| [`windows-backdrop-and-text-aa.md`](windows-backdrop-and-text-aa.md) | **调研与方案备选（2026-12-23），Windows 11 Build 29728 / Qt 6.12.1；基线修复已合入 `16daeca9`** | 实测 `WS_EX_LAYERED` 会使 `DWMWA_SYSTEMBACKDROP_TYPE`（Mica / Acrylic）退化为纯灰，`DwmExtendFrameIntoClientArea(-1)` 叠加 `WS_CAPTION\|WS_SYSMENU` 会绘出双层标题栏按钮；解释全窗口 Alpha 缓冲如何让 `NativeTextRendering` 连实色区一起丧失 ClearType；对比 WinUI 3 / Chromium / Zed 方案，列出 `CurveTextRendering`、去 `WS_EX_LAYERED` + 分区 `renderType`、双 HWND 三条备选路线与验证步骤 |
 | [`platform-performance.md`](platform-performance.md) | **已实施并实测（2026-12-21），Windows 11 / Qt 6.12.1；Linux/macOS 未做同口径真机截图** | P6：随包字体与 `NativeRendering` + `PreferVerticalHinting` 的 A/B（四档 DPR 边缘梯度 +14.4%–+18.4%）、设备像素审计与连续选中行 1 px 接缝修复、可选 `gpuRowLayer` 场景图节点（默认关，120k 全选帧 work −10% 但 CPU 无一致收益）、portable/MSIX 真机安装-启动-深链-升级-卸载冒烟及 `msix-verify.ps1` 的 COM 宿主误报修复 |
 | [`idle-prewarm-timer.md`](idle-prewarm-timer.md) | **已实施并实测（2026-12-19），Linux 本机（Qt 6.12.1）** | 列表空闲 1 s 预热隐藏网格后 `QQmlAnimationTimer` 以空列表被 `QUnifiedTimer` 持续驱动，列表空闲 CPU 9.2%（`QSGRenderThread` 6.4%）—— `gridPrewarmTimer` 改为一次性并绑定 `!moving && !flicking` 后稳态 0.0%，隐藏网格仍照常预热（RSS +3.9 MB） |
 | [`gtk-stack-pinned-by-upstream.md`](gtk-stack-pinned-by-upstream.md) | **已定案，等上游** | gtk/gio 被上游锁在 0.18 —— gtk 0.19 连依赖解析都过不去，实测证据在案 |
