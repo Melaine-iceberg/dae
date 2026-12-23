@@ -57,6 +57,9 @@ pub mod qobject {
 
         include!("frame_probe.h");
         #[namespace = "dae_spike_probe"]
+        #[rust_name = "configure_text"]
+        fn dae_spike_configure_text();
+        #[namespace = "dae_spike_probe"]
         #[rust_name = "attach_frame_probe"]
         fn dae_spike_attach();
         #[namespace = "dae_spike_probe"]
@@ -655,6 +658,8 @@ impl qobject::FrameProbe {
             "kind": "qt-list-spike",
             "qt_version": std::env::var("DAE_QT_VERSION").unwrap_or_else(|_| "unknown".into()),
             "rhi_backend": std::env::var("QSG_RHI_BACKEND").unwrap_or_else(|_| "default".into()),
+            "text_render": std::env::var("DAE_TEXT_RENDER").unwrap_or_else(|_| "qt".into()),
+            "alpha_buffer": std::env::var("DAE_ALPHA_BUFFER").unwrap_or_else(|_| "0".into()) == "1",
             "vsync_off": std::env::var_os("QSG_NO_VSYNC").is_some(),
             "rows": rows,
             "delegates_created": delegates_created,

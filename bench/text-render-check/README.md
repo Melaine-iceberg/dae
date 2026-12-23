@@ -16,14 +16,17 @@ pwsh bench/text-render-check/run.ps1
 bun bench/text-render-check/analyze.mjs bench/text-render-check/out
 ```
 
-`run.ps1` 对每个 DPR 用三个独立进程各跑一次（`QQuickWindow::setTextRenderType`
+`run.ps1` 对每个 DPR 用独立进程各跑一次（`QQuickWindow::setTextRenderType`
 是进程级静态量，不能在同一个窗口里切换）：
 
 | 模式 | 全局文本渲染 | 应用字体 |
 |---|---|---|
 | `qt` | `QQuickWindow::QtTextRendering` | 默认 hinting |
+| `curve` | `QQuickWindow::CurveTextRendering`（Qt 6.7+） | 默认 hinting |
 | `native` | `QQuickWindow::NativeTextRendering` | `QFont::PreferVerticalHinting` |
 | `native-raw` | `QQuickWindow::NativeTextRendering` | 默认 hinting（只用于隔离 hinting 的贡献） |
+
+额外参数：`-Alpha on|off`（默认 `on`，同时设置 `setDefaultAlphaBuffer(true)`、`color: "transparent"` 与 `FramelessWindowHint` 以匹配主窗口 `WS_EX_LAYERED` 表面，并在 stderr 打印实测 `exstyle`/`layered`）、`-Theme light|dark`、`-OutDir <dir>`；并同步调用 `QFontDatabase::setApplicationFallbackFontFamilies` 注册 CJK 无衬线回退族。路线 A（`curve`）的实测结论见 [`docs/decisions/windows-backdrop-and-text-aa.md`](../../docs/decisions/windows-backdrop-and-text-aa.md)。
 
 字体与产品一致：从 `Assets/fonts/` 载入 Google Sans Flex / Google Sans Code /
 Symbols Nerd Font Mono，应用字体族列表按 Windows 当前 UI 语言追加

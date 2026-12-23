@@ -1747,21 +1747,33 @@ inline void dae_qt_apply_app_identity()
         QGuiApplication::setWindowIcon(icon);
 }
 
-/// Whether the shell renders QML text with native glyph rasterisation
-/// (`QQuickWindow::NativeTextRendering`, DirectWrite on Windows) rather than
-/// Qt's distance-field renderer. Defaults to `QtTextRendering` on all platforms:
-/// on Windows, `NativeTextRendering` + `PreferVerticalHinting` over an
-/// alpha-buffered frameless window loses smooth ClearType blending and makes
-/// small UI glyphs look jagged/blurry. `DAE_TEXT_RENDER=native` opts into the
-/// native path for startup A/B comparison.
-inline bool dae_text_render_native()
+enum class TextRenderMode {
+    Qt,
+    Native,
+    Curve,
+};
+
+/// Which QML text render path the shell uses.
+/// Defaults to `QtTextRendering` on all platforms: on Windows,
+/// `NativeTextRendering` + `PreferVerticalHinting` over an alpha-buffered
+/// frameless window loses smooth ClearType blending and makes small UI glyphs
+/// look jagged/blurry. `DAE_TEXT_RENDER` accepts `qt`, `native`, or `curve`
+/// (`QQuickWindow::CurveTextRendering`, Qt 6.7+) for startup A/B comparison.
+inline TextRenderMode dae_text_render_mode()
 {
     const QByteArray value = qgetenv("DAE_TEXT_RENDER").trimmed().toLower();
-    if (value == "qt" || value == "qtrendering" || value == "default")
-        return false;
+    if (value == "curve" || value == "curvetextrendering" || value == "curverendering")
+        return TextRenderMode::Curve;
     if (value == "native" || value == "nativetextrendering")
-        return true;
-    return false;
+        return TextRenderMode::Native;
+    if (value == "qt" || value == "qtrendering" || value == "default")
+        return TextRenderMode::Qt;
+    return TextRenderMode::Qt;
+}
+
+inline bool dae_text_render_native()
+{
+    return dae_text_render_mode() == TextRenderMode::Native;
 }
 
 /// A translucent QQuickWindow needs its default alpha buffer switched on
@@ -1780,14 +1792,31 @@ inline void dae_qt_enable_alpha(bool translucent)
     // Process-wide and read by every QML Text when it is created, so this has
     // to run before the first window exists. Keep Qt's antialiased
     // distance-field glyphs by default across transparent alpha-buffered
-    // windows and fractional DPRs; `DAE_TEXT_RENDER=native` opts into
-    // `NativeTextRendering` + `PreferVerticalHinting` for startup A/B.
-    const bool native = dae_text_render_native();
-    QQuickWindow::setTextRenderType(native ? QQuickWindow::NativeTextRendering
-                                           : QQuickWindow::QtTextRendering);
-    dae_qt_startup_mark(QStringLiteral("text-render [%1]")
-                            .arg(native ? QStringLiteral("native+vertical")
-                                        : QStringLiteral("qt")));
+    // windows and fractional DPRs; `DAE_TEXT_RENDER=native` or `curve` opts
+    // into `NativeTextRendering` (+ `PreferVerticalHinting`) or
+    // `CurveTextRendering` for startup A/B.
+    const TextRenderMode mode = dae_text_render_mode();
+    QQuickWindow::TextRenderType render_type = QQuickWindow::QtTextRendering;
+    QString label = QStringLiteral("qt");
+    switch (mode) {
+    case TextRenderMode::Native:
+        render_type = QQuickWindow::NativeTextRendering;
+        label = QStringLiteral("native+vertical");
+        break;
+    case TextRenderMode::Curve:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        render_type = QQuickWindow::CurveTextRendering;
+        label = QStringLiteral("curve");
+#else
+        render_type = QQuickWindow::QtTextRendering;
+        label = QStringLiteral("qt (curve unavailable)");
+#endif
+        break;
+    case TextRenderMode::Qt:
+        break;
+    }
+    QQuickWindow::setTextRenderType(render_type);
+    dae_qt_startup_mark(QStringLiteral("text-render [%1]").arg(label));
 }
 
 /// The platform faces behind the bundled UI family. Google Sans Flex is

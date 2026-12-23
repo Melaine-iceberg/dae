@@ -161,11 +161,11 @@ function summarize(path) {
 }
 
 const files = readdirSync(directory)
-  .filter((name) => /^(qt|native|native-raw)-\d+(_\d+)?\.png$/.test(name))
+  .filter((name) => /^(qt|curve|native|native-raw)-\d+(_\d+)?\.png$/.test(name))
   .sort()
 
 if (files.length === 0) {
-  console.error(`no captures matching q*.png / native*.png in ${directory}`)
+  console.error(`no captures matching qt/curve/native*.png in ${directory}`)
   process.exit(1)
 }
 
@@ -195,7 +195,7 @@ const base = (name) => name.replace(/^[a-z-]+-(?=\d)/, "")
 for (const name of [...byName.keys()].filter((n) => n.startsWith("qt-"))) {
   const suffix = base(name)
   const qt = byName.get(name)
-  for (const mode of ["native", "native-raw"]) {
+  for (const mode of ["curve", "native", "native-raw"]) {
     const other = [...byName.values()].find((row) => row.capture.endsWith(`-${suffix}`) && row.capture.startsWith(`${mode}-`))
     if (!other) continue
     const pct = (a, b) => `${(((a - b) / b) * 100).toFixed(1)}%`

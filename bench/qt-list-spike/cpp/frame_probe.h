@@ -20,11 +20,22 @@
 #pragma once
 
 #include <QAbstractEventDispatcher>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QMutex>
 #include <QQuickWindow>
+#include <QStringList>
 #include <QWindow>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -78,6 +89,67 @@ inline void push(Series series, std::int64_t duration_ns)
     if (value.recording) {
         value.series[series].push_back(double(duration_ns) / 1e6);
     }
+}
+
+inline void dae_spike_configure_text()
+{
+    const bool alpha = qEnvironmentVariable("DAE_ALPHA_BUFFER").trimmed() == "1";
+    QQuickWindow::setDefaultAlphaBuffer(alpha);
+
+    const QByteArray mode = qgetenv("DAE_TEXT_RENDER").trimmed().toLower();
+    bool verticalHint = false;
+    if (mode == "curve" || mode == "curvetextrendering" || mode == "curverendering") {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        QQuickWindow::setTextRenderType(QQuickWindow::CurveTextRendering);
+#else
+        QQuickWindow::setTextRenderType(QQuickWindow::QtTextRendering);
+#endif
+    } else if (mode == "native" || mode == "nativetextrendering") {
+        QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
+        verticalHint = true;
+    } else {
+        QQuickWindow::setTextRenderType(QQuickWindow::QtTextRendering);
+    }
+
+    // Load the same bundled fonts as `apps/dae` when `DAE_SPIKE_FONTS=1` (or
+    // always, so Curve/Qt/Native measure the same real CJK/Latin faces).
+    const QString repoRoot = QDir::current().absoluteFilePath(QStringLiteral("../.."));
+    const QString fontDir = QDir(repoRoot).absoluteFilePath(QStringLiteral("Assets/fonts"));
+    if (QDir(fontDir).exists()) {
+        for (const QString& name : { QStringLiteral("GoogleSansFlex.ttf"),
+                                     QStringLiteral("GoogleSansCodeVF.ttf") }) {
+            QFontDatabase::addApplicationFont(QDir(fontDir).absoluteFilePath(name));
+        }
+    }
+
+    QStringList families;
+    families << QStringLiteral("Google Sans Flex");
+    QStringList han;
+#ifdef Q_OS_WIN
+    const LANGID language = GetUserDefaultUILanguage();
+    const bool traditional = PRIMARYLANGID(language) == LANG_CHINESE
+        && SUBLANGID(language) != SUBLANG_CHINESE_SIMPLIFIED
+        && SUBLANGID(language) != SUBLANG_CHINESE_SINGAPORE;
+    if (traditional) {
+        families << QStringLiteral("Microsoft JhengHei UI") << QStringLiteral("Microsoft JhengHei");
+        han << QStringLiteral("Microsoft JhengHei UI") << QStringLiteral("Microsoft JhengHei")
+            << QStringLiteral("Microsoft YaHei UI");
+    } else {
+        families << QStringLiteral("Microsoft YaHei UI") << QStringLiteral("Microsoft YaHei");
+        han << QStringLiteral("Microsoft YaHei UI") << QStringLiteral("Microsoft YaHei")
+            << QStringLiteral("Microsoft JhengHei UI");
+    }
+    families << QStringLiteral("Segoe UI Variable Text") << QStringLiteral("Segoe UI");
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (!han.isEmpty())
+        QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Han, han);
+#endif
+    QFont font = QGuiApplication::font();
+    font.setFamilies(families);
+    font.setHintingPreference(verticalHint ? QFont::PreferVerticalHinting
+                                           : QFont::PreferDefaultHinting);
+    QGuiApplication::setFont(font);
 }
 
 inline void dae_spike_attach()

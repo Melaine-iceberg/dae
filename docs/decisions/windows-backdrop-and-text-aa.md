@@ -1,6 +1,6 @@
 # Windows 窗口材质（`WS_EX_LAYERED`）、双层标题栏按钮与文本抗锯齿权衡
 
-> 日期：2026-12-23 · 状态：**调研与方案备选**（当前基线修复已合入 `16daeca9`；以下「两全」路线待实机 A/B 评估后再定）
+> 日期：2026-12-23 · 状态：**调研与路线 A 实测完成**（当前基线修复已合入 `16daeca9`；**路线 A 已实测否决为全局默认**，保留 `DAE_TEXT_RENDER=curve` 供 A/B；路线 B 待独立分支评估）
 > 环境：Windows 11 Insider Dev Build 29728（`UBR 1002`）/ Qt 6.12.1 / D3D11 / `EnableTransparency = 1`
 > 相关提交：`933222b7`（曾切换 `NativeTextRendering`）、`bf3d0ade`（`SegmentHeap` 清单）、`16daeca9`（本次修复）
 > 相关代码：`crates/dae-qt/cpp/window.h`、`apps/dae/build.rs`、`qml/TopBar.qml`、`qml/ShellWindow.qml`、`qml/Theme.qml`
@@ -57,6 +57,9 @@ hwnd=0x220760 style=0x16cf0000 exstyle=0x80100 layered=True backdrop=3 hr=0x0
 3. 在不透明表面上，DirectWrite ClearType 可以按 RGB 三个次像素分别混合；但在 Alpha 表面上，单个 Alpha 通道无法表达 R/G/B 三个独立的次像素透明度，ClearType 次像素混合退化/丢失。此前 `933222b7` 同时打开了 `PreferVerticalHinting`，进一步压低了灰度过渡像素占比（`aaRatio` 下降），于是下方实色列表区里的字也一起变发虚/锯齿。
 4. 此前 [`bench/text-render-check`](../../bench/text-render-check/README.md) 之所以测出 `native` 边缘梯度更高，是因为探针用的是**不透明纯白窗口 + `grabToImage`**，没有覆盖真实主窗口的 `setDefaultAlphaBuffer(true)` + `color: "transparent"` + `WS_EX_LAYERED` 环境。
 
+> [!IMPORTANT]
+> **2026-12-24 实测修正**：补测带 `FramelessWindowHint` 的 `out-layered`（`exstyle=0x80000 layered=1`）以及开启 Acrylic 的真实 `dae.exe` `PrintWindow`（`exstyle=0x80100 layered=True`）后发现，**`qt` 与 `native` 实际上依然输出了 RGB 次像素边缘**（并未因 `WS_EX_LAYERED` 完全退化为无次像素 AA，详见 §6.3）。因此上述「透明缓冲导致 `NativeTextRendering` ClearType 完全丢失」的理论推测与本机实测不符，真正导致此前肉眼观感发虚/锯齿的原因需结合 `PreferVerticalHinting` 与真实屏幕缩放进一步排查。
+
 ## 3. 其他主流应用的做法
 
 | 应用类型 | 代表 | 窗口合成方式 | 文本抗锯齿策略 |
@@ -100,5 +103,62 @@ Qt 6.12.1 已内置 `QQuickWindow::CurveTextRendering`，直接在 GPU 片元着
 
 ## 5. 建议的后续验证步骤
 
-1. **先测路线 A**：在 `crates/dae-qt/cpp/window.h` 加入 `DAE_TEXT_RENDER=curve` 分支，更新 [`bench/text-render-check`](../../bench/text-render-check/README.md) 探针使其使用与主窗口一致的 `setDefaultAlphaBuffer(true)` + `color: "transparent"`（或直接用真实 `dae.exe` 截屏对比），在 100/125/150/175% DPR 下肉眼与指标并排比较 `qt` / `curve` / `native`，并跑一轮 120k 行滚动帧耗时 A/B。
-2. **若需要同时修复 Mica / Mica Alt 或追求 100% 缩放 ClearType**：再在独立分支验证路线 B（去掉 `WS_EX_LAYERED` + 屏蔽原生按钮绘制 + 分区 `renderType`），确认无闪白/黑框/双层按钮、且 `Alt+Space` 与 Snap Layouts 正常后再评估合入。
+1. **已完成：实测路线 A**（见 §6）。结论为**不设 `CurveTextRendering` 为全局默认**，仅保留 `DAE_TEXT_RENDER=curve` 入口；若确有静态半透明标签需零彩边，再单独评估局部 `renderType: Text.CurveRendering`。
+2. **若需要同时修复 Mica / Mica Alt 或继续排查 `native` 观感**：先在当前显示器缩放下用 `DAE_TEXT_RENDER=native` 对比 `qt` 确认真实肉眼差异；如需原生 `DWMWA_SYSTEMBACKDROP_TYPE` 则在独立分支验证路线 B（去掉 `WS_EX_LAYERED` + 屏蔽原生按钮绘制 + 分区 `renderType`），确认无闪白/黑框/双层按钮、且 `Alt+Space` 与 Snap Layouts 正常后再评估合入。
+
+## 6. 路线 A 实测结论（2026-12-24）
+
+已在 `crates/dae-qt/cpp/window.h` 加入 `DAE_TEXT_RENDER=curve` 分支（`QQuickWindow::CurveTextRendering`，带 `QT_VERSION >= 6.7.0` 保护，默认仍为 `qt`），同步更新 `bench/text-render-check` 与 `bench/qt-list-spike` 完成三组实测。
+
+**结论：否决将 `CurveTextRendering` 设为全局默认。** 它在 120k/CJK 列表滚动中造成严重帧耗时与内存回退（直接触发 `PSS > 250 MB` 门禁失败），且 100% DPR 下小字号英文无 hinting 出现笔画粗细不均与局部断裂。
+
+### 6.1 四档 DPR 探针（`out-layered`，`exstyle=0x80000 layered=1`，亮色）
+
+补齐 `setApplicationFallbackFontFamilies`（避免中文回退宋体）与 `FramelessWindowHint`（确保挂上 `WS_EX_LAYERED`）；与未加该标志的 `out-alpha`（`layered=0`）数据几乎完全一致：
+
+| DPR | 模式 | `solid` | `aaRatio` | `fringe` | `edge` | 相对 `qt` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 100% | `qt` | 2894 | 0.855 | 17535 | 0.281 | — |
+| 100% | `curve` | 5167 | 0.701 | **0** | 0.315 | +12.1% |
+| 100% | `native` | 4819 | 0.681 | 12700 | 0.324 | +15.3% |
+| 125% | `qt` | 5108 | 0.813 | 23301 | 0.295 | — |
+| 125% | `curve` | 8529 | 0.661 | **0** | 0.329 | +11.5% |
+| 125% | `native` | 7929 | 0.630 | 17212 | 0.344 | +16.6% |
+| 150% | `qt` | 9331 | 0.744 | 30138 | 0.311 | — |
+| 150% | `curve` | 13074 | 0.616 | **0** | 0.342 | +10.0% |
+| 150% | `native` | 13486 | 0.559 | 21979 | 0.360 | +15.8% |
+| 175% | `qt` | 14885 | 0.684 | 36378 | 0.321 | — |
+| 175% | `curve` | 18849 | 0.575 | **0** | 0.348 | +8.4% |
+| 175% | `native` | 19993 | 0.506 | 25772 | 0.366 | +14.0% |
+
+目视（含暗色主题 `out-layered-dark`）：
+- `curve` 全程零彩边，150%/175% 中文明显锐利于 `qt`；但 100% 下 11–13 px 英文（如 `The quick brown fox`、`FileList.qml`、`fn main()`）因无 hinting 笔画粗细不均、局部发虚/断裂，125% 下 `t`/`F`/`4`/`7` 仍可见抖动。
+- `native` 在四个 DPR 下的 `edge` 与笔画均匀度均最高。
+
+### 6.2 120k 与 CJK 列表滚动基准（`qt-list-spike`，D3D11 / 120 Hz / 10 s / `reuseItems: true`）
+
+| 数据集 | 模式 | FPS | work p50 | work p95 | work p99 | gui p95 | paint p95 | cadence p95 | PSS (begin→end) | Private (begin→end) | Peak WS | 门禁 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `huge` (120k) | `qt` | 118.2 | 0.84 ms | **1.35 ms** | 2.03 ms | 0.49 ms | 0.70 ms | 8.72 ms | 146→**76 MB** | 220→**239 MB** | 259 MB | PASS |
+| `huge` (120k) | `curve` | 112.0 | 3.43 ms | **7.99 ms** | 12.55 ms | 4.24 ms | 3.57 ms | **12.40 ms** | 177→**410 MB** | 269→**705 MB** | 549 MB | **FAIL** |
+| `huge` (120k) | `native` | 118.7 | 0.59 ms | **1.42 ms** | 5.33 ms | 0.71 ms | 0.55 ms | 8.76 ms | 53→**62 MB** | 205→**213 MB** | 183 MB | PASS |
+| `cjk` (35.8k) | `qt` | 118.6 | 0.62 ms | **1.02 ms** | 1.69 ms | 0.36 ms | 0.49 ms | 8.72 ms | 123→**56 MB** | 200→**211 MB** | 216 MB | PASS |
+| `cjk` (35.8k) | `curve` | 112.6 | 3.41 ms | **6.27 ms** | 14.78 ms | 2.73 ms | 3.26 ms | **12.09 ms** | 179→**297 MB** | 270→**708 MB** | 565 MB | **FAIL** |
+| `cjk` (35.8k) | `native` | 118.7 | 0.81 ms | **1.26 ms** | 2.01 ms | 0.45 ms | 0.62 ms | 8.77 ms | 144→**56 MB** | 220→**226 MB** | 252 MB | PASS |
+
+`curve` 的 `work p95` 为 `qt` 的 **5.9×–6.1×**（`huge` 仅距 8 ms 门禁 0.01 ms，p99 远超 120 Hz 的 8.33 ms 预算），且 `Private commit` 在 10 s 内从 ~270 MB 攀升至 **705–708 MB**（5 s 时约 680–689 MB，10 s 时仍在上升）。
+
+### 6.3 真实 `dae.exe` 截屏（开启 Acrylic，暗色主题，`PrintWindow` `PW_RENDERFULLCONTENT`）
+
+窗口实际样式为 `exstyle=0x80100 layered=True`；统计 `FileList` 中性灰字区域的次像素彩边像素（`RGB 极差 > 12`）：
+
+| 截图 | `brightPx` | `fringe > 12` |
+| --- | ---: | ---: |
+| `dae-qt@100%` | 5739 | 4591 |
+| `dae-curve@100%` | 4914 | **0** |
+| `dae-native@100%` | 4645 | 3588 |
+| `dae-qt@125%` | 7745 | 5868 |
+| `dae-curve@125%` | 7118 | **0** |
+| `dae-native@125%` | 6493 | 4913 |
+
+结果表明，即便在真实 `WS_EX_LAYERED` 主窗口上，`qt` 与 `native` 仍保留了 RGB 次像素边缘，并未退化为纯灰度或丢失抗锯齿；且在这组 100%/125% 真机截屏中，`native` 的锐度与笔画均匀度高于 `qt`（偏软且彩边更多）与 `curve`（100% 小字号英文有抖动）。

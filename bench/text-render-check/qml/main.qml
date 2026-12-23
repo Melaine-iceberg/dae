@@ -10,16 +10,24 @@ Window {
     width: 760
     height: 512
     visible: true
-    color: "#ffffff"
+    color: root.useAlpha ? "transparent" : root.bgColor
+    flags: root.useAlpha
+        ? (Qt.Window | Qt.FramelessWindowHint)
+        : Qt.Window
     title: "dae text render check"
 
     readonly property string mode: probeMode
     readonly property string outPath: probeOut
-    readonly property color ink: "#1c1e23"
+    readonly property bool useAlpha: probeAlpha
+    readonly property bool isDark: probeTheme === "dark"
+    readonly property color bgColor: isDark ? "#1d1d1d" : "#ffffff"
+    readonly property color ink: isDark ? "#e6e9ef" : "#1c1e23"
+    readonly property color inkMuted: isDark ? "#a5abb6" : "#505358"
+    readonly property color inkSubtle: isDark ? "#8b929e" : "#6b6d72"
 
     Rectangle {
         anchors.fill: parent
-        color: "#ffffff"
+        color: root.bgColor
     }
 
     Column {
@@ -41,14 +49,14 @@ Window {
             }
             Text {
                 text: ".psd"
-                color: "#6b6d72"
+                color: root.inkSubtle
                 font.family: "Google Sans Flex"
                 font.pixelSize: 12
                 textFormat: Text.PlainText
             }
             Text {
                 text: "2026-12-21 17:47 · 1.2 MB"
-                color: "#505358"
+                color: root.inkMuted
                 font.family: "Google Sans Flex"
                 font.pixelSize: 12
                 font.features: ({ "tnum": 1 })
@@ -77,7 +85,7 @@ Window {
         // 11 px micro line: Latin + numbers, the size most likely to blur.
         Text {
             text: "The quick brown fox jumps over the lazy dog 0123456789"
-            color: "#505358"
+            color: root.inkMuted
             font.family: "Google Sans Flex"
             font.pixelSize: 11
             font.weight: 400
@@ -113,7 +121,7 @@ Window {
         // 12 px mono path + 13 px mono code.
         Text {
             text: "K:\\code\\dae\\qml\\FileList.qml"
-            color: "#505358"
+            color: root.inkMuted
             font.family: "Google Sans Code"
             font.pixelSize: 12
             font.weight: 400
