@@ -384,7 +384,7 @@ Item {
             })
 
             visible: root.visible && root.speedMenuOpen
-            width: 132
+            width: 224
             height: Math.max(36, Math.round(speedColumn.height + 8))
             x: Math.round(Math.max(speedBounds.sx + 8,
                                    Math.min(speedBounds.gx,
@@ -464,6 +464,77 @@ Item {
                                     Workspace.applyTransferSpeedLimit(preset.modelData.kib)
                                     root.speedMenuOpen = false
                                 }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: speedColumn.width
+                        height: Theme.ruleWidth(Screen.devicePixelRatio)
+                        color: Theme.hairline
+                    }
+
+                    Item {
+                        width: speedColumn.width
+                        height: 54
+
+                        Text {
+                            x: 10
+                            y: 6
+                            text: qsTr("自定义 (MB/s · 0 不限速)")
+                            color: root.faintColor
+                            font.pixelSize: Theme.typeMicro
+                            textFormat: Text.PlainText
+                        }
+
+                        Row {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            anchors.bottomMargin: 4
+                            spacing: Theme.space050
+
+                            M3Button {
+                                variant: "icon"
+                                size: "sm"
+                                glyph: "minus"
+                                tip: qsTr("降低限速")
+                                onClicked: speedScrollField.step(-1)
+                            }
+
+                            ScrollField {
+                                id: speedScrollField
+                                width: Math.max(80, parent.width - 56)
+                                rowHeight: Theme.controlMd
+                                from: 0
+                                to: 100
+                                stepSize: 1
+                                label: qsTr("传输限速 (MB/s)")
+                                Component.onCompleted: speedScrollField.value
+                                    = Math.max(0, Math.min(100, Math.round(Workspace.transferSpeedLimit / 1024)))
+                                onMoved: function (mb) {
+                                    Workspace.applyTransferSpeedLimit(mb * 1024)
+                                }
+
+                                Connections {
+                                    target: Workspace
+                                    function onTransferSpeedLimitChanged() {
+                                        const next = Math.max(0, Math.min(100,
+                                            Math.round(Workspace.transferSpeedLimit / 1024)))
+                                        if (speedScrollField.value !== next)
+                                            speedScrollField.value = next
+                                    }
+                                }
+                            }
+
+                            M3Button {
+                                variant: "icon"
+                                size: "sm"
+                                glyph: "plus"
+                                tip: qsTr("提高限速")
+                                onClicked: speedScrollField.step(1)
                             }
                         }
                     }

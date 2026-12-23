@@ -2388,6 +2388,97 @@ Item {
             anchors.bottom: parent.bottom
             width: root.contentWidth
 
+            HoverHandler {
+                id: headerHover
+            }
+
+            readonly property int totalRows: list.count
+            readonly property bool allSelected: headerTrack.totalRows > 0
+                && root.selectionCount >= headerTrack.totalRows
+            readonly property bool someSelected: root.selectionCount > 0
+                && !headerTrack.allSelected
+
+            // Progressive-disclosure select-all checkbox: quiet until the
+            // pointer hovers the header, the box is focused, or a selection
+            // is active, so idle listings stay clean and uncluttered.
+            Rectangle {
+                id: headerSelectAll
+                x: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 16
+                height: 16
+                radius: Theme.radiusXs
+                z: 4
+                visible: headerHover.hovered || headerSelectAll.activeFocus
+                    || root.selectionCount > 0 || selectAllMouse.containsMouse
+                opacity: headerTrack.allSelected || headerTrack.someSelected
+                    || selectAllMouse.containsMouse || headerSelectAll.activeFocus
+                    ? 1 : 0.72
+                color: (headerTrack.allSelected || headerTrack.someSelected)
+                    ? Theme.accent : "transparent"
+                border.width: headerSelectAll.activeFocus ? 2 : 1
+                border.color: (headerTrack.allSelected || headerTrack.someSelected
+                    || headerSelectAll.activeFocus)
+                    ? Theme.accent : Theme.outline
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+
+                activeFocusOnTab: headerTrack.totalRows > 0 || activeFocus
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: qsTr("全选")
+                Accessible.checkable: true
+                Accessible.checked: headerTrack.allSelected
+                Accessible.onPressAction: {
+                    if (headerTrack.allSelected)
+                        root.clearSelection()
+                    else
+                        root.selectAll()
+                }
+                Keys.onSpacePressed: {
+                    if (headerTrack.allSelected)
+                        root.clearSelection()
+                    else
+                        root.selectAll()
+                }
+                Keys.onReturnPressed: {
+                    if (headerTrack.allSelected)
+                        root.clearSelection()
+                    else
+                        root.selectAll()
+                }
+
+                Glyph {
+                    anchors.centerIn: parent
+                    width: 10
+                    height: 10
+                    visible: headerTrack.allSelected || headerTrack.someSelected
+                    kind: headerTrack.allSelected ? "check" : "minus"
+                    dpr: root.dpr
+                    tint: Theme.inkOnAccent
+                }
+
+                ToolTip {
+                    text: headerTrack.allSelected ? qsTr("取消全选") : qsTr("全选 (Ctrl+A)")
+                }
+
+                MouseArea {
+                    id: selectAllMouse
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (headerTrack.allSelected)
+                            root.clearSelection()
+                        else
+                            root.selectAll()
+                    }
+                }
+            }
+
             SortHeader {
                 id: nameHeader
                 anchors.left: parent.left
@@ -2952,6 +3043,66 @@ Item {
                         smooth: true
                         onStatusChanged: row.externalIconReady = (status === Image.Ready)
                         Component.onDestruction: row.externalIconReady = false
+                    }
+                }
+
+                /// 600 ms spring-loaded folder countdown ring during file drag.
+                /// Loaded only on the single hovered folder row so idle rows
+                /// pay zero memory or GPU cost.
+                Loader {
+                    id: springRingLoader
+                    anchors.centerIn: glyphIcon
+                    width: glyphIcon.width + 8
+                    height: glyphIcon.height + 8
+                    z: 3
+                    active: row.isDir && root.springPath !== ""
+                        && root.springPath === row.filePath
+                    visible: active
+                    Accessible.ignored: true
+
+                    sourceComponent: Shape {
+                        id: springArcShape
+                        anchors.fill: parent
+                        preferredRendererType: Shape.CurveRenderer
+
+                        property real progress: Theme.motion ? 0 : 1
+
+                        NumberAnimation on progress {
+                            running: Theme.motion
+                            from: 0
+                            to: 1
+                            duration: springTimer.interval
+                            easing.type: Easing.Linear
+                        }
+
+                        ShapePath {
+                            fillColor: "transparent"
+                            strokeColor: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.25)
+                            strokeWidth: 2
+                            PathAngleArc {
+                                centerX: springArcShape.width / 2
+                                centerY: springArcShape.height / 2
+                                radiusX: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
+                                radiusY: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
+                                startAngle: -90
+                                sweepAngle: 360
+                            }
+                        }
+
+                        ShapePath {
+                            fillColor: "transparent"
+                            strokeColor: Theme.accent
+                            strokeWidth: 2
+                            capStyle: ShapePath.RoundCap
+                            PathAngleArc {
+                                centerX: springArcShape.width / 2
+                                centerY: springArcShape.height / 2
+                                radiusX: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
+                                radiusY: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
+                                startAngle: -90
+                                sweepAngle: 360 * springArcShape.progress
+                            }
+                        }
                     }
                 }
 
@@ -3806,7 +3957,7 @@ Item {
                     /// identical bars reads as a table, not as content.
                     width: parent.width * (0.34 + 0.07 * ((index * 5) % 9))
                     height: 12
-                    radius: 6
+                    radius: Theme.radiusSm
                     /// A hidden ShaderEffect does not pause a running QML
                     /// animation: without this the eight bars keep advancing
                     /// their phase (and waking the render loop) after the

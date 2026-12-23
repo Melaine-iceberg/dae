@@ -159,7 +159,7 @@ Item {
                 ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
             }
 
-            InkRipple { id: leadingRipple; radius: 12 }
+            InkRipple { id: leadingRipple; radius: parent.height / 2 }
         }
 
         Glyph {
@@ -651,7 +651,7 @@ Item {
                 radius: width / 2
                 color: copyPathMouse.containsMouse ? Theme.hover : "transparent"
 
-                InkRipple { id: copyPathRipple; radius: 12 }
+                InkRipple { id: copyPathRipple; radius: parent.height / 2 }
             }
 
             Glyph {
@@ -697,7 +697,7 @@ Item {
                     ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                 }
 
-                InkRipple { id: starRipple; radius: 12 }
+                InkRipple { id: starRipple; radius: parent.height / 2 }
             }
 
             Glyph {
@@ -1177,7 +1177,7 @@ Item {
             radius: width / 2
             visible: !bar.searchBusy && searchInput.text.length > 0
             color: clearSearchMouse.containsMouse ? Theme.hover : "transparent"
-            InkRipple { id: clearSearchRipple; radius: 12 }
+            InkRipple { id: clearSearchRipple; radius: parent.height / 2 }
         }
 
         Glyph {

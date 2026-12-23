@@ -51,7 +51,6 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/GitPanel.qml", "qml/GitPanel.qml"),
     ("../../qml/Tab.qml", "qml/Tab.qml"),
     ("../../qml/TopBar.qml", "qml/TopBar.qml"),
-    ("../../qml/ActionBar.qml", "qml/ActionBar.qml"),
     ("../../qml/TransferChip.qml", "qml/TransferChip.qml"),
     ("../../qml/TerminalPanel.qml", "qml/TerminalPanel.qml"),
     ("../../qml/ResizeHandles.qml", "qml/ResizeHandles.qml"),
@@ -69,7 +68,6 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/InkRipple.qml", "qml/InkRipple.qml"),
     ("../../qml/ButtonGroup.qml", "qml/ButtonGroup.qml"),
     ("../../qml/M3Switch.qml", "qml/M3Switch.qml"),
-    ("../../qml/M3Slider.qml", "qml/M3Slider.qml"),
     // The shared chip and text field (docs/ui-redesign/m3-2026.md §A1, §A2)
     // and the connected-fields group that hosts the field.
     ("../../qml/M3Chip.qml", "qml/M3Chip.qml"),

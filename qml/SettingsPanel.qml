@@ -1056,7 +1056,7 @@ FocusScope {
                 y: 62
                 width: parent.width - 32
                 height: 40
-                radius: 20
+                radius: height / 2
                 color: root.fieldColor
                 border.width: 1
                 border.color: settingsSearch.activeFocus
@@ -1140,7 +1140,7 @@ FocusScope {
 
                                 width: parent.width
                                 height: 40
-                                radius: 20
+                                radius: height / 2
                                 color: searchResultMouse.containsMouse
                                     ? root.hoverFill : "transparent"
 
@@ -3496,18 +3496,61 @@ FocusScope {
                 M3TextField {
                     id: sizeInput
                     x: 130; y: 84
-                    width: 90
+                    width: 68
                     fieldHeight: Theme.controlLg
                     inputHints: Qt.ImhDigitsOnly
                     accessibleName: qsTr("字号")
                     onAccepted: root.saveTerminal()
+                    onEdited: {
+                        const parsed = parseInt(sizeInput.text)
+                        if (!isNaN(parsed) && parsed >= 8 && parsed <= 24
+                                && terminalSizeScroll.value !== parsed)
+                            terminalSizeScroll.value = parsed
+                    }
                 }
-                Text {
-                    x: 234
+                Row {
+                    x: 210
                     anchors.verticalCenter: sizeInput.verticalCenter
-                    text: qsTr("8 – 24")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
+                    spacing: Theme.space050
+
+                    M3Button {
+                        variant: "icon"
+                        size: "sm"
+                        glyph: "minus"
+                        tip: qsTr("减小终端字号")
+                        onClicked: terminalSizeScroll.step(-1)
+                    }
+
+                    ScrollField {
+                        id: terminalSizeScroll
+                        width: 112
+                        rowHeight: Theme.controlLg
+                        from: 8
+                        to: 24
+                        stepSize: 1
+                        label: qsTr("终端字号")
+                        Component.onCompleted: terminalSizeScroll.value = Workspace.terminalFontSize
+                        onMoved: function (value) {
+                            const next = String(value)
+                            if (sizeInput.text !== next)
+                                sizeInput.text = next
+                        }
+                    }
+
+                    M3Button {
+                        variant: "icon"
+                        size: "sm"
+                        glyph: "plus"
+                        tip: qsTr("增大终端字号")
+                        onClicked: terminalSizeScroll.step(1)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("8 – 24")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                    }
                 }
 
                 Text {
@@ -3815,7 +3858,7 @@ FocusScope {
                             x: 0
                             width: 8
                             height: 8
-                            radius: 4
+                            radius: width / 2
                             anchors.verticalCenter: parent.verticalCenter
                             color: Theme.tagColorFor(tagRow.modelData.color)
                         }
@@ -4158,7 +4201,7 @@ FocusScope {
 
         width: parent.width
         height: 40
-        radius: 20
+        radius: height / 2
         color: root.page === nav.value
             ? root.selectedFill
             : (navMouse.containsMouse ? root.hoverFill : "transparent")
