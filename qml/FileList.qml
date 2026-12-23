@@ -64,15 +64,19 @@ Item {
             used += effectiveColumnWidth(shownColumns[index])
         return used
     }
-    /// The table fills the pane: the name column absorbs every pixel the
-    /// metadata columns do not use, so the last column lands on the pane's
-    /// right rule instead of stopping in the middle of a wide window.
-    readonly property int tableWidth: width
+    /// Maximum readable measure for the Name column (`Theme.listNameMaxWidth`)
+    /// so fullscreen / ultrawide windows keep Size, Type, Modified, Created and
+    /// Tags tightly grouped beside filenames. Header fills, row hover plates
+    /// and selection blocks still span the full pane (`contentWidth`).
+    readonly property int nameMaxWidth: Theme.listNameMaxWidth
     /// How much of the pane the name column actually gets at this width.
     readonly property int nameColumnWidth: Math.max(0,
-        tableWidth - 16 - detailsWidth - 8 - 16)
+        Math.min(root.nameMaxWidth, width - 16 - detailsWidth - 8 - 16))
+    /// Total painted span of the columns (capped by `nameMaxWidth` + details).
+    readonly property int tableWidth: Math.min(width,
+        16 + root.nameColumnWidth + 8 + detailsWidth + 16)
     /// Where the details block starts, measured from the pane's left edge.
-    readonly property int detailsLeft: 16 + nameColumnWidth + 8
+    readonly property int detailsLeft: 16 + root.nameColumnWidth + 8
     /// The air between two details columns. Values stay on their column's
     /// right rule and the gutter keeps that rule from touching the next
     /// column's text, which is what the four columns packed at zero read as.

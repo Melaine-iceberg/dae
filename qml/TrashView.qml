@@ -28,6 +28,10 @@ Item {
     /// top of each other. The pane is narrow whenever the preview is open, so
     /// the location column steps out and the name takes its room.
     readonly property bool compactColumns: width < 560
+    /// Caps the Name + metadata column span in fullscreen / ultrawide windows
+    /// to match `FileList`'s readable measure; row plates still span `width`.
+    readonly property int tableMaxWidth: Theme.listNameMaxWidth + 42
+        + (root.compactColumns ? 0 : 190) + 76 + 150 + 56
     readonly property color contentColor: Theme.content
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
@@ -284,9 +288,11 @@ Item {
         }
 
         RowLayout {
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
             anchors.leftMargin: 8
-            anchors.rightMargin: 8
+            width: Math.max(0, Math.min(parent.width, root.tableMaxWidth) - 16)
             spacing: 10
 
             Item {
@@ -440,6 +446,7 @@ Item {
             required property bool rowBelowSelected
 
             width: list.width
+            maxContentWidth: root.tableMaxWidth
             rowHeight: root.rowHeight
             contentInset: 8
             spacing: 10

@@ -47,6 +47,9 @@ Item {
 
     property int rowHeight: Theme.rowSpacious
     property int contentInset: 8
+    /// Optional cap for the inner column layout (`0` fills the full row).
+    /// Hover/selection plates still span the full row width.
+    property int maxContentWidth: 0
     property int spacing: 10
     /// Middle cells are fixed-width columns by default so a page can line them
     /// up with its header; the title column absorbs the leftover width.
@@ -148,9 +151,13 @@ Item {
     }
 
     RowLayout {
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
         anchors.leftMargin: row.contentInset
-        anchors.rightMargin: row.contentInset
+        width: row.maxContentWidth > 0
+            ? Math.max(0, Math.min(parent.width, row.maxContentWidth) - row.contentInset * 2)
+            : Math.max(0, parent.width - row.contentInset * 2)
         spacing: row.spacing
 
         FileIcon {
