@@ -63,12 +63,28 @@ Item {
         id: capsule
 
         visible: chip.running
-        width: transferRow.implicitWidth + 16
+        width: transferRow.implicitWidth + 18
         height: Theme.controlSm
-        radius: Theme.radiusSm
-        color: transferMouse.containsMouse ? Theme.surfaceContainerHigh
-                                           : Theme.surfaceContainerLow
-        border.width: 1
+        radius: transferMouse.pressed ? Theme.radiusButtonPress : height / 2
+        color: transferMouse.pressed ? Theme.accentSoft
+            : (transferMouse.containsMouse ? Theme.surfaceContainerHigh
+                                           : Theme.surfaceContainerLow)
+        border.width: capsule.activeFocus ? 2 : 1
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+        Behavior on radius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+
+        InkRipple { id: transferRipple; radius: capsule.radius }
 
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("%1 个传输，%2%").arg(chip.count).arg(chip.percent)
@@ -82,8 +98,8 @@ Item {
         /// into the focus ring rather than gaining a second one.
         activeFocusOnTab: capsule.visible || capsule.activeFocus
         border.color: capsule.activeFocus ? Theme.accent : Theme.outlineVariant
-        Keys.onReturnPressed: chip.openPanel()
-        Keys.onSpacePressed: chip.openPanel()
+        Keys.onReturnPressed: { transferRipple.pulse(); chip.openPanel() }
+        Keys.onSpacePressed: { transferRipple.pulse(); chip.openPanel() }
 
         Row {
             id: transferRow
@@ -95,11 +111,13 @@ Item {
                 text: qsTr("%1 个传输").arg(chip.count)
                 color: Theme.inkSecondary
                 font.pixelSize: Theme.typeMicro
+                font.weight: Theme.weightStrong
+                textFormat: Text.PlainText
             }
 
             M3Progress {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 32
+                width: 36
                 height: 3
                 thickness: 3
                 wavy: false
@@ -109,9 +127,11 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: chip.percent + "%"
-                color: Theme.inkSecondary
+                color: Theme.ink
                 font.pixelSize: Theme.typeMicro
                 font.family: Theme.monoFamily
+                font.features: { "tnum": 1 }
+                textFormat: Text.PlainText
             }
 
             Text {
@@ -122,13 +142,20 @@ Item {
                 font.pixelSize: Theme.typeMicro
                 font.family: Theme.monoFamily
                 font.features: { "tnum": 1 }
+                textFormat: Text.PlainText
             }
         }
+
+        ToolTip { text: qsTr("查看传输队列") }
 
         MouseArea {
             id: transferMouse
             anchors.fill: parent
             hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onPressed: function (mouse) { transferRipple.burst(mouse.x, mouse.y) }
+            onReleased: transferRipple.release()
+            onCanceled: transferRipple.release()
             onClicked: chip.openPanel()
         }
     }

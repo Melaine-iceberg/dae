@@ -214,15 +214,34 @@ Menu {
                     height: 24
                     anchors.verticalCenter: parent.verticalCenter
 
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: { stepRipple.pulse(); step.clicked() }
+                    Keys.onSpacePressed: { stepRipple.pulse(); step.clicked() }
+
                     Accessible.role: Accessible.Button
                     Accessible.name: step.label
                     Accessible.onPressAction: step.clicked()
 
                     Rectangle {
+                        id: stepPlate
                         anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: stepMouse.containsMouse ? Theme.hover : "transparent"
+                        radius: stepMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: stepMouse.pressed ? Theme.ripple
+                            : (stepMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: step.activeFocus ? 2 : 0
+                        border.color: Theme.accent
                         Accessible.ignored: true
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: stepRipple; radius: stepPlate.radius }
                     }
 
                     Glyph {
@@ -233,11 +252,16 @@ Menu {
                         tint: stepMouse.containsMouse ? Theme.ink : Theme.inkSecondary
                     }
 
+                    ToolTip { text: step.label }
+
                     MouseArea {
                         id: stepMouse
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { stepRipple.burst(mouse.x, mouse.y) }
+                        onReleased: stepRipple.release()
+                        onCanceled: stepRipple.release()
                         onClicked: step.clicked()
                     }
                 }

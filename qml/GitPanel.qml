@@ -377,19 +377,36 @@ Item {
                         required property var modelData
                         required property int index
 
-                        x: 8 + index * 57
-                        y: 5
-                        width: 53
-                        height: Theme.controlSm
-                        radius: Theme.radiusSm
                         readonly property bool actionEnabled: !root.busy
                             && (modelData.action === "create" || root.canNetwork)
-                        color: actionMouse.containsMouse && actionEnabled
-                            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
-                            : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.08)
-                        border.width: 1
-                        border.color: Qt.rgba(root.accent.r, root.accent.g,
-                            root.accent.b, actionEnabled ? 0.35 : 0.12)
+                        readonly property bool pressed: actionMouse.pressed && actionEnabled
+
+                        x: 8 + index * 57
+                        y: 6
+                        width: 53
+                        height: Theme.controlSm
+                        radius: pressed ? Theme.radiusButtonPress : height / 2
+                        color: pressed ? Theme.accentSoftStrong
+                            : (actionMouse.containsMouse && actionEnabled
+                                ? Theme.accentSoft : Theme.secondaryContainer)
+                        opacity: actionEnabled ? 1 : 0.38
+                        border.width: actionButton.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: actionRipple; radius: actionButton.radius }
+
+                        activeFocusOnTab: actionButton.actionEnabled || actionButton.activeFocus
+                        Keys.onReturnPressed: if (actionButton.actionEnabled) { actionRipple.pulse(); root.runAction(actionButton.modelData.action) }
+                        Keys.onSpacePressed: if (actionButton.actionEnabled) { actionRipple.pulse(); root.runAction(actionButton.modelData.action) }
 
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.label
@@ -398,10 +415,10 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: actionButton.modelData.label
-                            color: root.textColor
+                            color: Theme.inkOnSecondaryContainer
                             font.pixelSize: Theme.typeMicro
+                            font.weight: Theme.weightStrong
                             textFormat: Text.PlainText
-                            opacity: actionButton.actionEnabled ? 1 : 0.35
                         }
 
                         MouseArea {
@@ -409,6 +426,10 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             enabled: actionButton.actionEnabled
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onPressed: function (mouse) { if (actionButton.actionEnabled) actionRipple.burst(mouse.x, mouse.y) }
+                            onReleased: actionRipple.release()
+                            onCanceled: actionRipple.release()
                             onClicked: root.runAction(actionButton.modelData.action)
                         }
                     }
@@ -439,30 +460,54 @@ Item {
                 }
 
                 Rectangle {
+                    id: createBtn
+                    readonly property bool canCreate: !root.createPending && branchInput.text.trim() !== ""
                     x: parent.width - 8 - 52
                     y: 5
                     width: 52
                     height: Theme.controlSm
-                    radius: Theme.radiusSm
-                    color: root.createPending || branchInput.text.trim() === ""
-                        ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.10)
-                        : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
-                    border.width: 1
-                    border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.42)
+                    radius: createBtnMouse.pressed && canCreate ? Theme.radiusButtonPress : height / 2
+                    color: canCreate
+                        ? ((createBtnMouse.pressed || createBtnMouse.containsMouse)
+                            ? Theme.accentHover : Theme.accent)
+                        : Theme.surfaceContainer
+                    opacity: canCreate ? 1 : 0.45
+
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                    Behavior on radius {
+                        enabled: Theme.motion
+                        SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                    }
+
+                    InkRipple {
+                        id: createBtnRipple
+                        radius: createBtn.radius
+                        color: Theme.accentRipple
+                    }
 
                     Text {
                         anchors.centerIn: parent
                         text: root.createPending ? qsTr("创建中…") : qsTr("创建")
-                        color: root.textColor
+                        color: createBtn.canCreate ? Theme.inkOnAccent : Theme.inkSecondary
                         font.pixelSize: Theme.typeMicro
+                        font.weight: Theme.weightStrong
                         textFormat: Text.PlainText
                     }
 
                     MouseArea {
+                        id: createBtnMouse
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("创建分支")
                         anchors.fill: parent
-                        enabled: !root.createPending && branchInput.text.trim() !== ""
+                        hoverEnabled: true
+                        enabled: createBtn.canCreate
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onPressed: function (mouse) { if (createBtn.canCreate) createBtnRipple.burst(mouse.x, mouse.y) }
+                        onReleased: createBtnRipple.release()
+                        onCanceled: createBtnRipple.release()
                         onClicked: root.submitCreate()
                     }
                 }

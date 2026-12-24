@@ -112,6 +112,11 @@ Item {
             radius: Theme.radiusSm
             color: headerMouse.containsMouse ? Theme.hover : "transparent"
             Accessible.ignored: true
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
         }
 
         Item {
@@ -127,9 +132,19 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 12
                 height: 12
-                kind: shelf.expanded ? "chevronDown" : "chevron"
+                kind: "chevron"
+                rotation: shelf.expanded ? 90 : 0
                 dpr: shelf.dpr
-                tint: Theme.inkTertiary
+                tint: headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary
+
+                Behavior on rotation {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.5
+                    }
+                }
             }
 
             Text {
@@ -175,6 +190,16 @@ Item {
                 Accessible.name: qsTr("清空暂存篮")
                 Accessible.onPressAction: ShelfStore.clear()
 
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: clearBtnMouse.containsMouse ? Theme.hover : "transparent"
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                }
+
                 Glyph {
                     anchors.centerIn: parent
                     width: 11
@@ -183,6 +208,8 @@ Item {
                     dpr: shelf.dpr
                     tint: clearBtnMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                 }
+
+                ToolTip { text: qsTr("清空暂存篮") }
 
                 MouseArea {
                     id: clearBtnMouse
@@ -340,14 +367,26 @@ Item {
                 Accessible.name: qsTr("从暂存篮移除 %1").arg(shelfRow.modelData.name)
                 Accessible.onPressAction: ShelfStore.removeAt(shelfRow.index)
 
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: removeShelfMouse.containsMouse ? Theme.hover : "transparent"
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                }
+
                 Glyph {
                     anchors.centerIn: parent
                     width: 9
                     height: 9
                     kind: "close"
                     dpr: shelf.dpr
-                    tint: Theme.inkTertiary
+                    tint: removeShelfMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                 }
+
+                ToolTip { text: qsTr("移除") }
 
                 MouseArea {
                     id: removeShelfMouse
@@ -378,30 +417,50 @@ Item {
             property bool actionEnabled: true
             signal clicked()
 
+            readonly property bool pressed: btnMouse.pressed && btn.actionEnabled
+
             width: (parent.width - 12) / 4
             height: 24
-            opacity: btn.actionEnabled ? 1 : 0.4
+            opacity: btn.actionEnabled ? 1 : 0.38
+
+            activeFocusOnTab: btn.actionEnabled || btn.activeFocus
+            Keys.onReturnPressed: if (btn.actionEnabled) { btnRipple.pulse(); btn.clicked() }
+            Keys.onSpacePressed: if (btn.actionEnabled) { btnRipple.pulse(); btn.clicked() }
 
             Accessible.role: Accessible.Button
             Accessible.name: btn.label
             Accessible.onPressAction: { if (btn.actionEnabled) btn.clicked() }
 
             Rectangle {
+                id: btnPlate
                 anchors.fill: parent
-                radius: Theme.radiusSm
-                color: btnMouse.containsMouse && btn.actionEnabled
-                    ? Theme.hover : Theme.surface
-                border.width: 1
-                border.color: Theme.hairline
+                radius: btn.pressed ? Theme.radiusButtonPress : height / 2
+                color: btn.pressed ? Theme.accentSoftStrong
+                    : (btnMouse.containsMouse && btn.actionEnabled
+                        ? Theme.accentSoft : Theme.secondaryContainer)
+                border.width: btn.activeFocus ? 2 : 0
+                border.color: Theme.accent
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: btnRipple; radius: btnPlate.radius }
             }
 
             Text {
                 anchors.centerIn: parent
-                width: parent.width - 4
+                width: parent.width - 6
                 horizontalAlignment: Text.AlignHCenter
                 text: btn.label
-                color: Theme.inkSecondary
+                color: Theme.inkOnSecondaryContainer
                 font.pixelSize: Theme.typeMicro
+                font.weight: Theme.weightStrong
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
             }
@@ -413,6 +472,9 @@ Item {
                 enabled: btn.actionEnabled
                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 Accessible.ignored: true
+                onPressed: function (mouse) { if (btn.actionEnabled) btnRipple.burst(mouse.x, mouse.y) }
+                onReleased: btnRipple.release()
+                onCanceled: btnRipple.release()
                 onClicked: btn.clicked()
             }
         }

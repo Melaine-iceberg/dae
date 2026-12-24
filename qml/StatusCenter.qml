@@ -216,19 +216,37 @@ Item {
                 spacing: 4
 
                 Item {
-                    width: 64
+                    id: clearHistoryBtn
+                    width: 68
                     height: Theme.controlMd
+
+                    activeFocusOnTab: list.count > 0 || clearHistoryBtn.activeFocus
+                    Keys.onReturnPressed: { clearHistoryRipple.pulse(); Workspace.clearOperationHistory() }
+                    Keys.onSpacePressed: { clearHistoryRipple.pulse(); Workspace.clearOperationHistory() }
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("清除记录")
                     Accessible.onPressAction: Workspace.clearOperationHistory()
 
                     Rectangle {
+                        id: clearHistoryPlate
                         anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: clearMouse.containsMouse
-                            ? Qt.rgba(Theme.accent.r, Theme.accent.g,
-                                      Theme.accent.b, 0.08) : "transparent"
+                        radius: clearMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: clearMouse.pressed ? Theme.accentSoftStrong
+                            : (clearMouse.containsMouse ? Theme.accentSoft : "transparent")
+                        border.width: clearHistoryBtn.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: clearHistoryRipple; radius: clearHistoryPlate.radius }
                     }
 
                     Text {
@@ -236,6 +254,7 @@ Item {
                         text: qsTr("清除记录")
                         color: clearMouse.containsMouse ? Theme.accent : root.mutedColor
                         font.pixelSize: Theme.typeMicro
+                        font.weight: clearMouse.containsMouse ? Theme.weightStrong : Font.Normal
                         textFormat: Text.PlainText
                     }
 
@@ -243,22 +262,46 @@ Item {
                         id: clearMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { clearHistoryRipple.burst(mouse.x, mouse.y) }
+                        onReleased: clearHistoryRipple.release()
+                        onCanceled: clearHistoryRipple.release()
                         onClicked: Workspace.clearOperationHistory()
                     }
                 }
 
                 Item {
+                    id: closeStatusBtn
                     width: Theme.controlMd
                     height: Theme.controlMd
+
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: { closeStatusRipple.pulse(); root.close() }
+                    Keys.onSpacePressed: { closeStatusRipple.pulse(); root.close() }
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("关闭")
                     Accessible.onPressAction: root.close()
 
                     Rectangle {
+                        id: closeStatusPlate
                         anchors.fill: parent
-                        radius: Theme.radiusFull
-                        color: closeMouse.containsMouse ? Theme.hover : "transparent"
+                        radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: closeMouse.pressed ? Theme.ripple
+                            : (closeMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: closeStatusBtn.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: closeStatusRipple; radius: closeStatusPlate.radius }
                     }
 
                     Glyph {
@@ -269,10 +312,16 @@ Item {
                         tint: closeMouse.containsMouse ? root.textColor : root.faintColor
                     }
 
+                    ToolTip { text: qsTr("关闭 (Esc)") }
+
                     MouseArea {
                         id: closeMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { closeStatusRipple.burst(mouse.x, mouse.y) }
+                        onReleased: closeStatusRipple.release()
+                        onCanceled: closeStatusRipple.release()
                         onClicked: root.close()
                     }
                 }
@@ -316,6 +365,11 @@ Item {
                 height: content.height + 14
                 radius: Theme.radiusMd
                 color: rowHover.hovered ? Theme.hover : "transparent"
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
 
                 HoverHandler { id: rowHover }
 
@@ -375,7 +429,7 @@ Item {
 
                     Item {
                         id: elevate
-                        width: 56
+                        width: 62
                         height: Theme.controlSm
                         // Only a failed copy or move on a platform that can
                         // raise a separate process; the row's retry payload is
@@ -387,11 +441,22 @@ Item {
                         Accessible.name: qsTr("以管理员身份重试")
                         Accessible.onPressAction: Workspace.elevateOperation(recordRow.recordId)
 
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: height / 2
+                            color: elevateMouse.containsMouse ? Theme.accentSoft : "transparent"
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                        }
+
                         Text {
                             anchors.centerIn: parent
                             text: qsTr("提权重试")
                             color: elevateMouse.containsMouse ? Theme.accent : root.mutedColor
                             font.pixelSize: Theme.typeMicro
+                            font.weight: elevateMouse.containsMouse ? Theme.weightStrong : Font.Normal
                             textFormat: Text.PlainText
                         }
 
@@ -399,13 +464,14 @@ Item {
                             id: elevateMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: Workspace.elevateOperation(recordRow.recordId)
                         }
                     }
 
                     Item {
                         id: retry
-                        width: 44
+                        width: 48
                         height: Theme.controlSm
                         // A cancelled copy is continued, not retried: the
                         // record carries `resume`, so the action merges into
@@ -418,11 +484,22 @@ Item {
                         Accessible.name: recordRow.status === "cancelled" ? qsTr("继续") : qsTr("重试")
                         Accessible.onPressAction: Workspace.retryOperation(recordRow.recordId)
 
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: height / 2
+                            color: retryMouse.containsMouse ? Theme.accentSoft : "transparent"
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                        }
+
                         Text {
                             anchors.centerIn: parent
                             text: recordRow.status === "cancelled" ? qsTr("继续") : qsTr("重试")
                             color: retryMouse.containsMouse ? Theme.accent : root.mutedColor
                             font.pixelSize: Theme.typeMicro
+                            font.weight: retryMouse.containsMouse ? Theme.weightStrong : Font.Normal
                             textFormat: Text.PlainText
                         }
 
@@ -430,6 +507,7 @@ Item {
                             id: retryMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: Workspace.retryOperation(recordRow.recordId)
                         }
                     }
