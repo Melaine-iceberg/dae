@@ -492,7 +492,7 @@ FocusScope {
                     spacing: 8
 
                     Rectangle {
-                        width: 66
+                        width: Math.max(66, openCancelLabel.implicitWidth + 24)
                         height: Theme.controlMd
                         radius: Theme.radiusSm
                         color: cancelMouse.containsMouse
@@ -502,6 +502,7 @@ FocusScope {
                         border.color: root.hairline
 
                         Text {
+                            id: openCancelLabel
                             anchors.centerIn: parent
                             text: qsTr("取消")
                             color: root.mutedColor
@@ -519,13 +520,14 @@ FocusScope {
                     }
 
                     Rectangle {
-                        width: 76
+                        width: Math.max(76, openSubmitLabel.implicitWidth + 24)
                         height: Theme.controlMd
                         radius: Theme.radiusSm
                         opacity: root.selectedId === "" || root.opening ? 0.45 : 1
                         color: root.accent
 
                         Text {
+                            id: openSubmitLabel
                             anchors.centerIn: parent
                             text: root.opening ? qsTr("正在打开…") : qsTr("打开")
                             color: Theme.inkOnAccent

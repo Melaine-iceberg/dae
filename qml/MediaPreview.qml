@@ -338,7 +338,7 @@ Item {
                     anchors.centerIn: parent
                     text: root.nativeWidth > 0 && root.nativeHeight > 0
                         ? (root.nativeWidth + " × " + root.nativeHeight
-                            + (root.isHdr ? " · HDR" : (root.enhanceActive ? " · 锐化" : "")))
+                            + (root.isHdr ? " · HDR" : (root.enhanceActive ? qsTr(" · 锐化") : "")))
                         : (qsTr("封面 ") + poster.implicitWidth + " × " + poster.implicitHeight)
                     color: "#f0f3f8"
                     font.family: Theme.monoFamily

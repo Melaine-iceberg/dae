@@ -30,15 +30,15 @@ Item {
     signal clearRequested()
 
     readonly property bool isTrash: bar.mode === "trash"
-    readonly property bool compactIcons: bar.availableWidth < 560
+    readonly property bool compactIcons: bar.availableWidth < 520
 
     readonly property int layoutTier: {
         const room = bar.availableWidth - 180
-        if (room >= 760)
+        if (room >= 840)
             return 3
-        if (room >= 560)
+        if (room >= 700)
             return 2
-        if (room >= 400)
+        if (room >= 560)
             return 1
         return 0
     }
@@ -127,6 +127,7 @@ Item {
         id: plate
         anchors.fill: parent
         radius: Theme.radiusToolbarFloat
+        clip: true
         color: Theme.dark
             ? Qt.rgba(Theme.surfaceContainerHigh.r, Theme.surfaceContainerHigh.g,
                       Theme.surfaceContainerHigh.b, 0.94)

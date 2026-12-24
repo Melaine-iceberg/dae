@@ -311,7 +311,7 @@ FocusScope {
                                 }
 
                                 Rectangle {
-                                    width: 50
+                                    width: Math.max(50, updateBtnLabel.implicitWidth + 16)
                                     height: 26
                                     radius: Theme.radiusSm
                                     color: updateMouse.containsMouse ? Theme.surface : "transparent"
@@ -319,6 +319,7 @@ FocusScope {
                                     border.color: root.hairline
 
                                     Text {
+                                        id: updateBtnLabel
                                         anchors.centerIn: parent
                                         text: qsTr("更新")
                                         color: root.textColor
@@ -339,7 +340,7 @@ FocusScope {
                                 }
 
                                 Rectangle {
-                                    width: 50
+                                    width: Math.max(50, renBtnLabel.implicitWidth + 16)
                                     height: 26
                                     radius: Theme.radiusSm
                                     color: renMouse.containsMouse ? Theme.surface : "transparent"
@@ -347,6 +348,7 @@ FocusScope {
                                     border.color: root.hairline
 
                                     Text {
+                                        id: renBtnLabel
                                         anchors.centerIn: parent
                                         text: qsTr("改名")
                                         color: root.mutedColor
@@ -364,7 +366,7 @@ FocusScope {
                                 }
 
                                 Rectangle {
-                                    width: 44
+                                    width: Math.max(44, delBtnLabel.implicitWidth + 16)
                                     height: 26
                                     radius: Theme.radiusSm
                                     color: delMouse.containsMouse ? Theme.hover : "transparent"
@@ -372,6 +374,7 @@ FocusScope {
                                     border.color: Theme.danger
 
                                     Text {
+                                        id: delBtnLabel
                                         anchors.centerIn: parent
                                         text: qsTr("删除")
                                         color: Theme.danger

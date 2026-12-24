@@ -1224,6 +1224,14 @@
         <source>对比左右目录差异</source>
         <translation>Сравнить левую и правую папки</translation>
     </message>
+    <message>
+        <source>放大图标</source>
+        <translation>Увеличить значки</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>Уменьшить значки</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1616,6 +1624,14 @@
         <location filename="../DisplayMenu.qml"/>
         <source>树形展开列表（折叠三角）</source>
         <translation>Дерево в списке (разворачиваемые папки)</translation>
+    </message>
+    <message>
+        <source>减小图标</source>
+        <translation>Уменьшить значки</translation>
+    </message>
+    <message>
+        <source>增大图标</source>
+        <translation>Увеличить значки</translation>
     </message>
 </context>
 <context>
@@ -2191,6 +2207,50 @@
         <location filename="../FileList.qml" line="3896"/>
         <source>%1 项</source>
         <translation>%1 элементов</translation>
+    </message>
+    <message>
+        <source>Alt+左右方向键调整列宽</source>
+        <translation>Alt+Влево/Вправо для изменения ширины столбца</translation>
+    </message>
+    <message>
+        <source>不能放到子文件夹中</source>
+        <translation>Нельзя переместить папку в её собственную подпапку</translation>
+    </message>
+    <message>
+        <source>不能放到自身</source>
+        <translation>Нельзя переместить элемент сам в себя</translation>
+    </message>
+    <message>
+        <source>不能放在这里</source>
+        <translation>Нельзя поместить сюда</translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation>Выбрать всё</translation>
+    </message>
+    <message>
+        <source>全选 (Ctrl+A)</source>
+        <translation>Выбрать всё (Ctrl+A)</translation>
+    </message>
+    <message>
+        <source>取消全选</source>
+        <translation>Снять выделение</translation>
+    </message>
+    <message>
+        <source>已在该文件夹中</source>
+        <translation>Уже в этой папке</translation>
+    </message>
+    <message>
+        <source>搜索结果不支持拖放</source>
+        <translation>Перетаскивание не поддерживается в результатах поиска</translation>
+    </message>
+    <message>
+        <source>无法识别拖入的项目</source>
+        <translation>Не удалось распознать перетащенные элементы</translation>
+    </message>
+    <message>
+        <source>这里没有可放置的文件夹</source>
+        <translation>Здесь нет папки для перемещения</translation>
     </message>
 </context>
 <context>
@@ -4476,6 +4536,118 @@
         <source>已定位到目标位置</source>
         <translation>Открыто расположение цели</translation>
     </message>
+    <message>
+        <source>仅左侧 %1 · 仅右侧 %2 · 较新 %3 · 不同哈希 %4</source>
+        <translation>Только слева %1 · Только справа %2 · Новее %3 · Разный хеш %4</translation>
+    </message>
+    <message>
+        <source>仅支持对本地目录执行空间占用分析。</source>
+        <translation>Анализ дискового пространства доступен только для локальных папок.</translation>
+    </message>
+    <message>
+        <source>保存工作区失败：%1</source>
+        <translation>Не удалось сохранить рабочую область: %1</translation>
+    </message>
+    <message>
+        <source>密码不正确，请重新输入。</source>
+        <translation>Неверный пароль. Попробуйте снова.</translation>
+    </message>
+    <message>
+        <source>尚未生成外部清单文件</source>
+        <translation>Внешний файл манифеста ещё не создан</translation>
+    </message>
+    <message>
+        <source>已写入 %1</source>
+        <translation>Записано: %1</translation>
+    </message>
+    <message>
+        <source>已取消扫描</source>
+        <translation>Сканирование отменено</translation>
+    </message>
+    <message>
+        <source>已取消校验</source>
+        <translation>Проверка отменена</translation>
+    </message>
+    <message>
+        <source>已将 %1 个重复文件替换为硬链接，释放 %2</source>
+        <translation>%1 дубликат(ов) заменено жёсткими ссылками, освобождено %2</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件，未发现重复项</source>
+        <translation>Просканировано файлов: %1, дубликаты не найдены</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件：%2 组共 %3 个重复副本（可释放 %4）</source>
+        <translation>Просканировано файлов: %1 — групп: %2, дубликатов: %3 (можно освободить %4)</translation>
+    </message>
+    <message>
+        <source>已生成 %1（共 %2 个文件）</source>
+        <translation>Создан %1 (файлов: %2)</translation>
+    </message>
+    <message>
+        <source>无法删除“%1”：%2</source>
+        <translation>Не удалось удалить «%1»: %2</translation>
+    </message>
+    <message>
+        <source>无法将“%1”移入回收站：%2</source>
+        <translation>Не удалось переместить «%1» в корзину: %2</translation>
+    </message>
+    <message>
+        <source>无法编码解析结果</source>
+        <translation>Не удалось закодировать результат анализа</translation>
+    </message>
+    <message>
+        <source>未找到指定工作区。</source>
+        <translation>Рабочая область не найдена.</translation>
+    </message>
+    <message>
+        <source>未指定要扫描的本地文件夹</source>
+        <translation>Не указана локальная папка для сканирования</translation>
+    </message>
+    <message>
+        <source>未选中需要替换的重复副本</source>
+        <translation>Не выбраны дубликаты для замены</translation>
+    </message>
+    <message>
+        <source>校验通过：%1 / %2 个文件完整无误</source>
+        <translation>Проверка пройдена: %1 / %2 файлов целы</translation>
+    </message>
+    <message>
+        <source>正在对比两栏目录与文件内容哈希…</source>
+        <translation>Сравнение папок и хешей файлов…</translation>
+    </message>
+    <message>
+        <source>正在快速对比两栏目录…</source>
+        <translation>Сравнение папок…</translation>
+    </message>
+    <message>
+        <source>正在校验…</source>
+        <translation>Проверка…</translation>
+    </message>
+    <message>
+        <source>正在计算并写入校验清单…</source>
+        <translation>Вычисление и запись списка контрольных сумм…</translation>
+    </message>
+    <message>
+        <source>此压缩包已加密，请输入密码以浏览内容。</source>
+        <translation>Этот архив зашифрован. Введите пароль для просмотра содержимого.</translation>
+    </message>
+    <message>
+        <source>硬链接操作参数无效</source>
+        <translation>Недопустимые параметры операции жёсткой ссылки</translation>
+    </message>
+    <message>
+        <source>通过 %1 · 不匹配 %2 · 缺失 %3 · 错误 %4（共 %5）</source>
+        <translation>Совпало %1 · Не совпало %2 · Отсутствует %3 · Ошибок %4 (Всего %5)</translation>
+    </message>
+    <message>
+        <source>预设名称不能为空</source>
+        <translation>Имя пресета не может быть пустым</translation>
+    </message>
+    <message>
+        <source>预设数据格式无效</source>
+        <translation>Неверный формат данных пресета</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4536,6 +4708,26 @@
         <source>编辑路径</source>
         <translation>Редактировать путь</translation>
     </message>
+    <message>
+        <source>内容</source>
+        <translation>Содержимое</translation>
+    </message>
+    <message>
+        <source>切换到内容搜索</source>
+        <translation>Перейти к поиску по содержимому</translation>
+    </message>
+    <message>
+        <source>切换到文件名搜索</source>
+        <translation>Перейти к поиску по имени файла</translation>
+    </message>
+    <message>
+        <source>文件名</source>
+        <translation>Имя файла</translation>
+    </message>
+    <message>
+        <source>退出搜索</source>
+        <translation>Выйти из поиска</translation>
+    </message>
 </context>
 <context>
     <name>MediaPreview</name>
@@ -4586,6 +4778,10 @@
         <location filename="../MediaPreview.qml" line="389"/>
         <source>取消静音</source>
         <translation>Включить звук</translation>
+    </message>
+    <message>
+        <source> · 锐化</source>
+        <translation> · Резкость</translation>
     </message>
 </context>
 <context>
@@ -7909,6 +8105,42 @@
         <source>遵循设备强调色</source>
         <translation>Следовать акцентному цвету устройства</translation>
     </message>
+    <message>
+        <source>VS Code 打开</source>
+        <translation>Открыть в VS Code</translation>
+    </message>
+    <message>
+        <source>减小终端字号</source>
+        <translation>Уменьшить шрифт терминала</translation>
+    </message>
+    <message>
+        <source>增大终端字号</source>
+        <translation>Увеличить шрифт терминала</translation>
+    </message>
+    <message>
+        <source>恢复默认值</source>
+        <translation>Сбросить по умолчанию</translation>
+    </message>
+    <message>
+        <source>放大图标</source>
+        <translation>Увеличить значки</translation>
+    </message>
+    <message>
+        <source>查看 Git 状态</source>
+        <translation>Показать состояние Git</translation>
+    </message>
+    <message>
+        <source>用 Code 编辑</source>
+        <translation>Открыть в Code</translation>
+    </message>
+    <message>
+        <source>终端字号</source>
+        <translation>Размер шрифта терминала</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>Уменьшить значки</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -7971,6 +8203,10 @@
         <location filename="../ShelfPanel.qml"/>
         <source>重命名</source>
         <translation>Переименовать</translation>
+    </message>
+    <message>
+        <source>从暂存篮移除</source>
+        <translation>Убрать с полки</translation>
     </message>
 </context>
 <context>
@@ -9733,6 +9969,30 @@
         <source>更改会立即生效</source>
         <translation>Изменения применяются сразу</translation>
     </message>
+    <message>
+        <source>分栏视图</source>
+        <translation>Столбцы</translation>
+    </message>
+    <message>
+        <source>列表视图</source>
+        <translation>Список</translation>
+    </message>
+    <message>
+        <source>展开侧栏</source>
+        <translation>Развернуть боковую панель</translation>
+    </message>
+    <message>
+        <source>收起侧栏</source>
+        <translation>Свернуть боковую панель</translation>
+    </message>
+    <message>
+        <source>网格视图</source>
+        <translation>Сетка</translation>
+    </message>
+    <message>
+        <source>连接网络存储…</source>
+        <translation>Подключить сетевое хранилище…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9937,6 +10197,18 @@
         <location filename="../Sidebar.qml" line="161"/>
         <source>未连接</source>
         <translation>Отключено</translation>
+    </message>
+    <message>
+        <source>从侧栏隐藏</source>
+        <translation>Скрыть с боковой панели</translation>
+    </message>
+    <message>
+        <source>取消固定</source>
+        <translation>Открепить</translation>
+    </message>
+    <message>
+        <source>弹出</source>
+        <translation>Извлечь</translation>
     </message>
 </context>
 <context>
@@ -10314,6 +10586,10 @@
         <source>，%1</source>
         <translation>, %1</translation>
     </message>
+    <message>
+        <source>查看传输队列</source>
+        <translation>Открыть очередь передач</translation>
+    </message>
 </context>
 <context>
     <name>TransferConflictDialog</name>
@@ -10471,6 +10747,22 @@
         <source>准备中</source>
         <translation>Подготовка</translation>
     </message>
+    <message>
+        <source>传输限速 (MB/s)</source>
+        <translation>Лимит скорости (МБ/с)</translation>
+    </message>
+    <message>
+        <source>提高限速</source>
+        <translation>Увеличить лимит</translation>
+    </message>
+    <message>
+        <source>自定义 (MB/s · 0 不限速)</source>
+        <translation>Свой (МБ/с · 0 — без лимита)</translation>
+    </message>
+    <message>
+        <source>降低限速</source>
+        <translation>Уменьшить лимит</translation>
+    </message>
 </context>
 <context>
     <name>TrashView</name>
@@ -10593,6 +10885,10 @@
         <location filename="../TrashView.qml"/>
         <source>选择此行</source>
         <translation>Выбрать строку</translation>
+    </message>
+    <message>
+        <source>清空回收站…</source>
+        <translation>Очистить корзину…</translation>
     </message>
 </context>
 <context>
@@ -11195,6 +11491,137 @@
         <location filename="../QuickPreview.qml" line="75"/>
         <source>快速预览</source>
         <translation>Быстрый предпросмотр</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>上一项 (←)</source>
+        <translation>Предыдущий (←)</translation>
+    </message>
+    <message>
+        <source>下一项 (→)</source>
+        <translation>Следующий (→)</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>Открыть</translation>
+    </message>
+</context>
+<context>
+    <name>FloatingActionBar</name>
+    <message>
+        <source>删除</source>
+        <translation>Удалить</translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation>Вырезать</translation>
+    </message>
+    <message>
+        <source>压缩</source>
+        <translation>Сжать</translation>
+    </message>
+    <message>
+        <source>取消选择（已选 %1 项）</source>
+        <translation>Снять выделение (выбрано: %1)</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>Копировать</translation>
+    </message>
+    <message>
+        <source>已选 %1</source>
+        <translation>Выбрано: %1</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>Открыть</translation>
+    </message>
+    <message>
+        <source>批量重命名</source>
+        <translation>Пакетное переименование</translation>
+    </message>
+    <message>
+        <source>暂存</source>
+        <translation>Полка</translation>
+    </message>
+    <message>
+        <source>更多</source>
+        <translation>Ещё</translation>
+    </message>
+    <message>
+        <source>标签</source>
+        <translation>Теги</translation>
+    </message>
+    <message>
+        <source>比较哈希</source>
+        <translation>Сравнить хеши</translation>
+    </message>
+    <message>
+        <source>永久删除</source>
+        <translation>Удалить навсегда</translation>
+    </message>
+    <message>
+        <source>清空选区 (Esc)</source>
+        <translation>Очистить выбор (Esc)</translation>
+    </message>
+    <message>
+        <source>移动到…</source>
+        <translation>Переместить в…</translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation>Вставить</translation>
+    </message>
+    <message>
+        <source>还原</source>
+        <translation>Восстановить</translation>
+    </message>
+    <message>
+        <source>重命名</source>
+        <translation>Переименовать</translation>
+    </message>
+</context>
+<context>
+    <name>M3Button</name>
+    <message>
+        <source>不可撤销</source>
+        <translation>Нельзя отменить</translation>
+    </message>
+</context>
+<context>
+    <name>M3SplitButton</name>
+    <message>
+        <source>新建</source>
+        <translation>Создать</translation>
+    </message>
+    <message>
+        <source>新建文件夹 (Ctrl+Shift+N)</source>
+        <translation>Новая папка (Ctrl+Shift+N)</translation>
+    </message>
+    <message>
+        <source>更多新建选项</source>
+        <translation>Другие варианты создания</translation>
+    </message>
+</context>
+<context>
+    <name>M3TextField</name>
+    <message>
+        <source>清除</source>
+        <translation>Очистить</translation>
+    </message>
+</context>
+<context>
+    <name>ScrollField</name>
+    <message>
+        <source>左右方向键调整，点选中值可输入</source>
+        <translation>Настраивайте клавишами Влево/Вправо или нажмите на значение для ввода</translation>
+    </message>
+    <message>
+        <source>数值</source>
+        <translation>Значение</translation>
     </message>
 </context>
 </TS>

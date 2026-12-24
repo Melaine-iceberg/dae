@@ -447,7 +447,7 @@ Item {
                     id: branchInput
                     x: 8
                     y: 5
-                    width: parent.width - 16 - 60
+                    width: parent.width - 16 - createBtn.width - 8
                     fieldHeight: Theme.controlSm
                     mono: true
                     placeholder: qsTr("分支名称")
@@ -462,9 +462,9 @@ Item {
                 Rectangle {
                     id: createBtn
                     readonly property bool canCreate: !root.createPending && branchInput.text.trim() !== ""
-                    x: parent.width - 8 - 52
+                    x: parent.width - 8 - width
                     y: 5
-                    width: 52
+                    width: Math.max(52, createBtnLabel.implicitWidth + 18)
                     height: Theme.controlSm
                     radius: createBtnMouse.pressed && canCreate ? Theme.radiusButtonPress : height / 2
                     color: canCreate
@@ -489,6 +489,7 @@ Item {
                     }
 
                     Text {
+                        id: createBtnLabel
                         anchors.centerIn: parent
                         text: root.createPending ? qsTr("创建中…") : qsTr("创建")
                         color: createBtn.canCreate ? Theme.inkOnAccent : Theme.inkSecondary

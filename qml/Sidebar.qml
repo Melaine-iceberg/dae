@@ -600,8 +600,9 @@ Item {
             readonly property bool isAction: row.kind === "addConnection"
                 || row.kind === "addCloud"
                 || row.kind === "restorePlaces"
+            readonly property bool isHint: row.kind === "favoriteHint"
             readonly property bool builtInName: row.isAction
-                || row.kind === "favoriteHint"
+                || row.isHint
                 || row.icon === "home" || row.icon === "desktop"
                 || row.icon === "documents" || row.icon === "downloads"
                 || row.icon === "pictures" || row.icon === "music"
@@ -665,7 +666,8 @@ Item {
             /// A sidebar row is a destination: the name is what the reader says,
             /// the kind is where it goes, and the current row is the selected
             /// one. The volume's tree below it is a separate list of rows.
-            Accessible.role: row.isAction ? Accessible.Button : Accessible.ListItem
+            Accessible.role: row.isHint ? Accessible.StaticText
+                : (row.isAction ? Accessible.Button : Accessible.ListItem)
             /// Built-in places travel as their model names ("Home", "Desktop",
             /// …); `rowLabel` is the one table that localizes them.
             Accessible.name: row.builtInName ? root.rowLabel(row.name) : root.volumeTitle(row)
@@ -675,9 +677,9 @@ Item {
                      ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
                      : root.stateLabel(row.volumeState))
                 : row.detail
-            Accessible.selectable: !row.isAction
-            Accessible.selected: row.focused
-            Accessible.onPressAction: row.activate()
+            Accessible.selectable: !row.isAction && !row.isHint
+            Accessible.selected: row.focused && !row.isHint
+            Accessible.onPressAction: { if (!row.isHint) row.activate() }
 
             /// The one place a row turns into a destination, so the pointer and
             /// a reader's press cannot disagree about what it opens.
@@ -727,9 +729,10 @@ Item {
                     /// M3 Navigation Drawer pill (`secondaryContainer`) for the
                     /// active destination, smooth state layer and ink ripple.
                     color: row.armed ? Theme.accentSoft
+                        : row.isHint ? "transparent"
                         : row.focused ? Theme.selection
                         : (rowMouse.containsMouse ? Theme.hover : "transparent")
-                    border.width: row.cursor && !row.armed ? 2 : 0
+                    border.width: !row.isHint && row.cursor && !row.armed ? 2 : 0
                     border.color: Theme.accent
 
                     Behavior on color {
@@ -834,8 +837,8 @@ Item {
                         : detailText.x) - x - 6)
                     verticalAlignment: Text.AlignVCenter
                     text: row.builtInName ? root.rowLabel(row.name) : root.volumeTitle(row)
-                    color: row.kind === "favoriteHint" && root.favoriteDropActive
-                        ? Theme.accent
+                    color: row.isHint
+                        ? (root.favoriteDropActive ? Theme.accent : Theme.inkTertiary)
                         : row.focused && !row.armed ? Theme.selectionInk
                         : (row.lit ? Theme.ink : Theme.inkSecondary)
                     font.pixelSize: Theme.typeRow
@@ -1013,11 +1016,11 @@ Item {
                     id: rowMouse
 
                     anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: !row.isHint
+                    cursorShape: row.isHint ? Qt.ArrowCursor : Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onPressed: function (event) {
-                        if (event.button === Qt.LeftButton) {
+                        if (!row.isHint && event.button === Qt.LeftButton) {
                             const pt = plate.mapFromItem(rowMouse, event.x, event.y)
                             sidebarRowRipple.burst(pt.x, pt.y)
                         }
@@ -1025,6 +1028,8 @@ Item {
                     onReleased: sidebarRowRipple.release()
                     onCanceled: sidebarRowRipple.release()
                     onClicked: function (event) {
+                        if (row.isHint)
+                            return
                         // The keyboard cursor follows the pointer, so tabbing
                         // back into the column resumes where the mouse left it.
                         list.currentIndex = row.index
@@ -1308,6 +1313,7 @@ Item {
                 height: Theme.densityRow(Theme.rowDefault)
 
                 readonly property bool hovered: savedMouse.containsMouse
+                    || savedRemoveMouse.containsMouse || savedRemove.activeFocus
 
                 Accessible.role: Accessible.Button
                 Accessible.name: savedRow.modelData.name
@@ -1372,6 +1378,11 @@ Item {
                     Accessible.name: qsTr("删除保存的搜索“%1”").arg(savedRow.modelData.name)
                     Accessible.onPressAction: root.savedSearchRemoveRequested(
                         savedRow.modelData.id)
+                    activeFocusOnTab: savedRow.hovered
+                    Keys.onReturnPressed: root.savedSearchRemoveRequested(
+                        savedRow.modelData.id)
+                    Keys.onSpacePressed: root.savedSearchRemoveRequested(
+                        savedRow.modelData.id)
 
                     Glyph {
                         anchors.centerIn: parent
@@ -1379,11 +1390,13 @@ Item {
                         height: 9
                         kind: "close"
                         dpr: root.dpr
-                        tint: Theme.inkTertiary
+                        tint: savedRemoveMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                     }
 
                     MouseArea {
+                        id: savedRemoveMouse
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.savedSearchRemoveRequested(savedRow.modelData.id)
                     }

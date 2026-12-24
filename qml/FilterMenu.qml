@@ -230,6 +230,7 @@ Menu {
             implicitHeight: root.active ? 34 : 0
 
             Rectangle {
+                visible: root.active
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top

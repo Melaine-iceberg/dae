@@ -31,7 +31,9 @@ Dialog {
         root.danger = isDanger === true
         // A destructive question has to be answered, not clicked away.
         root.closeOnScrim = !root.danger
-        root.focusIndex = 1
+        // Destructive prompts default focus to Cancel so an accidental Enter
+        // cannot trigger permanent deletion.
+        root.focusIndex = root.danger ? 0 : 1
         root.show()
     }
 
@@ -57,7 +59,7 @@ Dialog {
 
     customTabHandler: true
     onCancelRequested: root.cancel()
-    onReturnPressed: root.confirm()
+    onReturnPressed: root.focusIndex === 0 ? root.cancel() : root.confirm()
     onTabRequested: root.cycleFocus()
 
     Text {

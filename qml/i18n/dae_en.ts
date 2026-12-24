@@ -4827,6 +4827,10 @@
         <source>取消静音</source>
         <translation>Unmute</translation>
     </message>
+    <message>
+        <source> · 锐化</source>
+        <translation> · Sharp</translation>
+    </message>
 </context>
 <context>
     <name>MenuList</name>

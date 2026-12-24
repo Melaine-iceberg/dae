@@ -244,6 +244,18 @@ Item {
 
                             InkRipple { id: undoRipple; radius: undoBtn.radius }
 
+                            border.width: undoBtn.activeFocus ? 2 : 0
+                            border.color: Theme.primary
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: {
+                                root.dismiss(slot.uid)
+                                root.undoRequested()
+                            }
+                            Keys.onSpacePressed: {
+                                root.dismiss(slot.uid)
+                                root.undoRequested()
+                            }
+
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("撤销")
                             Accessible.onPressAction: {
@@ -282,9 +294,13 @@ Item {
                         }
 
                         Item {
+                            id: closeToastBtn
                             width: slot.closeSize
                             height: Theme.controlXs
                             anchors.verticalCenter: parent.verticalCenter
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: root.dismiss(slot.uid)
+                            Keys.onSpacePressed: root.dismiss(slot.uid)
 
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("关闭提示")
@@ -294,6 +310,8 @@ Item {
                                 anchors.fill: parent
                                 radius: Theme.radiusFull
                                 color: closeMouse.containsMouse ? Theme.hover : "transparent"
+                                border.width: closeToastBtn.activeFocus ? 2 : 0
+                                border.color: Theme.primary
                             }
 
                             Glyph {

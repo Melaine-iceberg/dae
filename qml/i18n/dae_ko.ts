@@ -1224,6 +1224,14 @@
         <source>对比左右目录差异</source>
         <translation>왼쪽 및 오른쪽 디렉터리 비교</translation>
     </message>
+    <message>
+        <source>放大图标</source>
+        <translation>아이콘 확대</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>아이콘 축소</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1616,6 +1624,14 @@
         <location filename="../DisplayMenu.qml"/>
         <source>树形展开列表（折叠三角）</source>
         <translation>목록 내 트리 (펼칠 수 있는 폴더)</translation>
+    </message>
+    <message>
+        <source>减小图标</source>
+        <translation>아이콘 축소</translation>
+    </message>
+    <message>
+        <source>增大图标</source>
+        <translation>아이콘 확대</translation>
     </message>
 </context>
 <context>
@@ -2191,6 +2207,50 @@
         <location filename="../FileList.qml" line="3896"/>
         <source>%1 项</source>
         <translation>%1개 항목</translation>
+    </message>
+    <message>
+        <source>Alt+左右方向键调整列宽</source>
+        <translation>Alt+좌우 방향키로 열 너비 조정</translation>
+    </message>
+    <message>
+        <source>不能放到子文件夹中</source>
+        <translation>하위 폴더에는 놓을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>不能放到自身</source>
+        <translation>자기 자신에게는 놓을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>不能放在这里</source>
+        <translation>여기에 놓을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation>모두 선택</translation>
+    </message>
+    <message>
+        <source>全选 (Ctrl+A)</source>
+        <translation>모두 선택 (Ctrl+A)</translation>
+    </message>
+    <message>
+        <source>取消全选</source>
+        <translation>모두 선택 해제</translation>
+    </message>
+    <message>
+        <source>已在该文件夹中</source>
+        <translation>이미 이 폴더에 있습니다</translation>
+    </message>
+    <message>
+        <source>搜索结果不支持拖放</source>
+        <translation>검색 결과에서는 끌어서 놓기를 지원하지 않습니다</translation>
+    </message>
+    <message>
+        <source>无法识别拖入的项目</source>
+        <translation>끌어온 항목을 인식할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>这里没有可放置的文件夹</source>
+        <translation>여기에 놓을 수 있는 폴더가 없습니다</translation>
     </message>
 </context>
 <context>
@@ -4476,6 +4536,118 @@
         <source>已定位到目标位置</source>
         <translation>대상 위치를 열었습니다</translation>
     </message>
+    <message>
+        <source>仅左侧 %1 · 仅右侧 %2 · 较新 %3 · 不同哈希 %4</source>
+        <translation>왼쪽만 %1 · 오른쪽만 %2 · 최신 %3 · 해시 다름 %4</translation>
+    </message>
+    <message>
+        <source>仅支持对本地目录执行空间占用分析。</source>
+        <translation>공간 분석은 로컬 폴더에서만 사용할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>保存工作区失败：%1</source>
+        <translation>작업 영역을 저장할 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>密码不正确，请重新输入。</source>
+        <translation>비밀번호가 올바르지 않습니다. 다시 입력하세요.</translation>
+    </message>
+    <message>
+        <source>尚未生成外部清单文件</source>
+        <translation>외부 매니페스트 파일이 아직 생성되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>已写入 %1</source>
+        <translation>%1에 기록했습니다</translation>
+    </message>
+    <message>
+        <source>已取消扫描</source>
+        <translation>검색이 취소되었습니다</translation>
+    </message>
+    <message>
+        <source>已取消校验</source>
+        <translation>검증이 취소되었습니다</translation>
+    </message>
+    <message>
+        <source>已将 %1 个重复文件替换为硬链接，释放 %2</source>
+        <translation>중복 파일 %1개를 하드 링크로 교체하여 %2를 확보했습니다</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件，未发现重复项</source>
+        <translation>파일 %1개를 검색했으며 중복 항목이 없습니다</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件：%2 组共 %3 个重复副本（可释放 %4）</source>
+        <translation>파일 %1개 검색: %2개 그룹, 중복 %3개 (%4 확보 가능)</translation>
+    </message>
+    <message>
+        <source>已生成 %1（共 %2 个文件）</source>
+        <translation>%1 생성 완료 (총 %2개 파일)</translation>
+    </message>
+    <message>
+        <source>无法删除“%1”：%2</source>
+        <translation>“%1” 삭제 불가: %2</translation>
+    </message>
+    <message>
+        <source>无法将“%1”移入回收站：%2</source>
+        <translation>“%1”을(를) 휴지통으로 이동할 수 없습니다: %2</translation>
+    </message>
+    <message>
+        <source>无法编码解析结果</source>
+        <translation>분석 결과를 인코딩할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>未找到指定工作区。</source>
+        <translation>지정한 작업 영역을 찾을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>未指定要扫描的本地文件夹</source>
+        <translation>검색할 로컬 폴더가 지정되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>未选中需要替换的重复副本</source>
+        <translation>교체할 중복 파일이 선택되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>校验通过：%1 / %2 个文件完整无误</source>
+        <translation>검증 통과: %1 / %2개 파일 정상</translation>
+    </message>
+    <message>
+        <source>正在对比两栏目录与文件内容哈希…</source>
+        <translation>두 창의 폴더와 파일 해시를 비교하는 중…</translation>
+    </message>
+    <message>
+        <source>正在快速对比两栏目录…</source>
+        <translation>두 창의 폴더를 빠르게 비교하는 중…</translation>
+    </message>
+    <message>
+        <source>正在校验…</source>
+        <translation>검증 중…</translation>
+    </message>
+    <message>
+        <source>正在计算并写入校验清单…</source>
+        <translation>체크섬 목록을 계산하고 기록하는 중…</translation>
+    </message>
+    <message>
+        <source>此压缩包已加密，请输入密码以浏览内容。</source>
+        <translation>이 압축 파일은 암호화되어 있습니다. 내용을 보려면 비밀번호를 입력하세요.</translation>
+    </message>
+    <message>
+        <source>硬链接操作参数无效</source>
+        <translation>하드 링크 작업 매개변수가 잘못되었습니다</translation>
+    </message>
+    <message>
+        <source>通过 %1 · 不匹配 %2 · 缺失 %3 · 错误 %4（共 %5）</source>
+        <translation>일치 %1 · 불일치 %2 · 누락 %3 · 오류 %4 (전체 %5)</translation>
+    </message>
+    <message>
+        <source>预设名称不能为空</source>
+        <translation>프리셋 이름은 비워 둘 수 없습니다</translation>
+    </message>
+    <message>
+        <source>预设数据格式无效</source>
+        <translation>프리셋 데이터 형식이 잘못되었습니다</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4536,6 +4708,26 @@
         <source>编辑路径</source>
         <translation>경로 편집</translation>
     </message>
+    <message>
+        <source>内容</source>
+        <translation>내용</translation>
+    </message>
+    <message>
+        <source>切换到内容搜索</source>
+        <translation>내용 검색으로 전환</translation>
+    </message>
+    <message>
+        <source>切换到文件名搜索</source>
+        <translation>파일 이름 검색으로 전환</translation>
+    </message>
+    <message>
+        <source>文件名</source>
+        <translation>파일 이름</translation>
+    </message>
+    <message>
+        <source>退出搜索</source>
+        <translation>검색 종료</translation>
+    </message>
 </context>
 <context>
     <name>MediaPreview</name>
@@ -4586,6 +4778,10 @@
         <location filename="../MediaPreview.qml" line="389"/>
         <source>取消静音</source>
         <translation>음소거 해제</translation>
+    </message>
+    <message>
+        <source> · 锐化</source>
+        <translation> · 선명하게</translation>
     </message>
 </context>
 <context>
@@ -7909,6 +8105,42 @@
         <source>遵循设备强调色</source>
         <translation>장치 강조색 따르기</translation>
     </message>
+    <message>
+        <source>VS Code 打开</source>
+        <translation>VS Code로 열기</translation>
+    </message>
+    <message>
+        <source>减小终端字号</source>
+        <translation>터미널 글꼴 크기 축소</translation>
+    </message>
+    <message>
+        <source>增大终端字号</source>
+        <translation>터미널 글꼴 크기 확대</translation>
+    </message>
+    <message>
+        <source>恢复默认值</source>
+        <translation>기본값으로 재설정</translation>
+    </message>
+    <message>
+        <source>放大图标</source>
+        <translation>아이콘 확대</translation>
+    </message>
+    <message>
+        <source>查看 Git 状态</source>
+        <translation>Git 상태 보기</translation>
+    </message>
+    <message>
+        <source>用 Code 编辑</source>
+        <translation>Code로 편집</translation>
+    </message>
+    <message>
+        <source>终端字号</source>
+        <translation>터미널 글꼴 크기</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>아이콘 축소</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -7971,6 +8203,10 @@
         <location filename="../ShelfPanel.qml"/>
         <source>重命名</source>
         <translation>이름 바꾸기</translation>
+    </message>
+    <message>
+        <source>从暂存篮移除</source>
+        <translation>보관함에서 제거</translation>
     </message>
 </context>
 <context>
@@ -9733,6 +9969,30 @@
         <source>更改会立即生效</source>
         <translation>변경 사항은 즉시 적용됩니다</translation>
     </message>
+    <message>
+        <source>分栏视图</source>
+        <translation>열 보기</translation>
+    </message>
+    <message>
+        <source>列表视图</source>
+        <translation>목록 보기</translation>
+    </message>
+    <message>
+        <source>展开侧栏</source>
+        <translation>사이드바 펼치기</translation>
+    </message>
+    <message>
+        <source>收起侧栏</source>
+        <translation>사이드바 접기</translation>
+    </message>
+    <message>
+        <source>网格视图</source>
+        <translation>격자 보기</translation>
+    </message>
+    <message>
+        <source>连接网络存储…</source>
+        <translation>네트워크 저장소 연결…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9937,6 +10197,18 @@
         <location filename="../Sidebar.qml" line="161"/>
         <source>未连接</source>
         <translation>연결 끊김</translation>
+    </message>
+    <message>
+        <source>从侧栏隐藏</source>
+        <translation>사이드바에서 숨기기</translation>
+    </message>
+    <message>
+        <source>取消固定</source>
+        <translation>고정 해제</translation>
+    </message>
+    <message>
+        <source>弹出</source>
+        <translation>꺼내기</translation>
     </message>
 </context>
 <context>
@@ -10314,6 +10586,10 @@
         <source>，%1</source>
         <translation>, %1</translation>
     </message>
+    <message>
+        <source>查看传输队列</source>
+        <translation>전송 대기열 보기</translation>
+    </message>
 </context>
 <context>
     <name>TransferConflictDialog</name>
@@ -10471,6 +10747,22 @@
         <source>准备中</source>
         <translation>준비 중</translation>
     </message>
+    <message>
+        <source>传输限速 (MB/s)</source>
+        <translation>전송 속도 제한 (MB/s)</translation>
+    </message>
+    <message>
+        <source>提高限速</source>
+        <translation>속도 제한 높이기</translation>
+    </message>
+    <message>
+        <source>自定义 (MB/s · 0 不限速)</source>
+        <translation>사용자 지정 (MB/s · 0은 무제한)</translation>
+    </message>
+    <message>
+        <source>降低限速</source>
+        <translation>속도 제한 낮추기</translation>
+    </message>
 </context>
 <context>
     <name>TrashView</name>
@@ -10593,6 +10885,10 @@
         <location filename="../TrashView.qml"/>
         <source>选择此行</source>
         <translation>행 선택</translation>
+    </message>
+    <message>
+        <source>清空回收站…</source>
+        <translation>휴지통 비우기…</translation>
     </message>
 </context>
 <context>
@@ -11195,6 +11491,137 @@
         <location filename="../QuickPreview.qml" line="75"/>
         <source>快速预览</source>
         <translation>빠른 미리 보기</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>上一项 (←)</source>
+        <translation>이전 (←)</translation>
+    </message>
+    <message>
+        <source>下一项 (→)</source>
+        <translation>다음 (→)</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>열기</translation>
+    </message>
+</context>
+<context>
+    <name>FloatingActionBar</name>
+    <message>
+        <source>删除</source>
+        <translation>삭제</translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation>잘라내기</translation>
+    </message>
+    <message>
+        <source>压缩</source>
+        <translation>압축</translation>
+    </message>
+    <message>
+        <source>取消选择（已选 %1 项）</source>
+        <translation>선택 해제 (%1개 선택됨)</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>已选 %1</source>
+        <translation>%1개 선택</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>열기</translation>
+    </message>
+    <message>
+        <source>批量重命名</source>
+        <translation>일괄 이름 바꾸기</translation>
+    </message>
+    <message>
+        <source>暂存</source>
+        <translation>보관함</translation>
+    </message>
+    <message>
+        <source>更多</source>
+        <translation>더 보기</translation>
+    </message>
+    <message>
+        <source>标签</source>
+        <translation>태그</translation>
+    </message>
+    <message>
+        <source>比较哈希</source>
+        <translation>해시 비교</translation>
+    </message>
+    <message>
+        <source>永久删除</source>
+        <translation>영구 삭제</translation>
+    </message>
+    <message>
+        <source>清空选区 (Esc)</source>
+        <translation>선택 지우기 (Esc)</translation>
+    </message>
+    <message>
+        <source>移动到…</source>
+        <translation>이동…</translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation>붙여넣기</translation>
+    </message>
+    <message>
+        <source>还原</source>
+        <translation>복원</translation>
+    </message>
+    <message>
+        <source>重命名</source>
+        <translation>이름 바꾸기</translation>
+    </message>
+</context>
+<context>
+    <name>M3Button</name>
+    <message>
+        <source>不可撤销</source>
+        <translation>실행 취소할 수 없음</translation>
+    </message>
+</context>
+<context>
+    <name>M3SplitButton</name>
+    <message>
+        <source>新建</source>
+        <translation>새로 만들기</translation>
+    </message>
+    <message>
+        <source>新建文件夹 (Ctrl+Shift+N)</source>
+        <translation>새 폴더 (Ctrl+Shift+N)</translation>
+    </message>
+    <message>
+        <source>更多新建选项</source>
+        <translation>더 많은 새로 만들기 옵션</translation>
+    </message>
+</context>
+<context>
+    <name>M3TextField</name>
+    <message>
+        <source>清除</source>
+        <translation>지우기</translation>
+    </message>
+</context>
+<context>
+    <name>ScrollField</name>
+    <message>
+        <source>左右方向键调整，点选中值可输入</source>
+        <translation>좌우 방향키로 조정하거나 값을 클릭해 입력</translation>
+    </message>
+    <message>
+        <source>数值</source>
+        <translation>값</translation>
     </message>
 </context>
 </TS>

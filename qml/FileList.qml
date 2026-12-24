@@ -641,6 +641,7 @@ Item {
     property bool keyboardCursor: false
     property string typeAheadBuffer: ""
     property bool instantFilterOpen: false
+    readonly property bool instantFilterVisible: instantFilterBar.visible
 
     function openInstantFilter(seed: string): void {
         if (root.searchModel !== null || root.model === null || root.tab === null)
@@ -2725,7 +2726,7 @@ Item {
                 required property string compareStatus
 
                 readonly property real treeIndent: root.treeActive
-                    ? (16 + row.treeDepth * 16) : 0
+                    ? (16 + Math.min(row.treeDepth * 16, Math.max(0, root.nameColumnWidth - 96))) : 0
                 readonly property string compareLabel: row.compareStatus === "onlyLeft"
                     ? qsTr("仅左侧")
                     : (row.compareStatus === "onlyRight" ? qsTr("仅右侧")
@@ -2955,7 +2956,7 @@ Item {
                 /// thumbnails and system icons load on demand in `externalIconLoader`.
                 Item {
                     id: treeDisclosure
-                    x: 8 + row.treeDepth * 16
+                    x: Math.max(8, row.treeIndent - 8)
                     width: 20
                     height: parent.height
                     visible: root.treeActive && row.isDir
@@ -2985,11 +2986,9 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         preventStealing: true
                         Accessible.role: Accessible.Button
-                        // qmllint disable missing-property
                         Accessible.name: row.treeExpanded
-                            ? qsTr("折叠文件夹 %1").arg(row.name)
-                            : qsTr("展开文件夹 %1").arg(row.name)
-                        // qmllint enable missing-property
+                            ? qsTr("折叠文件夹 %1").arg(row.fileName)
+                            : qsTr("展开文件夹 %1").arg(row.fileName)
                         onPressed: function (mouse) {
                             mouse.accepted = true
                         }

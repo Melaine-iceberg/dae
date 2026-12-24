@@ -19,14 +19,11 @@ import dae
 //      accent" idea. A selected row is `secondaryContainer`, a floating
 //      surface is `surfaceContainerHigh`, and the model keeps the seed colour
 //      (system accent or brand teal) flowing into every derived role.
-//   2. Shape follows the desktop corner scale: 3 / 6 / 8 / 12. Buttons, tabs,
-//      rows and fields take the 6 dp small corner; tooltips, cards and menu
-//      rows the 8 dp medium one; menus, dialogs and the palette the 12 dp
-//      large one. Only
-//      genuinely circular things (icon buttons, switches, dots) are round.
-//      This is Material 3 as applied to large screens, and the same restraint
-//      Chrome's desktop surfaces use: a 28 dp dialog corner or a 30 dp pill
-//      tab belongs to a phone, not to a window with a pointer.
+//   2. Shape follows the desktop corner scale: 3 / 6 / 8 / 12 (plus 16 for
+//      prominent wrapped cards and pills where appropriate). Buttons, tabs,
+//      rows and fields take the 6–8 dp corners; menus, dialogs and the palette
+//      take the 12 dp large one. Only genuinely circular things (icon buttons,
+//      switches, dots) and pill controls are round.
 //   3. Type uses the M3 scale translated to the app's density: label 11/12,
 //      body 14, title 17, headline 22. Emphasized weights (500/600) mark the
 //      selected and primary thing, matching the "emphasized" type styles.
@@ -54,7 +51,7 @@ QtObject {
     /// The app's own seed colour — Chrome GM3 Blue (tone 40 light / tone 80 dark).
     readonly property color brandAccent: dark ? "#a8c7fa" : "#0b57d0"
     /// `primary` in M3 role terms. The preference decides its source: "system"
-    /// follows the desktop's accent reading, "brand" stays on the app's teal,
+    /// follows the desktop's accent reading, "brand" stays on dae's GM3 blue,
     /// and "custom" uses the seed the user picked in the settings palette.
     readonly property color accent: Appearance.accent === "custom"
         && Appearance.customAccent !== "" ? Appearance.customAccent
@@ -151,19 +148,19 @@ QtObject {
     /// `#3c3c3c` toolbar + active tab (`toolbar`), soft cool sidebar
     /// (`chrome`), and `#edf2fa` / `#282828` Omnibox well (`field`).
     ///
-    /// Dark is Chromium's *default* neutral set — `kColorSysHeader` #1F2020,
-    /// `kColorSysBase` #3C3C3C, `kColorSysOmniboxContainer` #282828 — which is
-    /// warm-neutral, not the bluish `kChromeDarkNeutrals26` variant that is
-    /// still behind a disabled flag. The rungs between those three are
-    /// interpolated, so a future flag flip is a re-tune of this block alone.
+    /// Dark uses a monotonic warm-neutral ladder anchored on `#1f2020` canvas
+    /// so the tab strip recedes (`#191919`, `#131314` when unfocused), the
+    /// toolbar lifts gently (`#2c2c2c`) instead of forming a harsh bright band
+    /// over the listing, and `surfaceContainer*` rises cleanly without
+    /// inversion (`#1a1a1a` → `#242424` → `#282828` → `#303030` → `#353535`).
     readonly property color surface: dark ? "#1f2020" : "#ffffff"
     readonly property color surfaceDim: dark ? "#171717" : "#e6ebf4"
-    readonly property color surfaceBright: dark ? "#3c3c3c" : "#ffffff"
+    readonly property color surfaceBright: dark ? "#2c2c2c" : "#ffffff"
     readonly property color surfaceContainerLowest: dark ? "#1a1a1a" : "#ffffff"
     readonly property color surfaceContainerLow: dark ? "#242424" : "#f3f6fc"
     readonly property color surfaceContainer: dark ? "#282828" : "#edf2fa"
     readonly property color surfaceContainerHigh: dark ? "#303030" : "#ffffff"
-    readonly property color surfaceContainerHighest: dark ? "#282828" : "#edf2fa"
+    readonly property color surfaceContainerHighest: dark ? "#353535" : "#e4ebf6"
 
     readonly property color outline: dark ? "#8e8e8e" : "#747775"
     readonly property color outlineVariant: dark ? "#3a3a3a" : "#e1e3e1"
@@ -178,55 +175,48 @@ QtObject {
     /// The frame: sidebar, status bar, inspector.
     readonly property color chrome: surfaceContainerLow
     /// The tab row's own band: Chrome Refresh 2023 `#d3e3fd` in default light
-    /// mode (and dynamically seed-tinted when custom accent is chosen).
+    /// mode (and dynamically seed-tinted when custom accent is chosen). In
+    /// dark mode the unfocused strip recedes darker instead of brightening.
     readonly property color tabStrip: dark
-        ? (Appearance.accent === "brand" ? "#1f2020" : mix(accent, "#1f2020", 0.08))
+        ? (Appearance.accent === "brand" ? "#19191a" : mix(accent, "#19191a", 0.08))
         : (Appearance.accent === "brand" ? "#d3e3fd" : mix(accent, "#e9effa", 0.18))
     readonly property color tabStripInactive: dark
-        ? "#262626"
+        ? "#141415"
         : "#e8eef7"
     /// Leading tab-search button well inside the tab strip.
     readonly property color tabSearchFill: dark ? "#282828" : "#edf2fa"
-    readonly property color tabSearchHover: dark ? "#333333" : "#dde7fb"
+    readonly property color tabSearchHover: dark ? "#363636" : "#dde7fb"
     /// The toolbar and active tab share this exact surface so the active tab
     /// connects seamlessly into the toolbar below it without a seam.
-    readonly property color toolbar: dark ? "#3c3c3c" : "#ffffff"
+    readonly property color toolbar: dark ? "#2c2c2c" : "#ffffff"
     readonly property color tabActive: toolbar
     /// Inactive tab hover pill and vertical divider between tabs and before `+`.
     readonly property color tabHover: dark
         ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0.043, 0.341, 0.816, 0.10)
     /// `kColorSysOnHeaderDivider`: the 2×16 separator between inactive tabs.
     readonly property color tabDivider: dark
-        ? "#3c3c3c" : "#a8c7fa"
+        ? "#4a4a4a" : "#a8c7fa"
     /// Content: the listing, the grid, the preview body.
     readonly property color canvas: surface
     /// A surface that floats above everything: menus, dialogs, the palette.
     readonly property color raised: surfaceContainerHigh
-    /// Whether floating surfaces frost the scene behind them. Off (a settings
-    /// switch for weak GPUs) makes `Glass.qml` paint the solid plate and skip
-    /// the grab/blur passes entirely.
+    /// Whether floating surfaces frost the scene behind them.
     readonly property bool glassEnabled: Appearance.frostedGlass
     /// The frosted-glass veil painted over the blurred scene behind a floating
-    /// plate (`Glass.qml`).
+    /// plate.
     readonly property color glassTint: dark ? Qt.rgba(0.125, 0.125, 0.125, 0.82)
                                             : Qt.rgba(1.0, 1.0, 1.0, 0.86)
-    /// Whether `Glass.qml` composes its frost through `shaders/glass.frag`
-    /// (one SDF pass) instead of the `maskGrab` texture plus a second
-    /// `MultiEffect`. Verified against the old path in light and dark at 100%
-    /// and 150% DPR with `bench/glass-pixel-compare`: every pixel away from
-    /// the antialiased silhouette matches, and only a one-device-pixel edge
-    /// band differs because the SDF antialiases the rim. The old path stays
-    /// behind this flag as the rollback.
-    readonly property bool glassShader: true
-    /// The hairline edge of a glass plate.
+    /// The hairline edge of a floating or glass plate.
     readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
                                             : Qt.rgba(0, 0, 0, 0.10)
-    /// The one-pixel top highlight inside a glass plate's corner.
+    /// Retained for the standby `Glass.qml` SDF shader path (`bench/glass-pixel-compare`).
+    readonly property bool glassShader: true
     readonly property color glassHighlight: dark ? Qt.rgba(1, 1, 1, 0.08)
                                                  : Qt.rgba(1, 1, 1, 0.75)
-    /// An input well: Omnibox resting, search, path editing.
-    readonly property color field: surfaceContainerHighest
-    readonly property color fieldHover: dark ? "#303030" : "#e3eaf6"
+    /// An input well: Omnibox resting, search, path editing (M3 2026
+    /// `surfaceContainer`, recessed slightly inside the dark toolbar).
+    readonly property color field: dark ? "#212122" : surfaceContainer
+    readonly property color fieldHover: dark ? "#262628" : "#e3eaf6"
     /// A surface *inside* a surface: preview wells, tag pills, cards.
     readonly property color inset: surfaceContainerLow
 
@@ -260,9 +250,9 @@ QtObject {
     // ── Ink ─────────────────────────────────────────────────────────────────
     readonly property color ink: inkOnSurface
     readonly property color inkSecondary: inkOnSurfaceVariant
-    /// Tertiary text is one step lighter than `onSurfaceVariant` so an 11 px
-    /// label still clears 4.5:1 on the canvas.
-    readonly property color inkTertiary: dark ? "#a0a0a0" : "#5f6368"
+    /// Tertiary text is lifted slightly in dark mode so 11 px labels still
+    /// clear 4.5:1 on `canvas`, `toolbar`, and `selection` alike.
+    readonly property color inkTertiary: dark ? "#ababab" : "#5f6368"
 
     // ── Lines ───────────────────────────────────────────────────────────────
     /// Region boundaries. `outlineVariant` is the M3 divider role.
@@ -573,11 +563,7 @@ QtObject {
     ///   sm 6    rows, tabs, buttons, chips, text fields, breadcrumb plates
     ///   md 8    menu rows, tooltips, floating cards, grid selection, thumbs
     ///   lg 12   menus, dialogs, the command palette, large floating panels
-    ///   full    only true circles: icon-button footprints, switches, dots
-    ///
-    /// There is deliberately no larger rung. A 16 dp card or a 28 dp dialog
-    /// reads as a phone surface; a frameless desktop window has a 10 dp frame
-    /// and everything inside it stays at or below 12.
+    ///   full    true circles and pill-capable Expressive controls
     readonly property int radiusXs: 3
     readonly property int radiusSm: 6
     readonly property int radiusMd: 8

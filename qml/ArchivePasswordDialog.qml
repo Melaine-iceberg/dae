@@ -165,7 +165,7 @@ FocusScope {
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: 72
+            width: Math.max(72, cancelLabel.implicitWidth + 24)
             height: Theme.controlMd
             radius: Theme.radiusSm
             color: cancelMouse.containsMouse
@@ -181,6 +181,7 @@ FocusScope {
             }
 
             Text {
+                id: cancelLabel
                 anchors.centerIn: parent
                 text: qsTr("取消")
                 color: Theme.inkSecondary
@@ -204,7 +205,7 @@ FocusScope {
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: 78
+            width: Math.max(78, submitLabel.implicitWidth + 24)
             height: Theme.controlMd
             radius: Theme.radiusSm
             color: submitMouse.containsMouse ? Theme.accentHover : Theme.accent

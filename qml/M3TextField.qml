@@ -40,10 +40,10 @@ Item {
     property string trailingGlyph: ""
     property int fieldHeight: Theme.controlMd
     property int inputHints: Qt.ImhNone
-    /// Whether the live input joins the Tab chain. Most fields are reached by
-    /// the surface that opens them rather than by Tab, which is what the
-    /// fields this one replaced did, so the stop is opt-in.
-    property bool tabStop: false
+    /// Whether the live input joins the Tab chain. Form fields should be
+    /// reachable via Tab by default; callers that manage their own navigation
+    /// may opt out explicitly.
+    property bool tabStop: true
 
     /// Set by `M3FieldGroup`: the group coordinates joined horizontal input
     /// wells while keeping labels and support lines outside the filled box.
@@ -173,19 +173,10 @@ Item {
                 topRightRadius: root.rightRadius
                 bottomRightRadius: root.rightRadius
                 color: "transparent"
-                border.width: root.errorText !== "" ? Theme.edgeWidth : 0
-                border.color: Theme.error
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                topLeftRadius: root.leftRadius
-                bottomLeftRadius: root.leftRadius
-                topRightRadius: root.rightRadius
-                bottomRightRadius: root.rightRadius
-                color: "transparent"
-                border.width: root.focused ? 2 : 0
-                border.color: Theme.primary
+                // Preserve the error color even while focused so invalid
+                // fields never lose their validation cue.
+                border.width: root.focused ? 2 : (root.errorText !== "" ? Theme.edgeWidth : 0)
+                border.color: root.errorText !== "" ? Theme.error : Theme.primary
             }
 
             Glyph {

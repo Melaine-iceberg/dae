@@ -811,7 +811,9 @@ Item {
         }
 
         onAccepted: {
-            if (bar.acceptCompletion(false))
+            // Only substitute a suggestion when the user explicitly highlighted
+            // one; otherwise honour the exact path typed into the omnibox.
+            if (bar.completionIndex >= 0 && bar.acceptCompletion(false))
                 return
             let target = text.trim()
             if (target.length >= 2

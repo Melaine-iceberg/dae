@@ -206,46 +206,13 @@ Item {
         color: root.contentColor
     }
 
-    // A quiet explanation bar with the destructive Empty action kept well
-    // away from the floating per-selection restore/delete pill.
-    Rectangle {
-        id: infoBar
-
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        visible: emptyTrashButton.visible
-        height: visible ? 40 : 0
-        color: Theme.chrome
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(root.dpr)
-            color: root.hairline
-        }
-
-        M3Button {
-            id: emptyTrashButton
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.model !== null && root.model.count > 0
-            enabled: !Workspace.busy
-            variant: "danger"
-            size: "sm"
-            label: qsTr("清空回收站…")
-            onClicked: root.emptyRequested()
-        }
-    }
-
-    // Column labels outside the scroller, like the file list.
+    // Column labels outside the scroller, like the file list. The Empty Trash
+    // action lives once in the toolbar so the bin does not stack two controls.
     Item {
         id: columnHeader
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: infoBar.bottom
+        anchors.top: parent.top
         height: Theme.rowCompact
 
         Rectangle {

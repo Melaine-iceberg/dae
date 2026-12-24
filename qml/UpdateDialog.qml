@@ -231,7 +231,7 @@ FocusScope {
                 spacing: 8
 
                 Rectangle {
-                    width: 72
+                    width: Math.max(72, closeBtnLabel.implicitWidth + 24)
                     height: Theme.controlMd
                     radius: Theme.radiusSm
                     color: closeMouse.containsMouse
@@ -241,6 +241,7 @@ FocusScope {
                     border.color: root.hairline
 
                     Text {
+                        id: closeBtnLabel
                         anchors.centerIn: parent
                         text: qsTr("关闭")
                         color: root.mutedColor
@@ -259,7 +260,7 @@ FocusScope {
                 }
 
                 Rectangle {
-                    width: visible ? 76 : 0
+                    width: visible ? Math.max(76, checkBtnLabel.implicitWidth + 24) : 0
                     height: Theme.controlMd
                     radius: Theme.radiusSm
                     visible: !Updater.downloading && !Updater.restarting
@@ -270,6 +271,7 @@ FocusScope {
                     border.color: root.hairline
 
                     Text {
+                        id: checkBtnLabel
                         anchors.centerIn: parent
                         text: qsTr("重新检查")
                         color: root.mutedColor
@@ -288,7 +290,7 @@ FocusScope {
                 }
 
                 Rectangle {
-                    width: visible ? 94 : 0
+                    width: visible ? Math.max(94, downloadBtnLabel.implicitWidth + 24) : 0
                     height: Theme.controlMd
                     radius: Theme.radiusSm
                     visible: Updater.available && !Updater.restarting
@@ -296,6 +298,7 @@ FocusScope {
                     color: root.accent
 
                     Text {
+                        id: downloadBtnLabel
                         anchors.centerIn: parent
                         text: Updater.downloading ? qsTr("下载中…") : qsTr("下载并安装")
                         color: Theme.inkOnAccent

@@ -136,8 +136,9 @@ Item {
     /// `kTabBottomCornerRadius`, which is also the bottom extension width.
     readonly property int flareWidth: 12
     /// The strip starts after the leading tab-search button (and traffic lights
-    /// on macOS), leaving space for tab 0's left concave flare without overlap.
-    readonly property int tabLeft: isMac ? 112 : 48
+    /// on macOS), leaving enough room for tab 0's left concave flare without
+    /// touching or overlapping the button.
+    readonly property int tabLeft: isMac ? 120 : 52
     readonly property int plusWidth: 28
     readonly property int plusGap: 14
     readonly property int arrowWidth: 26
@@ -525,7 +526,7 @@ Item {
 
         const title = tabs[index] ? tabs[index].title : ""
         const token = hostWindow.objectName
-        const chipW = Math.round(tabWidthFor(tabs[index]))
+        const chipW = Math.round(tabWidthFor(tabs[index], index))
         dragArmed = false
         dragging = true
         dragIndex = index
@@ -1268,7 +1269,10 @@ Item {
                     }
 
                     Text {
-                        visible: !tabItem.pinned && width >= 96
+                        // Gate on tab width instead of the Text item's own
+                        // remaining width so titles stay readable well below
+                        // 158 dp wide tabs.
+                        visible: !tabItem.pinned && tabItem.width >= 76 && width >= 12
                         anchors.left: tabFavicon.right
                         anchors.leftMargin: 8
                         anchors.right: lockBadge.visible ? lockBadge.left
@@ -1418,7 +1422,7 @@ Item {
             anchors.fill: parent
             radius: Theme.radiusFull
             color: scrollLeftMouse.containsMouse && scrollLeftButton.canScroll
-                ? Theme.tabHover : "transparent"
+                ? Theme.tabHover : root.chromeColor
         }
 
         Glyph {
@@ -1461,7 +1465,7 @@ Item {
             anchors.fill: parent
             radius: Theme.radiusFull
             color: scrollRightMouse.containsMouse && scrollRightButton.canScroll
-                ? Theme.tabHover : "transparent"
+                ? Theme.tabHover : root.chromeColor
         }
 
         Glyph {

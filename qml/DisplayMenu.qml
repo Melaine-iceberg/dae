@@ -244,10 +244,9 @@ Menu {
         Item {
             implicitHeight: 30
             /// Label + − + 80 dp field + + + value + spacing, plus 24 dp
-            /// side margins; `openDisplayMenu()` also anchors a 252 dp panel.
-            /// Without this the footer overflowed the 220 dp row menu and the
-            /// trailing value was clipped out of the panel.
-            implicitWidth: 252
+            /// side margins; `openDisplayMenu()` also anchors a 292 dp panel
+            /// so localized labels (e.g. German/French/Russian) stay unclipped.
+            implicitWidth: 292
 
             Row {
                 id: iconRow

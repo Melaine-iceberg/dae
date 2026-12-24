@@ -429,7 +429,7 @@ Item {
 
                     Item {
                         id: elevate
-                        width: 62
+                        width: Math.max(62, elevateLabel.implicitWidth + 16)
                         height: Theme.controlSm
                         // Only a failed copy or move on a platform that can
                         // raise a separate process; the row's retry payload is
@@ -452,6 +452,7 @@ Item {
                         }
 
                         Text {
+                            id: elevateLabel
                             anchors.centerIn: parent
                             text: qsTr("提权重试")
                             color: elevateMouse.containsMouse ? Theme.accent : root.mutedColor
@@ -471,7 +472,7 @@ Item {
 
                     Item {
                         id: retry
-                        width: 48
+                        width: Math.max(48, retryLabel.implicitWidth + 16)
                         height: Theme.controlSm
                         // A cancelled copy is continued, not retried: the
                         // record carries `resume`, so the action merges into
@@ -495,6 +496,7 @@ Item {
                         }
 
                         Text {
+                            id: retryLabel
                             anchors.centerIn: parent
                             text: recordRow.status === "cancelled" ? qsTr("继续") : qsTr("重试")
                             color: retryMouse.containsMouse ? Theme.accent : root.mutedColor

@@ -1368,7 +1368,7 @@ FocusScope {
             radius: Theme.radiusSm
             color: toggle.checked ? root.accent : "transparent"
             border.width: 1
-            border.color: toggle.checked ? root.accent : Theme.scrim
+            border.color: toggle.checked ? root.accent : Theme.outline
 
             Text {
                 anchors.centerIn: parent

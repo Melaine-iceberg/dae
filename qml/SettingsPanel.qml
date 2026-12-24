@@ -7,7 +7,6 @@ import Qt.labs.synchronizer
 import dae 1.0
 import "Localize.js" as Localize
 import "Shortcut.js" as ShortcutJS
-import "DialogFocus.js" as DialogFocus
 
 // The settings document, hosted as a tab page (like `chrome://settings`):
 // ShellWindow owns the tab and shows this surface in the content stack, so
@@ -36,16 +35,9 @@ FocusScope {
     readonly property bool customFilePicker: Qt.platform.os === "linux"
         && root.filePicker !== null
 
-    Keys.onTabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, true)
-    }
-    Keys.onBacktabPressed: function (event) {
-        event.accepted = DialogFocus.cycle(root, false)
-    }
-
     focus: visible
 
-    Accessible.role: Accessible.Dialog
+    Accessible.role: Accessible.Pane
     Accessible.name: qsTr("设置")
 
     property string page: "general"
@@ -198,7 +190,7 @@ FocusScope {
         { page: "appearance", title: qsTr("颜色"),
           keywords: "主题 深色 浅色 设备 跟随系统 强调色 遵循设备 自定义色 取色 界面语言 语言 theme accent language customAccent" },
         { page: "appearance", title: qsTr("网格与密度"),
-          keywords: "界面密度 紧凑 标准 宽松 缩略图形状 文件大小单位 density gridThumb sizeUnits" },
+          keywords: "界面密度 紧凑 标准 宽松 缩略图形状 density gridThumb" },
         { page: "appearance", title: qsTr("界面"),
           keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections" },
         { page: "appearance", title: qsTr("背景"),
@@ -885,30 +877,22 @@ FocusScope {
                 id: badgeEntrance
 
                 ParallelAnimation {
-                    PropertyAction { target: badge; property: "scale"; value: 0.72 }
-                    PropertyAction { target: badge; property: "rotation"; value: -12 }
-                    PropertyAction { target: badge; property: "radius"; value: 24 }
+                    PropertyAction { target: badge; property: "scale"; value: 0.92 }
+                    PropertyAction { target: badge; property: "opacity"; value: 0.6 }
                 }
                 ParallelAnimation {
                     NumberAnimation {
                         target: badge
                         property: "scale"
                         to: 1
-                        duration: Theme.motionPanel
-                        easing.type: Theme.motionEaseSpatial
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEaseEffects
                     }
                     NumberAnimation {
                         target: badge
-                        property: "rotation"
-                        to: 0
-                        duration: Theme.motionPanel
-                        easing.type: Theme.motionEaseSpatial
-                    }
-                    NumberAnimation {
-                        target: badge
-                        property: "radius"
-                        to: Theme.radiusControl
-                        duration: Theme.motionPanel
+                        property: "opacity"
+                        to: 1
+                        duration: Theme.motionFast
                         easing.type: Theme.motionEaseEffects
                     }
                 }
@@ -2541,29 +2525,6 @@ FocusScope {
                             }
                         }
                     }
-
-                    SettingsRow {
-                        label: qsTr("文件大小单位")
-                        onReset: ExplorerPrefs.setString("sizeUnits", "binary")
-
-                        Row {
-                            spacing: 2
-
-                            Repeater {
-                                model: [
-                                    { value: "binary", label: qsTr("二进制（KiB）") },
-                                    { value: "decimal", label: qsTr("十进制（KB）") }
-                                ]
-                                delegate: ChoiceChip {
-                                    required property var modelData
-                                    label: modelData.label
-                                    selected: ExplorerPrefs.sizeUnits === modelData.value
-                                    onClicked: ExplorerPrefs.setString("sizeUnits",
-                                                                       modelData.value)
-                                }
-                            }
-                        }
-                    }
                     }
 
 
@@ -3050,11 +3011,21 @@ FocusScope {
                                         width: Math.min(180, Math.max(58, bindingLabel.implicitWidth + 24))
                                         height: Theme.controlMd
                                         radius: height / 2
-                                        color: keyMouse.containsMouse
+                                        color: keyMouse.containsMouse || bindingKey.activeFocus
                                             ? Theme.secondaryContainer
                                             : Theme.surfaceContainer
-                                        border.width: keyMouse.containsMouse ? 1 : 0
+                                        border.width: bindingKey.activeFocus ? 2
+                                            : (keyMouse.containsMouse ? 1 : 0)
                                         border.color: root.accent
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
+                                        Accessible.onPressAction: root.beginCapture(shortcutRow.modelData.id,
+                                            shortcutRow.modelData.label)
+                                        Keys.onReturnPressed: root.beginCapture(shortcutRow.modelData.id,
+                                            shortcutRow.modelData.label)
+                                        Keys.onSpacePressed: root.beginCapture(shortcutRow.modelData.id,
+                                            shortcutRow.modelData.label)
 
                                         Behavior on color {
                                             enabled: Theme.motion
@@ -3102,12 +3073,24 @@ FocusScope {
                                         width: 28
                                         height: 28
                                         radius: 14
-                                        color: shortcutResetMouse.containsMouse
+                                        color: shortcutResetMouse.containsMouse || resetKey.activeFocus
                                             ? Theme.hover : "transparent"
+                                        border.width: resetKey.activeFocus ? 2 : 0
+                                        border.color: root.accent
+                                        activeFocusOnTab: true
 
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("恢复默认快捷键")
+                                        Accessible.description: shortcutRow.modelData.label
                                         Accessible.onPressAction: {
+                                            root.shortcutError = ""
+                                            Workspace.resetShortcut(shortcutRow.modelData.id)
+                                        }
+                                        Keys.onReturnPressed: {
+                                            root.shortcutError = ""
+                                            Workspace.resetShortcut(shortcutRow.modelData.id)
+                                        }
+                                        Keys.onSpacePressed: {
                                             root.shortcutError = ""
                                             Workspace.resetShortcut(shortcutRow.modelData.id)
                                         }
@@ -4414,7 +4397,11 @@ FocusScope {
                             height: 22
                             width: clearHint.implicitWidth + 14
                             radius: 11
-                            color: Theme.surfaceContainer
+                            color: clearHintMouse.containsMouse ? Theme.hover : Theme.surfaceContainer
+
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Backspace 清除绑定")
+                            Accessible.onPressAction: root.commitCapture("")
 
                             Text {
                                 id: clearHint
@@ -4423,13 +4410,25 @@ FocusScope {
                                 color: Theme.inkOnSurfaceVariant
                                 font.pixelSize: Theme.typeMicro
                             }
+
+                            MouseArea {
+                                id: clearHintMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.commitCapture("")
+                            }
                         }
 
                         Rectangle {
                             height: 22
                             width: cancelHint.implicitWidth + 14
                             radius: 11
-                            color: Theme.surfaceContainer
+                            color: cancelHintMouse.containsMouse ? Theme.hover : Theme.surfaceContainer
+
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Esc 取消")
+                            Accessible.onPressAction: root.cancelCapture()
 
                             Text {
                                 id: cancelHint
@@ -4437,6 +4436,14 @@ FocusScope {
                                 text: qsTr("Esc 取消")
                                 color: Theme.inkOnSurfaceVariant
                                 font.pixelSize: Theme.typeMicro
+                            }
+
+                            MouseArea {
+                                id: cancelHintMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.cancelCapture()
                             }
                         }
                     }
@@ -4820,7 +4827,7 @@ FocusScope {
     function localPath(url: var): string {
         let text = String(url)
         if (text.startsWith("file:///"))
-            text = text.substring(8)
+            text = text.substring(Qt.platform.os === "windows" ? 8 : 7)
         else if (text.startsWith("file://"))
             text = text.substring(7)
         return decodeURIComponent(text)

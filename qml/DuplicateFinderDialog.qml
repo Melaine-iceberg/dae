@@ -328,7 +328,7 @@ FocusScope {
                         radius: Theme.radiusSm
                         color: opt.checked ? root.accent : "transparent"
                         border.width: 1
-                        border.color: opt.checked ? root.accent : Theme.scrim
+                        border.color: opt.checked ? root.accent : Theme.outline
 
                         Text {
                             anchors.centerIn: parent
@@ -683,6 +683,7 @@ FocusScope {
                                 id: itemMouse
                                 Accessible.role: Accessible.CheckBox
                                 Accessible.name: qsTr("勾选重复项 %1").arg(rowItem.modelData.relative || rowItem.modelData.name || "")
+                                Accessible.checkable: true
                                 Accessible.checked: parent.isChecked
                                 anchors.fill: parent
                                 hoverEnabled: true

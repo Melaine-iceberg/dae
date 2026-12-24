@@ -591,16 +591,16 @@ Item {
                             anchors.margins: 2
                             radius: 2
                             color: thumbItem.active ? root.accent : "#a8101216"
-                            width: Math.max(14, thumbNum.implicitWidth + 6)
-                            height: 13
+                            width: Math.max(16, thumbNum.implicitWidth + 6)
+                            height: 15
 
                             Text {
                                 id: thumbNum
                                 anchors.centerIn: parent
                                 text: thumbItem.index + 1
-                                color: "#ffffff"
+                                color: thumbItem.active ? Theme.inkOnAccent : "#ffffff"
                                 font.family: Theme.monoFamily
-                                font.pixelSize: 9
+                                font.pixelSize: Theme.typeMicro
                                 font.features: { "tnum": 1 }
                             }
                         }

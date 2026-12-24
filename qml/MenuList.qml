@@ -301,7 +301,8 @@ FocusScope {
                 }
             }
             event.accepted = true
-        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                   || event.key === Qt.Key_Space) {
             root.activateCurrent()
             event.accepted = true
         } else if (event.key === Qt.Key_Escape) {
@@ -331,6 +332,14 @@ FocusScope {
             root.scrollGuard = true
             root.hoverIndex = -1
             scrollGuardTimer.restart()
+        }
+
+        ScrollBar {
+            target: flick
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 2
         }
 
         Column {
@@ -515,8 +524,9 @@ FocusScope {
                         visible: !entry.separator && !entry.header
                         anchors.left: parent.left
                         anchors.leftMargin: root.gutter ? 34 : 12
-                        anchors.right: chord.visible ? chord.left : parent.right
-                        anchors.rightMargin: 12
+                        anchors.right: chord.visible ? chord.left
+                            : (submenuMark.visible ? submenuMark.left : parent.right)
+                        anchors.rightMargin: (chord.visible || submenuMark.visible) ? 6 : 12
                         anchors.verticalCenter: parent.verticalCenter
                         text: entry.modelData.label || ""
                         color: {

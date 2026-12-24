@@ -330,6 +330,8 @@ Window {
     /// history chord on Windows and Linux. The window's shortcuts stand down
     /// while one holds focus, so the header's own keys are what answer.
     readonly property bool headerResizeFocused: fileList.headerFocused
+    readonly property bool instantFilterVisible: fileList.instantFilterVisible
+        || (root.splitList !== null && root.splitList.instantFilterVisible)
         || (splitList !== null && splitList.headerFocused)
     /// `settings.toml` arrives as JSON because QML has no typed map property.
     /// Empty values are deliberate unbinds and therefore stay empty.
@@ -2179,7 +2181,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        displayMenu.openAbove(point.x + anchor.width - 252, point.y)
+        displayMenu.openAbove(point.x + anchor.width - 292, point.y)
     }
 
     function openFiltersMenu(): void {
@@ -6047,11 +6049,11 @@ Window {
                     id: trashClear
                     // Longer translations (e.g. "Очистить", "空にする") widen
                     // this text action instead of overflowing a fixed 44 dp.
-                    width: visible ? Math.max(44, trashClearLabel.implicitWidth + 20) : 0
-                    height: Theme.controlSm
+                    width: visible ? Math.max(48, trashClearLabel.implicitWidth + 24) : 0
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
-                    radius: Theme.radiusSm
+                    radius: height / 2
                     visible: root.trashActive && trashModel.count > 0
                     color: trashClearMouse.containsMouse ? Theme.hover : "transparent"
 
@@ -6071,6 +6073,8 @@ Window {
                     border.color: Theme.accent
                     Keys.onReturnPressed: root.requestEmptyTrash()
                     Keys.onSpacePressed: root.requestEmptyTrash()
+
+                    ToolTip { text: qsTr("清空回收站…") }
 
                     MouseArea {
                         id: trashClearMouse
@@ -6165,8 +6169,8 @@ Window {
                 id: moreToolbarComponent
                 Item {
                     id: moreSlot
-                    width: 30
-                    height: 30
+                    width: Theme.toolbarButton
+                    height: Theme.toolbarButton
                     implicitWidth: width
                     implicitHeight: height
 
@@ -8230,7 +8234,8 @@ Window {
             FloatingActionBar {
                 id: floatingActionBar
                 x: contentColumn.x + Math.round((contentColumn.width - width) / 2)
-                y: Math.max(8, body.height - terminalHost.height - height - 14)
+                y: Math.max(8, body.height - terminalHost.height - height
+                    - (root.instantFilterVisible ? 56 : 14))
                 z: 25
                 availableWidth: contentColumn.width
                 shown: root.actionActive
@@ -9159,13 +9164,13 @@ Window {
     // handler inside one of them.
     Shortcut {
         sequence: root.shortcutSequence("explorer.goBack")
-        enabled: sequence !== "" && root.canGoBack && !root.headerResizeFocused
+        enabled: !root.modalOpen && sequence !== "" && root.canGoBack && !root.headerResizeFocused
         onActivated: root.goBack()
     }
 
     Shortcut {
         sequence: root.shortcutSequence("explorer.goForward")
-        enabled: sequence !== "" && root.canGoForward && !root.headerResizeFocused
+        enabled: !root.modalOpen && sequence !== "" && root.canGoForward && !root.headerResizeFocused
         onActivated: root.goForward()
     }
 
@@ -9966,6 +9971,10 @@ Window {
         function openAbove(x: real, y: real): void {
             instantiate().openAbove(x, y);
         }
+        function close(): void {
+            if (content !== null)
+                content.close()
+        }
     }
 
     // The detached installer is already waiting for this process to exit; the
@@ -10317,6 +10326,8 @@ Window {
                 statusCenter.close()
             else if (transferQueue.shown)
                 transferQueue.close()
+            else if (gitPanel.shown)
+                gitPanel.close()
             else if (menu.shown)
                 menu.close()
             else if (displayMenu.shown)
@@ -10325,6 +10336,8 @@ Window {
                 filterMenu.close()
             else if (moreMenu.shown)
                 moreMenu.close()
+            else if (newMenu.shown)
+                newMenu.close()
             else if (tagsMenu.shown)
                 tagsMenu.close()
             else if (searchHistoryMenu.shown)

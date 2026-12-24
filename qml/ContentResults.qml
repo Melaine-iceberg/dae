@@ -69,7 +69,8 @@ Item {
 
     Text {
         x: 24
-        y: 24
+        anchors.top: columnHeader.bottom
+        anchors.topMargin: 24
         width: Math.min(parent.width - 48, 420)
         visible: root.model !== null && root.model.finished && root.model.loaded === 0
         text: root.model !== null && root.model.status !== ""

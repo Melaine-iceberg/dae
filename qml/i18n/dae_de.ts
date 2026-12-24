@@ -1224,6 +1224,14 @@
         <source>对比左右目录差异</source>
         <translation>Linkes und rechtes Verzeichnis vergleichen</translation>
     </message>
+    <message>
+        <source>放大图标</source>
+        <translation>Symbole vergrößern</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>Symbole verkleinern</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1616,6 +1624,14 @@
         <location filename="../DisplayMenu.qml"/>
         <source>树形展开列表（折叠三角）</source>
         <translation>Baum in Liste (aufklappbare Ordner)</translation>
+    </message>
+    <message>
+        <source>减小图标</source>
+        <translation>Kleinere Symbole</translation>
+    </message>
+    <message>
+        <source>增大图标</source>
+        <translation>Größere Symbole</translation>
     </message>
 </context>
 <context>
@@ -2191,6 +2207,50 @@
         <location filename="../FileList.qml" line="3896"/>
         <source>%1 项</source>
         <translation>%1 Elemente</translation>
+    </message>
+    <message>
+        <source>Alt+左右方向键调整列宽</source>
+        <translation>Alt+Links/Rechts zum Ändern der Spaltenbreite</translation>
+    </message>
+    <message>
+        <source>不能放到子文件夹中</source>
+        <translation>Kann nicht in einen eigenen Unterordner verschoben werden</translation>
+    </message>
+    <message>
+        <source>不能放到自身</source>
+        <translation>Kann nicht auf sich selbst abgelegt werden</translation>
+    </message>
+    <message>
+        <source>不能放在这里</source>
+        <translation>Hier kann nichts abgelegt werden</translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation>Alle auswählen</translation>
+    </message>
+    <message>
+        <source>全选 (Ctrl+A)</source>
+        <translation>Alle auswählen (Ctrl+A)</translation>
+    </message>
+    <message>
+        <source>取消全选</source>
+        <translation>Auswahl aufheben</translation>
+    </message>
+    <message>
+        <source>已在该文件夹中</source>
+        <translation>Bereits in diesem Ordner</translation>
+    </message>
+    <message>
+        <source>搜索结果不支持拖放</source>
+        <translation>Drag &amp; Drop wird in Suchergebnissen nicht unterstützt</translation>
+    </message>
+    <message>
+        <source>无法识别拖入的项目</source>
+        <translation>Die abgelegten Elemente konnten nicht erkannt werden</translation>
+    </message>
+    <message>
+        <source>这里没有可放置的文件夹</source>
+        <translation>Hier gibt es keinen Ordner zum Ablegen</translation>
     </message>
 </context>
 <context>
@@ -4476,6 +4536,118 @@
         <source>已定位到目标位置</source>
         <translation>Zielort geöffnet</translation>
     </message>
+    <message>
+        <source>仅左侧 %1 · 仅右侧 %2 · 较新 %3 · 不同哈希 %4</source>
+        <translation>Nur links %1 · Nur rechts %2 · Neuer %3 · Anderer Hash %4</translation>
+    </message>
+    <message>
+        <source>仅支持对本地目录执行空间占用分析。</source>
+        <translation>Die Speicheranalyse ist nur für lokale Ordner verfügbar.</translation>
+    </message>
+    <message>
+        <source>保存工作区失败：%1</source>
+        <translation>Arbeitsbereich konnte nicht gespeichert werden: %1</translation>
+    </message>
+    <message>
+        <source>密码不正确，请重新输入。</source>
+        <translation>Falsches Passwort. Bitte erneut versuchen.</translation>
+    </message>
+    <message>
+        <source>尚未生成外部清单文件</source>
+        <translation>Externe Manifestdatei wurde noch nicht erstellt</translation>
+    </message>
+    <message>
+        <source>已写入 %1</source>
+        <translation>%1 geschrieben</translation>
+    </message>
+    <message>
+        <source>已取消扫描</source>
+        <translation>Suche abgebrochen</translation>
+    </message>
+    <message>
+        <source>已取消校验</source>
+        <translation>Prüfung abgebrochen</translation>
+    </message>
+    <message>
+        <source>已将 %1 个重复文件替换为硬链接，释放 %2</source>
+        <translation>%1 Duplikate durch Hardlinks ersetzt, %2 freigegeben</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件，未发现重复项</source>
+        <translation>%1 Dateien gescannt, keine Duplikate gefunden</translation>
+    </message>
+    <message>
+        <source>已扫描 %1 个文件：%2 组共 %3 个重复副本（可释放 %4）</source>
+        <translation>%1 Dateien gescannt: %2 Gruppen, %3 Duplikate (%4 freigebbar)</translation>
+    </message>
+    <message>
+        <source>已生成 %1（共 %2 个文件）</source>
+        <translation>%1 erstellt (%2 Dateien)</translation>
+    </message>
+    <message>
+        <source>无法删除“%1”：%2</source>
+        <translation>„%1“ konnte nicht gelöscht werden: %2</translation>
+    </message>
+    <message>
+        <source>无法将“%1”移入回收站：%2</source>
+        <translation>„%1“ konnte nicht in den Papierkorb verschoben werden: %2</translation>
+    </message>
+    <message>
+        <source>无法编码解析结果</source>
+        <translation>Analyseergebnis konnte nicht kodiert werden</translation>
+    </message>
+    <message>
+        <source>未找到指定工作区。</source>
+        <translation>Arbeitsbereich nicht gefunden.</translation>
+    </message>
+    <message>
+        <source>未指定要扫描的本地文件夹</source>
+        <translation>Kein lokaler Ordner zum Scannen angegeben</translation>
+    </message>
+    <message>
+        <source>未选中需要替换的重复副本</source>
+        <translation>Keine Duplikate zum Ersetzen ausgewählt</translation>
+    </message>
+    <message>
+        <source>校验通过：%1 / %2 个文件完整无误</source>
+        <translation>Prüfung bestanden: %1 / %2 Dateien intakt</translation>
+    </message>
+    <message>
+        <source>正在对比两栏目录与文件内容哈希…</source>
+        <translation>Ordner und Dateihashes werden verglichen…</translation>
+    </message>
+    <message>
+        <source>正在快速对比两栏目录…</source>
+        <translation>Ordner werden verglichen…</translation>
+    </message>
+    <message>
+        <source>正在校验…</source>
+        <translation>Wird geprüft…</translation>
+    </message>
+    <message>
+        <source>正在计算并写入校验清单…</source>
+        <translation>Prüfsummenliste wird berechnet und geschrieben…</translation>
+    </message>
+    <message>
+        <source>此压缩包已加密，请输入密码以浏览内容。</source>
+        <translation>Dieses Archiv ist verschlüsselt. Bitte Passwort eingeben, um den Inhalt anzusehen.</translation>
+    </message>
+    <message>
+        <source>硬链接操作参数无效</source>
+        <translation>Ungültige Parameter für Hardlink-Vorgang</translation>
+    </message>
+    <message>
+        <source>通过 %1 · 不匹配 %2 · 缺失 %3 · 错误 %4（共 %5）</source>
+        <translation>OK %1 · Abweichend %2 · Fehlend %3 · Fehler %4 (Gesamt %5)</translation>
+    </message>
+    <message>
+        <source>预设名称不能为空</source>
+        <translation>Vorlagenname darf nicht leer sein</translation>
+    </message>
+    <message>
+        <source>预设数据格式无效</source>
+        <translation>Ungültiges Vorlagendatenformat</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4536,6 +4708,26 @@
         <source>编辑路径</source>
         <translation>Pfad bearbeiten</translation>
     </message>
+    <message>
+        <source>内容</source>
+        <translation>Inhalt</translation>
+    </message>
+    <message>
+        <source>切换到内容搜索</source>
+        <translation>Zur Inhaltssuche wechseln</translation>
+    </message>
+    <message>
+        <source>切换到文件名搜索</source>
+        <translation>Zur Dateinamensuche wechseln</translation>
+    </message>
+    <message>
+        <source>文件名</source>
+        <translation>Dateiname</translation>
+    </message>
+    <message>
+        <source>退出搜索</source>
+        <translation>Suche beenden</translation>
+    </message>
 </context>
 <context>
     <name>MediaPreview</name>
@@ -4586,6 +4778,10 @@
         <location filename="../MediaPreview.qml" line="389"/>
         <source>取消静音</source>
         <translation>Stummschaltung aufheben</translation>
+    </message>
+    <message>
+        <source> · 锐化</source>
+        <translation> · Geschärft</translation>
     </message>
 </context>
 <context>
@@ -5754,7 +5950,7 @@
     <message>
         <location filename="../SearchFilterBar.qml"/>
         <source>语法：*.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -排除 · a|b</source>
-        <translation>Syntax: *.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -exclude · a|b</translation>
+        <translation>Syntax: *.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -ausschließen · a|b</translation>
     </message>
 </context>
 <context>
@@ -7909,6 +8105,42 @@
         <source>遵循设备强调色</source>
         <translation>Geräteakzentfarbe übernehmen</translation>
     </message>
+    <message>
+        <source>VS Code 打开</source>
+        <translation>In VS Code öffnen</translation>
+    </message>
+    <message>
+        <source>减小终端字号</source>
+        <translation>Terminal-Schriftgröße verkleinern</translation>
+    </message>
+    <message>
+        <source>增大终端字号</source>
+        <translation>Terminal-Schriftgröße vergrößern</translation>
+    </message>
+    <message>
+        <source>恢复默认值</source>
+        <translation>Auf Standard zurücksetzen</translation>
+    </message>
+    <message>
+        <source>放大图标</source>
+        <translation>Symbole vergrößern</translation>
+    </message>
+    <message>
+        <source>查看 Git 状态</source>
+        <translation>Git-Status anzeigen</translation>
+    </message>
+    <message>
+        <source>用 Code 编辑</source>
+        <translation>Mit Code bearbeiten</translation>
+    </message>
+    <message>
+        <source>终端字号</source>
+        <translation>Terminal-Schriftgröße</translation>
+    </message>
+    <message>
+        <source>缩小图标</source>
+        <translation>Symbole verkleinern</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -7971,6 +8203,10 @@
         <location filename="../ShelfPanel.qml"/>
         <source>重命名</source>
         <translation>Umbenennen</translation>
+    </message>
+    <message>
+        <source>从暂存篮移除</source>
+        <translation>Aus Ablage entfernen</translation>
     </message>
 </context>
 <context>
@@ -9733,6 +9969,30 @@
         <source>更改会立即生效</source>
         <translation>Änderungen werden sofort übernommen</translation>
     </message>
+    <message>
+        <source>分栏视图</source>
+        <translation>Spaltenansicht</translation>
+    </message>
+    <message>
+        <source>列表视图</source>
+        <translation>Listenansicht</translation>
+    </message>
+    <message>
+        <source>展开侧栏</source>
+        <translation>Seitenleiste einblenden</translation>
+    </message>
+    <message>
+        <source>收起侧栏</source>
+        <translation>Seitenleiste ausblenden</translation>
+    </message>
+    <message>
+        <source>网格视图</source>
+        <translation>Rasteransicht</translation>
+    </message>
+    <message>
+        <source>连接网络存储…</source>
+        <translation>Mit Netzwerkspeicher verbinden…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -9937,6 +10197,18 @@
         <location filename="../Sidebar.qml" line="161"/>
         <source>未连接</source>
         <translation>Getrennt</translation>
+    </message>
+    <message>
+        <source>从侧栏隐藏</source>
+        <translation>Aus Seitenleiste ausblenden</translation>
+    </message>
+    <message>
+        <source>取消固定</source>
+        <translation>Lösen</translation>
+    </message>
+    <message>
+        <source>弹出</source>
+        <translation>Auswerfen</translation>
     </message>
 </context>
 <context>
@@ -10314,6 +10586,10 @@
         <source>，%1</source>
         <translation>, %1</translation>
     </message>
+    <message>
+        <source>查看传输队列</source>
+        <translation>Übertragungswarteschlange anzeigen</translation>
+    </message>
 </context>
 <context>
     <name>TransferConflictDialog</name>
@@ -10454,7 +10730,7 @@
     <message>
         <location filename="../TransferQueue.qml" line="462"/>
         <source>暂停 </source>
-        <translation>Pause </translation>
+        <translation>Pausieren </translation>
     </message>
     <message>
         <location filename="../TransferQueue.qml" line="489"/>
@@ -10470,6 +10746,22 @@
         <location filename="../TransferQueue.qml"/>
         <source>准备中</source>
         <translation>Wird vorbereitet</translation>
+    </message>
+    <message>
+        <source>传输限速 (MB/s)</source>
+        <translation>Geschwindigkeitslimit (MB/s)</translation>
+    </message>
+    <message>
+        <source>提高限速</source>
+        <translation>Limit erhöhen</translation>
+    </message>
+    <message>
+        <source>自定义 (MB/s · 0 不限速)</source>
+        <translation>Benutzerdefiniert (MB/s · 0 = unbegrenzt)</translation>
+    </message>
+    <message>
+        <source>降低限速</source>
+        <translation>Limit senken</translation>
     </message>
 </context>
 <context>
@@ -10593,6 +10885,10 @@
         <location filename="../TrashView.qml"/>
         <source>选择此行</source>
         <translation>Zeile auswählen</translation>
+    </message>
+    <message>
+        <source>清空回收站…</source>
+        <translation>Papierkorb leeren…</translation>
     </message>
 </context>
 <context>
@@ -11195,6 +11491,137 @@
         <location filename="../QuickPreview.qml" line="75"/>
         <source>快速预览</source>
         <translation>Schnellvorschau</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>上一项 (←)</source>
+        <translation>Zurück (←)</translation>
+    </message>
+    <message>
+        <source>下一项 (→)</source>
+        <translation>Weiter (→)</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>Öffnen</translation>
+    </message>
+</context>
+<context>
+    <name>FloatingActionBar</name>
+    <message>
+        <source>删除</source>
+        <translation>Löschen</translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation>Ausschneiden</translation>
+    </message>
+    <message>
+        <source>压缩</source>
+        <translation>Komprimieren</translation>
+    </message>
+    <message>
+        <source>取消选择（已选 %1 项）</source>
+        <translation>Auswahl aufheben (%1 ausgewählt)</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>Kopieren</translation>
+    </message>
+    <message>
+        <source>已选 %1</source>
+        <translation>%1 ausgewählt</translation>
+    </message>
+    <message>
+        <source>打开</source>
+        <translation>Öffnen</translation>
+    </message>
+    <message>
+        <source>批量重命名</source>
+        <translation>Mehrfach umbenennen</translation>
+    </message>
+    <message>
+        <source>暂存</source>
+        <translation>Ablage</translation>
+    </message>
+    <message>
+        <source>更多</source>
+        <translation>Mehr</translation>
+    </message>
+    <message>
+        <source>标签</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <source>比较哈希</source>
+        <translation>Hashes vergleichen</translation>
+    </message>
+    <message>
+        <source>永久删除</source>
+        <translation>Endgültig löschen</translation>
+    </message>
+    <message>
+        <source>清空选区 (Esc)</source>
+        <translation>Auswahl leeren (Esc)</translation>
+    </message>
+    <message>
+        <source>移动到…</source>
+        <translation>Verschieben nach…</translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation>Einfügen</translation>
+    </message>
+    <message>
+        <source>还原</source>
+        <translation>Wiederherstellen</translation>
+    </message>
+    <message>
+        <source>重命名</source>
+        <translation>Umbenennen</translation>
+    </message>
+</context>
+<context>
+    <name>M3Button</name>
+    <message>
+        <source>不可撤销</source>
+        <translation>Nicht rückgängig machbar</translation>
+    </message>
+</context>
+<context>
+    <name>M3SplitButton</name>
+    <message>
+        <source>新建</source>
+        <translation>Neu</translation>
+    </message>
+    <message>
+        <source>新建文件夹 (Ctrl+Shift+N)</source>
+        <translation>Neuer Ordner (Ctrl+Shift+N)</translation>
+    </message>
+    <message>
+        <source>更多新建选项</source>
+        <translation>Weitere Neu-Optionen</translation>
+    </message>
+</context>
+<context>
+    <name>M3TextField</name>
+    <message>
+        <source>清除</source>
+        <translation>Leeren</translation>
+    </message>
+</context>
+<context>
+    <name>ScrollField</name>
+    <message>
+        <source>左右方向键调整，点选中值可输入</source>
+        <translation>Mit Links/Rechts anpassen oder Wert anklicken zum Eingeben</translation>
+    </message>
+    <message>
+        <source>数值</source>
+        <translation>Wert</translation>
     </message>
 </context>
 </TS>

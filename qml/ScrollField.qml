@@ -371,14 +371,25 @@ Item {
 
         onWheel: function (wheel) {
             // One notch, one value; `angleDelta` is 120 per notch on a standard
-            // wheel and the trackpad reports fractions of it.
-            const notches = wheel.angleDelta.y / 120
-            if (notches === 0)
+            // wheel while trackpads emit small fractions that must accumulate.
+            const delta = wheel.angleDelta.y
+            if (delta === 0)
                 return
-            root.step(notches > 0 ? -1 : 1)
+            if ((delta > 0 && root.wheelAccum < 0) || (delta < 0 && root.wheelAccum > 0))
+                root.wheelAccum = 0
+            root.wheelAccum += delta
+            const steps = Math.trunc(root.wheelAccum / 120)
+            if (steps !== 0) {
+                root.wheelAccum -= steps * 120
+                root.step(-steps)
+            }
             wheel.accepted = true
         }
     }
+
+    /// Accumulates high-resolution trackpad wheel deltas until a full notch
+    /// (±120) is reached so slight swipes do not jump multiple steps.
+    property real wheelAccum: 0
 
     Keys.onLeftPressed: function (event) {
         if (root.editing)

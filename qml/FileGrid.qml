@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import dae 1.0
 
 // The grid is the same listing with its rows laid out as tiles.
@@ -325,13 +326,26 @@ Item {
             // qmllint enable missing-property
 
             Rectangle {
+                id: thumbFrame
                 anchors.fill: parent
                 anchors.margins: 4
                 radius: root.cardInsetRadius
                 color: root.cardInsetColor
                 Accessible.ignored: true
 
+                Rectangle {
+                    id: thumbMask
+                    anchors.fill: parent
+                    radius: root.cardInsetRadius
+                    color: "#ffffff"
+                    layer.enabled: root.cardInsetRadius > 0
+                        && thumbImage.status === Image.Ready
+                    visible: false
+                    Accessible.ignored: true
+                }
+
                 Image {
+                    id: thumbImage
                     anchors.fill: parent
                     source: thumbCard.ownerSource
                     // `PreserveAspectCrop` scales the short edge up to fill the
@@ -346,6 +360,15 @@ Item {
                     asynchronous: true
                     smooth: true
                     cache: true
+                    layer.enabled: root.cardInsetRadius > 0
+                        && thumbImage.status === Image.Ready
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: thumbMask
+                        maskThresholdMin: 0.5
+                        maskSpreadAtMin: 0.08
+                        autoPaddingEnabled: false
+                    }
                     Accessible.ignored: true
                     onStatusChanged: if (thumbCard.ownerCell !== null)
                         thumbCard.ownerCell.thumbReady = (status === Image.Ready)
@@ -1074,16 +1097,27 @@ Item {
             root.applyMarquee()
         }
 
+        /// Accumulates fractional trackpad deltas for Ctrl+wheel zooming so
+        /// light swipes step once per detent instead of on every event.
+        property real zoomWheelAccum: 0
+
         /// §6.2: Ctrl + wheel is the grid's zoom, the same preference the
         /// scroll field writes. A wheel without Ctrl is left unaccepted so the
         /// tiles scroll as before.
         onWheel: function (wheel) {
             if ((wheel.modifiers & Qt.ControlModifier) === 0)
                 return
-            const notches = wheel.angleDelta.y / 120
-            if (notches === 0)
+            const delta = wheel.angleDelta.y
+            if (delta === 0)
                 return
-            root.zoomBy(notches > 0 ? 8 : -8)
+            if ((delta > 0 && zoomWheelAccum < 0) || (delta < 0 && zoomWheelAccum > 0))
+                zoomWheelAccum = 0
+            zoomWheelAccum += delta
+            const notches = Math.trunc(zoomWheelAccum / 120)
+            if (notches !== 0) {
+                zoomWheelAccum -= notches * 120
+                root.zoomBy(notches * 8)
+            }
             wheel.accepted = true
         }
 

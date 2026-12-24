@@ -414,7 +414,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: root.saving ? qsTr("保存中…") : qsTr("连接")
-                color: Theme.inkOnAccent
+                color: submitButton.enabled ? Theme.inkOnAccent : Theme.inkTertiary
                 font.pixelSize: Theme.typeCaption
             }
 

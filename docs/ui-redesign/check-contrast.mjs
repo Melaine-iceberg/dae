@@ -93,7 +93,7 @@ function hslToHex(hue, saturation, lightness) {
 }
 
 const secondaryContainer = (accent, isDark) =>
-  hslToHex(rgbToHsl(accent).h, 0.34, isDark ? 0.24 : 0.86);
+  hslToHex(rgbToHsl(accent).h, isDark ? 0.36 : 0.72, isDark ? 0.25 : 0.90);
 const onSecondaryContainer = (accent, isDark) =>
   hslToHex(rgbToHsl(accent).h, 0.55, isDark ? 0.93 : 0.13);
 
@@ -104,14 +104,11 @@ function readableInk(background, preferred) {
 }
 
 // ── The tokens (qml/Theme.qml) ────────────────────────────────────────────
-const NEUTRAL_HUE = 264;
-const ACCENT_HUE = 195;
-const CATEGORY_HUE = { l: 0.5, c: 0.075, lDark: 0.79, cDark: 0.06 };
-
 const light = {
   window: "#e6ebf4",
   chrome: "#f3f6fc",
   canvas: "#ffffff",
+  toolbar: "#ffffff",
   raised: "#ffffff",
   field: "#edf2fa",
   inset: "#f3f6fc",
@@ -131,36 +128,54 @@ const dark = {
   window: "#171717",
   chrome: "#242424",
   canvas: "#1f2020",
+  toolbar: "#2c2c2c",
   raised: "#303030",
-  field: "#282828",
+  field: "#212122",
   inset: "#242424",
   hairline: "#3a3a3a",
   line: "#8e8e8e",
   lineStrong: "#c7c7c7",
   ink: "#e3e3e3",
   inkSecondary: "#c7c7c7",
-  inkTertiary: "#a0a0a0",
+  inkTertiary: "#ababab",
   accent: "#a8c7fa",
   danger: "#f47b74",
   warning: "#e6b55d",
   success: "#7bc495",
 };
 
-const families = {
-  folder: 75,
-  document: 275,
-  spreadsheet: 145,
-  presentation: 25,
-  pdf: 5,
-  image: 325,
-  video: 300,
-  audio: 65,
-  archive: 45,
-  code: 235,
-  text: 248,
-  font: 292,
-  executable: 105,
-  other: 264,
+// Literal file-family tables mirrored verbatim from `qml/Theme.qml`.
+const fileFamiliesLight = {
+  folder: "#7c5d2f",
+  document: "#57608e",
+  spreadsheet: "#476f48",
+  presentation: "#89524d",
+  pdf: "#87515d",
+  image: "#79547b",
+  video: "#6a5988",
+  audio: "#815a33",
+  archive: "#87553e",
+  code: "#336a88",
+  text: "#3f678c",
+  font: "#645b8b",
+  executable: "#6a6630",
+  other: "#4d638e",
+};
+const fileFamiliesDark = {
+  folder: "#d2b690",
+  document: "#afb8e2",
+  spreadsheet: "#a3c5a3",
+  presentation: "#dfaca7",
+  pdf: "#ddabb5",
+  image: "#cfaed0",
+  video: "#c0b2dc",
+  audio: "#d6b393",
+  archive: "#dcaf9b",
+  code: "#95c1dc",
+  text: "#9dbfe0",
+  font: "#bbb4df",
+  executable: "#c0bd91",
+  other: "#a7bbe2",
 };
 
 // The fixed tag options (§6.1.7). Stored as the light spelling; the dark list
@@ -169,9 +184,11 @@ const families = {
 const tagPaletteLight = ["#a3392f", "#9a5a20", "#7d6a12", "#2f6b34", "#1d6560", "#2b5590", "#5b3f92", "#5c6169"];
 const tagPaletteDark = ["#e08585", "#e0a377", "#ddc274", "#8fc48c", "#7fc3bd", "#82a9dd", "#ab93dd", "#a8adb4"];
 
-// The destructive fill is not the accent, so its ink is checked separately.
+// The destructive fill matches `Theme.error` / `Theme.errorSolidInk`.
 const dangerSolidLight = "#ba2b2e";
-const dangerSolidDark = "#e06b64";
+const dangerSolidInkLight = "#ffffff";
+const dangerSolidDark = "#f47b74";
+const dangerSolidInkDark = "#3a0b0a";
 
 // ── Report ─────────────────────────────────────────────────────────────────
 const pad = (s, w) => String(s).padEnd(w);
@@ -188,7 +205,7 @@ function check(label, fg, bg, minimum) {
 for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   console.log(`\n${name} — text on surfaces`);
   for (const ink of ["ink", "inkSecondary", "inkTertiary"]) {
-    for (const surface of ["canvas", "chrome", "raised", "field"]) {
+    for (const surface of ["canvas", "chrome", "toolbar", "raised", "field"]) {
       check(`${ink} / ${surface}`, t[ink], t[surface], ink === "ink" ? 7 : 4.5);
     }
   }
@@ -199,9 +216,13 @@ for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   const containerInk = readableInk(container, onSecondaryContainer(t.accent, name === "DARK"));
   console.log(`  ${pad("selection container", 34)} ${container}  ink ${containerInk}`);
   check("selectionInk / selection ≥ 4.5", containerInk, container, 4.5);
+  check("inkTertiary / selection ≥ 4.5", t.inkTertiary, container, 4.5);
 
   console.log(`\n${name} — semantic text`);
-  for (const role of ["danger", "warning", "success"]) check(`${role} / canvas`, t[role], t.canvas, 4.5);
+  for (const role of ["danger", "warning", "success"]) {
+    check(`${role} / canvas`, t[role], t.canvas, 4.5);
+    check(`${role} / toolbar`, t[role], t.toolbar, 4.5);
+  }
 
   // The shared chip and text field (m3-2026.md §A1, §A2). The chip's selected
   // pair is the selection container measured above; what is new here is the
@@ -223,30 +244,17 @@ for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   tags.forEach((colour, index) => check(`tag ${index + 1} / canvas`, colour, t.canvas, 3));
 
   console.log(`\n${name} — destructive fill`);
-  check("canvas ink on dangerSolid",
-          name === "LIGHT" ? light.canvas : dark.canvas,
+  check("inkOnError on dangerSolid",
+          name === "LIGHT" ? dangerSolidInkLight : dangerSolidInkDark,
           name === "LIGHT" ? dangerSolidLight : dangerSolidDark, 4.5);
 }
 
-console.log("\nNEUTRAL RAMP REGENERATION (hue " + NEUTRAL_HUE + ")");
-const ramp = [
-  [0, 0.995, 0.0], [50, 0.977, 0.002], [100, 0.955, 0.003], [200, 0.925, 0.004],
-  [300, 0.885, 0.005], [400, 0.8, 0.006], [500, 0.68, 0.007], [600, 0.535, 0.008],
-  [700, 0.44, 0.009], [800, 0.36, 0.01], [850, 0.29, 0.01], [900, 0.235, 0.01],
-  [925, 0.205, 0.01], [950, 0.18, 0.009], [975, 0.15, 0.008],
-];
-console.log("  " + ramp.map(([step, L, C]) => `${step}:${hex(L, C, NEUTRAL_HUE)}`).join("  "));
-
-console.log("\nFILE CATEGORIES — contrast on canvas, hue distance from accent");
-for (const [name, h] of Object.entries(families)) {
-  const l = hex(CATEGORY_HUE.l, CATEGORY_HUE.c, h);
-  const d = hex(CATEGORY_HUE.lDark, CATEGORY_HUE.cDark, h);
-  const distance = Math.min(Math.abs(h - ACCENT_HUE), 360 - Math.abs(h - ACCENT_HUE));
-  const close = distance < 30;
-  if (close) failures += 1;
-  console.log(
-    `  ${pad(name, 13)} ${h}°  ${l} ${ratio(l, light.canvas).toFixed(2)}:1  ${d} ${ratio(d, dark.canvas).toFixed(2)}:1  Δ${String(distance).padStart(3)}°${close ? "  <-- within 30° of the accent" : ""}`
-  );
+console.log("\nFILE CATEGORIES — literal Theme.qml contrast on canvas");
+for (const name of Object.keys(fileFamiliesLight)) {
+  const l = fileFamiliesLight[name];
+  const d = fileFamiliesDark[name];
+  check(`${name} (light) / canvas`, l, light.canvas, 4.5);
+  check(`${name} (dark) / canvas`, d, dark.canvas, 4.5);
 }
 
 console.log(

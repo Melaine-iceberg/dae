@@ -157,6 +157,8 @@ FocusScope {
 
                 Accessible.role: Accessible.CheckBox
                 Accessible.name: applyAllLabel.text
+                Accessible.checkable: true
+                Accessible.checked: root.applyToAll
                 Accessible.onPressAction: root.applyToAll = !root.applyToAll
 
                 Rectangle {

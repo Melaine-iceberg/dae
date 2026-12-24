@@ -1623,7 +1623,7 @@ FocusScope {
 
         signal clicked()
 
-        width: 84
+        width: Math.max(84, sheetBtnLabel.implicitWidth + 24)
         height: Theme.controlMd
         radius: Theme.radiusSm
         opacity: enabled ? 1 : 0.55
@@ -1631,10 +1631,17 @@ FocusScope {
             : button.primary
                 ? (buttonMouse.containsMouse ? Theme.accentHover : Theme.accent)
                 : (buttonMouse.containsMouse ? Theme.hover : "transparent")
-        border.width: button.primary ? 0 : 1
-        border.color: root.hairline
+        border.width: button.activeFocus ? 2 : (button.primary ? 0 : 1)
+        border.color: button.activeFocus ? Theme.primary : root.hairline
+        activeFocusOnTab: button.enabled || button.activeFocus
+        Accessible.role: Accessible.Button
+        Accessible.name: button.label
+        Accessible.onPressAction: if (button.enabled) button.clicked()
+        Keys.onReturnPressed: if (button.enabled) button.clicked()
+        Keys.onSpacePressed: if (button.enabled) button.clicked()
 
         Text {
+            id: sheetBtnLabel
             anchors.centerIn: parent
             text: button.label
             color: !button.enabled ? root.mutedColor
@@ -1649,9 +1656,7 @@ FocusScope {
             enabled: button.enabled
             hoverEnabled: true
             cursorShape: button.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            Accessible.role: Accessible.Button
-            Accessible.name: button.label
-            Accessible.onPressAction: if (button.enabled) button.clicked()
+            Accessible.ignored: true
             onClicked: button.clicked()
         }
     }
@@ -1753,6 +1758,14 @@ FocusScope {
         width: box.width + (showLabel ? 8 + toggleLabel.width : 0)
         height: Theme.controlSm
         opacity: enabled ? 1 : 0.45
+        activeFocusOnTab: toggle.enabled || toggle.activeFocus
+        Accessible.role: Accessible.CheckBox
+        Accessible.name: toggle.label
+        Accessible.checkable: true
+        Accessible.checked: toggle.checked
+        Accessible.onPressAction: if (toggle.enabled) toggle.toggled()
+        Keys.onReturnPressed: if (toggle.enabled) toggle.toggled()
+        Keys.onSpacePressed: if (toggle.enabled) toggle.toggled()
 
         Rectangle {
             id: box
@@ -1761,8 +1774,9 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             radius: 3
             color: toggle.checked ? root.accent : "transparent"
-            border.width: 1
-            border.color: toggle.checked ? root.accent : Theme.outline
+            border.width: toggle.activeFocus ? 2 : 1
+            border.color: toggle.activeFocus ? Theme.primary
+                : (toggle.checked ? root.accent : Theme.outline)
 
             Text {
                 anchors.centerIn: parent
