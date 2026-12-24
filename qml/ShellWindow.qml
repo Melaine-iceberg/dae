@@ -6103,9 +6103,9 @@ Window {
                         segmentHeight: Theme.toolbarButton
                         iconEdge: 18
                         model: [
-                            { id: "list", glyph: "list" },
-                            { id: "grid", glyph: "grid" },
-                            { id: "column", glyph: "column" }
+                            { id: "list", glyph: "list", tip: qsTr("列表视图") },
+                            { id: "grid", glyph: "grid", tip: qsTr("网格视图") },
+                            { id: "column", glyph: "column", tip: qsTr("分栏视图") }
                         ]
                         currentId: ExplorerPrefs.viewMode
                         onSelected: function (id) { ExplorerPrefs.setString("viewMode", id) }
@@ -6494,10 +6494,10 @@ Window {
             // is measured against this box, so the box — not the row — is what
             // moves: opening search, or a narrow window, folds the extras into
             // "更多" and the field takes the room they used (§A3, §B1).
-            // Right-side toolbar cluster: wide-screen Expressive connected
-            // view switcher, primary "新建" split button, and the customizable
-            // trailing actions. Secondary chrome yields while searching so the
-            // Omnibox capsule expands smoothly across the bar.
+            // Right-side toolbar cluster: primary "新建" split button and the
+            // customizable trailing actions (which already own the view mode
+            // switcher + display menu chevron). Secondary chrome yields while
+            // searching so the Omnibox capsule expands smoothly across the bar.
             Row {
                 id: toolbarRightCluster
 
@@ -6505,24 +6505,6 @@ Window {
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.space100
-
-                ButtonGroup {
-                    id: viewSwitcher
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.width >= Theme.bpLarge
-                        && root.folderActive && !root.searchOpen
-                    segmentHeight: Theme.controlLg
-                    iconEdge: 15
-                    currentId: ExplorerPrefs.viewMode
-                    model: [
-                        { id: "list", glyph: "list", tip: qsTr("列表视图") },
-                        { id: "grid", glyph: "grid", tip: qsTr("网格视图") },
-                        { id: "column", glyph: "column", tip: qsTr("分栏视图") }
-                    ]
-                    onSelected: function (id) {
-                        ExplorerPrefs.setString("viewMode", id)
-                    }
-                }
 
                 M3SplitButton {
                     id: newSplitButton

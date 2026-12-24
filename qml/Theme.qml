@@ -603,10 +603,11 @@ QtObject {
     readonly property int floatingBarHeight: 44
     readonly property int floatingBarClearance: 68
 
-    /// Maximum readable width of the primary Name column in detail tables so
-    /// fullscreen / ultrawide windows keep metadata tightly grouped beside
-    /// filenames instead of opening a wide empty gap down the middle.
-    readonly property int listNameMaxWidth: 520
+    /// Maximum readable width of the primary Name column in detail tables,
+    /// matching Explorer-style desktop proportions so metadata stays grouped
+    /// beside filenames and row plates stop at the column track instead of
+    /// stretching to the window edge.
+    readonly property int listNameMaxWidth: 360
 
     /// The width of a structural rule: one device pixel.
     function ruleWidth(dpr: real): real {

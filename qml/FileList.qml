@@ -65,9 +65,10 @@ Item {
         return used
     }
     /// Maximum readable measure for the Name column (`Theme.listNameMaxWidth`)
-    /// so fullscreen / ultrawide windows keep Size, Type, Modified, Created and
-    /// Tags tightly grouped beside filenames. Header fills, row hover plates
-    /// and selection blocks still span the full pane (`contentWidth`).
+    /// so desktop and fullscreen windows keep Size, Type, Modified, Created
+    /// and Tags tightly grouped beside filenames (matching Explorer). Header
+    /// background fills span the pane (`contentWidth`), while rows, hover
+    /// plates, selection blocks and the marquee band stop at `tableWidth`.
     readonly property int nameMaxWidth: Theme.listNameMaxWidth
     /// How much of the pane the name column actually gets at this width.
     readonly property int nameColumnWidth: Math.max(0,
@@ -2390,7 +2391,7 @@ Item {
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: root.contentWidth
+            width: root.tableWidth
 
             HoverHandler {
                 id: headerHover
@@ -2613,8 +2614,7 @@ Item {
                 }
 
                 Text {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 16
+                    x: Math.max(16, root.tableWidth - 16 - width)
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 7
                     text: {
@@ -2751,7 +2751,7 @@ Item {
                 /// The row stops at the column track's cap; ListView leaves the
                 /// rest of the viewport as background, exactly like the
                 /// Tauri shell's Windows-style detail view.
-                width: root.contentWidth
+                width: root.tableWidth
                 height: root.rowHeight
                 /// A cut row stays legible but reads as pending (§7.1.7).
                 opacity: row.isCut ? 0.4 : 1
@@ -3826,6 +3826,7 @@ Item {
             target: root
             enabled: root.gpuRowLayer
             function onSelectionChanged() { Qt.callLater(rowSelectionLayer.refresh) }
+            function onTableWidthChanged() { Qt.callLater(rowSelectionLayer.refresh) }
         }
 
         Connections {
@@ -3904,8 +3905,7 @@ Item {
             }
 
             Text {
-                anchors.right: parent.right
-                anchors.rightMargin: 16
+                x: Math.max(16, root.tableWidth - 16 - width)
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 7
                 text: {
@@ -4104,7 +4104,7 @@ Item {
                 // area right of the columns selects nothing.
                 const left = Math.min(startX, pointerX)
                 const right = Math.max(startX, pointerX)
-                const inBand = right > 0 && left < root.contentWidth
+                const inBand = right > 0 && left < root.tableWidth
                 let firstRow = -1
                 let lastRow = -1
                 if (inBand) {
