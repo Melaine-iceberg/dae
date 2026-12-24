@@ -11414,7 +11414,7 @@
     </message>
     <message>
         <source>标签</source>
-        <translation>Теги</translation>
+        <translation>Метки</translation>
     </message>
     <message>
         <source>比较哈希</source>
@@ -12424,11 +12424,11 @@
     </message>
     <message>
         <source>输入标签名称</source>
-        <translation>Введите название тега</translation>
+        <translation>Введите название метки</translation>
     </message>
     <message>
         <source>暂无标签</source>
-        <translation>Тегов пока нет</translation>
+        <translation>Меток пока нет</translation>
     </message>
 </context>
 <context>

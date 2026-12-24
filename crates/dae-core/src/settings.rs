@@ -211,7 +211,7 @@ impl Default for ExplorerSettings {
             row_thumbnails: false,
             show_extensions: true,
             columns: "type,size,modified".to_owned(),
-            column_widths: "104,88,150,150,120".to_owned(),
+            column_widths: "144,88,150,150,120".to_owned(),
             show_hidden_files: true,
             kind_filter: "all".to_owned(),
             modified_filter: "any".to_owned(),

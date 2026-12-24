@@ -43,7 +43,7 @@ Item {
         return 0
     }
 
-    readonly property var items: bar.isTrash
+    readonly property var allItems: bar.isTrash
         ? [
             { id: "restore", label: qsTr("还原"), glyph: "undo", tier: 0,
               enabled: bar.count > 0 && !Workspace.busy, primary: true },
@@ -80,15 +80,106 @@ Item {
               enabled: bar.count > 0, menu: true }
         ]
 
-    readonly property var visibleItems: {
-        const out = []
-        for (let i = 0; i < bar.items.length; i += 1) {
-            const entry = bar.items[i]
-            if (entry.visible !== false && entry.tier <= bar.layoutTier)
-                out.push(entry)
-        }
-        return out
+    FontMetrics {
+        id: labelMetrics
+        font.family: Theme.uiFamily
+        font.pixelSize: Theme.typeRow
+        font.weight: Font.Normal
     }
+
+    FontMetrics {
+        id: primaryLabelMetrics
+        font.family: Theme.uiFamily
+        font.pixelSize: Theme.typeRow
+        font.weight: Theme.weightStrong
+    }
+
+    FontMetrics {
+        id: captionMetrics
+        font.family: Theme.uiFamily
+        font.pixelSize: Theme.typeCaption
+        font.weight: Theme.weightStrong
+    }
+
+    readonly property string countLabel: qsTr("已选 %1").arg(bar.count)
+    readonly property string countWithSizeLabel: bar.sizeText !== ""
+        ? bar.countLabel + " · " + bar.sizeText : bar.countLabel
+
+    function measureClearWidth(includeSize: bool): real {
+        const text = includeSize ? bar.countWithSizeLabel : bar.countLabel
+        return 16 + 11 + 5 + Math.ceil(captionMetrics.advanceWidth(text))
+    }
+
+    function measureButtonWidth(entry, showLabel: bool): real {
+        if (!showLabel)
+            return Theme.controlLg
+        const metrics = entry.primary === true ? primaryLabelMetrics : labelMetrics
+        const pad = entry.primary === true ? 24 : 18
+        return 14 + 5 + Math.ceil(metrics.advanceWidth(entry.label)) + pad
+    }
+
+    // Measure actual button text widths so longer translations (English, Russian,
+    // German, etc.) fold secondary actions into `更多` instead of clipping the
+    // clear button on the left or `更多` on the right.
+    readonly property var layoutPlan: {
+        const maxBarWidth = Math.max(120, bar.availableWidth - 24)
+        const maxRowWidth = maxBarWidth - 12
+        const sepWidth = 4 + Theme.ruleWidth(Screen.devicePixelRatio) + 4
+        const eligible = []
+        for (let i = 0; i < bar.allItems.length; i += 1) {
+            if (bar.allItems[i].visible !== false)
+                eligible.push(bar.allItems[i])
+        }
+
+        function fits(list, includeSize, iconOnly) {
+            let total = bar.measureClearWidth(includeSize) + sepWidth
+            for (let i = 0; i < list.length; i += 1) {
+                const entry = list[i]
+                const showLabel = entry.primary === true || entry.id === "more" || !iconOnly
+                total += bar.measureButtonWidth(entry, showLabel) + 4
+            }
+            return total <= maxRowWidth
+        }
+
+        function pickTier(tierLimit) {
+            const out = []
+            for (let i = 0; i < eligible.length; i += 1) {
+                if (eligible[i].tier <= tierLimit)
+                    out.push(eligible[i])
+            }
+            return out
+        }
+
+        const canShowSize = bar.sizeText !== "" && bar.availableWidth >= 760
+        const sizeChoices = canShowSize ? [true, false] : [false]
+        for (let s = 0; s < sizeChoices.length; s += 1) {
+            const incSize = sizeChoices[s]
+            for (let tier = 3; tier >= 0; tier -= 1) {
+                const candidate = pickTier(tier)
+                if (fits(candidate, incSize, false))
+                    return { showSize: incSize, iconOnly: false, items: candidate }
+            }
+        }
+
+        // Still wider than the pane: keep labels on primary/`more` and switch
+        // secondary buttons to icons so they stay clickable without clipping.
+        for (let tier = 3; tier >= 0; tier -= 1) {
+            const candidate = pickTier(tier)
+            if (fits(candidate, false, true))
+                return { showSize: false, iconOnly: true, items: candidate }
+        }
+
+        // Extreme narrow fallback: keep only primary + essential trailing action.
+        const essential = []
+        for (let i = 0; i < eligible.length; i += 1) {
+            const entry = eligible[i]
+            if (entry.primary === true || entry.id === "more" || entry.id === "purge")
+                essential.push(entry)
+        }
+        return { showSize: false, iconOnly: true, items: essential }
+    }
+
+    readonly property var visibleItems: bar.layoutPlan.items
 
     property real reveal: bar.shown ? 1 : 0
     Behavior on reveal {
@@ -128,13 +219,9 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusToolbarFloat
         clip: true
-        color: Theme.dark
-            ? Qt.rgba(Theme.surfaceContainerHigh.r, Theme.surfaceContainerHigh.g,
-                      Theme.surfaceContainerHigh.b, 0.94)
-            : Qt.rgba(Theme.surfaceContainerHigh.r, Theme.surfaceContainerHigh.g,
-                      Theme.surfaceContainerHigh.b, 0.96)
+        color: Theme.surfaceContainerHigh
         border.width: Theme.edgeWidth
-        border.color: Theme.glassEdge
+        border.color: Theme.outlineVariant
 
         Row {
             id: pillRow
@@ -190,9 +277,8 @@ Item {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("已选 %1").arg(bar.count)
-                            + (bar.sizeText !== "" && bar.availableWidth >= 760
-                                ? " · " + bar.sizeText : "")
+                        text: bar.layoutPlan.showSize
+                            ? bar.countWithSizeLabel : bar.countLabel
                         color: Theme.ink
                         font.pixelSize: Theme.typeCaption
                         font.weight: Theme.weightStrong
@@ -232,8 +318,8 @@ Item {
                     readonly property bool isPrimary: modelData.primary === true
                     readonly property bool isDanger: modelData.danger === true
                     readonly property bool isEnabled: modelData.enabled !== false
-                    readonly property bool showLabel: isPrimary || !bar.compactIcons
-                        || modelData.id === "more"
+                    readonly property bool showLabel: isPrimary || modelData.id === "more"
+                        || (!bar.compactIcons && !bar.layoutPlan.iconOnly)
                     readonly property bool pressed: actionMouse.pressed && isEnabled
 
                     height: Theme.controlLg

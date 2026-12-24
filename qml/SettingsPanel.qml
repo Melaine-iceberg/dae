@@ -742,7 +742,7 @@ FocusScope {
         // shared capsule indicator rides the fast spatial spring between rows.
         Rectangle {
             id: sidebar
-            width: panel.width < 900 ? 216 : 264
+            width: panel.width < 900 ? 216 : 284
             height: parent.height
             color: "transparent"
 

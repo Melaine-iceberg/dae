@@ -438,7 +438,23 @@ Item {
             ? root.model.groupLabelAt(row) : ""
     }
     onShowSectionHeadersChanged: Qt.callLater(root.updateStickyGroup)
-    readonly property var cachedLocale: Qt.locale()
+    readonly property var cachedLocale: {
+        const tag = Appearance.language
+        if (!tag || tag === "system")
+            return Qt.locale()
+        const map = {
+            "zh-CN": "zh_CN",
+            "zh-TW": "zh_TW",
+            "en": "en_US",
+            "ja": "ja_JP",
+            "ko": "ko_KR",
+            "fr": "fr_FR",
+            "de": "de_DE",
+            "es": "es_ES",
+            "ru": "ru_RU"
+        }
+        return Qt.locale(map[tag] !== undefined ? map[tag] : tag.replace("-", "_"))
+    }
 
     /// The relative stamp the modified and created columns print (§7.1.4):
     /// today's time, "yesterday", a weekday inside seven days, then the
