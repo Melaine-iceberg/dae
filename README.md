@@ -9,10 +9,13 @@ no longer built it — `docs/decisions/engine-qt-quick.md` records why the engin
 changed and §9.13 what the retirement touched. Nothing in this tree is from
 that shell; `git log` and the decision document are where it lives now.
 
-- **Tabs and windows.** Tabs drag between windows and tear off into their own
-  window on demand.
-- **More than the local disk.** Mounted volumes, WSL distros, the trash,
-  SSH/SFTP and SMB connections, and archives (`zip`, 7z) browsed in place.
+- **Tabs and windows.** Tabs drag between windows with a Chromium-style
+  placeholder animation, lock a root folder when needed, save as named
+  workspaces, and tear off into their own window on demand.
+- **More than the local disk.** Mounted volumes (including unmounted Linux block
+  devices via UDisks2), WSL distros, the trash, SSH/SFTP, SMB, FTP/FTPS and
+  WebDAV connections, and archives (`zip`, `7z`, `rar`, `iso`) browsed in place
+  with on-demand password prompts and incremental `zip` write-back.
 - **Transfers you can steer.** Pause, cancel and continue a copy — continuing
   merges into what already landed instead of starting over — and one
   process-wide speed limit for slow links. Both apply to the running transfer
@@ -20,11 +23,12 @@ that shell; `git log` and the decision document are where it lives now.
   than the window holding a flag. Several transfers run at once: a slot holds
   a job from its conflict check to its last byte, so a crawling SFTP copy or
   a dialog nobody answers parks one slot instead of the queue behind it, and
-  each job's collisions are asked separately. When a path needs rights this
-  process does not have, that *one operation* is replayed by an elevated copy
-  of the binary instead of elevating the whole app; and a delete that fails
-  because a program holds the file names the program instead of only saying
-  "access denied".
+  each job's collisions are asked separately. Progress is surfaced in a Material
+  2026 task progress card with wavy indicators alongside the transfer queue.
+  When a path needs rights this process does not have, that *one operation* is
+  replayed by an elevated copy of the binary instead of elevating the whole app;
+  and a delete that fails because a program holds the file names the program
+  instead of only saying "access denied".
 - **Templates worth reusing.** "New from template" instantiates any file or
   folder kept in the templates directory: a whole project skeleton copies as a
   tree, a document copies its contents, and the undo record remembers the
@@ -34,17 +38,26 @@ that shell; `git log` and the decision document are where it lives now.
   processes hold the selected files — walking a selected folder's contents —
   and lists them with their pids. Ending a task takes two clicks, and dae
   refuses to end itself.
-- **A terminal in the frame.** An xterm panel beside the listing.
+- **A terminal in the frame.** A `libghostty-vt` terminal panel beside the
+  listing, rendered through a QRhi glyph atlas with dirty-row scene-graph
+  updates.
 - **Tagged, sorted, grouped.** Colour tags that travel with the file where the
   file system can carry them (NTFS streams, xattr) and live in dae's index
   elsewhere, per-directory layouts, sections by name/date/size/type/tag, and
   an info pane with permissions and on-demand hashes.
-- **Views for the job.** List, grid, column and split views, previews, content
-  search, bulk rename, per-folder git status.
-- **Office files without the suite.** A `.docx`, `.xlsx` or `.pptx` opens in the
-  preview pane as text — headings, table rows, sheet names, slides in
-  presentation order — read straight out of the OOXML parts with a bounded
-  read, so a huge workbook truncates instead of stalling the window.
+- **Views for the job.** List (with optional tree-in-list expansion), grid,
+  column and split views (with directory comparison and sync actions), disk
+  space analyzer, duplicate finder, content search, bulk rename, a floating
+  shelf, and per-folder git status.
+- **High-fidelity previews and Office files without the suite.** Full-resolution
+  image/SVG zoom and video posters, native Windows `IPreviewHandler` hosting for
+  PDF, Office and PowerToys formats (`.qoi`, `.gcode`, `.stl`), and high-DPI
+  page-by-page document rendering (WinRT `Windows.Data.Pdf` on Windows, Poppler
+  `pdfinfo`/`pdftoppm` on Linux, optional Microsoft Office COM or headless
+  ONLYOFFICE `x2t` PDF export). When no native handler or converter is
+  available, a `.docx`, `.xlsx` or `.pptx` still opens as bounded structured
+  text — headings, table rows, sheet names, and slides in presentation order —
+  so a huge workbook truncates instead of stalling the window.
 - **Searches worth keeping.** Name a query and the text, mode, scope and
   filters travel with it; the sidebar brings it back, the search bar saves it.
 - **System-native chrome, kept optional.** Window material (Mica / Acrylic,
@@ -103,9 +116,14 @@ Manual verification steps for both installers — signing credentials,
 ## Prerequisites
 
 - A stable Rust toolchain. The crates are edition 2024, so 1.85 or newer.
-- **Qt 6.12** with Qt Quick and the `qtmultimedia` module. `cxx-qt` finds
-  `qmake` on `PATH` or in `QMAKE`; set both before `cargo build -p dae-app`
-  (`QMAKE=…/bin/qmake`, and Qt's `bin/` on `PATH`).
+- **Qt 6.12.1** with Qt Quick and the `qtmultimedia` module (`qtshadertools` is
+  optional — `build.rs` uses `qsb` when installed and falls back to committed
+  `.qsb` shaders). `cxx-qt` finds `qmake` on `PATH` or in `QMAKE`; set both
+  before `cargo build -p dae-app` (`QMAKE=…/bin/qmake`, and Qt's `bin/` on
+  `PATH`).
+- **Zig 0.17.1** (Linux and macOS only) to build the pinned `libghostty-vt`
+  static library via `scripts/build-ghostty-vt.sh`. Windows links the vendored
+  `ghostty-vt.dll` and needs no Zig.
 - Platform build dependencies, the same sets the release workflow installs:
   - **Linux** — `build-essential curl wget file pkg-config`,
     plus the GL, XCB/Wayland, xkbcommon, fontconfig, dbus and secret
@@ -122,8 +140,10 @@ Manual verification steps for both installers — signing credentials,
 ## Getting started
 
 ```bash
-export QMAKE=/path/to/Qt/6.12.0/msvc2022_64/bin/qmake   # or the gcc/macos kit
-export PATH=/path/to/Qt/6.12.0/msvc2022_64/bin:$PATH
+export QMAKE=/path/to/Qt/6.12.1/msvc2022_64/bin/qmake   # or the gcc/macos kit
+export PATH=/path/to/Qt/6.12.1/msvc2022_64/bin:$PATH
+# Linux/macOS only (once per libghostty-vt pin):
+bash scripts/build-ghostty-vt.sh
 cargo build -p dae-app
 cargo run -p dae-app
 ```
@@ -161,6 +181,7 @@ app.
 | `bun run icons:icon` | Re-render the icon set from the artwork, see [App icon](#app-icon) |
 | `bun run perf:pgo:qt:instrument` / `:train` / `:merge` / `:build` | Staged LLVM IR PGO build for the shell, see [PGO and BOLT](docs/pgo-bolt.md) |
 | `bun run perf:pgo:qt:build:bolt` | The same, plus the BOLT pass (Linux only) |
+| `bun run perf:bolt:qt` | Runs the full BOLT pipeline on the Qt shell (Linux only) |
 | `bun run perf:post-link` | The BOLT step on its own; `release.yml` calls it after the profile build |
 
 Releases are cut by pushing a `v*` tag. `.github/workflows/release.yml` then
@@ -172,24 +193,33 @@ upload the archives; `msix` attaches the Windows package; `qt-feed` writes
 `latest-qt.json` and attaches it last, so the feed never advertises a zip that
 is not on the release yet. The release stays a draft for manual publishing.
 
-`qt-check.yml` compiles the shell on Linux and macOS on every push, so
-`#[cfg(target_os = …)]` code a Windows machine cannot see still meets a compiler
-before release day; that job and the release legs also compile the QML ahead of
-time ([QML AOT](docs/qml-aot.md)).
+`qt-check.yml` builds the shell on Linux and macOS on every push to `main`
+with `DAE_QML_AOT=1`, `DAE_QML_TYPEC=1` and `DAE_QML_LINT=1`, then runs
+`cargo test --package dae-qt --lib`, so `#[cfg(target_os = …)]` code, C++
+headers and QML tooling regressions a Windows machine cannot see still fail
+before release day ([QML AOT](docs/qml-aot.md)).
 
 ## Where things live
 
 - `apps/dae/` — the binary. `src/main.rs` creates the application and the QML
   engine; `cpp/` holds the one C++ file the shell links directly.
 - `crates/dae-core/` — the domain, with no Qt in it: filesystem backends (local,
-  `sftp`, `smb`, `archive`), the PTY, thumbnails, search, trash, the update
-  engine and signed-feed verification.
+  `sftp`, `smb`, `ftp`, `webdav`, `archive`), document rendering, the PTY,
+  thumbnails, search, trash, the update engine and signed-feed verification.
+  `ghostty-vt/` holds the pinned `libghostty-vt` version and Windows DLL.
 - `crates/dae-qt/` — the bridge. QML-facing models and commands (`workspace`,
-  `model`, `terminal`, `appearance`, `updater`), and `cpp/` for what only the
-  platform knows: window chrome and hit testing, materials, the IME focus guard,
-  the macOS menu and platform reads, Wayland background blur.
+  `model`, `terminal`, `appearance`, `preview`, `updater`), and `cpp/` for what
+  only the platform knows: window chrome and hit testing, materials, the IME
+  focus guard, the QRhi terminal renderer (`terminal_item.cpp`), native
+  `IPreviewHandler` hosting (`preview_host.cpp`), document/image providers
+  (`image_provider.cpp`), the macOS menu and platform reads, Wayland background
+  blur.
 - `qml/` — the interface: `ShellWindow.qml` is the whole window, `Theme.qml` the
   token source of truth, one file per surface otherwise.
+- `scripts/` — packaging, signing, icon generation, `libghostty-vt` build,
+  PGO/BOLT, `qmllint` and accessibility audit tooling.
+- `bench/` — standalone microbenchmarks and verification harnesses
+  (`text-render-check`, `pixel-audit`, `io-backends`, `listing-pipeline`, etc.).
 - `packaging/` — the `.desktop` entries, the launcher wrapper, the macOS plist
   and entitlements kept for a future re-run, and `icons/` (the artwork and the
   derived set).
@@ -203,11 +233,20 @@ what was run, the numbers behind each one, and the conditions that would reopen
 a decision. Measure before changing anything.
 
 Text rendering, bundled fonts, and device-pixel behaviour are recorded in
-[`docs/decisions/platform-performance.md`](docs/decisions/platform-performance.md):
+[`docs/decisions/platform-performance.md`](docs/decisions/platform-performance.md)
+and
+[`docs/decisions/windows-backdrop-and-text-aa.md`](docs/decisions/windows-backdrop-and-text-aa.md):
 Windows defaults to `NativeTextRendering` with `PreferVerticalHinting`
-(`DAE_TEXT_RENDER=qt` reverts it), fonts ship inside the binary, and the
-four-DPR pixel audit and optional row-selection GPU layer live under
-`bench/text-render-check` and `bench/pixel-audit`.
+(`DAE_TEXT_RENDER=qt` reverts it), fonts ship inside the binary (Google Sans
+Flex v6 with platform CJK fallbacks), and the four-DPR pixel audit and optional
+row-selection GPU layer live under `bench/text-render-check` and
+`bench/pixel-audit`. Platform-specific wins — Windows `SegmentHeap`,
+`NtQueryDirectoryFileEx`, background EcoQoS, Linux QRhi/DAE1/mimalloc tuning,
+and shared `dae-core` backend caching — are tracked in
+[`windows-performance-opportunities-round2.md`](docs/decisions/windows-performance-opportunities-round2.md),
+[`linux-performance-opportunities-round5.md`](docs/decisions/linux-performance-opportunities-round5.md)
+and
+[`backend-performance-opportunities.md`](docs/decisions/backend-performance-opportunities.md).
 
 Two build-time optimisations sit on top of the release profile: LLVM IR PGO and,
 on Linux, a post-link pass with LLVM BOLT. The cxx-qt C++ bridge joins the
