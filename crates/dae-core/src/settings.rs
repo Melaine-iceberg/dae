@@ -1,20 +1,16 @@
 //! User settings persisted as a human-editable `settings.toml` in the app
 //! config directory.
 //!
-//! Settings introduced by the settings panel live here: keyboard shortcuts,
-//! integrated-terminal appearance, shell appearance and language, and the
-//! cached "default file manager" state. Explorer view preferences
-//! (sort/density/filters) stay in the frontend's own storage.
+//! All user settings live here: keyboard shortcuts, integrated-terminal
+//! appearance, shell appearance and language, explorer display/behaviour
+//! preferences, transfer options, fonts, templates, custom actions, and the
+//! cached "default file manager" state.
 //!
 //! The module follows the same registry pattern as
 //! [`crate::fs::cloud::accounts`]: a process-wide `LazyLock<Mutex<_>>`
 //! initialized once from app setup, with atomic writes so a crash mid-save
 //! never leaves a partial document. Every field is `#[serde(default)]`, so a
 //! hand-edited or older/partial file still loads and unknown keys are ignored.
-//!
-//! Moved here from the Tauri shell: the file, the defaults and the clamping
-//! rules are the same for both shells, and a shell that re-derived them would
-//! silently overwrite the other's bindings.
 
 use crate::error::FileSystemError;
 use crate::fs::atomic::write_atomic;
@@ -89,6 +85,223 @@ pub struct AppSettings {
     /// Where "new from template" reads its templates. An absent directory
     /// means the app-owned `templates` folder under the config directory.
     pub templates: TemplateSettings,
+    /// Explorer listing, layout, filter, toolbar and behaviour preferences.
+    pub explorer: ExplorerSettings,
+}
+
+/// Queries kept in the search field's history.
+pub const SEARCH_HISTORY_LIMIT: usize = 20;
+/// Named searches kept on disk.
+pub const SAVED_SEARCH_LIMIT: usize = 40;
+/// Column ids the list view knows.
+pub const COLUMN_IDS: &[&str] = &["type", "size", "modified", "created", "tags"];
+pub const VIEW_MODES: &[&str] = &["list", "grid", "column"];
+pub const MOTION_SCHEMES: &[&str] = &["expressive", "standard"];
+pub const DENSITIES: &[&str] = &["compact", "comfortable", "spacious"];
+pub const SORT_KEYS: &[&str] = &["name", "modified", "created", "type", "size", "path", "tag"];
+pub const FOLDER_ORDERS: &[&str] = &["foldersFirst", "filesFirst", "mixed"];
+pub const GROUP_KEYS: &[&str] = &["", "name", "modified", "created", "size", "type", "tag"];
+pub const GROUP_DATES: &[&str] = &["year", "month", "day"];
+pub const SORT_ORDERS: &[&str] = &["asc", "desc"];
+pub const ICON_STYLES: &[&str] = &["themed", "system"];
+pub const KIND_FILTERS: &[&str] = &["all", "folders", "files", "images"];
+pub const MODIFIED_FILTERS: &[&str] = &["any", "today", "week", "month"];
+pub const SIZE_FILTERS: &[&str] = &["any", "small", "medium", "large"];
+pub const SIZE_UNITS: &[&str] = &["binary", "decimal"];
+pub const GRID_THUMBS: &[&str] = &["portrait", "square"];
+pub const TIMESTAMP_FORMATS: &[&str] = &["relative", "absolute"];
+pub const NEW_TAB_TARGETS: &[&str] = &["current", "home", "overview"];
+pub const TYPING_ACTIONS: &[&str] = &["jump", "filter"];
+pub const TOOLBAR_EXTRA_IDS: &[&str] = &["newFolder", "split", "terminal", "copyPath", "hidden"];
+
+/// One named search persisted inside `[explorer]` in `settings.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedSearch {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    /// `name` or `content`.
+    pub mode: String,
+    /// `current`, `favorites`, `recent` or `volumes`.
+    pub scope: String,
+    /// The content-search type chip (`all`, `doc`, …).
+    pub type_id: String,
+    /// The listing's kind/modified/size buckets, which the name search reuses.
+    pub kind: String,
+    pub modified: String,
+    pub size: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// The content-search glob list.
+    pub filter: String,
+}
+
+/// Explorer listing, layout, filter, toolbar and behaviour preferences.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExplorerSettings {
+    pub view_mode: String,
+    pub density: String,
+    pub sort_key: String,
+    pub sort_order: String,
+    pub folder_order: String,
+    pub group_key: String,
+    pub group_date: String,
+    pub icon_style: String,
+    pub icon_size: i32,
+    pub row_thumbnails: bool,
+    pub show_extensions: bool,
+    pub columns: String,
+    pub column_widths: String,
+    pub show_hidden_files: bool,
+    pub kind_filter: String,
+    pub modified_filter: String,
+    pub size_filter: String,
+    pub name_filter: String,
+    pub size_units: String,
+    pub grid_thumb: String,
+    pub restore_session: bool,
+    pub hidden_home_sections: String,
+    pub folded_sidebar_sections: String,
+    pub split_enabled: bool,
+    pub tree_in_list: bool,
+    pub sync_browsing: bool,
+    pub reduce_motion: bool,
+    pub motion_scheme: String,
+    pub sync_layout: bool,
+    pub adaptive_layout: bool,
+    pub preview_width: i32,
+    pub sidebar_width: i32,
+    pub terminal_height: i32,
+    pub terminal_shell: String,
+    pub terminal_profile: String,
+    pub copy_on_select: bool,
+    pub toolbar_leading: String,
+    pub toolbar_trailing: String,
+    pub toolbar_extras: String,
+    pub background_image: String,
+    pub background_dim: i32,
+    pub single_click_open: bool,
+    pub native_properties: bool,
+    pub confirm_trash: bool,
+    pub confirm_delete: bool,
+    pub timestamp_format: String,
+    pub new_tab_target: String,
+    pub typing_action: String,
+    pub search_history: Vec<String>,
+    pub saved_searches: Vec<SavedSearch>,
+    pub vulkan_rhi: bool,
+    pub lazy_metadata: bool,
+    pub gpu_row_layer: bool,
+}
+
+impl Default for ExplorerSettings {
+    fn default() -> Self {
+        Self {
+            view_mode: "list".to_owned(),
+            density: "comfortable".to_owned(),
+            sort_key: "name".to_owned(),
+            sort_order: "asc".to_owned(),
+            folder_order: "foldersFirst".to_owned(),
+            group_key: String::new(),
+            group_date: "month".to_owned(),
+            icon_style: "themed".to_owned(),
+            icon_size: 38,
+            row_thumbnails: false,
+            show_extensions: true,
+            columns: "type,size,modified".to_owned(),
+            column_widths: "104,88,150,150,120".to_owned(),
+            show_hidden_files: true,
+            kind_filter: "all".to_owned(),
+            modified_filter: "any".to_owned(),
+            size_filter: "any".to_owned(),
+            name_filter: String::new(),
+            size_units: "binary".to_owned(),
+            grid_thumb: "portrait".to_owned(),
+            restore_session: true,
+            hidden_home_sections: String::new(),
+            folded_sidebar_sections: String::new(),
+            split_enabled: false,
+            tree_in_list: false,
+            sync_browsing: false,
+            reduce_motion: false,
+            motion_scheme: "expressive".to_owned(),
+            sync_layout: true,
+            adaptive_layout: false,
+            preview_width: 300,
+            sidebar_width: 240,
+            terminal_height: 240,
+            terminal_shell: String::new(),
+            terminal_profile: String::new(),
+            copy_on_select: false,
+            toolbar_leading: "back,forward,up,refresh".to_owned(),
+            toolbar_trailing: "search,trash,view,more".to_owned(),
+            toolbar_extras: String::new(),
+            background_image: String::new(),
+            background_dim: 70,
+            single_click_open: false,
+            native_properties: false,
+            confirm_trash: false,
+            confirm_delete: true,
+            timestamp_format: "relative".to_owned(),
+            new_tab_target: "current".to_owned(),
+            typing_action: "jump".to_owned(),
+            search_history: Vec::new(),
+            saved_searches: Vec::new(),
+            vulkan_rhi: false,
+            lazy_metadata: false,
+            gpu_row_layer: false,
+        }
+    }
+}
+
+/// Keeps only known column ids, in the canonical order, with no duplicates.
+pub fn sanitize_columns(value: &str) -> String {
+    let requested: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|id| COLUMN_IDS.contains(id))
+        .collect();
+    COLUMN_IDS
+        .iter()
+        .filter(|id| requested.contains(id))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Keeps only known optional toolbar action ids in requested order, deduplicated.
+pub fn sanitize_toolbar_extras(value: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for id in value.split(',').map(str::trim) {
+        if TOOLBAR_EXTRA_IDS.contains(&id) && !kept.contains(&id) {
+            kept.push(id);
+        }
+    }
+    kept.join(",")
+}
+
+/// Keeps one clamped width per known column, padding a short list with the
+/// defaults.
+pub fn sanitize_column_widths(value: &str) -> String {
+    const DEFAULTS: [i32; 5] = [104, 88, 150, 150, 120];
+    let mut widths: Vec<String> = value
+        .split(',')
+        .map(|part| part.trim())
+        .filter_map(|part| part.parse::<i32>().ok())
+        .map(|width| width.clamp(60, 420).to_string())
+        .collect();
+    for default in DEFAULTS.iter().skip(widths.len()) {
+        widths.push(default.to_string());
+    }
+    widths.truncate(DEFAULTS.len());
+    widths.join(",")
+}
+
+/// Trims the name filter and caps it at 128 characters.
+pub fn sanitize_name_filter(value: &str) -> String {
+    value.trim().chars().take(128).collect()
 }
 
 /// Custom font families. A missing or blank value means "use the bundled
@@ -256,6 +469,7 @@ impl Default for AppSettings {
             transfer: TransferSettings::default(),
             fonts: FontSettings::default(),
             templates: TemplateSettings::default(),
+            explorer: ExplorerSettings::default(),
         }
     }
 }
@@ -463,6 +677,12 @@ pub fn settings_file() -> Result<PathBuf, FileSystemError> {
     Ok(settings_path(&crate::paths::config_dir()?))
 }
 
+/// Reads `settings.toml` directly from disk without requiring `init()`.
+/// Used by startup checks that run before `QGuiApplication` exists.
+pub fn load_settings_from_disk() -> Result<AppSettings, FileSystemError> {
+    read_settings_file(&settings_file()?)
+}
+
 fn read_settings_file(path: &Path) -> Result<AppSettings, FileSystemError> {
     match fs::read_to_string(path) {
         Ok(contents) => {
@@ -484,10 +704,11 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.fonts = normalize_fonts(settings.fonts);
     settings.actions = normalize_actions(settings.actions);
     settings.templates = normalize_templates(settings.templates);
+    settings.explorer = normalize_explorer(settings.explorer);
     if !["system", "light", "dark"].contains(&settings.theme.as_str()) {
         settings.theme = "system".to_string();
     }
-    if !["system", "brand"].contains(&settings.accent.as_str()) {
+    if !["system", "brand", "custom"].contains(&settings.accent.as_str()) {
         settings.accent = "brand".to_string();
     }
     if !LANGUAGES.contains(&settings.language.as_str()) {
@@ -634,6 +855,43 @@ fn normalize_templates(templates: TemplateSettings) -> TemplateSettings {
             .map(|directory| directory.trim().to_owned())
             .filter(|directory| !directory.is_empty()),
     }
+}
+
+fn normalize_explorer(mut explorer: ExplorerSettings) -> ExplorerSettings {
+    let check = |value: &mut String, allowed: &[&str], default: &str| {
+        if !allowed.contains(&value.as_str()) {
+            *value = default.to_owned();
+        }
+    };
+    check(&mut explorer.view_mode, VIEW_MODES, "list");
+    check(&mut explorer.density, DENSITIES, "comfortable");
+    check(&mut explorer.sort_key, SORT_KEYS, "name");
+    check(&mut explorer.sort_order, SORT_ORDERS, "asc");
+    check(&mut explorer.folder_order, FOLDER_ORDERS, "foldersFirst");
+    check(&mut explorer.group_key, GROUP_KEYS, "");
+    check(&mut explorer.group_date, GROUP_DATES, "month");
+    check(&mut explorer.icon_style, ICON_STYLES, "themed");
+    check(&mut explorer.kind_filter, KIND_FILTERS, "all");
+    check(&mut explorer.modified_filter, MODIFIED_FILTERS, "any");
+    check(&mut explorer.size_filter, SIZE_FILTERS, "any");
+    check(&mut explorer.size_units, SIZE_UNITS, "binary");
+    check(&mut explorer.grid_thumb, GRID_THUMBS, "portrait");
+    check(&mut explorer.motion_scheme, MOTION_SCHEMES, "expressive");
+    check(&mut explorer.timestamp_format, TIMESTAMP_FORMATS, "relative");
+    check(&mut explorer.new_tab_target, NEW_TAB_TARGETS, "current");
+    check(&mut explorer.typing_action, TYPING_ACTIONS, "jump");
+
+    explorer.columns = sanitize_columns(&explorer.columns);
+    explorer.column_widths = sanitize_column_widths(&explorer.column_widths);
+    explorer.name_filter = sanitize_name_filter(&explorer.name_filter);
+    explorer.toolbar_extras = sanitize_toolbar_extras(&explorer.toolbar_extras);
+    explorer.background_dim = explorer.background_dim.clamp(0, 90);
+    explorer.search_history.truncate(SEARCH_HISTORY_LIMIT);
+    explorer
+        .saved_searches
+        .retain(|entry| !entry.query.trim().is_empty() && !entry.name.trim().is_empty());
+    explorer.saved_searches.truncate(SAVED_SEARCH_LIMIT);
+    explorer
 }
 
 /// Points the store at `config_dir` and reloads from disk, without an app

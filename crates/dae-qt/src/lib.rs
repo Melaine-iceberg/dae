@@ -170,6 +170,7 @@ pub fn init() {
         log::error!(target: "dae", "settings initialization failed: {error}");
     } else {
         appearance::migrate_legacy();
+        preferences::migrate_legacy();
     }
     // A custom UI family has to be chosen before the first QML document: every
     // `Text` copies the application font when it is created. The mono family

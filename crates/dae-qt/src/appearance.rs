@@ -145,7 +145,7 @@ pub(crate) fn migrate_legacy() {
     let Some(legacy_path) = preferences_path() else {
         return;
     };
-    let Ok(legacy_document) = std::fs::read_to_string(legacy_path) else {
+    let Ok(legacy_document) = std::fs::read_to_string(&legacy_path) else {
         return;
     };
     let legacy = StoredAppearance::from_document(&legacy_document);
@@ -159,11 +159,13 @@ pub(crate) fn migrate_legacy() {
     let Ok(mut settings) = dae_core::settings::load_settings() else {
         return;
     };
-    if import_legacy(&mut settings, &legacy, &existing)
-        && let Err(error) = dae_core::settings::save_settings(settings)
-    {
-        log::warn!(target: "dae::appearance", "could not migrate appearance preferences: {error}");
+    if import_legacy(&mut settings, &legacy, &existing) {
+        if let Err(error) = dae_core::settings::save_settings(settings) {
+            log::warn!(target: "dae::appearance", "could not migrate appearance preferences: {error}");
+            return;
+        }
     }
+    let _ = std::fs::remove_file(&legacy_path);
 }
 
 fn import_legacy(

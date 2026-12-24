@@ -1,10 +1,9 @@
 //! The explorer's display preferences: how a listing is arranged.
 //!
-//! The Tauri shell kept these in `localStorage` (see
-//! `src/features/explorer/preferences.ts`); the Qt shell has no web storage, so
-//! the same choices live in a small document next to the other dae profile
-//! files. Only this shell reads it — the React shell's atoms stay its own —
-//! which is why the file is named after the shell rather than the app.
+//! Persisted inside the unified `settings.toml` under `[explorer]`, with
+//! per-directory layout overrides stored in `views.toml`. Legacy
+//! `explorer-qt.ini` and `views-qt.toml` files are migrated automatically on
+//! startup.
 //!
 //! One process-wide singleton, because two windows must agree: sorting one
 //! listing by size is a statement about the user's preference, not about that
@@ -14,489 +13,199 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use dae_core::settings::{
+    DENSITIES, ExplorerSettings, FOLDER_ORDERS, GRID_THUMBS, GROUP_DATES, GROUP_KEYS, ICON_STYLES,
+    KIND_FILTERS, MODIFIED_FILTERS, MOTION_SCHEMES, NEW_TAB_TARGETS, SAVED_SEARCH_LIMIT,
+    SEARCH_HISTORY_LIMIT, SIZE_FILTERS, SIZE_UNITS, SORT_KEYS, SORT_ORDERS, SavedSearch,
+    TIMESTAMP_FORMATS, TYPING_ACTIONS, VIEW_MODES, sanitize_column_widths as sanitize_widths,
+    sanitize_columns, sanitize_name_filter, sanitize_toolbar_extras,
+};
 use qtbridge::{QmlElement, qobject};
 
-const FILE_NAME: &str = "explorer-qt.ini";
-/// Per-directory layouts live beside the global document rather than in it:
-/// the global file stays a readable list of defaults, and the map that grows
-/// to the LRU cap is one TOML table of tables.
-const VIEWS_FILE_NAME: &str = "views-qt.toml";
+const LEGACY_FILE_NAME: &str = "explorer-qt.ini";
+/// Per-directory layouts live beside `settings.toml` so the LRU map (up to 512
+/// folders) does not bloat or rewrite the main settings file on every visit.
+const VIEWS_FILE_NAME: &str = "views.toml";
+const LEGACY_VIEWS_FILE_NAME: &str = "views-qt.toml";
 /// Entries kept before the oldest is evicted. 512 covers a year of daily
 /// folders without an unbounded document.
 const MAX_STORED_VIEWS: usize = 512;
-/// Queries kept in the search field's history.
-const SEARCH_HISTORY_LIMIT: usize = 20;
-/// Named searches kept on disk. Well past what the sidebar section shows;
-/// the list scrolls, and the cap only stops an unbounded document.
-const SAVED_SEARCH_LIMIT: usize = 40;
-/// Column ids the list view knows. A stored id outside this set is ignored,
-/// so removing a column from a future build cannot leave a hole.
-const COLUMN_IDS: &[&str] = &["type", "size", "modified", "created", "tags"];
 
-const VIEW_MODES: &[&str] = &["list", "grid", "column"];
-const MOTION_SCHEMES: &[&str] = &["expressive", "standard"];
-const DENSITIES: &[&str] = &["compact", "comfortable", "spacious"];
-const SORT_KEYS: &[&str] = &["name", "modified", "created", "type", "size", "path", "tag"];
-const FOLDER_ORDERS: &[&str] = &["foldersFirst", "filesFirst", "mixed"];
-const GROUP_KEYS: &[&str] = &["", "name", "modified", "created", "size", "type", "tag"];
-const GROUP_DATES: &[&str] = &["year", "month", "day"];
-const SORT_ORDERS: &[&str] = &["asc", "desc"];
-const ICON_STYLES: &[&str] = &["themed", "system"];
-const KIND_FILTERS: &[&str] = &["all", "folders", "files", "images"];
-const MODIFIED_FILTERS: &[&str] = &["any", "today", "week", "month"];
-const SIZE_FILTERS: &[&str] = &["any", "small", "medium", "large"];
-/// `binary` prints KiB/MiB (the 1024 divisor); `decimal` prints KB/MB.
-const SIZE_UNITS: &[&str] = &["binary", "decimal"];
-/// Grid thumbnail box: 3:4 portrait (the default) or 1:1.
-const GRID_THUMBS: &[&str] = &["portrait", "square"];
-const TIMESTAMP_FORMATS: &[&str] = &["relative", "absolute"];
-const NEW_TAB_TARGETS: &[&str] = &["current", "home", "overview"];
-const TYPING_ACTIONS: &[&str] = &["jump", "filter"];
-const TOOLBAR_EXTRA_IDS: &[&str] = &["newFolder", "split", "terminal", "copyPath", "hidden"];
+type StoredPrefs = ExplorerSettings;
 
-/// One named search: the query and everything the bar needs to re-run it
-/// exactly as it ran. Every field but `id`, `name` and `query` is optional in
-/// the document, so a hand edit that drops one falls back to the default.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct SavedSearch {
-    id: String,
-    name: String,
-    query: String,
-    /// `name` or `content`.
-    mode: String,
-    /// `current`, `favorites`, `recent` or `volumes`.
-    scope: String,
-    /// The content-search type chip (`all`, `doc`, …).
-    type_id: String,
-    /// The listing's kind/modified/size buckets, which the name search reuses.
-    kind: String,
-    modified: String,
-    size: String,
-    regex: bool,
-    case_sensitive: bool,
-    /// The content-search glob list.
-    filter: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct StoredPrefs {
-    view_mode: String,
-    density: String,
-    sort_key: String,
-    sort_order: String,
-    folder_order: String,
-    group_key: String,
-    group_date: String,
-    icon_style: String,
-    icon_size: i32,
-    row_thumbnails: bool,
-    show_extensions: bool,
-    columns: String,
-    column_widths: String,
-    show_hidden_files: bool,
-    kind_filter: String,
-    modified_filter: String,
-    size_filter: String,
-    name_filter: String,
-    size_units: String,
-    grid_thumb: String,
-    restore_session: bool,
-    hidden_home_sections: String,
-    folded_sidebar_sections: String,
-    split_enabled: bool,
-    tree_in_list: bool,
-    sync_browsing: bool,
-    reduce_motion: bool,
-    motion_scheme: String,
-    sync_layout: bool,
-    adaptive_layout: bool,
-    preview_width: i32,
-    sidebar_width: i32,
-    terminal_height: i32,
-    terminal_shell: String,
-    terminal_profile: String,
-    copy_on_select: bool,
-    toolbar_leading: String,
-    toolbar_trailing: String,
-    toolbar_extras: String,
-    background_image: String,
-    background_dim: i32,
-    single_click_open: bool,
-    /// Use the OS property sheet instead of the in-app dialog when the user
-    /// opens "Properties". Windows only; off by default so the built-in sheet
-    /// (hashes, signature, ACL) stays the default path.
-    native_properties: bool,
-    confirm_trash: bool,
-    confirm_delete: bool,
-    timestamp_format: String,
-    new_tab_target: String,
-    typing_action: String,
-    search_history: Vec<String>,
-    saved_searches: Vec<SavedSearch>,
-    /// Linux only: ask Qt Quick to use the Vulkan RHI backend
-    /// (`QSG_RHI_BACKEND=vulkan`, set before `QGuiApplication` exists).
-    /// Off by default; read once at startup, so toggling needs a restart.
-    vulkan_rhi: bool,
-    /// Linux only: list rows from `d_type` first and fill metadata in a
-    /// background worker. Off by default (~20% more process CPU for only a
-    /// small wall-clock gain); applies to directories loaded afterwards.
-    lazy_metadata: bool,
-    /// Paint selected list rows with one scene-graph vertex-colour layer
-    /// instead of one QML `Rectangle` per recycled delegate (P6 optional GPU
-    /// path). Off by default; the QML plate remains the fallback.
-    gpu_row_layer: bool,
-}
-
-impl Default for StoredPrefs {
-    fn default() -> Self {
-        Self {
-            view_mode: "list".to_owned(),
-            density: "comfortable".to_owned(),
-            sort_key: "name".to_owned(),
-            sort_order: "asc".to_owned(),
-            folder_order: "foldersFirst".to_owned(),
-            group_key: String::new(),
-            group_date: "month".to_owned(),
-            // The shell draws as one object: arc, type and state all in the same
-            // ink, with colour reserved for the signal and the git badges. A
-            // column of full-colour shell icons broke that on the first screen.
-            // The desktop's own icons stay one menu click away.
-            icon_style: "themed".to_owned(),
-            icon_size: 38,
-            row_thumbnails: false,
-            show_extensions: true,
-            columns: "type,size,modified".to_owned(),
-            column_widths: "104,88,150,150,120".to_owned(),
-            // The app has always listed hidden entries; the toggle is for
-            // people who want the classic hidden-by-default reading.
-            show_hidden_files: true,
-            kind_filter: "all".to_owned(),
-            modified_filter: "any".to_owned(),
-            size_filter: "any".to_owned(),
-            name_filter: String::new(),
-            size_units: "binary".to_owned(),
-            grid_thumb: "portrait".to_owned(),
-            restore_session: true,
-            hidden_home_sections: String::new(),
-            folded_sidebar_sections: String::new(),
-            split_enabled: false,
-            tree_in_list: false,
-            sync_browsing: false,
-            reduce_motion: false,
-            motion_scheme: "expressive".to_owned(),
-            sync_layout: true,
-            adaptive_layout: false,
-            preview_width: 300,
-            sidebar_width: 240,
-            terminal_height: 240,
-            terminal_shell: String::new(),
-            terminal_profile: String::new(),
-            copy_on_select: false,
-            toolbar_leading: "back,forward,up,refresh".to_owned(),
-            toolbar_trailing: "search,trash,view,more".to_owned(),
-            toolbar_extras: String::new(),
-            background_image: String::new(),
-            background_dim: 70,
-            single_click_open: false,
-            native_properties: false,
-            confirm_trash: false,
-            confirm_delete: true,
-            timestamp_format: "relative".to_owned(),
-            new_tab_target: "current".to_owned(),
-            typing_action: "jump".to_owned(),
-            search_history: Vec::new(),
-            saved_searches: Vec::new(),
-            vulkan_rhi: false,
-            lazy_metadata: false,
-            gpu_row_layer: false,
-        }
-    }
-}
-
-impl StoredPrefs {
-    fn read(path: &PathBuf) -> Self {
-        let Ok(contents) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let mut prefs = Self::default();
-        prefs.apply_document(&contents);
-        prefs
-    }
-
-    fn apply_document(&mut self, contents: &str) {
-        let fields: BTreeMap<&str, &str> = contents
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    return None;
-                }
-                line.split_once('=')
-                    .map(|(key, value)| (key.trim(), value.trim()))
-            })
-            .collect();
-
-        let string = |key: &str, allowed: &[&str], target: &mut String| {
-            if let Some(value) = fields.get(key)
-                && allowed.contains(value)
-            {
-                *target = (*value).to_owned();
+/// Parses a legacy `explorer-qt.ini` document into `ExplorerSettings` for
+/// one-time migration into `settings.toml`.
+fn parse_legacy_ini(contents: &str) -> ExplorerSettings {
+    let mut prefs = ExplorerSettings::default();
+    let fields: BTreeMap<&str, &str> = contents
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
             }
-        };
-        let number = |key: &str, target: &mut i32| {
-            if let Some(value) = fields.get(key)
-                && let Ok(parsed) = value.parse::<i32>()
-            {
-                *target = parsed;
-            }
-        };
-        let boolean = |key: &str, target: &mut bool| match fields.get(key).copied() {
-            Some("true") => *target = true,
-            Some("false") => *target = false,
-            _ => {}
-        };
+            line.split_once('=')
+                .map(|(key, value)| (key.trim(), value.trim()))
+        })
+        .collect();
 
-        string("viewMode", VIEW_MODES, &mut self.view_mode);
-        string("density", DENSITIES, &mut self.density);
-        string("sortKey", SORT_KEYS, &mut self.sort_key);
-        string("sortOrder", SORT_ORDERS, &mut self.sort_order);
-        string("folderOrder", FOLDER_ORDERS, &mut self.folder_order);
-        string("groupKey", GROUP_KEYS, &mut self.group_key);
-        string("groupDate", GROUP_DATES, &mut self.group_date);
-        // migrated: the old boolean only carried "files first" as `false`,
-        // and only when the enum key is absent (a first run after upgrading).
-        if !fields.contains_key("folderOrder") && fields.get("foldersFirst") == Some(&"false") {
-            self.folder_order = "mixed".to_owned();
+    let string = |key: &str, allowed: &[&str], target: &mut String| {
+        if let Some(value) = fields.get(key)
+            && allowed.contains(value)
+        {
+            *target = (*value).to_owned();
         }
-        string("iconStyle", ICON_STYLES, &mut self.icon_style);
-        number("iconSize", &mut self.icon_size);
-        boolean("rowThumbnails", &mut self.row_thumbnails);
-        boolean("showExtensions", &mut self.show_extensions);
-        if let Some(value) = fields.get("columns") {
-            self.columns = sanitize_columns(value);
-        }
-        if let Some(value) = fields.get("columnWidths") {
-            self.column_widths = sanitize_widths(value);
-        }
-        boolean("showHiddenFiles", &mut self.show_hidden_files);
-        string("kindFilter", KIND_FILTERS, &mut self.kind_filter);
-        string(
-            "modifiedFilter",
-            MODIFIED_FILTERS,
-            &mut self.modified_filter,
-        );
-        string("sizeFilter", SIZE_FILTERS, &mut self.size_filter);
-        // Free text: what the filter menu's name box typed. An empty value
-        // means "no name filter"; the cap keeps a held key from writing a
-        // paragraph into the document.
-        if let Some(value) = fields.get("nameFilter") {
-            self.name_filter = sanitize_name_filter(value);
-        }
-        string("sizeUnits", SIZE_UNITS, &mut self.size_units);
-        string("gridThumb", GRID_THUMBS, &mut self.grid_thumb);
-        boolean("restoreSession", &mut self.restore_session);
-        boolean("vulkanRhi", &mut self.vulkan_rhi);
-        boolean("lazyMetadata", &mut self.lazy_metadata);
-        boolean("gpuRowLayer", &mut self.gpu_row_layer);
-        if let Some(value) = fields.get("hiddenHomeSections") {
-            self.hidden_home_sections = (*value).to_owned();
-        }
-        if let Some(value) = fields.get("foldedSidebarSections") {
-            self.folded_sidebar_sections = (*value).to_owned();
-        }
-        boolean("splitEnabled", &mut self.split_enabled);
-        boolean("treeInList", &mut self.tree_in_list);
-        boolean("syncBrowsing", &mut self.sync_browsing);
-        boolean("reduceMotion", &mut self.reduce_motion);
-        string("motionScheme", MOTION_SCHEMES, &mut self.motion_scheme);
-        boolean("syncLayout", &mut self.sync_layout);
-        boolean("adaptiveLayout", &mut self.adaptive_layout);
-        number("previewWidth", &mut self.preview_width);
-        number("sidebarWidth", &mut self.sidebar_width);
-        number("terminalHeight", &mut self.terminal_height);
-        // Free text, unlike the enumerated preferences above: any executable
-        // name or path is valid, and an empty value means "the platform guess".
-        if let Some(value) = fields.get("terminalShell") {
-            self.terminal_shell = (*value).to_owned();
-        }
-        if let Some(value) = fields.get("terminalProfile") {
-            self.terminal_profile = (*value).to_owned();
-        }
-        boolean("copyOnSelect", &mut self.copy_on_select);
-        // Free text: the shell's own model normalizes ids, and an image path
-        // is whatever the file dialog handed over.
-        if let Some(value) = fields.get("toolbarLeading") {
-            self.toolbar_leading = (*value).to_owned();
-        }
-        if let Some(value) = fields.get("toolbarTrailing") {
-            self.toolbar_trailing = (*value).to_owned();
-        }
-        if let Some(value) = fields.get("toolbarExtras") {
-            self.toolbar_extras = sanitize_toolbar_extras(value);
-        }
-        if let Some(value) = fields.get("backgroundImage") {
-            self.background_image = (*value).to_owned();
-        }
-        if let Some(value) = fields.get("backgroundDim")
+    };
+    let number = |key: &str, target: &mut i32| {
+        if let Some(value) = fields.get(key)
             && let Ok(parsed) = value.parse::<i32>()
         {
-            self.background_dim = parsed.clamp(0, 90);
+            *target = parsed;
         }
-        boolean("singleClickOpen", &mut self.single_click_open);
-        boolean("nativeProperties", &mut self.native_properties);
-        boolean("confirmTrash", &mut self.confirm_trash);
-        boolean("confirmDelete", &mut self.confirm_delete);
-        string("timestampFormat", TIMESTAMP_FORMATS, &mut self.timestamp_format);
-        string("newTabTarget", NEW_TAB_TARGETS, &mut self.new_tab_target);
-        string("typingAction", TYPING_ACTIONS, &mut self.typing_action);
-        if let Some(value) = fields.get("searchHistory") {
-            self.search_history = serde_json::from_str(value).unwrap_or_default();
-            self.search_history.truncate(SEARCH_HISTORY_LIMIT);
-        }
-        if let Some(value) = fields.get("savedSearches") {
-            let mut saved: Vec<SavedSearch> = serde_json::from_str(value).unwrap_or_default();
-            // An entry without a name or a query can never be shown or run, so
-            // it is dropped on the way in instead of being filtered by every
-            // reader.
-            saved.retain(|entry| !entry.query.trim().is_empty() && !entry.name.trim().is_empty());
-            saved.truncate(SAVED_SEARCH_LIMIT);
-            self.saved_searches = saved;
-        }
-    }
+    };
+    let boolean = |key: &str, target: &mut bool| match fields.get(key).copied() {
+        Some("true") => *target = true,
+        Some("false") => *target = false,
+        _ => {}
+    };
 
-    fn document(&self) -> String {
-        let mut out = String::new();
-        out.push_str("# dae Qt shell explorer preferences\n");
-        let write = |out: &mut String, key: &str, value: &str| {
-            out.push_str(key);
-            out.push('=');
-            out.push_str(value);
-            out.push('\n');
-        };
-        write(&mut out, "viewMode", &self.view_mode);
-        write(&mut out, "density", &self.density);
-        write(&mut out, "sortKey", &self.sort_key);
-        write(&mut out, "sortOrder", &self.sort_order);
-        write(&mut out, "folderOrder", &self.folder_order);
-        write(&mut out, "groupKey", &self.group_key);
-        write(&mut out, "groupDate", &self.group_date);
-        write(&mut out, "iconStyle", &self.icon_style);
-        write(&mut out, "iconSize", &self.icon_size.to_string());
-        write(&mut out, "rowThumbnails", bool_text(self.row_thumbnails));
-        write(&mut out, "showExtensions", bool_text(self.show_extensions));
-        write(&mut out, "columns", &self.columns);
-        write(&mut out, "columnWidths", &self.column_widths);
-        write(
-            &mut out,
-            "showHiddenFiles",
-            bool_text(self.show_hidden_files),
-        );
-        write(&mut out, "kindFilter", &self.kind_filter);
-        write(&mut out, "modifiedFilter", &self.modified_filter);
-        write(&mut out, "sizeFilter", &self.size_filter);
-        write(&mut out, "nameFilter", &self.name_filter);
-        write(&mut out, "sizeUnits", &self.size_units);
-        write(&mut out, "gridThumb", &self.grid_thumb);
-        write(&mut out, "restoreSession", bool_text(self.restore_session));
-        write(&mut out, "vulkanRhi", bool_text(self.vulkan_rhi));
-        write(&mut out, "lazyMetadata", bool_text(self.lazy_metadata));
-        write(&mut out, "gpuRowLayer", bool_text(self.gpu_row_layer));
-        write(&mut out, "hiddenHomeSections", &self.hidden_home_sections);
-        write(
-            &mut out,
-            "foldedSidebarSections",
-            &self.folded_sidebar_sections,
-        );
-        write(&mut out, "splitEnabled", bool_text(self.split_enabled));
-        write(&mut out, "treeInList", bool_text(self.tree_in_list));
-        write(&mut out, "syncBrowsing", bool_text(self.sync_browsing));
-        write(&mut out, "reduceMotion", bool_text(self.reduce_motion));
-        write(&mut out, "motionScheme", &self.motion_scheme);
-        write(&mut out, "syncLayout", bool_text(self.sync_layout));
-        write(&mut out, "adaptiveLayout", bool_text(self.adaptive_layout));
-        write(&mut out, "previewWidth", &self.preview_width.to_string());
-        write(&mut out, "sidebarWidth", &self.sidebar_width.to_string());
-        write(&mut out, "terminalHeight", &self.terminal_height.to_string());
-        write(&mut out, "terminalShell", &self.terminal_shell);
-        write(&mut out, "terminalProfile", &self.terminal_profile);
-        write(&mut out, "copyOnSelect", bool_text(self.copy_on_select));
-        write(&mut out, "toolbarLeading", &self.toolbar_leading);
-        write(&mut out, "toolbarTrailing", &self.toolbar_trailing);
-        write(&mut out, "toolbarExtras", &self.toolbar_extras);
-        write(&mut out, "backgroundImage", &self.background_image);
-        write(&mut out, "backgroundDim", &self.background_dim.to_string());
-        write(
-            &mut out,
-            "singleClickOpen",
-            bool_text(self.single_click_open),
-        );
-        write(
-            &mut out,
-            "nativeProperties",
-            bool_text(self.native_properties),
-        );
-        write(&mut out, "confirmTrash", bool_text(self.confirm_trash));
-        write(&mut out, "confirmDelete", bool_text(self.confirm_delete));
-        write(&mut out, "timestampFormat", &self.timestamp_format);
-        write(&mut out, "newTabTarget", &self.new_tab_target);
-        write(&mut out, "typingAction", &self.typing_action);
-        // One line of JSON: the INI reader is line-based, so a newline-
-        // separated list would end the value at the first entry.
-        if let Ok(encoded) = serde_json::to_string(&self.search_history) {
-            write(&mut out, "searchHistory", &encoded);
-        }
-        if let Ok(encoded) = serde_json::to_string(&self.saved_searches) {
-            write(&mut out, "savedSearches", &encoded);
-        }
-        out
+    string("viewMode", VIEW_MODES, &mut prefs.view_mode);
+    string("density", DENSITIES, &mut prefs.density);
+    string("sortKey", SORT_KEYS, &mut prefs.sort_key);
+    string("sortOrder", SORT_ORDERS, &mut prefs.sort_order);
+    string("folderOrder", FOLDER_ORDERS, &mut prefs.folder_order);
+    string("groupKey", GROUP_KEYS, &mut prefs.group_key);
+    string("groupDate", GROUP_DATES, &mut prefs.group_date);
+    if !fields.contains_key("folderOrder") && fields.get("foldersFirst") == Some(&"false") {
+        prefs.folder_order = "mixed".to_owned();
     }
-
-    /// Applies the directory layout in `view` over the defaults.
-    fn apply_view(&mut self, view: &StoredView) {
-        let apply_string = |value: &Option<String>, allowed: &[&str], target: &mut String| {
-            if let Some(value) = value
-                && allowed.contains(&value.as_str())
-            {
-                *target = value.clone();
-            }
-        };
-        apply_string(&view.view_mode, VIEW_MODES, &mut self.view_mode);
-        apply_string(&view.density, DENSITIES, &mut self.density);
-        apply_string(&view.sort_key, SORT_KEYS, &mut self.sort_key);
-        apply_string(&view.sort_order, SORT_ORDERS, &mut self.sort_order);
-        apply_string(&view.folder_order, FOLDER_ORDERS, &mut self.folder_order);
-        apply_string(&view.group_key, GROUP_KEYS, &mut self.group_key);
-        apply_string(&view.group_date, GROUP_DATES, &mut self.group_date);
-        if let Some(size) = view.icon_size {
-            self.icon_size = size;
-        }
-        if let Some(show) = view.show_extensions {
-            self.show_extensions = show;
-        }
-        if let Some(columns) = &view.columns {
-            self.columns = sanitize_columns(columns);
-        }
-        if let Some(widths) = &view.column_widths {
-            self.column_widths = sanitize_widths(widths);
-        }
+    string("iconStyle", ICON_STYLES, &mut prefs.icon_style);
+    number("iconSize", &mut prefs.icon_size);
+    boolean("rowThumbnails", &mut prefs.row_thumbnails);
+    boolean("showExtensions", &mut prefs.show_extensions);
+    if let Some(value) = fields.get("columns") {
+        prefs.columns = sanitize_columns(value);
     }
+    if let Some(value) = fields.get("columnWidths") {
+        prefs.column_widths = sanitize_widths(value);
+    }
+    boolean("showHiddenFiles", &mut prefs.show_hidden_files);
+    string("kindFilter", KIND_FILTERS, &mut prefs.kind_filter);
+    string("modifiedFilter", MODIFIED_FILTERS, &mut prefs.modified_filter);
+    string("sizeFilter", SIZE_FILTERS, &mut prefs.size_filter);
+    if let Some(value) = fields.get("nameFilter") {
+        prefs.name_filter = sanitize_name_filter(value);
+    }
+    string("sizeUnits", SIZE_UNITS, &mut prefs.size_units);
+    string("gridThumb", GRID_THUMBS, &mut prefs.grid_thumb);
+    boolean("restoreSession", &mut prefs.restore_session);
+    boolean("vulkanRhi", &mut prefs.vulkan_rhi);
+    boolean("lazyMetadata", &mut prefs.lazy_metadata);
+    boolean("gpuRowLayer", &mut prefs.gpu_row_layer);
+    if let Some(value) = fields.get("hiddenHomeSections") {
+        prefs.hidden_home_sections = (*value).to_owned();
+    }
+    if let Some(value) = fields.get("foldedSidebarSections") {
+        prefs.folded_sidebar_sections = (*value).to_owned();
+    }
+    boolean("splitEnabled", &mut prefs.split_enabled);
+    boolean("treeInList", &mut prefs.tree_in_list);
+    boolean("syncBrowsing", &mut prefs.sync_browsing);
+    boolean("reduceMotion", &mut prefs.reduce_motion);
+    string("motionScheme", MOTION_SCHEMES, &mut prefs.motion_scheme);
+    boolean("syncLayout", &mut prefs.sync_layout);
+    boolean("adaptiveLayout", &mut prefs.adaptive_layout);
+    number("previewWidth", &mut prefs.preview_width);
+    number("sidebarWidth", &mut prefs.sidebar_width);
+    number("terminalHeight", &mut prefs.terminal_height);
+    if let Some(value) = fields.get("terminalShell") {
+        prefs.terminal_shell = (*value).to_owned();
+    }
+    if let Some(value) = fields.get("terminalProfile") {
+        prefs.terminal_profile = (*value).to_owned();
+    }
+    boolean("copyOnSelect", &mut prefs.copy_on_select);
+    if let Some(value) = fields.get("toolbarLeading") {
+        prefs.toolbar_leading = (*value).to_owned();
+    }
+    if let Some(value) = fields.get("toolbarTrailing") {
+        prefs.toolbar_trailing = (*value).to_owned();
+    }
+    if let Some(value) = fields.get("toolbarExtras") {
+        prefs.toolbar_extras = sanitize_toolbar_extras(value);
+    }
+    if let Some(value) = fields.get("backgroundImage") {
+        prefs.background_image = (*value).to_owned();
+    }
+    if let Some(value) = fields.get("backgroundDim")
+        && let Ok(parsed) = value.parse::<i32>()
+    {
+        prefs.background_dim = parsed.clamp(0, 90);
+    }
+    boolean("singleClickOpen", &mut prefs.single_click_open);
+    boolean("nativeProperties", &mut prefs.native_properties);
+    boolean("confirmTrash", &mut prefs.confirm_trash);
+    boolean("confirmDelete", &mut prefs.confirm_delete);
+    string("timestampFormat", TIMESTAMP_FORMATS, &mut prefs.timestamp_format);
+    string("newTabTarget", NEW_TAB_TARGETS, &mut prefs.new_tab_target);
+    string("typingAction", TYPING_ACTIONS, &mut prefs.typing_action);
+    if let Some(value) = fields.get("searchHistory") {
+        prefs.search_history = serde_json::from_str(value).unwrap_or_default();
+        prefs.search_history.truncate(SEARCH_HISTORY_LIMIT);
+    }
+    if let Some(value) = fields.get("savedSearches") {
+        let mut saved: Vec<SavedSearch> = serde_json::from_str(value).unwrap_or_default();
+        saved.retain(|entry| !entry.query.trim().is_empty() && !entry.name.trim().is_empty());
+        saved.truncate(SAVED_SEARCH_LIMIT);
+        prefs.saved_searches = saved;
+    }
+    prefs
+}
 
-    fn view(&self, last_used: u64) -> StoredView {
-        StoredView {
-            view_mode: Some(self.view_mode.clone()),
-            density: Some(self.density.clone()),
-            sort_key: Some(self.sort_key.clone()),
-            sort_order: Some(self.sort_order.clone()),
-            folder_order: Some(self.folder_order.clone()),
-            group_key: Some(self.group_key.clone()),
-            group_date: Some(self.group_date.clone()),
-            icon_size: Some(self.icon_size),
-            show_extensions: Some(self.show_extensions),
-            columns: Some(self.columns.clone()),
-            column_widths: Some(self.column_widths.clone()),
-            last_used: Some(last_used),
+/// Applies the directory layout in `view` over the defaults.
+fn apply_view_to(prefs: &mut ExplorerSettings, view: &StoredView) {
+    let apply_string = |value: &Option<String>, allowed: &[&str], target: &mut String| {
+        if let Some(value) = value
+            && allowed.contains(&value.as_str())
+        {
+            *target = value.clone();
         }
+    };
+    apply_string(&view.view_mode, VIEW_MODES, &mut prefs.view_mode);
+    apply_string(&view.density, DENSITIES, &mut prefs.density);
+    apply_string(&view.sort_key, SORT_KEYS, &mut prefs.sort_key);
+    apply_string(&view.sort_order, SORT_ORDERS, &mut prefs.sort_order);
+    apply_string(&view.folder_order, FOLDER_ORDERS, &mut prefs.folder_order);
+    apply_string(&view.group_key, GROUP_KEYS, &mut prefs.group_key);
+    apply_string(&view.group_date, GROUP_DATES, &mut prefs.group_date);
+    if let Some(size) = view.icon_size {
+        prefs.icon_size = size;
+    }
+    if let Some(show) = view.show_extensions {
+        prefs.show_extensions = show;
+    }
+    if let Some(columns) = &view.columns {
+        prefs.columns = sanitize_columns(columns);
+    }
+    if let Some(widths) = &view.column_widths {
+        prefs.column_widths = sanitize_widths(widths);
+    }
+}
+
+fn view_from(prefs: &ExplorerSettings, last_used: u64) -> StoredView {
+    StoredView {
+        view_mode: Some(prefs.view_mode.clone()),
+        density: Some(prefs.density.clone()),
+        sort_key: Some(prefs.sort_key.clone()),
+        sort_order: Some(prefs.sort_order.clone()),
+        folder_order: Some(prefs.folder_order.clone()),
+        group_key: Some(prefs.group_key.clone()),
+        group_date: Some(prefs.group_date.clone()),
+        icon_size: Some(prefs.icon_size),
+        show_extensions: Some(prefs.show_extensions),
+        columns: Some(prefs.columns.clone()),
+        column_widths: Some(prefs.column_widths.clone()),
+        last_used: Some(last_used),
     }
 }
 
@@ -552,7 +261,7 @@ fn read_views() -> ViewsFile {
         return ViewsFile::default();
     };
     toml::from_str(&contents).unwrap_or_else(|error| {
-        log::warn!(target: "dae::preferences", "views-qt.toml is not readable: {error}");
+        log::warn!(target: "dae::preferences", "views.toml is not readable: {error}");
         ViewsFile::default()
     })
 }
@@ -589,56 +298,6 @@ fn write_views(views: &mut ViewsFile) {
     }
 }
 
-fn bool_text(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
-}
-
-/// Keeps only known column ids, in the canonical order, with no duplicates.
-fn sanitize_columns(value: &str) -> String {
-    let requested: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|id| COLUMN_IDS.contains(id))
-        .collect();
-    COLUMN_IDS
-        .iter()
-        .filter(|id| requested.contains(id))
-        .copied()
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Keeps only known optional toolbar action ids in requested order, deduplicated.
-fn sanitize_toolbar_extras(value: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
-    for id in value.split(',').map(str::trim) {
-        if TOOLBAR_EXTRA_IDS.contains(&id) && !kept.contains(&id) {
-            kept.push(id);
-        }
-    }
-    kept.join(",")
-}
-
-/// Keeps one clamped width per known column, padding a short list with the
-/// defaults. The list is keyed by [`COLUMN_IDS`] order, not by which columns
-/// are visible, so hiding a column does not shift the widths of the rest.
-fn sanitize_widths(value: &str) -> String {
-    /// §7.1.2: type 104, size 88, modified 150, created 150, tags 120. Keyed
-    /// by [`COLUMN_IDS`] order.
-    const DEFAULTS: [i32; 5] = [104, 88, 150, 150, 120];
-    let mut widths: Vec<String> = value
-        .split(',')
-        .map(|part| part.trim())
-        .filter_map(|part| part.parse::<i32>().ok())
-        .map(|width| width.clamp(60, 420).to_string())
-        .collect();
-    for default in DEFAULTS.iter().skip(widths.len()) {
-        widths.push(default.to_string());
-    }
-    widths.truncate(DEFAULTS.len());
-    widths.join(",")
-}
-
 fn size_units_of(value: &str) -> crate::format::SizeUnits {
     if value == "decimal" {
         crate::format::SizeUnits::Decimal
@@ -647,26 +306,87 @@ fn size_units_of(value: &str) -> crate::format::SizeUnits {
     }
 }
 
+fn legacy_preferences_path() -> Option<PathBuf> {
+    dae_core::paths::config_dir()
+        .ok()
+        .map(|dir| dir.join(LEGACY_FILE_NAME))
+}
+
+fn legacy_views_path() -> Option<PathBuf> {
+    dae_core::paths::config_dir()
+        .ok()
+        .map(|dir| dir.join(LEGACY_VIEWS_FILE_NAME))
+}
+
+/// One-time migration from legacy `explorer-qt.ini` into `settings.toml`
+/// (`[explorer]`) and from `views-qt.toml` to `views.toml`.
+pub(crate) fn migrate_legacy() {
+    if let (Some(old_views), Some(new_views)) = (legacy_views_path(), views_path())
+        && old_views.exists()
+    {
+        if !new_views.exists() {
+            if let Err(error) = std::fs::rename(&old_views, &new_views) {
+                log::warn!(target: "dae::preferences", "could not migrate views-qt.toml: {error}");
+            }
+        } else {
+            let _ = std::fs::remove_file(&old_views);
+        }
+    }
+
+    let Some(legacy_path) = legacy_preferences_path() else {
+        return;
+    };
+    let Ok(legacy_document) = std::fs::read_to_string(&legacy_path) else {
+        return;
+    };
+    let Ok(settings_path) = dae_core::settings::settings_file() else {
+        return;
+    };
+    let settings_document = std::fs::read_to_string(settings_path).unwrap_or_default();
+    let Ok(existing) = toml::from_str::<toml::Value>(&settings_document) else {
+        return;
+    };
+    if existing.get("explorer").is_none() {
+        let Ok(mut settings) = dae_core::settings::load_settings() else {
+            return;
+        };
+        settings.explorer = parse_legacy_ini(&legacy_document);
+        if let Err(error) = dae_core::settings::save_settings(settings) {
+            log::warn!(target: "dae::preferences", "could not migrate explorer preferences: {error}");
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(&legacy_path);
+}
+
+fn load_stored() -> StoredPrefs {
+    dae_core::settings::load_settings()
+        .map(|settings| settings.explorer)
+        .unwrap_or_default()
+}
+
 /// Applies the display preferences other modules read directly. `format::size`
 /// has no QML object to consult, and it runs on the first row of the first
 /// listing — before the `ExplorerPrefs` singleton exists — so the value is read
 /// from the document once during startup.
 pub fn apply_process_wide_preferences() {
-    let stored = preferences_path()
-        .map(|path| StoredPrefs::read(&path))
-        .unwrap_or_default();
+    let stored = load_stored();
     crate::format::set_size_units(size_units_of(&stored.size_units));
 }
 
 /// Whether the user asked for the Vulkan RHI backend (Linux settings row).
-/// Read straight from the preferences document so `main` can set
-/// `QSG_RHI_BACKEND=vulkan` before `QGuiApplication` exists — at that point
-/// there is no `ExplorerPrefs` singleton yet, and the environment variable
-/// is only honoured on its first read inside Qt.
+/// Read straight from disk so `main` can set `QSG_RHI_BACKEND=vulkan` before
+/// `QGuiApplication` and `dae_core::settings::init()` exist.
 #[cfg(target_os = "linux")]
 pub fn vulkan_rhi_enabled() -> bool {
-    preferences_path()
-        .map(|path| StoredPrefs::read(&path).vulkan_rhi)
+    if let Ok(settings) = dae_core::settings::load_settings_from_disk()
+        && settings.explorer.vulkan_rhi
+    {
+        return true;
+    }
+    legacy_preferences_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|contents| parse_legacy_ini(&contents).vulkan_rhi)
         .unwrap_or(false)
 }
 
@@ -674,29 +394,20 @@ pub fn vulkan_rhi_enabled() -> bool {
 /// this on each listing load, so changing the setting applies to directories
 /// opened afterwards without restarting the app.
 pub fn lazy_metadata_enabled() -> bool {
-    preferences_path()
-        .map(|path| StoredPrefs::read(&path).lazy_metadata)
-        .unwrap_or(false)
-}
-
-fn preferences_path() -> Option<PathBuf> {
-    dae_core::paths::config_dir()
-        .ok()
-        .map(|dir| dir.join(FILE_NAME))
+    load_stored().lazy_metadata
 }
 
 fn save(prefs: &StoredPrefs) {
-    let Some(path) = preferences_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        log::warn!(target: "dae::preferences", "could not create the preferences directory: {error}");
-        return;
-    }
-    if let Err(error) = std::fs::write(&path, prefs.document()) {
-        log::warn!(target: "dae::preferences", "could not save explorer preferences: {error}");
+    match dae_core::settings::load_settings() {
+        Ok(mut settings) => {
+            settings.explorer = prefs.clone();
+            if let Err(error) = dae_core::settings::save_settings(settings) {
+                log::warn!(target: "dae::preferences", "could not save explorer preferences: {error}");
+            }
+        }
+        Err(error) => {
+            log::warn!(target: "dae::preferences", "could not load settings to save explorer preferences: {error}");
+        }
     }
 }
 
@@ -759,9 +470,7 @@ pub struct ExplorerPrefs {
 
 impl Default for ExplorerPrefs {
     fn default() -> Self {
-        let stored = preferences_path()
-            .map(|path| StoredPrefs::read(&path))
-            .unwrap_or_default();
+        let stored = load_stored();
         Self::from_stored(&stored)
     }
 }
@@ -904,7 +613,7 @@ impl ExplorerPrefs {
         }
         let key = view_key(&self.current_path);
         let mut views = read_views();
-        views.views.insert(key, self.stored().view(now_millis()));
+        views.views.insert(key, view_from(&self.stored(), now_millis()));
         write_views(&mut views);
     }
 }
@@ -950,12 +659,6 @@ fn next_saved_search_id(entries: &[SavedSearch]) -> String {
     candidate
 }
 
-/// The name filter is typed, not chosen: trim it and cap it at 128 characters
-/// so the preferences document can never grow a paragraph from one box.
-fn sanitize_name_filter(value: &str) -> String {
-    value.trim().chars().take(128).collect()
-}
-
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -984,11 +687,9 @@ impl ExplorerPrefs {
         if self.sync_layout {
             return;
         }
-        let mut stored = preferences_path()
-            .map(|path| StoredPrefs::read(&path))
-            .unwrap_or_default();
+        let mut stored = load_stored();
         if let Some(view) = read_views().views.get(&view_key(path)) {
-            stored.apply_view(view);
+            apply_view_to(&mut stored, view);
         }
 
         self.set_view_mode(stored.view_mode);
@@ -2093,9 +1794,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_absent_document_reads_the_defaults() {
-        let prefs = StoredPrefs::read(&PathBuf::from("definitely/missing.ini"));
-        assert_eq!(prefs, StoredPrefs::default());
+    fn defaults_match_expected_values() {
+        let prefs = StoredPrefs::default();
         assert_eq!(prefs.view_mode, "list");
         assert_eq!(prefs.folder_order, "foldersFirst");
         assert!(prefs.show_hidden_files);
@@ -2108,45 +1808,30 @@ mod tests {
     }
 
     #[test]
-    fn vulkan_rhi_round_trips_through_the_document() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document("vulkanRhi=true\n");
+    fn vulkan_rhi_round_trips_through_toml_and_legacy_ini() {
+        let prefs = parse_legacy_ini("vulkanRhi=true\n");
         assert!(prefs.vulkan_rhi);
-        assert!(
-            prefs.document().contains("vulkanRhi=true\n"),
-            "the written document carries the choice"
-        );
-        let mut reparsed = StoredPrefs::default();
-        reparsed.apply_document(&prefs.document());
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert!(reparsed.vulkan_rhi);
-        reparsed.apply_document("vulkanRhi=false\n");
-        assert!(!reparsed.vulkan_rhi);
-        reparsed.apply_document("vulkanRhi=yes\n");
-        assert!(!reparsed.vulkan_rhi, "only true/false are accepted");
+        assert!(!parse_legacy_ini("vulkanRhi=false\n").vulkan_rhi);
+        assert!(!parse_legacy_ini("vulkanRhi=yes\n").vulkan_rhi);
     }
 
     #[test]
-    fn lazy_metadata_round_trips_through_the_document() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document("lazyMetadata=true\n");
+    fn lazy_metadata_round_trips_through_toml_and_legacy_ini() {
+        let prefs = parse_legacy_ini("lazyMetadata=true\n");
         assert!(prefs.lazy_metadata);
-        assert!(
-            prefs.document().contains("lazyMetadata=true\n"),
-            "the written document carries the choice"
-        );
-        let mut reparsed = StoredPrefs::default();
-        reparsed.apply_document(&prefs.document());
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert!(reparsed.lazy_metadata);
-        reparsed.apply_document("lazyMetadata=false\n");
-        assert!(!reparsed.lazy_metadata);
-        reparsed.apply_document("lazyMetadata=yes\n");
-        assert!(!reparsed.lazy_metadata, "only true/false are accepted");
+        assert!(!parse_legacy_ini("lazyMetadata=false\n").lazy_metadata);
+        assert!(!parse_legacy_ini("lazyMetadata=yes\n").lazy_metadata);
     }
 
     #[test]
-    fn a_hand_edited_document_round_trips() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document(
+    fn legacy_ini_document_parses_and_round_trips_through_toml() {
+        let prefs = parse_legacy_ini(
             "viewMode=grid\nsortKey=size\nsortOrder=desc\nfolderOrder=mixed\n\
              groupKey=modified\ngroupDate=day\niconSize=40\nshowExtensions=false\n\
              showHiddenFiles=false\nkindFilter=images\nsizeFilter=small\n\
@@ -2166,52 +1851,42 @@ mod tests {
         assert_eq!(prefs.columns, "modified,tags", "canonical order");
         assert_eq!(prefs.column_widths, "140,200,150,150,120");
 
-        let reparsed = {
-            let mut next = StoredPrefs::default();
-            next.apply_document(&prefs.document());
-            next
-        };
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert_eq!(reparsed, prefs);
     }
 
     #[test]
     fn the_old_folder_boolean_migrates_to_the_enum() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document("foldersFirst=false\n");
+        let prefs = parse_legacy_ini("foldersFirst=false\n");
         assert_eq!(prefs.folder_order, "mixed");
 
-        // An explicit enum key wins over the stale boolean beside it.
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document("folderOrder=filesFirst\nfoldersFirst=false\n");
+        let prefs = parse_legacy_ini("folderOrder=filesFirst\nfoldersFirst=false\n");
         assert_eq!(prefs.folder_order, "filesFirst");
     }
 
     #[test]
     fn the_configured_shell_round_trips() {
-        let mut prefs = StoredPrefs::default();
+        let prefs = StoredPrefs::default();
         assert_eq!(prefs.terminal_shell, "", "empty means the platform default");
 
-        prefs.apply_document("terminalShell=C:\\Program Files\\PowerShell\\7\\pwsh.exe\n");
+        let prefs = parse_legacy_ini("terminalShell=C:\\Program Files\\PowerShell\\7\\pwsh.exe\n");
         assert_eq!(
             prefs.terminal_shell,
             "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
         );
 
-        let mut reparsed = StoredPrefs::default();
-        reparsed.apply_document(&prefs.document());
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert_eq!(reparsed.terminal_shell, prefs.terminal_shell);
     }
 
     #[test]
     fn unknown_keys_and_values_are_ignored() {
-        let prefs = {
-            let mut prefs = StoredPrefs::default();
-            prefs.apply_document(
-                "viewMode=carousel\nsortKey=colour\nfolderOrder=sideways\n\
-                 groupKey=nonsense\niconSize=-5\nnonsense=1\nshowHiddenFiles=true\n",
-            );
-            prefs
-        };
+        let prefs = parse_legacy_ini(
+            "viewMode=carousel\nsortKey=colour\nfolderOrder=sideways\n\
+             groupKey=nonsense\niconSize=-5\nnonsense=1\nshowHiddenFiles=true\n",
+        );
         assert_eq!(prefs.view_mode, "list", "an invalid enum keeps the default");
         assert_eq!(prefs.sort_key, "name");
         assert_eq!(prefs.folder_order, "foldersFirst");
@@ -2232,7 +1907,7 @@ mod tests {
             show_extensions: Some(false),
             ..StoredView::default()
         };
-        prefs.apply_view(&view);
+        apply_view_to(&mut prefs, &view);
         assert_eq!(prefs.view_mode, "grid");
         assert_eq!(prefs.sort_key, "created");
         assert_eq!(prefs.group_key, "created");
@@ -2248,7 +1923,7 @@ mod tests {
         let mut views = ViewsFile::default();
         views.views.insert(
             "c:/code/dae".to_owned(),
-            StoredPrefs::default().view(1_700_000_000_000),
+            view_from(&StoredPrefs::default(), 1_700_000_000_000),
         );
         let document = toml::to_string_pretty(&views).expect("serialize");
         let parsed: ViewsFile = toml::from_str(&document).expect("parse");
@@ -2287,9 +1962,8 @@ mod tests {
     }
 
     #[test]
-    fn saved_searches_round_trip_through_the_document() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document(
+    fn saved_searches_round_trip_through_toml() {
+        let prefs = parse_legacy_ini(
             "savedSearches=[{\"id\":\"s1\",\"name\":\"Large videos\",\"query\":\"*.mp4\",\
              \"mode\":\"name\",\"scope\":\"volumes\",\"typeId\":\"media\",\"kind\":\"videos\",\
              \"modified\":\"month\",\"size\":\"large\",\"regex\":false,\
@@ -2300,18 +1974,14 @@ mod tests {
         assert_eq!(prefs.saved_searches[0].type_id, "media");
         assert_eq!(prefs.saved_searches[0].scope, "volumes");
 
-        let reparsed = {
-            let mut next = StoredPrefs::default();
-            next.apply_document(&prefs.document());
-            next
-        };
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert_eq!(reparsed, prefs);
     }
 
     #[test]
     fn a_saved_search_without_a_query_or_name_is_dropped() {
-        let mut prefs = StoredPrefs::default();
-        prefs.apply_document(
+        let prefs = parse_legacy_ini(
             "savedSearches=[{\"id\":\"a\",\"name\":\"Empty\",\"query\":\"  \"},\
              {\"id\":\"b\",\"name\":\"\",\"query\":\"rs\"},\
              {\"id\":\"c\",\"name\":\"Kept\",\"query\":\"rs\"}]\n",
@@ -2344,7 +2014,7 @@ mod tests {
 
     #[test]
     fn behavior_preferences_round_trip_and_validate() {
-        let mut prefs = StoredPrefs::default();
+        let prefs = StoredPrefs::default();
         assert!(!prefs.single_click_open);
         assert!(!prefs.native_properties);
         assert!(!prefs.confirm_trash);
@@ -2354,7 +2024,7 @@ mod tests {
         assert_eq!(prefs.typing_action, "jump");
         assert_eq!(prefs.toolbar_extras, "");
 
-        prefs.apply_document(
+        let prefs = parse_legacy_ini(
             "singleClickOpen=true\nnativeProperties=true\nconfirmTrash=true\nconfirmDelete=false\n\
              timestampFormat=absolute\nnewTabTarget=overview\ntypingAction=filter\n\
              toolbarExtras=split,bogus,terminal\n",
@@ -2368,12 +2038,13 @@ mod tests {
         assert_eq!(prefs.typing_action, "filter");
         assert_eq!(prefs.toolbar_extras, "split,terminal");
 
-        let mut reparsed = StoredPrefs::default();
-        reparsed.apply_document(&prefs.document());
+        let serialized = toml::to_string_pretty(&prefs).expect("serialize");
+        let reparsed: StoredPrefs = toml::from_str(&serialized).expect("parse");
         assert_eq!(reparsed, prefs);
 
-        let mut invalid = StoredPrefs::default();
-        invalid.apply_document("timestampFormat=bogus\nnewTabTarget=bogus\ntypingAction=bogus\n");
+        let invalid = parse_legacy_ini(
+            "timestampFormat=bogus\nnewTabTarget=bogus\ntypingAction=bogus\n",
+        );
         assert_eq!(invalid.timestamp_format, "relative");
         assert_eq!(invalid.new_tab_target, "current");
         assert_eq!(invalid.typing_action, "jump");
