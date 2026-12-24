@@ -341,6 +341,16 @@ Item {
         root.show()
     }
 
+    function openBelow(x: real, y: real): void {
+        if (root.shouldSuppressToggleReopen(x, y))
+            return
+        root.quickActions = []
+        root.openX = x
+        root.openY = y
+        root.above = false
+        root.show()
+    }
+
     function close(): void {
         root.shown = false
         root.submenuOpen = false

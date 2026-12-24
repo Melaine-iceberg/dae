@@ -2160,7 +2160,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        displayMenu.openAbove(point.x + anchor.width - 292, point.y)
+        displayMenu.openBelow(point.x + anchor.width - 292, point.y + anchor.height + 4)
     }
 
     function openFiltersMenu(): void {
@@ -2168,7 +2168,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        filterMenu.openAbove(point.x + anchor.width - 252, point.y)
+        filterMenu.openBelow(point.x + anchor.width - 252, point.y + anchor.height + 4)
     }
 
     function openMoreMenu(): void {
@@ -2176,7 +2176,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        moreMenu.openAt(point.x + anchor.width - 226, point.y, root.moreMenuItems())
+        moreMenu.openAt(point.x + anchor.width - 226, point.y + anchor.height + 4, root.moreMenuItems())
     }
 
     /// The search field lives in the locator now, so the shell reaches it
@@ -3247,7 +3247,7 @@ Window {
               checked: ExplorerPrefs.syncBrowsing,
               enabled: root.splitActive,
               shortcut: root.shortcutDisplay("explorer.toggleSyncBrowsing") },
-            { id: "compareDirectories", glyph: "check", label: qsTr("对比左右目录"),
+            { id: "compareDirectories", glyph: "split", label: qsTr("对比左右目录"),
               checked: CompareBridge.active,
               enabled: root.splitActive,
               shortcut: root.shortcutDisplay("explorer.compareDirectories") },

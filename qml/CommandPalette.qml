@@ -214,7 +214,8 @@ Item {
             // This one lost its button when the chrome bar became one row: the
             // strip is the window's drag handle now, so a permanent button in it
             // costs the only empty space there is.
-            root.command("new-window", qsTr("新建窗口"), "", "", qsTr("导航")),
+            root.command("new-window", qsTr("新建窗口"),
+                         root.shortcutHint("app.newWindow", "Ctrl+N"), "window", qsTr("导航")),
             root.command("close-tab", qsTr("关闭标签页"), root.chord("Mod+W"), "close", qsTr("导航")),
             root.command("manage-workspaces", qsTr("命名工作区…"),
                          root.shortcutHint("explorer.manageWorkspaces", ""), "window", qsTr("标签页")),
