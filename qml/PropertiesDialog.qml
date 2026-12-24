@@ -1723,6 +1723,7 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             width: 90
             showLabel: false
+            accessibleName: permission.label + " · " + qsTr("用户")
             checked: (root.draftMode & permission.bit) !== 0
             onToggled: root.draftMode = root.draftMode ^ permission.bit
         }
@@ -1731,6 +1732,7 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             width: 90
             showLabel: false
+            accessibleName: permission.label + " · " + qsTr("组")
             checked: (root.draftMode & (permission.bit >> 3)) !== 0
             onToggled: root.draftMode = root.draftMode ^ (permission.bit >> 3)
         }
@@ -1739,6 +1741,7 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             width: 90
             showLabel: false
+            accessibleName: permission.label + " · " + qsTr("其他")
             checked: (root.draftMode & (permission.bit >> 6)) !== 0
             onToggled: root.draftMode = root.draftMode ^ (permission.bit >> 6)
         }
@@ -1750,6 +1753,7 @@ FocusScope {
         id: toggle
 
         property string label: ""
+        property string accessibleName: ""
         property bool checked: false
         property bool showLabel: true
 
@@ -1760,7 +1764,7 @@ FocusScope {
         opacity: enabled ? 1 : 0.45
         activeFocusOnTab: toggle.enabled || toggle.activeFocus
         Accessible.role: Accessible.CheckBox
-        Accessible.name: toggle.label
+        Accessible.name: toggle.accessibleName !== "" ? toggle.accessibleName : toggle.label
         Accessible.checkable: true
         Accessible.checked: toggle.checked
         Accessible.onPressAction: if (toggle.enabled) toggle.toggled()
@@ -1778,12 +1782,13 @@ FocusScope {
             border.color: toggle.activeFocus ? Theme.primary
                 : (toggle.checked ? root.accent : Theme.outline)
 
-            Text {
+            Glyph {
                 anchors.centerIn: parent
                 visible: toggle.checked
-                text: "\u2713"
-                color: Theme.inkOnAccent
-                font.pixelSize: Theme.typeMicro
+                width: 10
+                height: 10
+                kind: "check"
+                tint: Theme.inkOnAccent
             }
         }
 

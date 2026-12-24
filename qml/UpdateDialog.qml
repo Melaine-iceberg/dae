@@ -230,90 +230,30 @@ FocusScope {
                 anchors.bottom: parent.bottom
                 spacing: 8
 
-                Rectangle {
-                    width: Math.max(72, closeBtnLabel.implicitWidth + 24)
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: closeMouse.containsMouse
-                        ? Theme.hover
-                        : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        id: closeBtnLabel
-                        anchors.centerIn: parent
-                        text: qsTr("关闭")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: closeMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: !Updater.restarting
-                        onClicked: root.dismiss()
-                    }
+                M3Button {
+                    size: "md"
+                    variant: "quiet"
+                    enabled: !Updater.restarting
+                    label: qsTr("关闭")
+                    onClicked: root.dismiss()
                 }
 
-                Rectangle {
-                    width: visible ? Math.max(76, checkBtnLabel.implicitWidth + 24) : 0
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
+                M3Button {
+                    size: "md"
+                    variant: "quiet"
                     visible: !Updater.downloading && !Updater.restarting
-                    color: checkMouse.containsMouse
-                        ? Theme.hover
-                        : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        id: checkBtnLabel
-                        anchors.centerIn: parent
-                        text: qsTr("重新检查")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: checkMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("重新检查")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: !root.busy
-                        onClicked: root.checkNow()
-                    }
+                    enabled: !root.busy
+                    label: qsTr("重新检查")
+                    onClicked: root.checkNow()
                 }
 
-                Rectangle {
-                    width: visible ? Math.max(94, downloadBtnLabel.implicitWidth + 24) : 0
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
+                M3Button {
+                    size: "md"
+                    variant: "primary"
                     visible: Updater.available && !Updater.restarting
-                    opacity: Updater.downloading ? 0.55 : 1
-                    color: root.accent
-
-                    Text {
-                        id: downloadBtnLabel
-                        anchors.centerIn: parent
-                        text: Updater.downloading ? qsTr("下载中…") : qsTr("下载并安装")
-                        color: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.Medium
-                    }
-
-                    MouseArea {
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("下载并安装")
-                        anchors.fill: parent
-                        enabled: !Updater.downloading && !Updater.restarting
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: Updater.downloadAndInstall()
-                    }
+                    enabled: !Updater.downloading && !Updater.restarting
+                    label: Updater.downloading ? qsTr("下载中…") : qsTr("下载并安装")
+                    onClicked: Updater.downloadAndInstall()
                 }
             }
         }

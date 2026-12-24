@@ -345,82 +345,29 @@ Item {
             elide: Text.ElideRight
         }
 
-        Rectangle {
+        M3Button {
             id: authorizeButton
             anchors.right: parent.right
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: Math.max(146, authorizeLabel.implicitWidth + 28)
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: root.authorizing
-                ? Theme.inset
-                : (authorizeMouse.containsMouse ? Theme.accentHover : root.accent)
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.primary
-            activeFocusOnTab: !root.authorizing || activeFocus
-
-            Accessible.role: Accessible.Button
-            Accessible.name: authorizeLabel.text
-            Accessible.onPressAction: { if (!root.authorizing) root.submit() }
-            Keys.onReturnPressed: { if (!root.authorizing) root.submit() }
-            Keys.onSpacePressed: { if (!root.authorizing) root.submit() }
-
-            Text {
-                id: authorizeLabel
-                anchors.centerIn: parent
-                text: root.authorizing ? qsTr("等待授权中…") : qsTr("在浏览器中授权…")
-                color: root.authorizing ? Theme.inkTertiary : Theme.inkOnAccent
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: authorizeMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: !root.authorizing
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: root.submit()
-            }
+            size: "md"
+            variant: "primary"
+            enabled: !root.authorizing
+            label: root.authorizing ? qsTr("等待授权中…") : qsTr("在浏览器中授权…")
+            onClicked: root.submit()
         }
 
-        Rectangle {
+        M3Button {
             id: cancelButton
             anchors.right: authorizeButton.left
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: Math.max(72, cancelLabel.implicitWidth + 24)
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: cancelMouse.containsMouse
-                ? Theme.hover : "transparent"
-            border.width: activeFocus ? 2 : 1
-            border.color: activeFocus ? Theme.primary : root.hairline
-            activeFocusOnTab: true
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("取消")
-            Accessible.onPressAction: root.dismiss()
-            Keys.onReturnPressed: root.dismiss()
-            Keys.onSpacePressed: root.dismiss()
-
-            Text {
-                id: cancelLabel
-                anchors.centerIn: parent
-                text: qsTr("取消")
-                color: Theme.inkSecondary
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: cancelMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.dismiss()
-            }
+            size: "md"
+            variant: "quiet"
+            label: qsTr("取消")
+            onClicked: root.dismiss()
         }
         }
     }

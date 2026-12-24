@@ -259,14 +259,15 @@ Item {
                             required property bool isDir
                             readonly property bool hovered: chipHover.containsMouse
 
-                            visible: chip.index < 6
-                            implicitWidth: visible ? (chipRow.implicitWidth + 26) : 0
-                            height: visible ? Theme.controlLg : 0
+                            implicitWidth: chipRow.implicitWidth + 26
+                            height: Theme.controlLg
                             radius: chipHover.pressed ? Theme.radiusButtonPress : height / 2
                             color: chipHover.pressed ? Theme.selection
                                 : (chipHover.containsMouse ? Theme.hover : Theme.surfaceContainer)
                             border.width: chip.activeFocus ? 2 : Theme.edgeWidth
                             border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
+
+                            ToolTip { text: chip.path }
 
                             Behavior on color {
                                 enabled: Theme.motion
@@ -491,7 +492,8 @@ Item {
                             /// Drives carry a 160 × 3 capacity bar between the
                             /// name and the figures (§11.1).
                             Item {
-                                width: entry.kind === "drive" ? 160 : 0
+                                readonly property int barWidth: root.contentWidth < 520 ? 80 : 160
+                                width: entry.kind === "drive" ? barWidth : 0
                                 height: 22
                                 visible: entry.kind === "drive"
                                 Layout.alignment: Qt.AlignVCenter
@@ -499,7 +501,7 @@ Item {
                                 Rectangle {
                                     readonly property real ratio: root.driveRatio(entry.detail)
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 160
+                                    width: parent.width
                                     height: 4
                                     radius: height / 2
                                     color: Theme.outlineVariant
@@ -530,7 +532,7 @@ Item {
     ScrollBar {
         target: board
         anchors.right: parent.right
-        anchors.rightMargin: 4
+        anchors.rightMargin: 2
         anchors.top: parent.top
         anchors.bottom: parent.bottom
     }

@@ -436,6 +436,9 @@ Item {
                         Accessible.checkable: true
                         Accessible.checked: row.selected
                         anchors.fill: parent
+                        anchors.margins: -5
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             root.takeFocus()
                             list.currentIndex = row.index

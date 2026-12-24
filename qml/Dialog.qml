@@ -70,8 +70,10 @@ FocusScope {
         dark: root.dark
         accessibleTitle: root.heading
         panelWidth: Math.min(root.panelWidth, root.width - 32)
-        panelHeight: head.height + 12 + root.bodyHeight + 12
-            + (root.footerHeight > 0 ? root.footerHeight + 16 : 0)
+        panelHeight: Math.min(
+            head.height + 12 + root.bodyHeight + 12
+                + (root.footerHeight > 0 ? root.footerHeight + 16 : 0),
+            Math.max(160, root.height - 32))
         radius: Theme.radiusXl
         closeOnScrim: root.closeOnScrim
         animateIn: true
@@ -93,12 +95,31 @@ FocusScope {
             onCloseRequested: root.cancelRequested()
         }
 
-        Item {
-            id: bodyArea
+        Flickable {
+            id: bodyFlick
             x: 16
             y: head.height + 12
             width: parent.width - 32
-            height: root.bodyHeight
+            height: Math.max(0, parent.height - head.height - 24
+                - (root.footerHeight > 0 ? root.footerHeight + 16 : 0))
+            contentWidth: width
+            contentHeight: root.bodyHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            interactive: contentHeight > height
+
+            Item {
+                id: bodyArea
+                width: bodyFlick.width
+                height: root.bodyHeight
+            }
+        }
+
+        ScrollBar {
+            target: bodyFlick
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            y: bodyFlick.y
         }
 
         Loader {

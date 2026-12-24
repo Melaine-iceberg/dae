@@ -174,39 +174,39 @@ FocusScope {
     /// preference names, because those are the words a user remembers.
     readonly property var settingsIndex: [
         { page: "general", title: qsTr("浏览与交互"),
-          keywords: "单击打开 双击打开 打开方式 直接键入 跳行定位 即时过滤 时间显示 大小单位 新建标签页 属性对话框 系统原生属性 启动时恢复标签页 会话 singleClickOpen typingAction timestampFormat sizeUnits newTabTarget nativeProperties restoreSession" },
+          keywords: "单击打开 双击打开 打开方式 直接键入 跳行定位 即时过滤 时间显示 大小单位 新建标签页 属性对话框 系统原生属性 启动时恢复标签页 会话 browse interaction click open filter date size units tab properties session singleClickOpen typingAction timestampFormat sizeUnits newTabTarget nativeProperties restoreSession" },
         { page: "general", title: qsTr("复制与移动"),
-          keywords: "复制 移动 元数据 权限 ACL 保留完整元数据 preserveCopyMetadata" },
+          keywords: "复制 移动 元数据 权限 ACL 保留完整元数据 copy move metadata permissions preserveCopyMetadata" },
         { page: "general", title: qsTr("图形渲染"),
-          keywords: "Vulkan 渲染后端 GPU QSG_RHI_BACKEND vulkanRhi" },
+          keywords: "Vulkan 渲染后端 GPU QSG_RHI_BACKEND graphics render gpu vulkanRhi" },
         { page: "general", title: qsTr("文件列表"),
-          keywords: "懒加载 元数据 statx 大目录 性能 lazyMetadata" },
+          keywords: "懒加载 元数据 statx 大目录 性能 list performance metadata lazyMetadata" },
         { page: "general", title: qsTr("删除与安全确认"),
-          keywords: "删除 移到回收站 永久删除 确认 confirmTrash confirmDelete" },
+          keywords: "删除 移到回收站 永久删除 确认 delete trash confirm safety confirmTrash confirmDelete" },
         { page: "general", title: qsTr("工具栏按钮"),
-          keywords: "工具栏按钮 快捷按钮 地址栏右侧 toolbarLeading toolbarTrailing toolbarExtras" },
+          keywords: "工具栏按钮 快捷按钮 地址栏右侧 toolbar buttons leading trailing toolbarLeading toolbarTrailing toolbarExtras" },
         { page: "general", title: qsTr("默认文件管理器"),
-          keywords: "默认应用 默认文件管理器 注册 系统关联 defaultManager" },
+          keywords: "默认应用 默认文件管理器 注册 系统关联 default file manager association defaultManager" },
         { page: "appearance", title: qsTr("颜色"),
-          keywords: "主题 深色 浅色 设备 跟随系统 强调色 遵循设备 自定义色 取色 界面语言 语言 theme accent language customAccent" },
+          keywords: "主题 深色 浅色 设备 跟随系统 强调色 遵循设备 自定义色 取色 界面语言 语言 color theme dark light system accent language customAccent" },
         { page: "appearance", title: qsTr("网格与密度"),
-          keywords: "界面密度 紧凑 标准 宽松 缩略图形状 density gridThumb" },
+          keywords: "界面密度 紧凑 标准 宽松 缩略图形状 grid density compact comfortable spacious thumbnail density gridThumb" },
         { page: "appearance", title: qsTr("界面"),
-          keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections" },
+          keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 motion animation reduce material mica acrylic blur frosted glass home motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections" },
         { page: "appearance", title: qsTr("背景"),
-          keywords: "背景图 背景图片 遮罩 壁纸 backgroundImage backgroundDim" },
+          keywords: "背景图 背景图片 遮罩 壁纸 background wallpaper image dim backgroundImage backgroundDim" },
         { page: "appearance", title: qsTr("字体"),
-          keywords: "界面字体 等宽字体 字体族名 uiFont monoFont" },
+          keywords: "界面字体 等宽字体 字体族名 font typography ui mono uiFont monoFont" },
         { page: "terminal", title: qsTr("终端"),
-          keywords: "终端 字号 行高 字体 Shell 选中即复制 terminalFontSize terminalLineHeight terminalShell terminalProfile copyOnSelect" },
+          keywords: "终端 字号 行高 字体 Shell 选中即复制 terminal font size line height shell copy terminalFontSize terminalLineHeight terminalShell terminalProfile copyOnSelect" },
         { page: "shortcuts", title: qsTr("快捷键"),
-          keywords: "快捷键 绑定 录制 清除绑定 恢复默认 shortcut" },
+          keywords: "快捷键 绑定 录制 清除绑定 恢复默认 shortcut keybinding hotkey reset" },
         { page: "actions", title: qsTr("外部动作"),
-          keywords: "外部动作 程序 参数 预设 自定义动作 actions" },
+          keywords: "外部动作 程序 参数 预设 自定义动作 actions external command custom preset" },
         { page: "tags", title: qsTr("标签"),
-          keywords: "标签 定义 颜色 导入 导出 重建索引 tags" },
+          keywords: "标签 定义 颜色 导入 导出 重建索引 tags label color import export rebuild index" },
         { page: "logs", title: qsTr("日志"),
-          keywords: "日志 log 记录" }
+          keywords: "日志 log logs diagnostics 记录" }
     ]
     function pageTitleOf(pageId: string): string {
         switch (pageId) {
@@ -3322,6 +3322,8 @@ FocusScope {
 
                                     SecondaryButton {
                                         size: "md"
+                                        enabled: actionRow.editName.trim() !== ""
+                                            && actionRow.editCommand.trim() !== ""
                                         label: qsTr("保存")
                                         Accessible.name: qsTr("保存动作")
                                         onClicked: {
@@ -3335,7 +3337,7 @@ FocusScope {
                                     }
 
                                     M3Button {
-                                        variant: "outlined"
+                                        variant: "danger"
                                         size: "md"
                                         label: qsTr("删除")
                                         Accessible.name: qsTr("删除动作")
@@ -3528,6 +3530,8 @@ FocusScope {
                                 spacing: 8
 
                                 PrimaryButton {
+                                    enabled: root.newActionName.trim() !== ""
+                                        && root.newActionCommand.trim() !== ""
                                     label: qsTr("添加")
                                     Accessible.name: qsTr("添加动作")
                                     onClicked: {
@@ -4136,8 +4140,8 @@ FocusScope {
                     spacing: 10
 
                     Rectangle {
-                        width: Math.min(parent.width, tagTaskLabel.implicitWidth + 28)
-                        height: tagTaskLabel.implicitHeight + 14
+                        width: Math.min(parent.width, tagTaskLabel.implicitWidth + 52)
+                        height: Math.max(30, tagTaskLabel.implicitHeight + 14)
                         visible: root.tagTaskStatus !== ""
                         radius: Theme.radiusMd
                         color: root.tagTaskFailed
@@ -4146,9 +4150,9 @@ FocusScope {
                         Text {
                             id: tagTaskLabel
                             anchors.left: parent.left
-                            anchors.right: parent.right
+                            anchors.right: tagTaskClose.left
                             anchors.leftMargin: 14
-                            anchors.rightMargin: 14
+                            anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.tagTaskStatus
                             color: root.tagTaskFailed
@@ -4157,6 +4161,46 @@ FocusScope {
                             wrapMode: Text.Wrap
                             maximumLineCount: 2
                             elide: Text.ElideRight
+                        }
+
+                        Item {
+                            id: tagTaskClose
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 22
+                            height: 22
+                            activeFocusOnTab: root.tagTaskStatus !== ""
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("关闭")
+                            Accessible.onPressAction: root.tagTaskStatus = ""
+                            Keys.onReturnPressed: root.tagTaskStatus = ""
+                            Keys.onSpacePressed: root.tagTaskStatus = ""
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: height / 2
+                                color: tagTaskCloseMouse.containsMouse ? Theme.hover : "transparent"
+                                border.width: tagTaskClose.activeFocus ? 2 : 0
+                                border.color: Theme.primary
+                            }
+
+                            Glyph {
+                                anchors.centerIn: parent
+                                width: 10
+                                height: 10
+                                kind: "close"
+                                tint: root.tagTaskFailed
+                                    ? Theme.inkOnErrorContainer : Theme.inkOnSecondaryContainer
+                            }
+
+                            MouseArea {
+                                id: tagTaskCloseMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.tagTaskStatus = ""
+                            }
                         }
                     }
 

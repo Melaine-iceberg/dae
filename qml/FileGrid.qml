@@ -705,6 +705,7 @@ Item {
         anchors.topMargin: root.padding
         anchors.rightMargin: root.padding
         anchors.bottomMargin: root.padding
+        activeFocusOnTab: true
         bottomMargin: root.floatingBarActive ? Theme.floatingBarClearance : 0
         cellWidth: root.tileWidth + root.gapX
         cellHeight: root.tileHeight + root.gapY

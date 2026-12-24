@@ -198,6 +198,18 @@ Item {
 
     /// §8.3: where F6 puts focus when the ring reaches the sidebar. The list
     /// holds the keyboard cursor, so focus goes there rather than to the pane.
+    property bool discoveryExpanded: true
+    property bool savedExpanded: true
+    property bool tagsExpanded: true
+    readonly property int rowStep: Theme.densityRow(Theme.rowDefault)
+    /// Keep at least ~3 rows (or 35% of the sidebar) for the primary list so
+    /// bottom-stacked sections cannot crush Pinned/Disks on short windows.
+    readonly property int bottomSectionBudget: {
+        const minMain = Math.min(root.height, Math.max(root.rowStep * 3, Math.round(root.height * 0.35)))
+        const fixedChrome = trashArea.height + shelfArea.height
+        return Math.max(root.rowStep * 2, root.height - minMain - fixedChrome - 12)
+    }
+
     function takeFocus(): void {
         list.forceActiveFocus()
     }
@@ -382,6 +394,14 @@ Item {
         spacing: 0
         section.property: "section"
         section.criteria: ViewSection.FullString
+
+        ScrollBar {
+            target: list
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 2
+        }
 
         /// The sidebar is a list of destinations, so the keyboard walks it the
         /// way the pointer does: ↑↓ move the cursor, ↵ opens, → and ← unfold
@@ -855,9 +875,14 @@ Item {
 
                     visible: row.isVolume
                     anchors.right: parent.right
-                    anchors.rightMargin: quickAction.visible ? 34 : 16
+                    anchors.rightMargin: 16
                     height: rowBody.height
                     width: Math.min(implicitWidth, Math.max(0, rowBody.width * 0.45))
+                    opacity: quickAction.visible ? 0 : 1
+                    Behavior on opacity {
+                        enabled: Theme.motion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
                     text: row.mounted
@@ -878,9 +903,9 @@ Item {
                     id: capacity
 
                     visible: row.isVolume && row.mounted
-                    x: 44
+                    x: 46
                     y: rowBody.height + 2
-                    width: Math.max(0, rowBody.width - 44 - 16)
+                    width: Math.max(0, rowBody.width - 46 - 16)
                     height: 3
                     radius: height / 2
                     color: Theme.outlineVariant
@@ -900,9 +925,14 @@ Item {
 
                     visible: !row.isVolume
                     anchors.right: parent.right
-                    anchors.rightMargin: quickAction.visible ? 34 : 16
+                    anchors.rightMargin: 16
                     height: rowBody.height
                     width: Math.min(implicitWidth, 112)
+                    opacity: quickAction.visible ? 0 : 1
+                    Behavior on opacity {
+                        enabled: Theme.motion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
                     text: root.detailLabel(row.detail)
@@ -1106,7 +1136,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: savedArea.top
         visible: root.discovered.length > 0
-        height: visible ? 32 + serverList.height + 8 : 0
+        height: visible ? 32 + (root.discoveryExpanded ? serverList.height + 8 : 0) : 0
 
         Rectangle {
             anchors.left: parent.left
@@ -1118,14 +1148,50 @@ Item {
             color: Theme.hairline
         }
 
-        Text {
-            x: 18
-            y: 8
-            text: qsTr("网络")
-            color: Theme.inkTertiary
-            font.pixelSize: Theme.typeMicro
-            font.weight: Theme.weightEmphasis
-            textFormat: Text.PlainText
+        Item {
+            id: discoveryHeader
+            anchors.left: parent.left
+            anchors.right: refreshMark.visible ? refreshMark.left : parent.right
+            anchors.top: parent.top
+            height: 28
+            activeFocusOnTab: discoveryArea.visible
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("网络")
+            Accessible.onPressAction: root.discoveryExpanded = !root.discoveryExpanded
+            Keys.onReturnPressed: root.discoveryExpanded = !root.discoveryExpanded
+            Keys.onSpacePressed: root.discoveryExpanded = !root.discoveryExpanded
+
+            Glyph {
+                x: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 10
+                height: 10
+                kind: "chevron"
+                dpr: root.dpr
+                tint: Theme.inkTertiary
+                rotation: root.discoveryExpanded ? 90 : 0
+                Behavior on rotation {
+                    enabled: Theme.motion
+                    NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+            }
+
+            Text {
+                x: 30
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("网络")
+                color: Theme.inkTertiary
+                font.pixelSize: Theme.typeCaption
+                font.weight: Theme.weightStrong
+                textFormat: Text.PlainText
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.discoveryExpanded = !root.discoveryExpanded
+            }
         }
 
         Glyph {
@@ -1165,16 +1231,26 @@ Item {
 
         ListView {
             id: serverList
+            visible: root.discoveryExpanded
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: 32
-            height: Math.min(contentHeight, 3 * 32)
+            height: Math.min(contentHeight, 3 * root.rowStep,
+                             Math.max(root.rowStep, Math.floor(root.bottomSectionBudget * 0.25)))
             clip: true
             reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: root.discovered
+
+            ScrollBar {
+                target: serverList
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.rightMargin: 2
+            }
 
             delegate: Item {
                 id: serverRow
@@ -1258,7 +1334,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: tagsArea.top
         visible: savedSearches.length > 0
-        height: visible ? 32 + savedList.height + 8 : 0
+        height: visible ? 32 + (root.savedExpanded ? savedList.height + 8 : 0) : 0
 
         /// A malformed document reads as "no saved searches" rather than
         /// breaking the column; the preference setter already drops entries
@@ -1282,28 +1358,73 @@ Item {
             color: Theme.hairline
         }
 
-        Text {
-            x: 18
-            y: 8
-            text: qsTr("保存的搜索")
-            color: Theme.inkTertiary
-            font.pixelSize: Theme.typeMicro
-            font.weight: Theme.weightEmphasis
-            textFormat: Text.PlainText
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 28
+            activeFocusOnTab: savedArea.visible
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("保存的搜索")
+            Accessible.onPressAction: root.savedExpanded = !root.savedExpanded
+            Keys.onReturnPressed: root.savedExpanded = !root.savedExpanded
+            Keys.onSpacePressed: root.savedExpanded = !root.savedExpanded
+
+            Glyph {
+                x: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 10
+                height: 10
+                kind: "chevron"
+                dpr: root.dpr
+                tint: Theme.inkTertiary
+                rotation: root.savedExpanded ? 90 : 0
+                Behavior on rotation {
+                    enabled: Theme.motion
+                    NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+            }
+
+            Text {
+                x: 30
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("保存的搜索")
+                color: Theme.inkTertiary
+                font.pixelSize: Theme.typeCaption
+                font.weight: Theme.weightStrong
+                textFormat: Text.PlainText
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.savedExpanded = !root.savedExpanded
+            }
         }
 
         ListView {
             id: savedList
+            visible: root.savedExpanded
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: 32
-            height: Math.min(contentHeight, 4 * 32)
+            height: Math.min(contentHeight, 4 * root.rowStep,
+                             Math.max(root.rowStep, Math.floor(root.bottomSectionBudget * 0.35)))
             clip: true
             reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: savedArea.savedSearches
+
+            ScrollBar {
+                target: savedList
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.rightMargin: 2
+            }
 
             delegate: Item {
                 id: savedRow
@@ -1416,7 +1537,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: shelfArea.top
         visible: tags.length > 0
-        height: visible ? 32 + tagList.height + 8 : 0
+        height: visible ? 32 + (root.tagsExpanded ? tagList.height + 8 : 0) : 0
 
         readonly property var tags: {
             try {
@@ -1446,28 +1567,73 @@ Item {
             color: Theme.hairline
         }
 
-        Text {
-            x: 18
-            y: 8
-            text: qsTr("标签")
-            color: Theme.inkTertiary
-            font.pixelSize: Theme.typeMicro
-            font.weight: Theme.weightEmphasis
-            textFormat: Text.PlainText
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 28
+            activeFocusOnTab: tagsArea.visible
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("标签")
+            Accessible.onPressAction: root.tagsExpanded = !root.tagsExpanded
+            Keys.onReturnPressed: root.tagsExpanded = !root.tagsExpanded
+            Keys.onSpacePressed: root.tagsExpanded = !root.tagsExpanded
+
+            Glyph {
+                x: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 10
+                height: 10
+                kind: "chevron"
+                dpr: root.dpr
+                tint: Theme.inkTertiary
+                rotation: root.tagsExpanded ? 90 : 0
+                Behavior on rotation {
+                    enabled: Theme.motion
+                    NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+            }
+
+            Text {
+                x: 30
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("标签")
+                color: Theme.inkTertiary
+                font.pixelSize: Theme.typeCaption
+                font.weight: Theme.weightStrong
+                textFormat: Text.PlainText
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.tagsExpanded = !root.tagsExpanded
+            }
         }
 
         ListView {
             id: tagList
+            visible: root.tagsExpanded
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: 32
-            height: Math.min(contentHeight, 6 * 32)
+            height: Math.min(contentHeight, 6 * root.rowStep,
+                             Math.max(root.rowStep, Math.floor(root.bottomSectionBudget * 0.45)))
             clip: true
             reuseItems: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: tagsArea.tags
+
+            ScrollBar {
+                target: tagList
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.rightMargin: 2
+            }
 
             delegate: Item {
                 id: tagRow
@@ -1591,7 +1757,12 @@ Item {
             radius: Theme.radiusSm
             color: root.trashActive
                 ? Theme.selection
-                : (trashMouse.containsMouse ? Theme.hover : "transparent")
+                : (trashMouse.containsMouse || trashRow.activeFocus ? Theme.hover : "transparent")
+            border.width: trashRow.activeFocus ? 2 : 0
+            border.color: Theme.primary
+            activeFocusOnTab: true
+            Keys.onReturnPressed: root.trashRequested()
+            Keys.onSpacePressed: root.trashRequested()
 
             Accessible.role: Accessible.Button
             Accessible.name: root.trashLabel
@@ -1610,16 +1781,20 @@ Item {
 
             Text {
                 x: 32
+                anchors.right: trashCountBadge.visible ? trashCountBadge.left : parent.right
+                anchors.rightMargin: trashCountBadge.visible ? 8 : 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.trashLabel
                 color: root.trashActive ? Theme.selectionInk
                     : (trashMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
                 font.pixelSize: Theme.typeBody
                 font.weight: root.trashActive ? Theme.weightEmphasis : Font.Normal
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
             }
 
             Text {
+                id: trashCountBadge
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -1635,6 +1810,7 @@ Item {
                 id: trashMouse
                 anchors.fill: parent
                 hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
                 onClicked: root.trashRequested()
             }
         }

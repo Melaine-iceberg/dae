@@ -159,76 +159,32 @@ FocusScope {
             }
         }
 
-        Rectangle {
+        M3Button {
             id: cancelButton
             anchors.right: submitButton.left
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: Math.max(72, cancelLabel.implicitWidth + 24)
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: cancelMouse.containsMouse
-                ? Theme.hover : "transparent"
-            border.width: 1
-            border.color: Theme.hairline
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("取消")
-            Accessible.onPressAction: {
+            size: "md"
+            variant: "quiet"
+            label: qsTr("取消")
+            onClicked: {
                 root.close()
                 root.canceled()
             }
-
-            Text {
-                id: cancelLabel
-                anchors.centerIn: parent
-                text: qsTr("取消")
-                color: Theme.inkSecondary
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: cancelMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                onClicked: {
-                    root.close()
-                    root.canceled()
-                }
-            }
         }
 
-        Rectangle {
+        M3Button {
             id: submitButton
             anchors.right: parent.right
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: Math.max(78, submitLabel.implicitWidth + 24)
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: submitMouse.containsMouse ? Theme.accentHover : Theme.accent
-
-            Accessible.role: Accessible.Button
-            Accessible.name: submitLabel.text
-            Accessible.onPressAction: root.submit()
-
-            Text {
-                id: submitLabel
-                anchors.centerIn: parent
-                text: root.compressMode ? qsTr("压缩")
-                    : (root.browseMode ? qsTr("打开") : qsTr("解压"))
-                color: Theme.inkOnAccent
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: submitMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                onClicked: root.submit()
-            }
+            size: "md"
+            variant: "primary"
+            label: root.compressMode ? qsTr("压缩")
+                : (root.browseMode ? qsTr("打开") : qsTr("解压"))
+            onClicked: root.submit()
         }
     }
 }

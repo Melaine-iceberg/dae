@@ -491,58 +491,19 @@ FocusScope {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
 
-                    Rectangle {
-                        width: Math.max(66, openCancelLabel.implicitWidth + 24)
-                        height: Theme.controlMd
-                        radius: Theme.radiusSm
-                        color: cancelMouse.containsMouse
-                            ? Theme.hover
-                            : "transparent"
-                        border.width: 1
-                        border.color: root.hairline
-
-                        Text {
-                            id: openCancelLabel
-                            anchors.centerIn: parent
-                            text: qsTr("取消")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeCaption
-                        }
-
-                        MouseArea {
-                            id: cancelMouse
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("取消")
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: root.dismiss()
-                        }
+                    M3Button {
+                        size: "md"
+                        variant: "quiet"
+                        label: qsTr("取消")
+                        onClicked: root.dismiss()
                     }
 
-                    Rectangle {
-                        width: Math.max(76, openSubmitLabel.implicitWidth + 24)
-                        height: Theme.controlMd
-                        radius: Theme.radiusSm
-                        opacity: root.selectedId === "" || root.opening ? 0.45 : 1
-                        color: root.accent
-
-                        Text {
-                            id: openSubmitLabel
-                            anchors.centerIn: parent
-                            text: root.opening ? qsTr("正在打开…") : qsTr("打开")
-                            color: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            font.weight: Font.Medium
-                        }
-
-                        MouseArea {
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("打开")
-                            anchors.fill: parent
-                            enabled: root.selectedId !== "" && !root.opening
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.confirm()
-                        }
+                    M3Button {
+                        size: "md"
+                        variant: "primary"
+                        enabled: root.selectedId !== "" && !root.opening
+                        label: root.opening ? qsTr("正在打开…") : qsTr("打开")
+                        onClicked: root.confirm()
                     }
                 }
             }

@@ -173,12 +173,13 @@ FocusScope {
                     border.color: root.applyToAll ? root.accent
                         : Theme.outline
 
-                    Text {
+                    Glyph {
                         anchors.centerIn: parent
                         visible: root.applyToAll
-                        text: "\u2713"
-                        color: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeMicro
+                        width: 10
+                        height: 10
+                        kind: "check"
+                        tint: Theme.inkOnAccent
                     }
                 }
 

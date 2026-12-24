@@ -330,12 +330,13 @@ FocusScope {
                         border.width: 1
                         border.color: opt.checked ? root.accent : Theme.outline
 
-                        Text {
+                        Glyph {
                             anchors.centerIn: parent
                             visible: opt.checked
-                            text: "\u2713"
-                            color: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeMicro
+                            width: 10
+                            height: 10
+                            kind: "check"
+                            tint: Theme.inkOnAccent
                             Accessible.ignored: true
                         }
                     }

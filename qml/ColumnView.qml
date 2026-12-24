@@ -805,6 +805,7 @@ Item {
 
                 width: list.width
                 rowHeight: pane.rowHeight
+                contentInset: 14
 
                 required property bool selected
                 readonly property bool archiveDrillable: pane.isArchiveDrillable(row.filePath, row.isDir)

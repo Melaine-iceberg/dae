@@ -7552,10 +7552,17 @@ Window {
                     Item {
                         id: splitDivider
                         visible: root.splitActive
-                        width: 6
+                        // Reserve a clean 36 dp channel when the quick-action
+                        // bar is shown so it never sits on top of the left
+                        // scrollbar or right pane icons.
+                        width: splitQuickBar.visible ? 36 : 6
                         anchors.top: compareBanner.visible ? compareBanner.bottom : parent.top
                         anchors.bottom: parent.bottom
                         x: Math.round((parent.width - width) * root.splitRatio)
+                        onXChanged: {
+                            if (root.splitLocator !== null)
+                                root.splitLocator.updateCompletionBounds()
+                        }
 
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -7585,9 +7592,9 @@ Window {
                                 const space = splitDivider.parent.width
                                 if (space <= 0)
                                     return
-                                const minimum = Math.max(0.05, 200 / space)
+                                const minimum = Math.min(0.45, Math.max(0.05, 200 / space))
                                 const maximum = Math.max(minimum,
-                                    Math.min(0.95, 1 - 200 / space, 800 / space))
+                                    Math.min(0.95, 1 - 200 / space))
                                 root.splitRatio = Math.max(minimum, Math.min(maximum,
                                     startRatio + (now - startPointerX) / space))
                             }
@@ -7635,12 +7642,20 @@ Window {
                             spacing: 4
 
                             Rectangle {
+                                id: quickCopyBtn
                                 width: 24
                                 height: 24
                                 radius: Theme.radiusSm
-                                color: quickCopyMouse.containsMouse ? Theme.hover : "transparent"
+                                color: quickCopyMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: Theme.primary
                                 opacity: root.splitTransferActive ? 1 : 0.45
-                                Accessible.ignored: true
+                                activeFocusOnTab: splitQuickBar.visible && root.splitTransferActive
+                                Keys.onReturnPressed: if (root.splitTransferActive) root.transferToOtherPane("copy")
+                                Keys.onSpacePressed: if (root.splitTransferActive) root.transferToOtherPane("copy")
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("复制到对侧窗格 (F5)")
+                                Accessible.onPressAction: if (root.splitTransferActive) root.transferToOtherPane("copy")
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7656,8 +7671,7 @@ Window {
                                     hoverEnabled: true
                                     enabled: root.splitTransferActive
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("复制到对侧窗格 (F5)")
+                                    Accessible.ignored: true
                                     onClicked: root.transferToOtherPane("copy")
                                 }
 
@@ -7665,12 +7679,20 @@ Window {
                             }
 
                             Rectangle {
+                                id: quickMoveBtn
                                 width: 24
                                 height: 24
                                 radius: Theme.radiusSm
-                                color: quickMoveMouse.containsMouse ? Theme.hover : "transparent"
+                                color: quickMoveMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: Theme.primary
                                 opacity: root.splitTransferActive ? 1 : 0.45
-                                Accessible.ignored: true
+                                activeFocusOnTab: splitQuickBar.visible && root.splitTransferActive
+                                Keys.onReturnPressed: if (root.splitTransferActive) root.transferToOtherPane("cut")
+                                Keys.onSpacePressed: if (root.splitTransferActive) root.transferToOtherPane("cut")
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("移动到对侧窗格 (Ctrl+F5)")
+                                Accessible.onPressAction: if (root.splitTransferActive) root.transferToOtherPane("cut")
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7686,8 +7708,7 @@ Window {
                                     hoverEnabled: true
                                     enabled: root.splitTransferActive
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("移动到对侧窗格 (Ctrl+F5)")
+                                    Accessible.ignored: true
                                     onClicked: root.transferToOtherPane("cut")
                                 }
 
@@ -7695,11 +7716,19 @@ Window {
                             }
 
                             Rectangle {
+                                id: quickSwapBtn
                                 width: 24
                                 height: 24
                                 radius: Theme.radiusSm
-                                color: quickSwapMouse.containsMouse ? Theme.hover : "transparent"
-                                Accessible.ignored: true
+                                color: quickSwapMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: Theme.primary
+                                activeFocusOnTab: splitQuickBar.visible
+                                Keys.onReturnPressed: root.swapSplitPanes()
+                                Keys.onSpacePressed: root.swapSplitPanes()
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("交换左右窗格目录")
+                                Accessible.onPressAction: root.swapSplitPanes()
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7714,8 +7743,7 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("交换左右窗格目录")
+                                    Accessible.ignored: true
                                     onClicked: root.swapSplitPanes()
                                 }
 
@@ -7723,15 +7751,22 @@ Window {
                             }
 
                             Rectangle {
+                                id: quickSyncBtn
                                 width: 24
                                 height: 24
                                 radius: Theme.radiusSm
                                 color: ExplorerPrefs.syncBrowsing
                                     ? Theme.accentSoftStrong
-                                    : (quickSyncMouse.containsMouse ? Theme.hover : "transparent")
-                                border.width: ExplorerPrefs.syncBrowsing ? 1 : 0
-                                border.color: Theme.accent
-                                Accessible.ignored: true
+                                    : (quickSyncMouse.containsMouse || activeFocus ? Theme.hover : "transparent")
+                                border.width: activeFocus ? 2 : (ExplorerPrefs.syncBrowsing ? 1 : 0)
+                                border.color: activeFocus ? Theme.primary : Theme.accent
+                                activeFocusOnTab: splitQuickBar.visible
+                                Keys.onReturnPressed: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+                                Keys.onSpacePressed: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+                                Accessible.role: Accessible.Button
+                                Accessible.name: ExplorerPrefs.syncBrowsing
+                                    ? qsTr("关闭同步浏览") : qsTr("开启同步浏览")
+                                Accessible.onPressAction: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7746,9 +7781,7 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: ExplorerPrefs.syncBrowsing
-                                        ? qsTr("关闭同步浏览") : qsTr("开启同步浏览")
+                                    Accessible.ignored: true
                                     onClicked: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
                                 }
 
@@ -7759,15 +7792,22 @@ Window {
                             }
 
                             Rectangle {
+                                id: quickCompareBtn
                                 width: 24
                                 height: 24
                                 radius: Theme.radiusSm
                                 color: CompareBridge.active
                                     ? Theme.accentSoftStrong
-                                    : (quickCompareMouse.containsMouse ? Theme.hover : "transparent")
-                                border.width: CompareBridge.active ? 1 : 0
-                                border.color: Theme.accent
-                                Accessible.ignored: true
+                                    : (quickCompareMouse.containsMouse || activeFocus ? Theme.hover : "transparent")
+                                border.width: activeFocus ? 2 : (CompareBridge.active ? 1 : 0)
+                                border.color: activeFocus ? Theme.primary : Theme.accent
+                                activeFocusOnTab: splitQuickBar.visible
+                                Keys.onReturnPressed: root.toggleCompareDirectories()
+                                Keys.onSpacePressed: root.toggleCompareDirectories()
+                                Accessible.role: Accessible.Button
+                                Accessible.name: CompareBridge.active
+                                    ? qsTr("关闭目录对比") : qsTr("对比左右目录")
+                                Accessible.onPressAction: root.toggleCompareDirectories()
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7782,9 +7822,7 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: CompareBridge.active
-                                        ? qsTr("关闭目录对比") : qsTr("对比左右目录")
+                                    Accessible.ignored: true
                                     onClicked: root.toggleCompareDirectories()
                                 }
 

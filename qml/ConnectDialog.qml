@@ -366,100 +366,41 @@ Item {
             Accessible.ignored: text === ""
         }
 
-        Rectangle {
+        M3Button {
             id: testButton
             x: 20
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: 90
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: testMouse.containsMouse && testButton.enabled
-                ? Theme.hover : "transparent"
-            border.width: 1
-            border.color: root.hairline
+            size: "md"
+            variant: "quiet"
             enabled: !root.testing && !root.saving
-
-            Text {
-                anchors.centerIn: parent
-                text: root.testing ? qsTr("测试中…") : qsTr("测试连接")
-                color: testButton.enabled ? Theme.inkSecondary : root.mutedColor
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: testMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("测试连接")
-                Accessible.onPressAction: root.requestTest()
-                onClicked: root.requestTest()
-            }
+            label: root.testing ? qsTr("测试中…") : qsTr("测试连接")
+            onClicked: root.requestTest()
         }
 
-        Rectangle {
+        M3Button {
             id: submitButton
             anchors.right: parent.right
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: 82
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: submitButton.enabled
-                ? (submitMouse.containsMouse ? Theme.accentHover : root.accent)
-                : Theme.inset
-
-            Text {
-                anchors.centerIn: parent
-                text: root.saving ? qsTr("保存中…") : qsTr("连接")
-                color: submitButton.enabled ? Theme.inkOnAccent : Theme.inkTertiary
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: submitMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: !root.testing && !root.saving
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("连接")
-                Accessible.defaultButton: true
-                Accessible.onPressAction: root.submit()
-                onClicked: root.submit()
-            }
+            size: "md"
+            variant: "primary"
+            enabled: !root.testing && !root.saving
+            label: root.saving ? qsTr("保存中…") : qsTr("连接")
+            Accessible.defaultButton: true
+            onClicked: root.submit()
         }
 
-        Rectangle {
+        M3Button {
             anchors.right: submitButton.left
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            width: 72
-            height: Theme.controlMd
-            radius: Theme.radiusSm
-            color: cancelMouse.containsMouse
-                ? Theme.hover : "transparent"
-            border.width: 1
-            border.color: root.hairline
-
-            Text {
-                anchors.centerIn: parent
-                text: qsTr("取消")
-                color: Theme.inkSecondary
-                font.pixelSize: Theme.typeCaption
-            }
-
-            MouseArea {
-                id: cancelMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("取消")
-                Accessible.onPressAction: root.dismiss()
-                onClicked: root.dismiss()
-            }
+            size: "md"
+            variant: "quiet"
+            label: qsTr("取消")
+            onClicked: root.dismiss()
         }
         }
     }

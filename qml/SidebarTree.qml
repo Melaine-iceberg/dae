@@ -124,7 +124,9 @@ Item {
             height: root.rowHeight
 
             readonly property bool current: root.pathEquals(node.treePath, root.activePath)
-            readonly property int indent: 16 + node.depth * 13
+            readonly property bool hovered: nodeMouse.containsMouse || treeChevronMouse.containsMouse
+            readonly property int indent: Math.min(16 + node.depth * 13,
+                                                   Math.max(16, treeList.width - 108))
 
             ListView.onPooled: {
                 node.reusing = true
@@ -152,7 +154,7 @@ Item {
                 radius: height / 2
                 color: node.current
                     ? Theme.selection
-                    : (nodeMouse.containsMouse ? Theme.hover : "transparent")
+                    : (node.hovered ? Theme.hover : "transparent")
 
                 Behavior on color {
                     enabled: Theme.motion && !node.reusing
@@ -189,13 +191,19 @@ Item {
                     height: 12
                     kind: "chevron"
                     dpr: root.dpr
-                    tint: node.expanded || nodeMouse.containsMouse
+                    tint: node.expanded || node.hovered
                         ? Theme.inkSecondary : Theme.inkTertiary
                     rotation: node.expanded ? 90 : 0
+                    Behavior on rotation {
+                        enabled: Theme.motion && !node.reusing
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
                 }
 
                 MouseArea {
+                    id: treeChevronMouse
                     anchors.fill: parent
+                    hoverEnabled: true
                     acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
                     onClicked: treeModel.toggle(node.treePath)
@@ -210,10 +218,11 @@ Item {
                 kind: "folder"
                 dpr: root.dpr
                 tint: node.current ? Theme.selectionInk
-                    : (nodeMouse.containsMouse ? Theme.ink : Theme.inkSecondary)
+                    : (node.hovered ? Theme.ink : Theme.inkSecondary)
             }
 
             Text {
+                id: treeNameText
                 anchors.left: parent.left
                 anchors.leftMargin: node.indent + 36
                 anchors.right: parent.right
@@ -225,6 +234,10 @@ Item {
                 font.weight: node.current ? Theme.weightEmphasis : Font.Normal
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
+
+                ToolTip {
+                    text: treeNameText.truncated ? node.treeName : ""
+                }
             }
 
             MouseArea {
