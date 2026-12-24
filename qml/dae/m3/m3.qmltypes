@@ -125,4 +125,35 @@ Module {
         Signal { name: "pixelRatioChanged" }
         Method { name: "refresh" }
     }
+    Component {
+        file: "preview_host.h"
+        lineNumber: 34
+        name: "dae_qt::NativePreviewHost"
+        accessSemantics: "reference"
+        prototype: "QQuickItem"
+        exports: ["dae.m3/NativePreviewHost 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "path"; type: "QString"; read: "path"; write: "setPath"; notify: "pathChanged"; index: 0 }
+        Property { name: "active"; type: "bool"; read: "active"; write: "setActive"; notify: "activeChanged"; index: 1 }
+        Property { name: "occluded"; type: "bool"; read: "occluded"; write: "setOccluded"; notify: "occludedChanged"; index: 2 }
+        Property { name: "dark"; type: "bool"; read: "dark"; write: "setDark"; notify: "darkChanged"; index: 3 }
+        Property { name: "backgroundColor"; type: "QColor"; read: "backgroundColor"; write: "setBackgroundColor"; notify: "backgroundColorChanged"; index: 4 }
+        Property { name: "available"; type: "bool"; read: "available"; notify: "stateChanged"; index: 5; isReadonly: true }
+        Property { name: "loading"; type: "bool"; read: "loading"; notify: "stateChanged"; index: 6; isReadonly: true }
+        Property { name: "ready"; type: "bool"; read: "ready"; notify: "stateChanged"; index: 7; isReadonly: true }
+        Property { name: "failed"; type: "bool"; read: "failed"; notify: "stateChanged"; index: 8; isReadonly: true }
+        Signal { name: "pathChanged" }
+        Signal { name: "activeChanged" }
+        Signal { name: "occludedChanged" }
+        Signal { name: "darkChanged" }
+        Signal { name: "backgroundColorChanged" }
+        Signal { name: "stateChanged" }
+        Signal { name: "escapePressed" }
+        Signal { name: "spacePressed" }
+        Method {
+            name: "canPreview"
+            type: "bool"
+            Parameter { name: "path"; type: "QString" }
+        }
+    }
 }

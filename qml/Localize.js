@@ -290,6 +290,7 @@ function line(value) {
     case "This Office file cannot be read. It may be encrypted or damaged.": return qsTr("无法读取此 Office 文件，它可能已加密或已损坏")
     case "Legacy Office formats cannot be previewed. Save a .docx, .xlsx or .pptx copy first.": return qsTr("旧版 Office 格式无法预览，请先另存为 .docx、.xlsx 或 .pptx")
     case "This document format has no preview yet.": return qsTr("此文档格式暂不支持预览")
+    case "This document is password-protected.": return qsTr("此文档受密码保护，无法预览")
     case "Open With is not supported on this system": return qsTr("当前系统不支持打开方式")
     case "This application is no longer available": return qsTr("该应用已不可用")
     case "Could not open the file with this application": return qsTr("无法用此应用打开文件")

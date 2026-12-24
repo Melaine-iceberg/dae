@@ -45,9 +45,15 @@ namespace dae_qt {
 namespace {
 
 constexpr int kDefaultSize = 256;
-constexpr int kMaxSize = 2048;
+constexpr int kMaxSize = 4096;
 constexpr qint64 kMaxSourceBytes = 64LL * 1024 * 1024;
 constexpr int kCacheEntries = 256;
+// Byte budget for full-resolution `preview=1` image loads so a handful of 4K
+// photos never evict listing thumbnails or exhaust memory.
+constexpr qsizetype kPreviewCacheMaxBytes = 96 * 1024 * 1024;
+// Byte budget for rasterised PDF/document pages.
+constexpr qsizetype kDocumentCacheMaxBytes = 128 * 1024 * 1024;
+constexpr int kDocumentRenderThreads = 4;
 // Desktop-rendered thumbnails. On Windows (Media Foundation video frames,
 // shell handlers) 2 workers stay: Media Foundation's H.264 decoder already
 // uses several threads internally, and 8 concurrent 4K decodes were twice as
@@ -143,6 +149,18 @@ bool parseRevisionStamp(const QString& revision, qint64* modifiedMs, qint64* sou
     *sourceSize = size;
     return true;
 }
+/// Whether the URL asks for a full-resolution preview (`preview=1`): skips the
+/// low-res embedded EXIF JPEG thumbnail shortcut and skips polluting the small
+/// listing thumbnail disk cache.
+bool isFullPreviewRequest(const QString& id)
+{
+    const int query = id.indexOf(QLatin1Char('?'));
+    if (query < 0)
+        return false;
+    const QUrlQuery values(id.mid(query + 1));
+    return values.queryItemValue(QStringLiteral("preview")) == QLatin1String("1");
+}
+
 int requestedDimension(const QString& id, const QSize& requestedSize)
 {
     int dimension = requestedSize.isValid()
@@ -593,12 +611,14 @@ void storeCachedThumbnail(const QString& path, int dimension, qint64 modifiedMs,
 struct ThumbnailStore {
     QMutex mutex;
     QCache<QString, QImage> cache;
+    QCache<QString, QImage> previewCache;
     QThreadPool systemPool;
     QThreadPool imagePool;
 
     ThumbnailStore()
     {
         cache.setMaxCost(kCacheEntries);
+        previewCache.setMaxCost(int(kPreviewCacheMaxBytes / 1024));
         systemPool.setMaxThreadCount(kSystemThumbnailThreads);
         imagePool.setMaxThreadCount(kImageThumbnailThreads);
     }
@@ -606,21 +626,29 @@ struct ThumbnailStore {
 
 namespace {
 
+int imageCacheCostKiB(const QImage& image)
+{
+    const qsizetype bytes = image.sizeInBytes();
+    return int(qMax<qsizetype>(1, (bytes + 1023) / 1024));
+}
+
 /// The remote half of the thumbnail provider: bounded bytes from the vfs
 /// layer, decoded from memory the same way the local half decodes from disk.
 /// The revision in the URL (`v=mtime-size`) is the only freshness fact a
 /// remote source has, so it doubles as the cache key.
 QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& id,
-                   const QString& path, int dimension)
+                   const QString& path, int dimension, bool fullPreview)
 {
     const QString revision = revisionOf(id);
-    const QString key = QStringLiteral("%1|%2|%3|remote")
+    const QString key = QStringLiteral("%1|%2|%3|remote|%4")
                             .arg(path)
                             .arg(dimension)
-                            .arg(revision);
+                            .arg(revision)
+                            .arg(fullPreview ? 1 : 0);
     {
         QMutexLocker locker(&store->mutex);
-        if (const QImage* cached = store->cache.object(key))
+        auto& targetCache = fullPreview ? store->previewCache : store->cache;
+        if (const QImage* cached = targetCache.object(key))
             return *cached;
     }
 
@@ -629,8 +657,8 @@ QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& 
     // the screen from disk without fetching the source bytes again.
     qint64 modifiedMs = -1;
     qint64 sourceSize = 0;
-    const bool diskCacheable =
-        parseRevisionStamp(revision, &modifiedMs, &sourceSize);
+    const bool diskCacheable = !fullPreview
+        && parseRevisionStamp(revision, &modifiedMs, &sourceSize);
     if (diskCacheable) {
         const QImage cached = loadCachedThumbnail(
             path, dimension, modifiedMs, sourceSize, kRemoteThumbnailCacheVersion);
@@ -668,7 +696,10 @@ QImage remoteImage(const std::shared_ptr<ThumbnailStore>& store, const QString& 
 
     {
         QMutexLocker locker(&store->mutex);
-        store->cache.insert(key, new QImage(image));
+        if (fullPreview)
+            store->previewCache.insert(key, new QImage(image), imageCacheCostKiB(image));
+        else
+            store->cache.insert(key, new QImage(image));
     }
     return image;
 }
@@ -678,11 +709,12 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
 {
     const QString path = decodedPath(id);
     const int dimension = requestedDimension(id, requestedSize);
+    const bool fullPreview = isFullPreviewRequest(id);
 
     // A network backend is not a file QFileInfo could stat; its bytes arrive
     // bounded from the vfs layer and its revision travels in the URL.
     if (!dae_qt_is_local_path(path.toStdString()))
-        return remoteImage(store, id, path, dimension);
+        return remoteImage(store, id, path, dimension, fullPreview);
 
     const QFileInfo info(path);
     if (!info.isFile() || !info.isReadable())
@@ -692,15 +724,17 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     const qint64 modifiedMs =
         modified.isValid() ? modified.toMSecsSinceEpoch() : -1;
     const qint64 sourceSize = info.size();
-    const QString key = QStringLiteral("%1|%2|%3|%4")
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5")
                             .arg(path)
                             .arg(dimension)
                             .arg(modifiedMs)
-                            .arg(sourceSize);
+                            .arg(sourceSize)
+                            .arg(fullPreview ? 1 : 0);
 
     {
         QMutexLocker locker(&store->mutex);
-        if (const QImage* cached = store->cache.object(key))
+        auto& targetCache = fullPreview ? store->previewCache : store->cache;
+        if (const QImage* cached = targetCache.object(key))
             return *cached;
     }
 
@@ -708,6 +742,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     // byte cap alone would let the decoder hydrate it. Ask the attributes
     // first: no read of the original file, no download.
     const bool cloudPlaceholder = isCloudPlaceholder(path);
+    const bool diskCacheable = !fullPreview;
 
     QImage image;
     // The in-process decode stays bounded by the byte cap, and only runs for a
@@ -717,14 +752,16 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     if (!cloudPlaceholder && sourceSize <= kMaxSourceBytes && qtImageReaderClaims(info)) {
         // A restart re-enters the grid through this disk cache instead of
         // decoding the same screen of thumbnails again.
-        image = loadCachedThumbnail(path, dimension, modifiedMs, sourceSize);
+        if (diskCacheable)
+            image = loadCachedThumbnail(path, dimension, modifiedMs, sourceSize);
         if (image.isNull()) {
             const QString suffix = info.suffix();
             if (suffix.compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0)
                 image = decodePngNative(path);
-            else if (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
-                     || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
-                     || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0)
+            else if (!fullPreview
+                     && (suffix.compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
+                         || suffix.compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
+                         || suffix.compare(QStringLiteral("jpe"), Qt::CaseInsensitive) == 0))
                 image = decodeJpegExifThumbnail(path, dimension);
             if (image.isNull()) {
                 QImageReader reader(path);
@@ -740,7 +777,7 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
             }
 
             image = scaleThumbnail(image, dimension);
-            if (!image.isNull())
+            if (!image.isNull() && diskCacheable)
                 storeCachedThumbnail(path, dimension, modifiedMs, sourceSize, image);
         }
     }
@@ -750,7 +787,8 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
     // PNG out of the bridge and out of a second in-memory copy.
     if (image.isNull()) {
         const ThumbnailImage thumbnail = dae_qt_render_system_thumbnail(
-            path.toStdString(), dimension, modifiedMs, cloudPlaceholder);
+            path.toStdString(), dimension, modifiedMs, cloudPlaceholder,
+            fullPreview && !cloudPlaceholder);
         if (!thumbnail.path.empty()) {
             const QString cached = QString::fromUtf8(
                 thumbnail.path.data(), static_cast<qsizetype>(thumbnail.path.size()));
@@ -786,7 +824,10 @@ QImage renderThumbnail(const std::shared_ptr<ThumbnailStore>& store, const QStri
 
     {
         QMutexLocker locker(&store->mutex);
-        store->cache.insert(key, new QImage(image));
+        if (fullPreview)
+            store->previewCache.insert(key, new QImage(image), imageCacheCostKiB(image));
+        else
+            store->cache.insert(key, new QImage(image));
     }
     return image;
 }
@@ -1256,11 +1297,146 @@ void dae_qt_register_thumbnail_provider(QQmlApplicationEngine* engine)
                                  new ThumbnailImageProvider());
 }
 
+struct DocumentStore {
+    QMutex mutex;
+    QCache<QString, QImage> cache;
+    QThreadPool pool;
+
+    DocumentStore()
+    {
+        cache.setMaxCost(int(kDocumentCacheMaxBytes / 1024));
+        pool.setMaxThreadCount(kDocumentRenderThreads);
+    }
+};
+
+namespace {
+
+class DocumentPageResponse final : public QQuickImageResponse
+{
+public:
+    DocumentPageResponse(std::shared_ptr<DocumentStore> store, QString id,
+                         QSize requestedSize)
+        : m_store(std::move(store))
+        , m_id(std::move(id))
+        , m_requestedSize(requestedSize)
+    {
+    }
+
+    QQuickTextureFactory* textureFactory() const override
+    {
+        if (m_image.isNull())
+            return nullptr;
+        return QQuickTextureFactory::textureFactoryForImage(m_image);
+    }
+
+    QString errorString() const override
+    {
+        return m_image.isNull() ? QStringLiteral("document page unavailable") : QString();
+    }
+
+    void cancel() override
+    {
+        m_cancelled.store(true, std::memory_order_relaxed);
+    }
+
+    void run()
+    {
+        if (m_cancelled.load(std::memory_order_relaxed)) {
+            emit finished();
+            return;
+        }
+        const QString path = decodedPath(m_id);
+        const int queryIndex = m_id.indexOf(QLatin1Char('?'));
+        const QUrlQuery query(queryIndex >= 0 ? m_id.mid(queryIndex + 1) : QString());
+        const uint pageIndex = uint(qMax(0, query.queryItemValue(QStringLiteral("page")).toInt()));
+        int targetWidth = query.queryItemValue(QStringLiteral("w")).toInt();
+        if (targetWidth <= 0 && m_requestedSize.isValid())
+            targetWidth = m_requestedSize.width();
+        targetWidth = qBound(32, targetWidth > 0 ? targetWidth : 1024, kMaxSize);
+        const QString revision = query.queryItemValue(QStringLiteral("v"));
+
+        const QString key = QStringLiteral("%1|%2|%3|%4")
+                                .arg(path)
+                                .arg(pageIndex)
+                                .arg(targetWidth)
+                                .arg(revision);
+        {
+            QMutexLocker locker(&m_store->mutex);
+            if (const QImage* cached = m_store->cache.object(key)) {
+                m_image = *cached;
+                emit finished();
+                return;
+            }
+        }
+
+        const rust::Vec<uint8_t> png = dae_qt_render_document_page(
+            path.toStdString(), pageIndex, uint(targetWidth));
+        if (!png.empty() && !m_cancelled.load(std::memory_order_relaxed)) {
+            QImage image = QImage::fromData(
+                reinterpret_cast<const uchar*>(png.data()), int(png.size()), "PNG");
+            if (!image.isNull()) {
+                // Clamp unexpected DPI-scaled outputs from WinRT PdfDocument so
+                // extreme zoom levels stay bounded in memory while keeping full
+                // 4K crispness.
+                const int maxEdge = qMax(targetWidth, kMaxSize);
+                if (image.width() > maxEdge || image.height() > maxEdge * 2)
+                    image = scaleThumbnail(image, qMin(maxEdge * 2, kMaxSize));
+                m_image = image;
+                QMutexLocker locker(&m_store->mutex);
+                m_store->cache.insert(key, new QImage(image), imageCacheCostKiB(image));
+            }
+        }
+        emit finished();
+    }
+
+private:
+    std::shared_ptr<DocumentStore> m_store;
+    QString m_id;
+    QSize m_requestedSize;
+    QImage m_image;
+    std::atomic<bool> m_cancelled{ false };
+};
+
+} // namespace
+
+DocumentImageProvider::DocumentImageProvider()
+    : QQuickAsyncImageProvider()
+    , m_store(std::make_shared<DocumentStore>())
+{
+}
+
+DocumentImageProvider::~DocumentImageProvider() = default;
+
+QQuickImageResponse* DocumentImageProvider::requestImageResponse(
+    const QString& id, const QSize& requestedSize)
+{
+    auto* response = new DocumentPageResponse(m_store, id, requestedSize);
+    m_store->pool.start([response]() {
+        dae_qt_begin_background_work();
+        response->run();
+    });
+    return response;
+}
+
+void dae_qt_register_document_provider(QQmlApplicationEngine* engine)
+{
+    if (engine)
+        engine->addImageProvider(QStringLiteral("document"),
+                                 new DocumentImageProvider());
+}
+
 void dae_qt_register_thumbnail_provider_ptr(std::size_t enginePtr)
 {
     auto* engine = qobject_cast<QQmlApplicationEngine*>(
         reinterpret_cast<QQmlEngine*>(enginePtr));
     dae_qt_register_thumbnail_provider(engine);
+}
+
+void dae_qt_register_document_provider_ptr(std::size_t enginePtr)
+{
+    auto* engine = qobject_cast<QQmlApplicationEngine*>(
+        reinterpret_cast<QQmlEngine*>(enginePtr));
+    dae_qt_register_document_provider(engine);
 }
 
 void dae_qt_register_file_icon_provider_ptr(std::size_t enginePtr)

@@ -107,6 +107,7 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/ContentResults.qml", "qml/ContentResults.qml"),
     ("../../qml/SearchFilterBar.qml", "qml/SearchFilterBar.qml"),
     ("../../qml/Inspector.qml", "qml/Inspector.qml"),
+    ("../../qml/DocumentPreview.qml", "qml/DocumentPreview.qml"),
     ("../../qml/MediaPreview.qml", "qml/MediaPreview.qml"),
     ("../../qml/Sidebar.qml", "qml/Sidebar.qml"),
     ("../../qml/Glyph.qml", "qml/Glyph.qml"),
@@ -992,6 +993,7 @@ const SHADERS: &[&str] = &[
     "../../qml/shaders/shimmer.frag",
     "../../qml/shaders/glass.frag",
     "../../qml/shaders/scrollfield.frag",
+    "../../qml/shaders/video_sharp.frag",
 ];
 
 fn bake_shaders(out_dir: &Path, manifest: &Path) -> Vec<(String, String)> {

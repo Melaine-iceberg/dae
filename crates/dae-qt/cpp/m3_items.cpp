@@ -18,7 +18,7 @@ namespace dae_qt {
 namespace {
 
 constexpr qreal Feather = 1.0; // one logical pixel of alpha ramp at every edge
-constexpr int DiscSegments = 28;
+constexpr int DiscSegments = 64;
 constexpr int BlobSegments = 96;
 
 /// A tiny triangle mesh with per-vertex colour, uploaded once per repaint.

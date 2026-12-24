@@ -79,6 +79,10 @@ pub mod ffi {
         #[rust_name = "register_glyph_provider"]
         fn dae_qt_register_glyph_provider_ptr(engine_ptr: usize);
 
+        #[namespace = "dae_qt"]
+        #[rust_name = "register_document_provider"]
+        fn dae_qt_register_document_provider_ptr(engine_ptr: usize);
+
         /// Times the old Qt PNG reader against the native PNG path over
         /// every PNG in `directory`, returning the measurement as text. Used
         /// by the ignored benchmark in this module.
@@ -142,6 +146,7 @@ pub mod ffi {
             size: i32,
             modified_ms: i64,
             cache_only: bool,
+            high_res: bool,
         ) -> ThumbnailImage;
 
         /// Reads the private DAE1 disk cache for an in-process image decode.
@@ -201,6 +206,10 @@ pub mod ffi {
         /// scheme, stat, and read up to `max_bytes`. An empty answer is a
         /// normal miss — the row keeps its type glyph.
         fn dae_qt_fetch_remote_thumbnail(path: &str, max_bytes: i64) -> Vec<u8>;
+
+        /// Renders one 0-based page of a local PDF as PNG bytes scaled to
+        /// `target_width` device pixels. Empty on failure.
+        fn dae_qt_render_document_page(path: &str, page_index: u32, target_width: u32) -> Vec<u8>;
     }
 }
 
@@ -214,6 +223,21 @@ pub fn register_provider(engine_ptr: usize) {
     // once per (kind, edge, dp, ink, wash) and painted by `Glyph.qml` as a
     // plain `Image`.
     ffi::register_glyph_provider(engine_ptr);
+    // High-DPI page-by-page renderer for PDF and converted Office documents.
+    ffi::register_document_provider(engine_ptr);
+}
+
+/// True when reading `path`'s data stream would hydrate a Cloud Files
+/// placeholder from the network. Safe to call without touching file contents.
+pub(crate) fn is_cloud_placeholder(path: &str) -> bool {
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    (dae_qt_file_attributes(path)
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+        != 0
 }
 
 /// The `image://fileicon/...` URL for a listing row.
@@ -411,6 +435,7 @@ fn dae_qt_render_system_thumbnail(
     size: i32,
     modified_ms: i64,
     cache_only: bool,
+    high_res: bool,
 ) -> ffi::ThumbnailImage {
     let empty = || ffi::ThumbnailImage {
         bytes: Vec::new(),
@@ -423,10 +448,13 @@ fn dae_qt_render_system_thumbnail(
         bgra: false,
     };
 
+    let edge = clamp_thumbnail_edge(size);
     let thumbnail = if cache_only {
-        dae_core::fs::thumbnails::extract_cached(path, clamp_edge(size), modified_from_ms(modified_ms))
+        dae_core::fs::thumbnails::extract_cached(path, edge, modified_from_ms(modified_ms))
+    } else if high_res {
+        dae_core::fs::thumbnails::extract_preview(path, edge, modified_from_ms(modified_ms))
     } else {
-        dae_core::fs::thumbnails::extract(path, clamp_edge(size), modified_from_ms(modified_ms))
+        dae_core::fs::thumbnails::extract(path, edge, modified_from_ms(modified_ms))
     };
     let Some(thumbnail) = thumbnail else {
         return empty();
@@ -592,6 +620,10 @@ fn dae_qt_fetch_remote_thumbnail(path: &str, max_bytes: i64) -> Vec<u8> {
     dae_core::fs::thumbnails::fetch_remote(path, max).unwrap_or_default()
 }
 
+fn dae_qt_render_document_page(path: &str, page_index: u32, target_width: u32) -> Vec<u8> {
+    dae_core::fs::document::render_pdf_page_png(path, page_index, target_width).unwrap_or_default()
+}
+
 /// The mtime `QFileInfo` reports, as the `SystemTime` the freshness rule
 /// compares against. A negative stamp cannot name a time on this side of the
 /// epoch, and a value no clock can represent is treated as absent rather than
@@ -604,6 +636,13 @@ fn modified_from_ms(milliseconds: i64) -> Option<SystemTime> {
 
 fn clamp_edge(size: i32) -> u32 {
     u32::try_from(size).unwrap_or(DEFAULT_EDGE).clamp(16, 256)
+}
+
+/// System thumbnails (video posters, HEIC/AVIF/QOI/PDF previews, crop-aware
+/// grid tiles) follow `image_provider.cpp`'s `kMaxSize` (4096) instead of the
+/// 256 px icon cap.
+fn clamp_thumbnail_edge(size: i32) -> u32 {
+    u32::try_from(size).unwrap_or(DEFAULT_EDGE).clamp(16, 4096)
 }
 
 fn extension_of(path: &str) -> String {

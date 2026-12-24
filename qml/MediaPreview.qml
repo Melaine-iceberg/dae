@@ -25,12 +25,58 @@ Item {
     readonly property color playInk: Theme.inkOnAccent
 
     property bool muted: false
+    /// Enables GPU mipmap downsampling + CAS adaptive sharpening (or Catmull-Rom
+    /// bicubic reconstruction when upscaling). Disabled automatically for HDR
+    /// streams so 10-bit PQ/HLG output stays untouched.
+    property bool enhanceEnabled: true
     /// True once playback has started, so the poster steps aside for the
     /// video output (which stays black until the first frame arrives).
     property bool started: false
     /// Height the pane has set aside for the preview. Video grows into it; an
     /// audio clip keeps its fixed surface and centres its icon there.
     property real contentHeight: 0
+
+    readonly property real dpr: Math.max(1, Screen.devicePixelRatio)
+    readonly property int nativeWidth: videoSink.videoSink ? videoSink.videoSink.videoSize.width : 0
+    readonly property int nativeHeight: videoSink.videoSink ? videoSink.videoSink.videoSize.height : 0
+    readonly property bool isHdr: {
+        const val = player.metaData.value(MediaMetaData.HasHdrContent)
+        return val === true
+    }
+    readonly property int outPhysW: Math.max(1, Math.round(surface.width * root.dpr))
+    readonly property int outPhysH: Math.max(1, Math.round(surface.height * root.dpr))
+    readonly property real fitScale: {
+        if (!root.video || root.nativeWidth <= 0 || root.nativeHeight <= 0
+                || surface.width <= 1 || surface.height <= 1)
+            return 1.0
+        return Math.min(surface.width / root.nativeWidth, surface.height / root.nativeHeight)
+    }
+    readonly property bool isUpscaling: root.nativeWidth > 0 && root.nativeHeight > 0
+        && (root.fitScale * root.dpr) > 1.02
+    /// Capture resolution for the mipmapped offscreen pass:
+    /// - Upscaling: capture so the fitted video lands at 1:1 native pixels (no
+    ///   pre-blur before Catmull-Rom reconstruction).
+    /// - Downscaling: capture up to 2x physical output pixels (capped at native
+    ///   and 3840) so trilinear mipmaps + output-space CAS stay crisp without
+    ///   unnecessary 4K FBO overhead in a narrow pane.
+    readonly property real captureScale: {
+        if (!root.video || root.nativeWidth <= 0 || root.nativeHeight <= 0
+                || surface.width <= 1 || surface.height <= 1)
+            return 1.0
+        const nativeScale = 1.0 / Math.max(0.01, root.fitScale)
+        if (root.isUpscaling)
+            return nativeScale
+        const minDownScale = 1280 / Math.max(1, surface.width, surface.height)
+        return Math.min(nativeScale, Math.max(root.dpr * 2.0, minDownScale))
+    }
+    readonly property real capClamp: Math.min(1.0,
+        3840 / Math.max(1, surface.width * root.captureScale, surface.height * root.captureScale))
+    readonly property int captureW: Math.max(1, Math.round(surface.width * root.captureScale * root.capClamp))
+    readonly property int captureH: Math.max(1, Math.round(surface.height * root.captureScale * root.capClamp))
+    readonly property bool enhanceActive: root.video && root.started && root.enhanceEnabled
+        && !root.isHdr && root.nativeWidth > 0 && root.nativeHeight > 0
+        && root.nativeWidth <= 4096 && root.nativeHeight <= 4096
+        && enhancedShader.status !== ShaderEffect.Error
 
     /// True from the moment playback is asked for until it starts. A build with
     /// no usable backend accepts the request and then does nothing, with no
@@ -147,27 +193,57 @@ Item {
             width: parent.width
             // The track and the transport below the surface stay fixed; the
             // video takes the rest of the height the pane offers.
-            height: root.video ? Math.max(76, Math.round(root.contentHeight) - 52) : 76
+            height: root.video ? Math.max(76, Math.round((root.contentHeight - 52) * root.dpr) / root.dpr) : 76
             radius: Theme.radiusMd
             color: root.sectionColor
             border.width: 1
             border.color: root.hairline
             clip: true
 
+            // Keep `VideoOutput` full-size for `ShaderEffectSource` when clarity
+            // enhancement is active (`hideSource` prevents drawing it twice).
+            // When inactive (before playback, HDR, or shader fallback), it fills
+            // `surface` directly as before.
             VideoOutput {
                 id: videoSink
-                anchors.fill: parent
+                anchors.centerIn: parent
+                width: root.enhanceActive ? root.captureW : parent.width
+                height: root.enhanceActive ? root.captureH : parent.height
                 visible: root.video
                 fillMode: VideoOutput.PreserveAspectFit
+            }
+
+            ShaderEffectSource {
+                id: videoTex
+                sourceItem: root.enhanceActive ? videoSink : null
+                live: root.enhanceActive
+                hideSource: root.enhanceActive
+                smooth: true
+                mipmap: !root.isUpscaling
+                textureSize: Qt.size(root.captureW, root.captureH)
+                visible: false
+            }
+
+            ShaderEffect {
+                id: enhancedShader
+                anchors.fill: parent
+                visible: root.enhanceActive
+                property variant source: videoTex
+                property vector2d srcSize: Qt.vector2d(root.captureW, root.captureH)
+                property vector2d outSize: Qt.vector2d(root.outPhysW, root.outPhysH)
+                property real sharpness: root.isUpscaling ? 0.30 : 0.38
+                property real mode: root.isUpscaling ? 1.0 : 0.0
+                fragmentShader: Qt.resolvedUrl("shaders/video_sharp.frag.qsb")
             }
 
             Image {
                 id: poster
                 anchors.fill: parent
-                anchors.margins: 1
                 source: root.video ? root.posterSource : ""
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
+                smooth: true
+                mipmap: false
                 cache: false
                 retainWhileLoading: true
                 /// Keep the previous poster up until the new one decodes, so
@@ -241,6 +317,34 @@ Item {
                 font.pixelSize: Theme.typeMicro
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
+            }
+
+            // Lightweight resolution / clarity badge while playing or ready.
+            Rectangle {
+                readonly property bool hasVideoSize: root.nativeWidth > 0 && root.nativeHeight > 0
+                readonly property bool hasPosterSize: !root.started && poster.status === Image.Ready
+                    && poster.implicitWidth > 0 && poster.implicitHeight > 0
+                visible: root.video && (hasVideoSize || hasPosterSize)
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.margins: 8
+                radius: height / 2
+                height: 20
+                width: videoInfoText.implicitWidth + 12
+                color: "#b8101216"
+
+                Text {
+                    id: videoInfoText
+                    anchors.centerIn: parent
+                    text: root.nativeWidth > 0 && root.nativeHeight > 0
+                        ? (root.nativeWidth + " × " + root.nativeHeight
+                            + (root.isHdr ? " · HDR" : (root.enhanceActive ? " · 锐化" : "")))
+                        : (qsTr("封面 ") + poster.implicitWidth + " × " + poster.implicitHeight)
+                    color: "#f0f3f8"
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.typeMicro
+                    font.features: { "tnum": 1 }
+                }
             }
 
             Text {
@@ -372,6 +476,30 @@ Item {
             }
 
             Text {
+                id: enhanceToggle
+                visible: root.video && !root.isHdr
+                anchors.right: muteToggle.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.enhanceEnabled ? qsTr("增强") : qsTr("原画")
+                color: root.enhanceEnabled ? root.accent : root.mutedColor
+                font.pixelSize: Theme.typeMicro
+                font.weight: root.enhanceEnabled ? Font.Medium : Font.Normal
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.enhanceEnabled = !root.enhanceEnabled
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.enhanceEnabled ? qsTr("切换为原画") : qsTr("开启清晰度增强")
+                    Accessible.onPressAction: root.enhanceEnabled = !root.enhanceEnabled
+                }
+            }
+
+            Text {
+                id: muteToggle
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.muted ? qsTr("取消静音") : qsTr("静音")

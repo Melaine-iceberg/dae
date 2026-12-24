@@ -325,6 +325,8 @@ fn main() {
         // The thumbnail provider decodes PNGs through WIC; its COM calls need
         // ole32 and the codec CLSIDs live in windowscodecs.
         println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=shell32");
+        println!("cargo:rustc-link-lib=shlwapi");
         println!("cargo:rustc-link-lib=windowscodecs");
     }
 
@@ -340,7 +342,12 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let terminal_shaders = bake_terminal_shaders(&out_dir, &qmake_bin);
 
-    let moc_headers = ["cpp/activation.h", "cpp/m3_items.h", "cpp/terminal_item.h"];
+    let moc_headers = [
+        "cpp/activation.h",
+        "cpp/m3_items.h",
+        "cpp/preview_host.h",
+        "cpp/terminal_item.h",
+    ];
     let mut moc_outputs = Vec::with_capacity(moc_headers.len());
     for header in moc_headers {
         let stem = Path::new(header)
@@ -384,6 +391,7 @@ fn main() {
         "cpp/m3_items.cpp",
         "cpp/material_marks.cpp",
         "cpp/platform_watch.cpp",
+        "cpp/preview_host.cpp",
         "cpp/qml_debug.cpp",
         "cpp/terminal_item.cpp",
         "cpp/translator.cpp",
@@ -405,6 +413,7 @@ fn main() {
         "cpp/material_marks.h",
         "cpp/model_layout.h",
         "cpp/platform_watch.h",
+        "cpp/preview_host.h",
         "cpp/terminal_item.h",
         "cpp/translator.h",
         "cpp/window.h",

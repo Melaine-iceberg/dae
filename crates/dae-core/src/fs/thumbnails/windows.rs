@@ -135,15 +135,15 @@ mod media_foundation {
         ID3D11VideoDevice,
     };
     use windows::Win32::Media::MediaFoundation::{
-        IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
-        IMFSourceReader, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-        MF_MT_VIDEO_ROTATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-        MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFMediaType_Video,
-        MFStartup, MFSTARTUP_FULL, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
-        MFVideoFormat_HEVC_ES, MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MF_VERSION,
-        MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType,
-        MFCreateSourceReaderFromURL,
+        IMF2DBuffer, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
+        IMFSourceReader, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION,
+        MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_D3D_MANAGER,
+        MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+        MF_SOURCE_READERF_ENDOFSTREAM, MFMediaType_Video, MFStartup, MFSTARTUP_FULL,
+        MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES,
+        MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MF_VERSION, MFCreateAttributes,
+        MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateSourceReaderFromURL,
     };
     use windows::core::GUID;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -277,20 +277,122 @@ mod media_foundation {
                 decode(
                     PCWSTR::from_raw(wide.as_ptr()),
                     box_size,
-                    hardware,
+                    Some(hardware),
+                    false,
                 )
             }
         })
     }
 
-    unsafe fn decode(url: PCWSTR, box_size: u32, hardware: &Hardware) -> Option<Thumbnail> {
+    /// High-resolution poster frame decode for preview panes: never upscales
+    /// past source dimensions, accepts any Media Foundation codec, handles
+    /// hardware row pitch / rotation, and retries without D3D11 if the
+    /// hardware path declines the file.
+    pub(super) fn first_frame_high_res(path: &str, box_size: u32) -> Option<Thumbnail> {
+        if box_size == 0 {
+            return None;
+        }
+        COM_READY.with(|_| ());
+        if !*MF_READY {
+            return None;
+        }
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let url = PCWSTR::from_raw(wide.as_ptr());
+        if let Some(thumb) = HARDWARE.with(|hardware| {
+            let hardware = hardware.as_ref()?;
+            unsafe { decode(url, box_size, Some(hardware), true) }
+        }) {
+            return Some(thumb);
+        }
+        unsafe { decode(url, box_size, None, true) }
+    }
+
+    fn even_floor(value: u32) -> u32 {
+        (value & !1).max(2)
+    }
+
+    pub(super) fn rotate_rgba(bytes: Vec<u8>, width: u32, height: u32, degrees: u32) -> (Vec<u8>, u32, u32) {
+        let w = width as usize;
+        let h = height as usize;
+        let src_row = w * 4;
+        match degrees % 360 {
+            90 => {
+                let mut out = vec![0u8; w * h * 4];
+                for y in 0..h {
+                    for x in 0..w {
+                        let si = y * src_row + x * 4;
+                        let di = (x * h + (h - 1 - y)) * 4;
+                        out[di..di + 4].copy_from_slice(&bytes[si..si + 4]);
+                    }
+                }
+                (out, height, width)
+            }
+            180 => {
+                let mut out = vec![0u8; w * h * 4];
+                for y in 0..h {
+                    for x in 0..w {
+                        let si = y * src_row + x * 4;
+                        let di = ((h - 1 - y) * w + (w - 1 - x)) * 4;
+                        out[di..di + 4].copy_from_slice(&bytes[si..si + 4]);
+                    }
+                }
+                (out, width, height)
+            }
+            270 => {
+                let mut out = vec![0u8; w * h * 4];
+                for y in 0..h {
+                    for x in 0..w {
+                        let si = y * src_row + x * 4;
+                        let di = ((w - 1 - x) * h + y) * 4;
+                        out[di..di + 4].copy_from_slice(&bytes[si..si + 4]);
+                    }
+                }
+                (out, height, width)
+            }
+            _ => (bytes, width, height),
+        }
+    }
+
+    unsafe fn set_rgb32_output(
+        reader: &IMFSourceReader,
+        stream: u32,
+        target_size: Option<(u32, u32)>,
+    ) -> bool {
+        let Ok(output): Result<IMFMediaType, _> = (unsafe { MFCreateMediaType() }) else {
+            return false;
+        };
+        let ok = unsafe {
+            output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).is_ok()
+                && output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).is_ok()
+                && output
+                    .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                    .is_ok()
+                && match target_size {
+                    Some((w, h)) => output
+                        .SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(w) << 32) | u64::from(h))
+                        .is_ok(),
+                    None => true,
+                }
+                && reader.SetCurrentMediaType(stream, None, &output).is_ok()
+        };
+        ok
+    }
+
+    unsafe fn decode(
+        url: PCWSTR,
+        box_size: u32,
+        hardware: Option<&Hardware>,
+        high_res: bool,
+    ) -> Option<Thumbnail> {
         let mut attributes: Option<IMFAttributes> = None;
         unsafe { MFCreateAttributes(&mut attributes, 4).ok()? };
         let attributes = attributes?;
         unsafe {
-            attributes
-                .SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &hardware.manager)
-                .ok()?;
+            if let Some(hw) = hardware {
+                attributes
+                    .SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &hw.manager)
+                    .ok()?;
+            }
             attributes
                 .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
                 .ok()?;
@@ -305,63 +407,82 @@ mod media_foundation {
 
         let native = unsafe { reader.GetNativeMediaType(stream, 0).ok()? };
         let subtype = unsafe { native.GetGUID(&MF_MT_SUBTYPE).ok()? };
-        let supported = if subtype == MFVideoFormat_H264 {
-            true
-        } else if subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES {
-            hardware.decoders.hevc
-        } else if subtype == MFVideoFormat_AV1 {
-            hardware.decoders.av1
-        } else {
-            false
-        };
-        if !supported {
-            return None;
+        if !high_res {
+            let hw = hardware?;
+            let supported = if subtype == MFVideoFormat_H264 {
+                true
+            } else if subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES {
+                hw.decoders.hevc
+            } else if subtype == MFVideoFormat_AV1 {
+                hw.decoders.av1
+            } else {
+                false
+            };
+            if !supported {
+                return None;
+            }
         }
         let packed = unsafe { native.GetUINT64(&MF_MT_FRAME_SIZE).ok()? };
         let source_width = (packed >> 32) as u32;
         let source_height = (packed & 0xffff_ffff) as u32;
-        if source_width == 0
-            || source_height == 0
-            || source_width > MAX_HARDWARE_EDGE
-            || source_height > MAX_HARDWARE_EDGE
-        {
+        if source_width == 0 || source_height == 0 {
             return None;
         }
-        // A rotated phone clip needs the container's orientation transform;
-        // let the shell's handler apply it rather than risk a sideways frame.
-        if unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0) != 0 {
+        if !high_res && (source_width > MAX_HARDWARE_EDGE || source_height > MAX_HARDWARE_EDGE) {
             return None;
         }
-        let (width, height) = thumbnail_size(source_width, source_height, box_size);
-        if width == 0 || height == 0 {
+        let rotation = unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0) % 360;
+        if !high_res && rotation != 0 {
             return None;
         }
 
-        let output: IMFMediaType = unsafe { MFCreateMediaType().ok()? };
-        unsafe {
-            output
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .ok()?;
-            output
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
-                .ok()?;
-            output
-                .SetUINT64(
-                    &MF_MT_FRAME_SIZE,
-                    (u64::from(width) << 32) | u64::from(height),
-                )
-                .ok()?;
-            output
-                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
-                .ok()?;
-            reader.SetCurrentMediaType(stream, None, &output).ok()?;
+        // Never ask Media Foundation to upscale past the video's native pixels.
+        let source_max = source_width.max(source_height);
+        let resize_target = if source_max <= box_size {
+            None
+        } else {
+            let (tw, th) = thumbnail_size(source_width, source_height, box_size);
+            Some((even_floor(tw), even_floor(th)))
+        };
+
+        let (negotiated, expected_w, expected_h) = match resize_target {
+            Some((tw, th)) if unsafe { set_rgb32_output(&reader, stream, Some((tw, th))) } => {
+                (true, tw, th)
+            }
+            Some(_) => (
+                unsafe { set_rgb32_output(&reader, stream, None) },
+                source_width,
+                source_height,
+            ),
+            None => (
+                unsafe { set_rgb32_output(&reader, stream, None) },
+                source_width,
+                source_height,
+            ),
+        };
+        if !negotiated {
+            return None;
         }
 
-        let expected = usize::try_from(width)
-            .ok()?
-            .checked_mul(usize::try_from(height).ok()?)?
-            .checked_mul(4)?;
-        for _ in 0..8 {
+        let current_type = unsafe { reader.GetCurrentMediaType(stream).ok()? };
+        let out_packed = unsafe { current_type.GetUINT64(&MF_MT_FRAME_SIZE).ok()? };
+        let out_width = (out_packed >> 32) as u32;
+        let out_height = (out_packed & 0xffff_ffff) as u32;
+        if out_width == 0 || out_height == 0 {
+            return None;
+        }
+        // Clip any decoder padding (e.g. 1088 macroblock height for 1080p).
+        let copy_width = out_width.min(expected_w);
+        let copy_height = out_height.min(expected_h);
+        let default_stride = unsafe { current_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
+            .map(|raw| raw as i32)
+            .unwrap_or_else(|_| (out_width * 4) as i32);
+
+        let max_reads = if high_res { 16 } else { 8 };
+        let row_bytes = usize::try_from(copy_width).ok()?.checked_mul(4)?;
+        let expected_tight = row_bytes.checked_mul(usize::try_from(copy_height).ok()?)?;
+
+        for _ in 0..max_reads {
             let mut flags = 0u32;
             let mut sample: Option<IMFSample> = None;
             unsafe {
@@ -381,48 +502,84 @@ mod media_foundation {
             }
             let Some(sample) = sample else { continue };
             let buffer: IMFMediaBuffer = unsafe { sample.ConvertToContiguousBuffer().ok()? };
-            let length = usize::try_from(unsafe { buffer.GetCurrentLength().ok()? }).ok()?;
-            if length != expected {
-                return None;
+
+            let mut raw_rgba: Option<Vec<u8>> = None;
+            if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
+                let mut scanline0: *mut u8 = std::ptr::null_mut();
+                let mut pitch: i32 = 0;
+                if unsafe { buf2d.Lock2D(&mut scanline0, &mut pitch) }.is_ok() {
+                    let abs_pitch = pitch.unsigned_abs() as usize;
+                    if !scanline0.is_null() && abs_pitch >= row_bytes {
+                        let mut bytes = vec![0u8; expected_tight];
+                        for y in 0..copy_height as usize {
+                            let src_row = unsafe { scanline0.offset(y as isize * pitch as isize) };
+                            let dst_row = &mut bytes[y * row_bytes..(y + 1) * row_bytes];
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(src_row, dst_row.as_mut_ptr(), row_bytes);
+                            }
+                        }
+                        raw_rgba = Some(bytes);
+                    }
+                    let _ = unsafe { buf2d.Unlock2D() };
+                }
             }
-            let mut pointer: *mut u8 = std::ptr::null_mut();
-            let mut capacity = 0u32;
-            let mut current = 0u32;
-            let locked = unsafe {
-                buffer.Lock(&mut pointer, Some(&mut capacity), Some(&mut current))
+
+            if raw_rgba.is_none() {
+                let mut pointer: *mut u8 = std::ptr::null_mut();
+                let mut capacity = 0u32;
+                let mut current = 0u32;
+                if unsafe { buffer.Lock(&mut pointer, Some(&mut capacity), Some(&mut current)) }.is_err() {
+                    return None;
+                }
+                let abs_stride = default_stride.unsigned_abs() as usize;
+                let avail = usize::try_from(current).ok().unwrap_or(0);
+                let needed = abs_stride.saturating_mul(out_height as usize);
+                if !pointer.is_null() && abs_stride >= row_bytes && avail >= needed {
+                    let mut bytes = vec![0u8; expected_tight];
+                    for y in 0..copy_height as usize {
+                        let src_y = if default_stride >= 0 {
+                            y
+                        } else {
+                            (out_height as usize) - 1 - y
+                        };
+                        let src_row = unsafe { pointer.add(src_y * abs_stride) };
+                        let dst_row = &mut bytes[y * row_bytes..(y + 1) * row_bytes];
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(src_row, dst_row.as_mut_ptr(), row_bytes);
+                        }
+                    }
+                    raw_rgba = Some(bytes);
+                }
+                let _ = unsafe { buffer.Unlock() };
+            }
+
+            let Some(mut bytes) = raw_rgba else {
+                return None;
             };
-            if locked.is_err() {
-                return None;
+            // MFVideoFormat_RGB32 is D3DFMT_X8R8G8B8: memory order B,G,R,X.
+            // The X byte arrives 0 from the hardware path; write opaque alpha
+            // so Format_RGBA8888 is actually visible.
+            for pixel in bytes.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
             }
-            let result = if pointer.is_null() || usize::try_from(current).ok()? < expected {
-                None
+            let (final_bytes, final_w, final_h) = if rotation != 0 {
+                rotate_rgba(bytes, copy_width, copy_height, rotation)
             } else {
-                let mut bytes = vec![0u8; expected];
-                unsafe {
-                    std::ptr::copy_nonoverlapping(pointer, bytes.as_mut_ptr(), expected);
-                }
-                // MFVideoFormat_RGB32 is D3DFMT_X8R8G8B8: memory order B,G,R,X.
-                // The X byte arrives 0 from the hardware path; write opaque
-                // alpha so Format_RGBA8888 is actually visible.
-                for pixel in bytes.chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                    pixel[3] = 255;
-                }
-                Some(Thumbnail {
-                    mime: "image/rgba8",
-                    bytes,
-                    path: None,
-                    bitmap: Some(BitmapLayout {
-                        width,
-                        height,
-                        stride: width * 4,
-                        premultiplied: false,
-                    }),
-                    bgra: false,
-                })
+                (bytes, copy_width, copy_height)
             };
-            let _ = unsafe { buffer.Unlock() };
-            return result;
+            return Some(Thumbnail {
+                mime: "image/rgba8",
+                bytes: final_bytes,
+                path: None,
+                bitmap: Some(BitmapLayout {
+                    width: final_w,
+                    height: final_h,
+                    stride: final_w * 4,
+                    premultiplied: false,
+                }),
+                bgra: false,
+            });
         }
         None
     }
@@ -451,6 +608,23 @@ mod media_foundation {
         }
 
         #[test]
+        fn rotate_rgba_rotates_clockwise_correctly() {
+            // 2x3 image with pixel index encoded in R channel.
+            let src: Vec<u8> = (0..6u8).flat_map(|i| [i, 0, 0, 255]).collect();
+            let (r90, w90, h90) = rotate_rgba(src.clone(), 2, 3, 90);
+            assert_eq!((w90, h90), (3, 2));
+            let r_at = |buf: &[u8], w: u32, x: u32, y: u32| buf[((y * w + x) * 4) as usize];
+            assert_eq!(r_at(&r90, w90, 2, 0), 0);
+            assert_eq!(r_at(&r90, w90, 0, 0), 4);
+            let (r180, w180, h180) = rotate_rgba(src.clone(), 2, 3, 180);
+            assert_eq!((w180, h180), (2, 3));
+            assert_eq!(r_at(&r180, w180, 1, 2), 0);
+            let (r270, w270, h270) = rotate_rgba(src, 2, 3, 270);
+            assert_eq!((w270, h270), (3, 2));
+            assert_eq!(r_at(&r270, w270, 0, 1), 0);
+        }
+
+        #[test]
         #[ignore = "set DAE_VIDEO_FIXTURE to an HEVC/AV1 clip to verify hardware first-frame decode"]
         fn decodes_a_hardware_video_fixture() {
             let path = std::env::var("DAE_VIDEO_FIXTURE")
@@ -467,6 +641,11 @@ fn mf_video_thumbnail(path: &str, size: u32) -> Option<Thumbnail> {
     media_foundation::first_frame(path, size)
 }
 
+#[cfg(windows)]
+fn mf_video_thumbnail_high_res(path: &str, size: u32) -> Option<Thumbnail> {
+    media_foundation::first_frame_high_res(path, size)
+}
+
 /// A shell handler is the fallback for a video Media Foundation could not
 /// decode, and the only producer for every other desktop-rendered type.
 pub(super) fn extract(
@@ -475,29 +654,83 @@ pub(super) fn extract(
     modified: Option<SystemTime>,
     cache_only: bool,
 ) -> Option<Thumbnail> {
+    extract_with_mode(path, size, modified, cache_only, false)
+}
+
+/// High-resolution poster frame extraction for video previews: bypasses
+/// Explorer's small cached thumbnail (`SIIGBF_INCACHEONLY`) and rejects any
+/// undersized cached bitmap so Media Foundation decodes a crisp frame at `size`.
+pub(super) fn extract_preview(
+    path: &str,
+    size: u32,
+    modified: Option<SystemTime>,
+) -> Option<Thumbnail> {
+    extract_with_mode(path, size, modified, false, true)
+}
+
+fn extract_with_mode(
+    path: &str,
+    size: u32,
+    modified: Option<SystemTime>,
+    cache_only: bool,
+    high_res: bool,
+) -> Option<Thumbnail> {
     let root = super::cache::cache_root();
+    let min_edge = if high_res { size.min(640) } else { 0 };
     if let Some(thumb) = root.and_then(|root| read_cached(root, path, size, modified)) {
-        return Some(thumb);
+        let edge = thumb
+            .bitmap
+            .map_or(size, |bitmap| bitmap.width.max(bitmap.height));
+        if edge >= min_edge {
+            return Some(thumb);
+        }
     }
     if cache_only {
         return shell_thumbnail(path, size, ShellImage::ThumbnailCached);
     }
     if is_video_path(path) {
-        // Explorer (or an earlier shell request) may already have a thumbnail;
-        // use it before decoding. `INCACHEONLY` makes a miss cheap and never
-        // starts the slow shell surrogate.
-        if let Some(thumb) = shell_thumbnail(path, size, ShellImage::ThumbnailCached) {
-            write_cached(root, path, size, modified, &thumb);
-            return Some(thumb);
+        if high_res {
+            if let Some(thumb) = mf_video_thumbnail_high_res(path, size) {
+                write_cached(root, path, size, modified, &thumb);
+                return Some(thumb);
+            }
+            log::debug!(
+                target: "dae",
+                "high-res MF poster decode declined {path} (box={size}); falling back to shell"
+            );
+        } else {
+            // Explorer (or an earlier shell request) may already have a thumbnail;
+            // use it before decoding. `INCACHEONLY` makes a miss cheap and never
+            // starts the slow shell surrogate.
+            if let Some(thumb) = shell_thumbnail(path, size, ShellImage::ThumbnailCached) {
+                write_cached(root, path, size, modified, &thumb);
+                return Some(thumb);
+            }
+            if let Some(thumb) = mf_video_thumbnail(path, size) {
+                write_cached(root, path, size, modified, &thumb);
+                return Some(thumb);
+            }
         }
-        if let Some(thumb) = mf_video_thumbnail(path, size) {
-            write_cached(root, path, size, modified, &thumb);
-            return Some(thumb);
+    }
+    if crate::fs::document::is_pdf_path(path) {
+        if let Some(png) = crate::fs::document::render_pdf_thumbnail_png(path, size) {
+            return Some(Thumbnail {
+                mime: "image/png",
+                bytes: png,
+                path: None,
+                bitmap: None,
+                bgra: false,
+            });
         }
     }
     let thumb = shell_thumbnail(path, size, ShellImage::Thumbnail)?;
     if is_video_path(path) {
-        write_cached(root, path, size, modified, &thumb);
+        let edge = thumb
+            .bitmap
+            .map_or(size, |bitmap| bitmap.width.max(bitmap.height));
+        if !high_res || edge >= size.saturating_mul(3) / 4 {
+            write_cached(root, path, size, modified, &thumb);
+        }
     }
     Some(thumb)
 }

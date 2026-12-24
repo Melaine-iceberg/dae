@@ -34,6 +34,7 @@ class QQmlApplicationEngine;
 namespace dae_qt {
 
 struct ThumbnailStore;
+struct DocumentStore;
 
 // Async so a grid of videos decodes on several workers instead of queueing
 // behind one image-loading thread. The cache and worker pool live in a shared
@@ -107,8 +108,24 @@ private:
     QCache<QString, QImage> m_cache;
 };
 
+class DocumentImageProvider : public QQuickAsyncImageProvider
+{
+public:
+    DocumentImageProvider();
+    ~DocumentImageProvider() override;
+
+    QQuickImageResponse* requestImageResponse(const QString& id,
+                                              const QSize& requestedSize) override;
+
+private:
+    std::shared_ptr<DocumentStore> m_store;
+};
+
 /// Takes ownership of the provider, as QQmlEngine::addImageProvider does.
 void dae_qt_register_thumbnail_provider(QQmlApplicationEngine* engine);
+
+/// Takes ownership, as above.
+void dae_qt_register_document_provider(QQmlApplicationEngine* engine);
 
 /// Takes ownership, as above.
 void dae_qt_register_file_icon_provider(QQmlApplicationEngine* engine);
@@ -120,6 +137,7 @@ void dae_qt_register_file_glyph_provider(QQmlApplicationEngine* engine);
 void dae_qt_register_glyph_provider(QQmlApplicationEngine* engine);
 
 void dae_qt_register_thumbnail_provider_ptr(std::size_t enginePtr);
+void dae_qt_register_document_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_file_icon_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_file_glyph_provider_ptr(std::size_t enginePtr);
 void dae_qt_register_glyph_provider_ptr(std::size_t enginePtr);

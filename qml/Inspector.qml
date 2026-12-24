@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQml.Models
 import dae 1.0
+import dae.m3 1.0
 import "Localize.js" as Localize
 
 // The docked inspector (proposal §11.5).
@@ -50,8 +51,14 @@ Item {
     /// the overlay). Content wells expand to use whatever space the pane has
     /// left below the metadata so a tall window shows more of the preview.
     property int wellHeight: 128
+    /// True when a modal, menu or overlay sits above the inspector; hides any
+    /// native child HWND (`NativePreviewHost`) so airspace never bleeds over
+    /// QML popups.
+    property bool occluded: false
     readonly property real contentWellHeight: Math.max(root.wellHeight,
-        scroller.height - 28 - singleDetails.height - 12)
+        root.plate && root.showsMedia && controller.mediaKind === "video"
+            ? scroller.height - 28 - 108
+            : scroller.height - 28 - singleDetails.height - 12)
     /// Bumped by the tag store so `currentTags`/`allTags` re-read after a
     /// write or a definition change.
     property int tagRevision: 0
@@ -161,12 +168,46 @@ Item {
     /// Text and image previews work — images are pulled bounded through the
     /// vfs layer — but media tags and OS open/reveal do not.
     readonly property bool remote: controller.remote
+    /// High-resolution preview source. Regular local images load directly from
+    /// `file://` so vector SVGs stay razor sharp and photos keep their native
+    /// resolution instead of being downsampled or served from low-res EXIF
+    /// thumbnails; remote/cloud/special formats go through `image://thumbnail/`
+    /// with `preview=1` and a DPR-aware stepped dimension up to 4096 px.
+    readonly property real previewDpr: Math.max(1, Screen.devicePixelRatio)
+    readonly property int previewThumbDim: {
+        const edge = Math.max(root.width, root.contentWellHeight, 480)
+        const px = Math.ceil(edge * root.previewDpr * 1.25)
+        return Math.max(1024, Math.min(4096, Math.ceil(px / 256) * 256))
+    }
     readonly property string thumbnailSource: root.single && controller.hasThumbnail
-        && controller.thumbnailRevision !== ""
+        && controller.path !== "" && controller.thumbnailRevision !== ""
         ? "image://thumbnail/" + encodeURIComponent(controller.path)
-          + "?size=" + (root.plate ? "1024" : "640")
+          + "?size=" + root.previewThumbDim
+          + "&preview=1"
           + "&v=" + encodeURIComponent(controller.thumbnailRevision)
         : ""
+    readonly property string imagePreviewSource: root.single && controller.imageUrl !== ""
+        ? controller.imageUrl
+        : root.thumbnailSource
+    property real imageZoom: 1.0
+    property bool forceOfficeText: false
+    /// Delayed slow-load flag so instant local files never flash a loader,
+    /// while large files show a Material 2026 Wrapped loading indicator.
+    property bool slowOpening: false
+    Timer {
+        id: openDelayTimer
+        interval: 160
+        repeat: false
+        running: controller.loading && root.single
+        onTriggered: root.slowOpening = true
+    }
+    Connections {
+        target: controller
+        function onLoadingChanged(): void {
+            if (!controller.loading)
+                root.slowOpening = false
+        }
+    }
 
     /// Plain text keeps its line numbers; rendered Markdown and highlighted
     /// code arrive as HTML and are shown as they are. Five hundred lines is
@@ -187,15 +228,35 @@ Item {
         return out
     }
 
+    /// Native Windows `IPreviewHandler` host (same engine as Explorer and
+    /// PowerToys: WebView2/PDFium for PDF, DirectWrite/ClearType for Office,
+    /// plus third-party formats like `.qoi`/`.gcode`/`.bgcode`/`.stl`). Falls
+    /// back seamlessly to `DocumentPreview` / extracted Office text when
+    /// unavailable or if the handler fails to load.
+    readonly property bool nativeAvailableForCurrent: root.single && !root.remote
+        && !controller.isDirectory && controller.path !== ""
+        && nativePreview.canPreview(controller.path)
+    readonly property string nativeTargetPath: root.nativeAvailableForCurrent
+        && !root.forceOfficeText ? controller.path : ""
+    readonly property bool showsNativePreview: root.nativeTargetPath !== ""
+        && !nativePreview.failed
+
     /// Which kind of well the single state draws, in priority order. The
     /// thumbnail is skipped for clips the media player takes over, and the
     /// fallback marks a type that has no inner preview at all.
-    readonly property bool showsMedia: root.single && controller.mediaKind !== ""
-        && controller.mediaUrl !== ""
-    readonly property bool showsThumbnail: root.single && controller.hasThumbnail
-        && controller.mediaKind === ""
-    readonly property bool showsOffice: root.single && (controller.hasOffice
-        || controller.officeError !== "")
+    readonly property bool showsMedia: root.single && !root.showsNativePreview
+        && controller.mediaKind !== "" && controller.mediaUrl !== ""
+    readonly property bool showsDocument: root.single && !root.showsNativePreview
+        && controller.hasDocument && !root.forceOfficeText
+    readonly property bool showsDocumentError: root.single && !root.showsNativePreview
+        && controller.documentError !== ""
+        && !controller.hasDocument && !controller.documentLoading
+    readonly property bool showsThumbnail: root.single && !root.showsNativePreview
+        && controller.hasThumbnail
+        && controller.mediaKind === "" && !root.showsDocument && !root.showsDocumentError
+    readonly property bool showsOffice: root.single && !root.showsNativePreview
+        && !root.showsDocument && !root.showsDocumentError
+        && (controller.hasOffice || controller.officeError !== "")
     readonly property bool showsText: root.single && controller.hasText
         && !controller.isMarkdown && controller.contentHtml === ""
     readonly property bool showsMarkdown: root.single && controller.hasText
@@ -215,6 +276,7 @@ Item {
         }
     }
     readonly property bool showsFallback: root.single && !root.showsMedia
+        && !root.showsDocument && !root.showsDocumentError
         && !root.showsThumbnail && !root.showsOffice && !root.showsText
         && !root.showsMarkdown && !root.showsRich && !root.showsFolder
         && !root.showsArchive && controller.path !== ""
@@ -232,6 +294,8 @@ Item {
     signal closeRequested()
     signal openRequested(string path, bool isDir)
     signal propertiesRequested(string path)
+    signal escapePressed()
+    signal spacePressed()
 
     onDarkChanged: controller.setDark(root.dark)
     onDirectoryPathChanged: {
@@ -262,6 +326,8 @@ Item {
                 return
             root.previewPath = target
             detailsController.open(target)
+            controller.deferDocumentConversion = nativePreview.canPreview(target)
+                && !root.forceOfficeText
             controller.open(target)
         }
     }
@@ -269,6 +335,8 @@ Item {
         root.expectedHash = ""
         expectedHashInput.text = ""
         root.copiedAlgorithm = ""
+        root.imageZoom = 1.0
+        root.forceOfficeText = false
         if (root.paths.length === 1) {
             root.pendingPreviewPath = root.paths[0]
             controller.preload(root.neighbors)
@@ -487,6 +555,12 @@ Item {
     /// arrow and page keys here: in the docked pane the flickable is reachable
     /// with the pointer, but an overlay that traps focus has to move it too.
     function scrollBy(dy: real): void {
+        if (root.showsNativePreview)
+            return
+        if (root.showsDocument) {
+            documentView.scrollBy(dy)
+            return
+        }
         const inner = root.showsMarkdown ? markdownList
             : (root.showsRich ? richScroller
                 : (root.showsText ? plainScroller
@@ -499,6 +573,16 @@ Item {
         }
         const maximum = Math.max(0, scroller.contentHeight - scroller.height)
         scroller.contentY = Math.max(0, Math.min(maximum, scroller.contentY + dy))
+    }
+
+    function pageBy(direction: int): void {
+        if (root.showsNativePreview)
+            return
+        if (root.showsDocument) {
+            documentView.pageBy(direction)
+            return
+        }
+        root.scrollBy(direction * root.height * 0.8)
     }
 
     PreviewController {
@@ -591,8 +675,9 @@ Item {
 
             M3Loader {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 12
-                height: 12
+                width: 18
+                height: 18
+                contained: true
                 running: controller.loading
             }
             Text {
@@ -664,6 +749,7 @@ Item {
 
     Flickable {
         id: scroller
+        visible: !root.showsNativePreview
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
@@ -991,8 +1077,64 @@ Item {
                 spacing: 12
                 visible: root.single
 
-                // Image, when the provider can make one and the file is not a
-                // clip that the media player will take over.
+                // High-fidelity document viewer (PDF and converted Office
+                // documents): renders real layout, fonts, images, charts and
+                // slide decks at physical device pixels.
+                DocumentPreview {
+                    id: documentView
+                    visible: root.showsDocument
+                    width: parent.width
+                    height: root.contentWellHeight
+                    pdfPath: controller.documentPdfPath
+                    documentKind: controller.documentKind
+                    pageCount: controller.documentPageCount
+                    pageSizesJson: controller.documentPageSizesJson
+                    revision: controller.documentRevision
+                    dark: root.dark
+                    plate: root.plate
+                    accent: root.accent
+                    hasTextFallback: controller.hasOffice
+                    docLoading: controller.documentLoading
+                    onRequestTextMode: root.forceOfficeText = true
+                }
+
+                // Encrypted / unreadable document notice when conversion failed
+                // cleanly with a specific reason.
+                Rectangle {
+                    visible: root.showsDocumentError
+                    width: parent.width
+                    height: root.wellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    clip: true
+
+                    Column {
+                        anchors.centerIn: parent
+                        width: parent.width - 32
+                        spacing: 8
+
+                        FileIcon {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            edge: 56
+                            category: detailsController.category !== ""
+                                ? detailsController.category : "pdf"
+                            path: controller.path
+                            outline: Theme.inkTertiary
+                        }
+
+                        Text {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: Localize.message(controller.documentError)
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeCaption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // High-resolution image preview with EXIF orientation, mipmap
+                // filtering, vector SVG rasterization, and Ctrl+wheel / button zoom.
                 Rectangle {
                     id: thumbnailCard
                     visible: root.showsThumbnail
@@ -1007,29 +1149,209 @@ Item {
                     /// the next is still decoding (`retainWhileLoading`).
                     readonly property bool showsImage: thumbnail.status === Image.Ready
                         || (thumbnail.status === Image.Loading && thumbnail.hadImage)
+                    readonly property real fitWidth: Math.max(40, width - 16)
+                    readonly property real fitHeight: Math.max(40, height - 16)
+                    readonly property int nativeW: controller.imageNativeWidth > 0
+                        ? controller.imageNativeWidth
+                        : (thumbnail.implicitWidth > 0 ? thumbnail.implicitWidth : 0)
+                    readonly property int nativeH: controller.imageNativeHeight > 0
+                        ? controller.imageNativeHeight
+                        : (thumbnail.implicitHeight > 0 ? thumbnail.implicitHeight : 0)
 
-                    Image {
-                        id: thumbnail
+                    Flickable {
+                        id: imageFlick
                         anchors.fill: parent
-                        anchors.margins: 8
-                        source: root.thumbnailSource
-                        fillMode: Image.PreserveAspectFit
-                        asynchronous: true
-                        cache: false
-                        retainWhileLoading: true
-                        visible: thumbnailCard.showsImage
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: root.imageZoom > 1.01
+                        contentWidth: Math.max(width, Math.round(thumbnailCard.fitWidth * root.imageZoom) + 16)
+                        contentHeight: Math.max(height, Math.round(thumbnailCard.fitHeight * root.imageZoom) + 16)
 
-                        property bool hadImage: false
-                        onStatusChanged: if (status === Image.Ready) hadImage = true
-                        onSourceChanged: if (source === "") hadImage = false
+                        WheelHandler {
+                            acceptedModifiers: Qt.ControlModifier
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: function (event) {
+                                const step = event.angleDelta.y > 0 ? 0.25 : -0.25
+                                root.imageZoom = Math.max(1.0, Math.min(4.0, Math.round((root.imageZoom + step) * 20) / 20))
+                                event.accepted = true
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton
+                            Accessible.ignored: true
+                            onDoubleClicked: {
+                                root.imageZoom = root.imageZoom > 1.05 ? 1.0 : 2.0
+                                imageFlick.contentX = 0
+                                imageFlick.contentY = 0
+                            }
+                        }
+
+                        Item {
+                            width: imageFlick.contentWidth
+                            height: imageFlick.contentHeight
+
+                            Image {
+                                id: thumbnail
+                                anchors.centerIn: parent
+                                width: Math.round(thumbnailCard.fitWidth * root.imageZoom)
+                                height: Math.round(thumbnailCard.fitHeight * root.imageZoom)
+                                source: root.imagePreviewSource
+                                sourceSize: controller.imageIsVector
+                                    ? Qt.size(
+                                        Math.min(4096, Math.max(256, Math.ceil(width * root.previewDpr / 64) * 64)),
+                                        Math.min(4096, Math.max(256, Math.ceil(height * root.previewDpr / 64) * 64)))
+                                    : Qt.size(0, 0)
+                                fillMode: Image.PreserveAspectFit
+                                autoTransform: true
+                                mipmap: true
+                                smooth: true
+                                asynchronous: true
+                                cache: false
+                                retainWhileLoading: true
+                                visible: thumbnailCard.showsImage
+
+                                property bool hadImage: false
+                                onStatusChanged: if (status === Image.Ready) hadImage = true
+                                onSourceChanged: if (source === "") hadImage = false
+                            }
+                        }
                     }
 
-                    M3Loader {
+                    // Lightweight resolution / zoom pill on ready images.
+                    Rectangle {
+                        visible: thumbnailCard.showsImage && thumbnailCard.nativeW > 0 && thumbnailCard.nativeH > 0
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 8
+                        radius: height / 2
+                        height: 22
+                        width: imageInfoRow.implicitWidth + 14
+                        color: root.dark ? "#cc101216" : "#ddeef1f5"
+                        border.width: Theme.ruleWidth(root.previewDpr)
+                        border.color: Theme.glassEdge
+
+                        Row {
+                            id: imageInfoRow
+                            anchors.centerIn: parent
+                            spacing: 6
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: thumbnailCard.nativeW + " × " + thumbnailCard.nativeH
+                                    + (root.imageZoom > 1.01 ? " · " + Math.round(root.imageZoom * 100) + "%" : "")
+                                color: root.dark ? "#e6e9ef" : "#22262e"
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.typeMicro
+                                font.features: { "tnum": 1 }
+                            }
+
+                            Text {
+                                visible: root.imageZoom > 1.01
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("复位")
+                                color: root.accent
+                                font.pixelSize: Theme.typeMicro
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("复位图片缩放")
+                                    onClicked: {
+                                        root.imageZoom = 1.0
+                                        imageFlick.contentX = 0
+                                        imageFlick.contentY = 0
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Conversion-in-progress indicator when a PDF preview of an
+                    // Office document is still rendering in the background.
+                    Rectangle {
+                        visible: controller.documentLoading
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: 10
+                        height: 32
+                        width: docLoadThumbRow.implicitWidth + 16
+                        radius: height / 2
+                        color: root.dark ? "#ee1f2329" : "#f2ffffff"
+                        border.width: Theme.ruleWidth(root.previewDpr)
+                        border.color: Theme.glassEdge
+
+                        Row {
+                            id: docLoadThumbRow
+                            anchors.centerIn: parent
+                            spacing: 8
+                            M3Loader {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 22
+                                height: 22
+                                contained: true
+                                running: controller.documentLoading
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("正在渲染完整版面…")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeCaption
+                                font.weight: Font.Medium
+                            }
+                        }
+                    }
+
+                    // Material 2026 Wrapped contained loading indicator for slow
+                    // or large images — delayed slightly so fast local files
+                    // never flash.
+                    Column {
+                        id: imageLoadingOverlay
+                        property bool showDelayed: false
                         anchors.centerIn: parent
-                        visible: !thumbnailCard.showsImage && thumbnail.status !== Image.Error
-                        width: 28
-                        height: 28
-                        running: visible
+                        visible: thumbnail.status === Image.Loading && imageLoadingOverlay.showDelayed
+                        spacing: 10
+
+                        Timer {
+                            interval: 160
+                            repeat: false
+                            running: thumbnail.status === Image.Loading
+                            onTriggered: imageLoadingOverlay.showDelayed = true
+                        }
+                        Connections {
+                            target: thumbnail
+                            function onStatusChanged(): void {
+                                if (thumbnail.status !== Image.Loading)
+                                    imageLoadingOverlay.showDelayed = false
+                            }
+                        }
+
+                        M3Loader {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 48
+                            height: 48
+                            contained: true
+                            running: imageLoadingOverlay.visible
+                        }
+
+                        Rectangle {
+                            visible: !thumbnailCard.showsImage
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            height: 24
+                            width: imgLoadLabel.implicitWidth + 16
+                            radius: height / 2
+                            color: root.dark ? "#cc1f2329" : "#ddedf2fa"
+
+                            Text {
+                                id: imgLoadLabel
+                                anchors.centerIn: parent
+                                text: qsTr("正在加载高清图片…")
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeCaption
+                            }
+                        }
                     }
                     Text {
                         anchors.centerIn: parent
@@ -1041,9 +1363,8 @@ Item {
                 }
 
                 // Office documents: the extracted body of a .docx/.xlsx/.pptx,
-                // or the one line that explains why there is none. The
-                // container is read in the bridge; this well only draws what
-                // came back.
+                // shown while the full page render is preparing, when toggled
+                // explicitly, or when no converter is installed.
                 Rectangle {
                     id: officeCard
 
@@ -1054,9 +1375,134 @@ Item {
                     color: root.wellColor
                     clip: true
 
+                    Rectangle {
+                        id: officeBanner
+                        visible: (controller.documentLoading && controller.hasOffice)
+                            || (controller.hasDocument && root.forceOfficeText)
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: controller.documentLoading ? 38 : 30
+                        color: Theme.surfaceContainerHigh
+
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: controller.documentLoading ? -2 : 0
+                            spacing: 8
+
+                            M3Loader {
+                                visible: controller.documentLoading
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 24
+                                height: 24
+                                contained: true
+                                running: visible
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: controller.documentLoading
+                                    ? qsTr("正在渲染完整版面，先显示文本内容…")
+                                    : qsTr("当前显示提取的纯文本")
+                                color: controller.documentLoading ? root.textColor : root.mutedColor
+                                font.pixelSize: Theme.typeCaption
+                                font.weight: controller.documentLoading ? Font.Medium : Font.Normal
+                            }
+                        }
+
+                        Text {
+                            visible: (controller.hasDocument || root.nativeAvailableForCurrent)
+                                && root.forceOfficeText
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("返回版面预览")
+                            color: root.accent
+                            font.pixelSize: Theme.typeMicro
+                            font.weight: Font.Medium
+
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                cursorShape: Qt.PointingHandCursor
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("返回版面预览")
+                                onClicked: root.forceOfficeText = false
+                            }
+                        }
+
+                        M3Progress {
+                            visible: controller.documentLoading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            indeterminate: true
+                            wavy: true
+                            thickness: 3
+                            height: 6
+                        }
+
+                        Rectangle {
+                            visible: !controller.documentLoading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Theme.ruleWidth(root.previewDpr)
+                            color: root.hairline
+                        }
+                    }
+
+                    // Legacy Office (.doc/.ppt/.xls) and OpenDocument formats
+                    // have no text fallback, so show the Material 2026 Wrapped
+                    // contained loading indicator while the PDF renders.
+                    Column {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width - 32, 220)
+                        visible: controller.documentLoading && !controller.hasOffice
+                        spacing: 12
+
+                        M3Loader {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 48
+                            height: 48
+                            contained: true
+                            running: visible
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: qsTr("正在渲染完整版面")
+                            color: root.textColor
+                            font.family: Theme.uiFamily
+                            font.pixelSize: Theme.typeBody
+                            font.weight: Font.Medium
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: qsTr("大文件可能需要几秒钟")
+                            color: root.faintColor
+                            font.pixelSize: Theme.typeCaption
+                        }
+
+                        M3Progress {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.min(148, parent.width)
+                            indeterminate: true
+                            wavy: true
+                            thickness: 4
+                        }
+                    }
+
                     Flickable {
                         id: officeScroller
-                        anchors.fill: parent
+                        visible: !(controller.documentLoading && !controller.hasOffice)
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: officeBanner.visible ? officeBanner.bottom : parent.top
+                        anchors.bottom: parent.bottom
                         anchors.margins: 1
                         contentWidth: width
                         contentHeight: officeText.contentHeight + 16
@@ -2295,6 +2741,271 @@ Item {
         }
     }
 
+    // Fixed non-scrolling stage hosting the native Windows `IPreviewHandler`
+    // HWND outside `Flickable` so Explorer/PowerToys handlers render 1:1 with
+    // ClearType vector sharpness, text selection and native zoom.
+    Item {
+        id: nativeStage
+        visible: root.showsNativePreview
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.bottom: nativeFooter.top
+        clip: true
+
+        Rectangle {
+            anchors.fill: parent
+            color: root.wellColor
+        }
+
+        NativePreviewHost {
+            id: nativePreview
+            anchors.fill: parent
+            path: root.nativeTargetPath
+            active: root.showsNativePreview && root.visible
+            occluded: root.occluded || initialLoadingOverlay.visible
+            dark: root.dark
+            backgroundColor: root.wellColor
+            onEscapePressed: root.escapePressed()
+            onSpacePressed: root.spacePressed()
+            onStateChanged: {
+                if (nativePreview.failed && root.nativeAvailableForCurrent
+                        && !root.forceOfficeText && !controller.hasDocument
+                        && !controller.documentLoading) {
+                    controller.requestDocumentConversion()
+                }
+            }
+        }
+
+        // Delayed Material 2026 Wrapped loading indicator while the external
+        // COM preview server initializes (e.g. cold PowerPoint/Excel/PDFium).
+        Column {
+            id: nativeLoadingOverlay
+            property bool showDelayed: false
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 32, 220)
+            visible: nativePreview.loading && nativeLoadingOverlay.showDelayed
+                && !initialLoadingOverlay.visible
+            spacing: 12
+
+            Timer {
+                interval: 140
+                repeat: false
+                running: nativePreview.loading
+                onTriggered: nativeLoadingOverlay.showDelayed = true
+            }
+            Connections {
+                target: nativePreview
+                function onStateChanged(): void {
+                    if (!nativePreview.loading)
+                        nativeLoadingOverlay.showDelayed = false
+                }
+            }
+
+            M3Loader {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 48
+                height: 48
+                contained: true
+                running: nativeLoadingOverlay.visible
+            }
+
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("正在加载原生预览…")
+                color: root.textColor
+                font.family: Theme.uiFamily
+                font.pixelSize: Theme.typeBody
+                font.weight: Font.Medium
+            }
+
+            M3Progress {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(148, parent.width)
+                indeterminate: true
+                wavy: true
+                thickness: 4
+            }
+        }
+    }
+
+    // Compact metadata + action bar pinned beneath the native preview stage so
+    // the handler keeps maximum Explorer-like viewport height.
+    Rectangle {
+        id: nativeFooter
+        visible: root.showsNativePreview
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: visible ? (root.plate ? 50 : 76) : 0
+        color: root.panelColor
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: Theme.ruleWidth(root.previewDpr)
+            color: root.hairline
+        }
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 4
+
+            Item {
+                width: parent.width
+                height: root.plate ? 34 : 24
+
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: nativeTextModeBtn.visible
+                        ? nativeTextModeBtn.left : parent.right
+                    anchors.rightMargin: nativeTextModeBtn.visible ? 8 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 1
+
+                    Text {
+                        width: parent.width
+                        text: controller.name !== "" ? controller.name
+                            : (root.paths.length === 1 ? root.paths[0].split(/[\\/]/).pop() : "")
+                        color: root.textColor
+                        font.family: Theme.uiFamily
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.Medium
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                    }
+
+                    Text {
+                        visible: root.plate
+                        width: parent.width
+                        text: [
+                            Localize.message(controller.kindText),
+                            controller.sizeText,
+                            detailsController.modifiedText
+                        ].filter(function (part) { return part !== "" }).join(" · ")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeMicro
+                        font.features: { "tnum": 1 }
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+
+                M3Button {
+                    id: nativeTextModeBtn
+                    visible: controller.hasOffice
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    variant: "text"
+                    size: "sm"
+                    glyph: "text"
+                    label: qsTr("纯文本")
+                    tip: qsTr("查看提取的纯文本")
+                    onClicked: root.forceOfficeText = true
+                }
+            }
+
+            Row {
+                visible: !root.plate
+                width: parent.width
+                height: Theme.controlMd
+                spacing: Theme.space100
+
+                M3Button {
+                    id: nativeOpenBtn
+                    variant: "tonal"
+                    size: "sm"
+                    label: qsTr("打开")
+                    enabled: !root.remote
+                    onClicked: root.openRequested(controller.path, false)
+                }
+
+                M3Button {
+                    id: nativeRevealBtn
+                    variant: "outlined"
+                    size: "sm"
+                    label: qsTr("定位")
+                    enabled: !root.remote
+                    onClicked: Workspace.reveal(controller.path)
+                }
+
+                Item {
+                    width: Math.max(0, parent.width - nativeOpenBtn.width
+                        - nativeRevealBtn.width - nativePropsBtn.width
+                        - parent.spacing * 3)
+                    height: 1
+                }
+
+                M3Button {
+                    id: nativePropsBtn
+                    variant: "text"
+                    size: "sm"
+                    label: qsTr("全部属性")
+                    trailingGlyph: "chevron"
+                    onClicked: root.propertiesRequested(controller.path)
+                }
+            }
+        }
+    }
+
+    // Delayed Material 2026 Wrapped loading plate while a large file's
+    // metadata or initial PDF structure is still opening.
+    Item {
+        id: initialLoadingOverlay
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.bottom: parent.bottom
+        visible: root.single && controller.loading && root.slowOpening
+        z: 20
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 32, 232)
+            height: initialLoadCol.implicitHeight + 36
+            radius: Theme.radiusXl
+            color: root.dark ? "#ee1f2329" : "#f5ffffff"
+            border.width: Theme.ruleWidth(root.previewDpr)
+            border.color: Theme.glassEdge
+
+            Column {
+                id: initialLoadCol
+                anchors.centerIn: parent
+                spacing: 12
+
+                M3Loader {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 48
+                    height: 48
+                    contained: true
+                    running: initialLoadingOverlay.visible
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("正在打开预览…")
+                    color: root.textColor
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeBody
+                    font.weight: Font.Medium
+                }
+
+                M3Progress {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 140
+                    indeterminate: true
+                    wavy: true
+                    thickness: 4
+                }
+            }
+        }
+    }
+
     /// The tags of the selection, as pills (§6.1.7): the eight tag colours are
     /// shared by the list's 6 dp dots and these. Only the tags they all carry
     /// are lit; a click toggles that tag on every selected entry at once, which
@@ -2550,6 +3261,7 @@ Item {
     /// The inspector is one column of content under its header, so it takes
     /// one bar over the same range as the scroller.
     ScrollBar {
+        visible: !root.showsNativePreview && scroller.contentHeight > scroller.height + 1
         target: scroller
         anchors.right: parent.right
         anchors.rightMargin: 2

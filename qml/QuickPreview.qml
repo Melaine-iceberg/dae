@@ -96,8 +96,8 @@ Item {
         active: root.visible
         dark: root.dark
         accessibleTitle: qsTr("快速预览")
-        panelWidth: Math.min(1120, Math.max(360, root.width - 96))
-        panelHeight: Math.min(920, Math.max(320, root.height - 96))
+        panelWidth: Math.min(1360, Math.max(420, root.width - 72))
+        panelHeight: Math.min(980, Math.max(360, root.height - 64))
         radius: Theme.radiusXl
         animateIn: true
 
@@ -161,7 +161,7 @@ Item {
                     }
 
                     function pageBy(direction) {
-                        panelContent.scrollBy(direction * panelContent.height * 0.8)
+                        panelContent.pageBy(direction)
                     }
 
                     Inspector {
@@ -174,8 +174,11 @@ Item {
                         dark: root.dark
                         accent: root.accent
                         plate: true
+                        occluded: !root.visible
                         wellHeight: 260
                         onCloseRequested: root.close()
+                        onEscapePressed: root.close()
+                        onSpacePressed: root.close()
                         onOpenRequested: function (path, isDir) {
                             root.close()
                             root.openRequested(path, isDir)

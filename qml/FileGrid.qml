@@ -334,8 +334,14 @@ Item {
                 Image {
                     anchors.fill: parent
                     source: thumbCard.ownerSource
-                    sourceSize.width: Math.round(root.thumbWidth * root.dpr)
-                    sourceSize.height: Math.round(root.thumbHeight * root.dpr)
+                    // `PreserveAspectCrop` scales the short edge up to fill the
+                    // square/4:3 tile. Request ~1.85x long-edge headroom so
+                    // 16:9 / 1.84:1 videos and photos stay >= 1:1 after cropping
+                    // instead of upscaling 256x139 to 471x256.
+                    sourceSize.width: Math.min(768,
+                        Math.round(Math.max(root.thumbWidth, root.thumbHeight) * root.dpr * 1.85))
+                    sourceSize.height: Math.min(768,
+                        Math.round(Math.max(root.thumbWidth, root.thumbHeight) * root.dpr * 1.85))
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true

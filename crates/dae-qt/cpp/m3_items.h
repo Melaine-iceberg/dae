@@ -27,6 +27,8 @@
 
 #include <QtQml/qqml.h>
 
+#include "preview_host.h"
+
 namespace dae_qt {
 
 /// The wavy linear progress indicator. Determinate: a sine-wave active track
@@ -369,6 +371,7 @@ inline void dae_qt_register_m3_items()
     qmlRegisterType<InkRippleItem>("dae.m3", 1, 0, "InkRippleEffect");
     qmlRegisterType<ChromeSpinnerItem>("dae.m3", 1, 0, "ChromeSpinner");
     qmlRegisterType<RowSelectionLayerItem>("dae.m3", 1, 0, "RowSelectionLayer");
+    qmlRegisterType<NativePreviewHost>("dae.m3", 1, 0, "NativePreviewHost");
 }
 
 } // namespace dae_qt

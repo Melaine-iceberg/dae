@@ -29,6 +29,7 @@ pub mod connections;
 pub mod context_actions;
 pub mod directory_size;
 pub mod discovery;
+pub mod document;
 pub mod drives;
 pub mod duplicates;
 pub mod elevated;

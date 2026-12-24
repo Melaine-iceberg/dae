@@ -86,6 +86,20 @@ pub fn extract(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Th
     backend::extract(path, size, modified, false)
 }
 
+/// High-resolution preview frame extraction (used by video posters in the
+/// inspector and QuickPreview). On Windows this skips Explorer's small cached
+/// thumbnail so a 1080p/4K clip decodes a sharp D3D11 frame at `size`.
+pub fn extract_preview(path: &str, size: u32, modified: Option<SystemTime>) -> Option<Thumbnail> {
+    #[cfg(windows)]
+    {
+        backend::extract_preview(path, size, modified)
+    }
+    #[cfg(not(windows))]
+    {
+        backend::extract(path, size, modified, false)
+    }
+}
+
 /// A local PNG decoded to straight RGBA8 pixels.
 ///
 /// The Linux provider uses this instead of Qt's PNG reader: the pure-Rust

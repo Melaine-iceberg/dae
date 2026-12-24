@@ -24,7 +24,7 @@ use dae_core::fs::archive_view::{self, ArchivePreview};
 use dae_core::fs::media_meta;
 use dae_core::fs::url::Scheme;
 use dae_core::fs::vfs;
-use dae_core::fs::{office, preview, service};
+use dae_core::fs::{document, office, preview, service};
 use dae_core::types::{EntryKind, FileProperties, display_name_from_path};
 use serde::Serialize;
 
@@ -47,6 +47,12 @@ const PRELOAD_SEQUENTIAL_ARCHIVE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// The whole OOXML container has to be read before any part can be opened, so
 /// this is the pane's one large read. The core refuses anything above it.
 const PREVIEW_OFFICE_BYTES: u32 = 48 * 1024 * 1024;
+/// Maximum local image size loaded directly via `file://` for native
+/// resolution and vector SVG sharpness. Larger files stay on the bounded
+/// `image://thumbnail/?preview=1` path.
+const MAX_DIRECT_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Message shown for password-protected PDF or Office documents.
+const ENCRYPTED_DOCUMENT_MESSAGE: &str = "This document is password-protected.";
 /// A `.doc`/`.xls`/`.ppt` is an OLE compound file, not a ZIP: reading it needs
 /// a converter, so the pane says what to do instead of staying blank.
 const LEGACY_OFFICE_MESSAGE: &str =
@@ -103,6 +109,18 @@ struct Snapshot {
     has_text: bool,
     has_thumbnail: bool,
     thumbnail_revision: String,
+    image_url: String,
+    image_is_vector: bool,
+    image_native_width: i32,
+    image_native_height: i32,
+    has_document: bool,
+    document_pdf_path: String,
+    document_kind: String,
+    document_page_count: i32,
+    document_page_sizes_json: String,
+    document_revision: String,
+    document_error: String,
+    needs_document_conversion: bool,
     media_text: String,
     media_kind: String,
     media_url: String,
@@ -182,6 +200,29 @@ fn cache_insert(path: &str, revision: &str, snapshot: &Snapshot) {
         .insert(path.to_owned(), (revision.to_owned(), snapshot.clone()));
 }
 
+fn cache_update_document(
+    path: &str,
+    revision: &str,
+    info: &document::DocumentInfo,
+    page_sizes_json: &str,
+) {
+    let mut cache = snapshot_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some((cached_rev, snapshot)) = cache.entries.get_mut(path)
+        && cached_rev == revision
+    {
+        snapshot.has_document = true;
+        snapshot.document_pdf_path = info.pdf_path.clone();
+        snapshot.document_kind = info.kind.as_str().to_owned();
+        snapshot.document_page_count = info.page_count.min(i32::MAX as u32) as i32;
+        snapshot.document_page_sizes_json = page_sizes_json.to_owned();
+        snapshot.document_revision = revision.to_owned();
+        snapshot.document_error.clear();
+        snapshot.needs_document_conversion = false;
+    }
+}
+
 /// The freshness stamp of a snapshot: the same pair the thumbnail provider
 /// versions its URL with, so text and image agree on what "changed" means.
 fn revision_of(properties: &FileProperties) -> String {
@@ -223,6 +264,19 @@ mod preview_impl {
         has_text: bool,
         has_thumbnail: bool,
         thumbnail_revision: String,
+        image_url: String,
+        image_is_vector: bool,
+        image_native_width: i32,
+        image_native_height: i32,
+        has_document: bool,
+        document_loading: bool,
+        document_pdf_path: String,
+        document_kind: String,
+        document_page_count: i32,
+        document_page_sizes_json: String,
+        document_revision: String,
+        document_error: String,
+        defer_document_conversion: bool,
         media_text: String,
         media_kind: String,
         media_url: String,
@@ -249,6 +303,9 @@ mod preview_impl {
         /// `preload()` bumps it, and a task whose epoch no longer matches drops
         /// itself instead of reading for a selection that has moved on.
         preload_epoch: Arc<AtomicU64>,
+        /// Shared with background Office-to-PDF conversion jobs so rapid
+        /// selection changes cancel queued exports before launching Office.
+        doc_epoch: Arc<AtomicU64>,
         source_text: String,
         source_kind: SourceKind,
         source_path: String,
@@ -276,6 +333,19 @@ mod preview_impl {
         qproperty!("hasText", Member = has_text, Notify = has_text_changed);
         qproperty!("hasThumbnail", Member = has_thumbnail, Notify = has_thumbnail_changed);
         qproperty!("thumbnailRevision", Member = thumbnail_revision, Notify = thumbnail_revision_changed);
+        qproperty!("imageUrl", Member = image_url, Notify = image_url_changed);
+        qproperty!("imageIsVector", Member = image_is_vector, Notify = image_is_vector_changed);
+        qproperty!("imageNativeWidth", Member = image_native_width, Notify = image_native_width_changed);
+        qproperty!("imageNativeHeight", Member = image_native_height, Notify = image_native_height_changed);
+        qproperty!("hasDocument", Member = has_document, Notify = has_document_changed);
+        qproperty!("documentLoading", Member = document_loading, Notify = document_loading_changed);
+        qproperty!("documentPdfPath", Member = document_pdf_path, Notify = document_pdf_path_changed);
+        qproperty!("documentKind", Member = document_kind, Notify = document_kind_changed);
+        qproperty!("documentPageCount", Member = document_page_count, Notify = document_page_count_changed);
+        qproperty!("documentPageSizesJson", Member = document_page_sizes_json, Notify = document_page_sizes_json_changed);
+        qproperty!("documentRevision", Member = document_revision, Notify = document_revision_changed);
+        qproperty!("documentError", Member = document_error, Notify = document_error_changed);
+        qproperty!("deferDocumentConversion", Member = defer_document_conversion, Notify = defer_document_conversion_changed);
         qproperty!("mediaText", Member = media_text, Notify = media_text_changed);
         qproperty!("mediaKind", Member = media_kind, Notify = media_kind_changed);
         qproperty!("mediaUrl", Member = media_url, Notify = media_url_changed);
@@ -330,6 +400,32 @@ mod preview_impl {
         fn has_thumbnail_changed(&mut self);
         #[qsignal]
         fn thumbnail_revision_changed(&mut self);
+        #[qsignal]
+        fn image_url_changed(&mut self);
+        #[qsignal]
+        fn image_is_vector_changed(&mut self);
+        #[qsignal]
+        fn image_native_width_changed(&mut self);
+        #[qsignal]
+        fn image_native_height_changed(&mut self);
+        #[qsignal]
+        fn has_document_changed(&mut self);
+        #[qsignal]
+        fn document_loading_changed(&mut self);
+        #[qsignal]
+        fn document_pdf_path_changed(&mut self);
+        #[qsignal]
+        fn document_kind_changed(&mut self);
+        #[qsignal]
+        fn document_page_count_changed(&mut self);
+        #[qsignal]
+        fn document_page_sizes_json_changed(&mut self);
+        #[qsignal]
+        fn document_revision_changed(&mut self);
+        #[qsignal]
+        fn document_error_changed(&mut self);
+        #[qsignal]
+        fn defer_document_conversion_changed(&mut self);
         #[qsignal]
         fn media_text_changed(&mut self);
         #[qsignal]
@@ -390,6 +486,18 @@ mod preview_impl {
             set_has_text(bool) => has_text, has_text_changed;
             set_has_thumbnail(bool) => has_thumbnail, has_thumbnail_changed;
             set_thumbnail_revision(String) => thumbnail_revision, thumbnail_revision_changed;
+            set_image_url(String) => image_url, image_url_changed;
+            set_image_is_vector(bool) => image_is_vector, image_is_vector_changed;
+            set_image_native_width(i32) => image_native_width, image_native_width_changed;
+            set_image_native_height(i32) => image_native_height, image_native_height_changed;
+            set_has_document(bool) => has_document, has_document_changed;
+            set_document_loading(bool) => document_loading, document_loading_changed;
+            set_document_pdf_path(String) => document_pdf_path, document_pdf_path_changed;
+            set_document_kind(String) => document_kind, document_kind_changed;
+            set_document_page_count(i32) => document_page_count, document_page_count_changed;
+            set_document_page_sizes_json(String) => document_page_sizes_json, document_page_sizes_json_changed;
+            set_document_revision(String) => document_revision, document_revision_changed;
+            set_document_error(String) => document_error, document_error_changed;
             set_media_text(String) => media_text, media_text_changed;
             set_media_kind(String) => media_kind, media_kind_changed;
             set_media_url(String) => media_url, media_url_changed;
@@ -424,6 +532,8 @@ mod preview_impl {
             // longer worth a thread. The shell's `preload()` for the new one
             // bumps the epoch again and queues under that.
             self.preload_epoch
+                .fetch_add(1, AtomicOrdering::AcqRel);
+            self.doc_epoch
                 .fetch_add(1, AtomicOrdering::AcqRel);
 
             // The previous snapshot stays on screen until the new one is ready.
@@ -482,6 +592,8 @@ mod preview_impl {
             self.generation = generation;
             self.preload_epoch
                 .fetch_add(1, AtomicOrdering::AcqRel);
+            self.doc_epoch
+                .fetch_add(1, AtomicOrdering::AcqRel);
 
             self.set_path(String::new());
             self.set_name(String::new());
@@ -499,6 +611,18 @@ mod preview_impl {
             self.set_has_text(false);
             self.set_has_thumbnail(false);
             self.set_thumbnail_revision(String::new());
+            self.set_image_url(String::new());
+            self.set_image_is_vector(false);
+            self.set_image_native_width(0);
+            self.set_image_native_height(0);
+            self.set_has_document(false);
+            self.set_document_loading(false);
+            self.set_document_pdf_path(String::new());
+            self.set_document_kind(String::new());
+            self.set_document_page_count(0);
+            self.set_document_page_sizes_json(String::new());
+            self.set_document_revision(String::new());
+            self.set_document_error(String::new());
             self.set_media_text(String::new());
             self.set_media_kind(String::new());
             self.set_media_url(String::new());
@@ -568,6 +692,18 @@ mod preview_impl {
                         _ => snapshot.office_html.clone(),
                     };
                     let has_office = snapshot.office.is_some();
+                    // Verify a cached converted PDF is still on disk before
+                    // binding the page renderer to it.
+                    let cached_doc_valid = snapshot.has_document
+                        && !snapshot.document_pdf_path.is_empty()
+                        && std::path::Path::new(&snapshot.document_pdf_path).is_file();
+                    let needs_conversion = !snapshot.is_directory
+                        && !cached_doc_valid
+                        && (snapshot.needs_document_conversion
+                            || (snapshot.has_document
+                                && !snapshot.document_pdf_path.is_empty()
+                                && snapshot.document_kind != "pdf"));
+                    let start_conversion = needs_conversion && !self.defer_document_conversion;
                     self.set_path(path.to_owned());
                     self.set_name(snapshot.name.to_owned());
                     self.set_is_directory(snapshot.is_directory);
@@ -584,6 +720,38 @@ mod preview_impl {
                     self.set_has_text(snapshot.has_text);
                     self.set_has_thumbnail(snapshot.has_thumbnail);
                     self.set_thumbnail_revision(snapshot.thumbnail_revision.to_owned());
+                    self.set_image_url(snapshot.image_url.to_owned());
+                    self.set_image_is_vector(snapshot.image_is_vector);
+                    self.set_image_native_width(snapshot.image_native_width);
+                    self.set_image_native_height(snapshot.image_native_height);
+                    self.set_has_document(cached_doc_valid);
+                    self.set_document_loading(start_conversion);
+                    self.set_document_pdf_path(if cached_doc_valid {
+                        snapshot.document_pdf_path.to_owned()
+                    } else {
+                        String::new()
+                    });
+                    self.set_document_kind(snapshot.document_kind.to_owned());
+                    self.set_document_page_count(if cached_doc_valid {
+                        snapshot.document_page_count
+                    } else {
+                        0
+                    });
+                    self.set_document_page_sizes_json(if cached_doc_valid {
+                        snapshot.document_page_sizes_json.to_owned()
+                    } else {
+                        String::new()
+                    });
+                    self.set_document_revision(if cached_doc_valid {
+                        snapshot.document_revision.to_owned()
+                    } else {
+                        String::new()
+                    });
+                    self.set_document_error(if cached_doc_valid {
+                        String::new()
+                    } else {
+                        snapshot.document_error.to_owned()
+                    });
                     self.set_media_text(snapshot.media_text.to_owned());
                     self.set_media_kind(snapshot.media_kind.to_owned());
                     self.set_media_url(snapshot.media_url.to_owned());
@@ -605,11 +773,21 @@ mod preview_impl {
                     self.set_remote(snapshot.remote);
                     self.set_error(String::new());
 
+                    let revision = snapshot.thumbnail_revision.clone();
+                    let doc_kind = document::classify_document(&snapshot.name);
+                    let source_path = snapshot.source_path.clone();
                     let rust = &mut *self;
                     rust.source_text = snapshot.content;
                     rust.source_kind = snapshot.source_kind;
                     rust.source_path = snapshot.source_path;
                     rust.source_office = snapshot.office;
+
+                    if start_conversion
+                        && let Some(kind) = doc_kind
+                        && kind != document::DocumentKind::Pdf
+                    {
+                        self.spawn_document_conversion(generation, source_path, kind, revision);
+                    }
                 }
                 Err(message) => {
                     // The retained snapshot belongs to the previous entry; drop it
@@ -630,6 +808,18 @@ mod preview_impl {
                     self.set_has_text(false);
                     self.set_has_thumbnail(false);
                     self.set_thumbnail_revision(String::new());
+                    self.set_image_url(String::new());
+                    self.set_image_is_vector(false);
+                    self.set_image_native_width(0);
+                    self.set_image_native_height(0);
+                    self.set_has_document(false);
+                    self.set_document_loading(false);
+                    self.set_document_pdf_path(String::new());
+                    self.set_document_kind(String::new());
+                    self.set_document_page_count(0);
+                    self.set_document_page_sizes_json(String::new());
+                    self.set_document_revision(String::new());
+                    self.set_document_error(String::new());
                     self.set_media_text(String::new());
                     self.set_media_kind(String::new());
                     self.set_media_url(String::new());
@@ -661,6 +851,103 @@ mod preview_impl {
             // Last: every binding that also reads `loading` then sees the complete
             // snapshot instead of an intermediate state.
             self.set_loading(false);
+        }
+
+        /// Starts an Office-to-PDF conversion that was deferred because a
+        /// native OS `IPreviewHandler` was expected to render the file. Called
+        /// when the native handler fails or cannot initialize.
+        #[qslot]
+        fn request_document_conversion(&mut self) {
+            if self.path.is_empty()
+                || self.is_directory
+                || self.has_document
+                || self.document_loading
+                || !vfs::is_local_path(&self.path)
+            {
+                return;
+            }
+            let Some(kind) = document::classify_document(&self.name) else {
+                return;
+            };
+            if kind == document::DocumentKind::Pdf
+                || !document::supports_rendered_preview(&self.path, &self.name)
+            {
+                return;
+            }
+            self.set_document_loading(true);
+            let generation = self.generation;
+            let source_path = self.source_path.clone();
+            let revision = self.thumbnail_revision.clone();
+            self.spawn_document_conversion(generation, source_path, kind, revision);
+        }
+
+        fn spawn_document_conversion(
+            &self,
+            generation: u64,
+            source_path: String,
+            kind: document::DocumentKind,
+            revision: String,
+        ) {
+            let epoch = Arc::clone(&self.doc_epoch);
+            let expected_epoch = epoch.load(AtomicOrdering::Acquire);
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let converted = tokio::task::spawn_blocking(move || {
+                    let pdf = document::convert_office_to_pdf(
+                        &source_path,
+                        kind,
+                        || epoch.load(AtomicOrdering::Acquire) != expected_epoch,
+                    )?;
+                    let pdf_str = pdf.to_string_lossy().into_owned();
+                    let info = document::inspect_pdf(&pdf_str, kind)?;
+                    let sizes_json = serde_json::to_string(&info.page_sizes)
+                        .unwrap_or_else(|_| "[]".to_owned());
+                    cache_update_document(&source_path, &revision, &info, &sizes_json);
+                    Ok::<_, document::DocumentError>((info, sizes_json, revision))
+                })
+                .await
+                .unwrap_or_else(|err| {
+                    Err(document::DocumentError::Failed(err.to_string()))
+                });
+                thread.invoke_mut(move |preview| {
+                    preview.apply_document(generation, converted)
+                });
+            });
+        }
+
+        fn apply_document(
+            &mut self,
+            generation: u64,
+            result: Result<(document::DocumentInfo, String, String), document::DocumentError>,
+        ) {
+            if self.generation != generation {
+                return;
+            }
+            match result {
+                Ok((info, page_sizes_json, revision)) => {
+                    self.set_document_pdf_path(info.pdf_path);
+                    self.set_document_kind(info.kind.as_str().to_owned());
+                    self.set_document_page_count(info.page_count.min(i32::MAX as u32) as i32);
+                    self.set_document_page_sizes_json(page_sizes_json);
+                    self.set_document_revision(revision);
+                    self.set_document_error(String::new());
+                    self.set_has_document(true);
+                }
+                Err(document::DocumentError::Encrypted) => {
+                    self.set_document_error(ENCRYPTED_DOCUMENT_MESSAGE.to_owned());
+                    self.set_has_document(false);
+                }
+                Err(document::DocumentError::Cancelled) => {}
+                Err(err) => {
+                    log::debug!(
+                        target: "dae",
+                        "document preview unavailable for {}: {err}",
+                        self.path
+                    );
+                    self.set_has_document(false);
+                }
+            }
+            self.set_document_loading(false);
         }
 
         #[qslot]
@@ -790,6 +1077,29 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         (0, Vec::new())
     };
 
+    // Direct local PDF inspection (fast WinRT metadata read on Windows).
+    // Office documents are inspected immediately as text fallback and converted
+    // to PDF asynchronously only for the active interactive `open()` selection.
+    let doc_probe = if !is_directory && vfs::is_local_path(path) {
+        match document::classify_document(properties.name.as_str()) {
+            Some(document::DocumentKind::Pdf) => {
+                let pdf_path = path.to_owned();
+                let res = tokio::task::spawn_blocking(move || {
+                    document::inspect_pdf(&pdf_path, document::DocumentKind::Pdf)
+                })
+                .await
+                .unwrap_or_else(|err| Err(document::DocumentError::Failed(err.to_string())));
+                Some((document::DocumentKind::Pdf, Some(res)))
+            }
+            Some(kind) if document::supports_rendered_preview(path, properties.name.as_str()) => {
+                Some((kind, None))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     // Office is a fourth kind of content, not a text peek: the body arrives as
     // sections, and the container has to be read whole. A failure becomes a
     // line in the pane instead of an error that hides the metadata.
@@ -842,6 +1152,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
             || media.is_some()
             || exif.is_some()
             || office.is_some()
+            || doc_probe.is_some()
             || !office_error.is_empty()
             || archive.is_some()
             || preview::is_thumbnail_path(name)
@@ -872,6 +1183,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         children,
         office,
         office_error,
+        doc_probe,
         archive,
         dark,
         forced_kind,
@@ -1048,12 +1360,88 @@ fn snapshot_from(
     children: (i32, Vec<String>),
     office: Option<office::OfficePreview>,
     office_error: String,
+    doc_probe: Option<(
+        document::DocumentKind,
+        Option<Result<document::DocumentInfo, document::DocumentError>>,
+    )>,
     archive: Option<ArchivePreview>,
     dark: bool,
     forced_kind: Option<SourceKind>,
 ) -> Snapshot {
     let is_directory = properties.kind == EntryKind::Directory;
+    let is_local = vfs::is_local_path(&properties.path);
     let revision = revision_of(&properties);
+    let (image_native_width, image_native_height) = exif
+        .as_ref()
+        .and_then(|e| e.dimensions)
+        .map(|(w, h)| (w.min(i32::MAX as u32) as i32, h.min(i32::MAX as u32) as i32))
+        .unwrap_or((0, 0));
+    let image_is_vector = !is_directory
+        && std::path::Path::new(&properties.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let image_url = if !is_directory
+        && is_local
+        && preview::is_thumbnail_path(&properties.name)
+        && properties.size.unwrap_or(0) <= MAX_DIRECT_IMAGE_BYTES
+        && !crate::icons::is_cloud_placeholder(&properties.path)
+    {
+        preview_markup::file_url(&properties.path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let (
+        has_document,
+        document_pdf_path,
+        document_kind,
+        document_page_count,
+        document_page_sizes_json,
+        document_revision,
+        document_error,
+        needs_document_conversion,
+    ) = match doc_probe {
+        Some((kind, Some(Ok(info)))) => (
+            true,
+            info.pdf_path,
+            kind.as_str().to_owned(),
+            info.page_count.min(i32::MAX as u32) as i32,
+            serde_json::to_string(&info.page_sizes).unwrap_or_else(|_| "[]".to_owned()),
+            revision.clone(),
+            String::new(),
+            false,
+        ),
+        Some((kind, Some(Err(document::DocumentError::Encrypted)))) => (
+            false,
+            String::new(),
+            kind.as_str().to_owned(),
+            0,
+            String::new(),
+            String::new(),
+            ENCRYPTED_DOCUMENT_MESSAGE.to_owned(),
+            false,
+        ),
+        Some((kind, None)) => (
+            false,
+            String::new(),
+            kind.as_str().to_owned(),
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+            true,
+        ),
+        _ => (
+            false,
+            String::new(),
+            String::new(),
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+        ),
+    };
     let (content, truncated, has_text, source_kind, content_html, markdown_blocks) = match text {
         Some(text) => {
             let kind =
@@ -1173,6 +1561,18 @@ fn snapshot_from(
         has_text,
         has_thumbnail: has_thumbnail(&properties.path),
         thumbnail_revision: revision,
+        image_url,
+        image_is_vector,
+        image_native_width,
+        image_native_height,
+        has_document,
+        document_pdf_path,
+        document_kind,
+        document_page_count,
+        document_page_sizes_json,
+        document_revision,
+        document_error,
+        needs_document_conversion,
         media_text: metadata_block(media, exif),
         media_kind,
         media_url,

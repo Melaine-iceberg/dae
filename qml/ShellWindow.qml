@@ -8117,6 +8117,7 @@ Window {
                             dark: root.dark
                             accent: root.accent
                             inTrash: root.trashActive
+                            occluded: root.modalOpen
                             listing: root.activeTab !== null ? root.activeTab.listing : null
                             trashCount: trashModel.count
 
