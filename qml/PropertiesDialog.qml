@@ -609,15 +609,6 @@ FocusScope {
                                 && controller.sizeScanAllocatedText !== ""
                             value: controller.sizeScanAllocatedText
                         }
-                        Text {
-                            width: parent.width
-                            visible: controller.isDirectory
-                                && controller.sizeScanAllocatedText !== ""
-                            text: qsTr("已分配块之和（Linux）；reflink 共享 extent 会按文件重复计入，不等于唯一占用或可释放空间。")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeCaption
-                            wrapMode: Text.WordWrap
-                        }
 
                         // A folder's size is a scan, not a number `stat` can
                         // give, so it is asked for explicitly and streamed
@@ -1424,9 +1415,10 @@ FocusScope {
 
                     Text {
                         width: parent.width
+                        visible: controller.hashDone || controller.hashing
                         text: controller.hashDone
                             ? qsTr("校验值已计算完成。")
-                            : (controller.hashing ? qsTr("正在计算校验值…") : qsTr("一次读取文件，同时给出三种校验值。"))
+                            : qsTr("正在计算校验值…")
                         color: root.mutedColor
                         font.pixelSize: Theme.typeMicro
                         wrapMode: Text.WordWrap

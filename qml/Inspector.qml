@@ -828,16 +828,6 @@ Item {
                         value: root.directoryGitBranch
                     }
                 }
-
-                Text {
-                    width: parent.width
-                    visible: root.directoryRemote
-                    text: qsTr("远程位置：缩略图与文件夹大小仅支持本地路径。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.Wrap
-                    lineHeight: Theme.leadingBody
-                }
             }
 
             // ── No selection in the recycle bin ───────────────────────────
@@ -2250,16 +2240,6 @@ Item {
                         color: Theme.danger
                         font.pixelSize: Theme.typeCaption
                         wrapMode: Text.Wrap
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: controller.remote && controller.error === ""
-                        text: qsTr("远程项目：可预览文本；缩略图和媒体信息仅支持本地文件。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.Wrap
-                        lineHeight: Theme.leadingBody
                     }
 
                     // Unified M3 Expressive action row: tonal primary verb,

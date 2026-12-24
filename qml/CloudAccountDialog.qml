@@ -156,7 +156,6 @@ Item {
             width: parent.width
             inset: 20
             title: qsTr("连接云存储")
-            subtitle: qsTr("使用你自己创建的 OAuth 应用凭据，在浏览器中完成登录授权。")
             onCloseRequested: root.dismiss()
         }
 
@@ -401,17 +400,6 @@ Item {
                 hoverEnabled: true
                 onClicked: root.dismiss()
             }
-        }
-
-        Text {
-            x: 20
-            y: 402
-            width: card.width - 40
-            text: qsTr("提示：如需免配置应用凭据挂载私有网盘（如 Nextcloud、Alist、NAS），可在侧栏「连接服务器」中选择 WebDAV。")
-            color: root.mutedColor
-            font.pixelSize: Theme.typeMicro
-            lineHeight: Theme.leadingTight
-            wrapMode: Text.Wrap
         }
         }
     }

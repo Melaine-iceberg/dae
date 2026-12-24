@@ -711,7 +711,7 @@ FocusScope {
                             ? qsTr("已勾选 %1 个文件（可释放 %2）")
                                 .arg(root.checkedCount)
                                 .arg(root.formatBytes(root.checkedBytes))
-                            : qsTr("勾选要清理的副本；保留每组中未勾选的原文件"))
+                            : "")
                     color: root.feedbackError ? Theme.danger : root.mutedColor
                     font.pixelSize: Theme.typeMicro
                     elide: Text.ElideRight

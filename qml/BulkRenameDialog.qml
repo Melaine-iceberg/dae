@@ -1094,10 +1094,8 @@ FocusScope {
 
                     Text {
                         width: parent.width
-                        text: BulkRenameBridge.externalManifestPath !== ""
-                            ? qsTr("清单文件：%1（保存文本文件后将自动更新预览）")
-                                .arg(BulkRenameBridge.externalManifestPath)
-                            : qsTr("将当前文件名导出为编号 UTF-8 清单，像 vidir / yazi 一样用任意编辑器修改并保存。")
+                        visible: BulkRenameBridge.externalManifestPath !== ""
+                        text: qsTr("清单文件：%1").arg(BulkRenameBridge.externalManifestPath)
                         color: root.mutedColor
                         font.pixelSize: Theme.typeMicro
                         elide: Text.ElideMiddle
@@ -1121,14 +1119,6 @@ FocusScope {
                         root.includeExtension = !root.includeExtension
                         root.recompute()
                     }
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.includeExtension
-                    text: qsTr("扩展名也将参与重命名规则，请确认保留有效后缀。")
-                    color: Theme.warning
-                    font.pixelSize: Theme.typeMicro
                 }
             }
 

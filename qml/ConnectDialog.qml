@@ -207,7 +207,6 @@ Item {
             width: parent.width
             inset: 20
             title: qsTr("连接网络存储")
-            subtitle: qsTr("连接 SMB、SFTP、FTP、FTPS 或 WebDAV 服务器。")
             onCloseRequested: root.dismiss()
         }
 

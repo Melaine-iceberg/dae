@@ -1226,17 +1226,6 @@ Item {
                 font.pixelSize: Theme.typeBody
                 wrapMode: Text.Wrap
             }
-
-            Text {
-                width: parent.width
-                visible: !root.searchingFiles
-                text: root.trimmedQuery().length === 0
-                    ? qsTr("试试命令名或文件路径。")
-                    : qsTr("试试其他关键词，或输入一个路径直接跳转。")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeCaption
-                wrapMode: Text.Wrap
-            }
         }
 
         ScrollBar {

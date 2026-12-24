@@ -144,7 +144,7 @@ FocusScope {
                     width: parent.width
                     height: visible ? Math.min(contentHeight, 168) : 0
                     visible: !Updater.checking && !Updater.restarting && Updater.available
-                        && !Updater.downloading
+                        && !Updater.downloading && Updater.notes !== ""
                     clip: true
                     contentWidth: width
                     contentHeight: notesText.height
@@ -153,9 +153,7 @@ FocusScope {
                     Text {
                         id: notesText
                         width: notesArea.width
-                        text: Updater.notes !== ""
-                            ? Updater.notes
-                            : qsTr("新版本已经准备好。下载完成后会自动校验更新包，确认无误后安装并重启。")
+                        text: Updater.notes
                         color: root.mutedColor
                         font.pixelSize: Theme.typeMicro
                         lineHeight: Theme.leadingTight

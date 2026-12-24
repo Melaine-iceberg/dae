@@ -715,14 +715,6 @@ FocusScope {
                 width: parent.width
                 height: Theme.controlMd
 
-                Text {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("提示：双击树状图或列表中的文件夹可下钻查看；删除操作直接更新空间视图")
-                    color: root.subtleColor
-                    font.pixelSize: Theme.typeMicro
-                }
-
                 Rectangle {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter

@@ -292,17 +292,6 @@ FocusScope {
     /// The material choice is a Windows concept; other platforms either have
     /// a single effect or none, so the section would only mislead.
     readonly property bool showMaterialChoices: Qt.platform.os === "windows"
-    readonly property string backgroundNote: {
-        if (Qt.platform.os === "linux")
-            return root.blurSupported
-                ? qsTr("当前 Wayland 合成器支持 ext-background-effect-v1，背景模糊可用。")
-                : qsTr("当前 Wayland 合成器未提供 ext-background-effect-v1；窗口会保持实色背景。")
-        if (Qt.platform.os === "osx")
-            return root.blurSupported
-                ? qsTr("macOS 使用系统毛玻璃效果，跟随窗口的深浅色。")
-                : qsTr("当前系统不支持窗口背景模糊。")
-        return ""
-    }
 
     /// Grouping mirrors the Rust action catalogue. Everything here is edited
     /// by id, so a missing translation never changes the stored key.
@@ -310,144 +299,80 @@ FocusScope {
         {
             title: qsTr("全局"),
             actions: [
-                { id: "app.commandBar", label: qsTr("命令面板"),
-                  detail: qsTr("打开文件与命令的快速搜索") },
-                { id: "app.pathJump", label: qsTr("跳转路径"),
-                  detail: qsTr("在地址栏中直接输入路径") },
-                { id: "app.toggleTerminal", label: qsTr("切换终端"),
-                  detail: qsTr("显示或隐藏内嵌终端") },
-                { id: "app.openSettings", label: qsTr("打开设置"),
-                  detail: qsTr("打开这个设置面板") },
-                { id: "app.newWindow", label: qsTr("新建窗口"),
-                  detail: qsTr("在相同目录打开一个新窗口") },
-                { id: "app.newTab", label: qsTr("新建标签页"),
-                  detail: qsTr("在当前标签页之后新建一个") },
-                { id: "app.closeTab", label: qsTr("关闭标签页"),
-                  detail: qsTr("关闭当前标签页") },
-                { id: "app.reopenTab", label: qsTr("重新打开标签页"),
-                  detail: qsTr("恢复最近关闭的标签页") },
-                { id: "app.nextTab", label: qsTr("下一个标签页"),
-                  detail: qsTr("按顺序切换到下一个标签页") },
-                { id: "app.previousTab", label: qsTr("上一个标签页"),
-                  detail: qsTr("按顺序切换到上一个标签页") },
-                { id: "app.toggleSidebar", label: qsTr("切换侧栏"),
-                  detail: qsTr("显示或隐藏侧栏") },
-                { id: "app.toggleInspector", label: qsTr("切换检查器"),
-                  detail: qsTr("显示或隐藏右侧检查器") }
+                { id: "app.commandBar", label: qsTr("命令面板") },
+                { id: "app.pathJump", label: qsTr("跳转路径") },
+                { id: "app.toggleTerminal", label: qsTr("切换终端") },
+                { id: "app.openSettings", label: qsTr("打开设置") },
+                { id: "app.newWindow", label: qsTr("新建窗口") },
+                { id: "app.newTab", label: qsTr("新建标签页") },
+                { id: "app.closeTab", label: qsTr("关闭标签页") },
+                { id: "app.reopenTab", label: qsTr("重新打开标签页") },
+                { id: "app.nextTab", label: qsTr("下一个标签页") },
+                { id: "app.previousTab", label: qsTr("上一个标签页") },
+                { id: "app.toggleSidebar", label: qsTr("切换侧栏") },
+                { id: "app.toggleInspector", label: qsTr("切换检查器") }
             ]
         },
         {
             title: qsTr("浏览与选择"),
             actions: [
-                { id: "explorer.clearSelection", label: qsTr("清除选择"),
-                  detail: qsTr("取消当前所有选中项") },
-                { id: "explorer.goBack", label: qsTr("后退"),
-                  detail: qsTr("回到上一个访问过的文件夹") },
-                { id: "explorer.goForward", label: qsTr("前进"),
-                  detail: qsTr("回到后退之前所在的文件夹") },
-                { id: "explorer.focusSearch", label: qsTr("搜索"),
-                  detail: qsTr("把焦点移到搜索框") },
-                { id: "explorer.selectAll", label: qsTr("全选"),
-                  detail: qsTr("选中当前目录的全部条目") },
-                { id: "explorer.toggleHidden", label: qsTr("显示隐藏文件"),
-                  detail: qsTr("切换隐藏文件和目录的可见性") },
-                { id: "explorer.rename", label: qsTr("重命名"),
-                  detail: qsTr("重命名当前选中项") },
-                { id: "explorer.preview", label: qsTr("预览"),
-                  detail: qsTr("打开或关闭当前项的预览") },
-                { id: "explorer.switchPane", label: qsTr("切换窗格"),
-                  detail: qsTr("在分屏的两个窗格之间移动焦点") },
-                { id: "explorer.properties", label: qsTr("属性"),
-                  detail: qsTr("打开选中项的属性") },
-                { id: "explorer.refresh", label: qsTr("刷新"),
-                  detail: qsTr("重新读取当前目录") },
-                { id: "explorer.newFolder", label: qsTr("新建文件夹"),
-                  detail: qsTr("在当前位置新建文件夹") },
-                { id: "explorer.toggleSplit", label: qsTr("切换分屏"),
-                  detail: qsTr("打开或关闭双窗格") },
-                { id: "explorer.displayOptions", label: qsTr("显示选项"),
-                  detail: qsTr("打开视图、排序与列菜单") },
-                { id: "explorer.filters", label: qsTr("过滤"),
-                  detail: qsTr("打开类型、时间与大小过滤") },
-                { id: "explorer.cycleView", label: qsTr("切换视图"),
-                  detail: qsTr("在列表、网格与分栏之间循环") },
-                { id: "explorer.viewList", label: qsTr("列表视图"),
-                  detail: qsTr("直接切换到详细列表") },
-                { id: "explorer.viewGrid", label: qsTr("网格视图"),
-                  detail: qsTr("直接切换到图标网格") },
-                { id: "explorer.viewColumn", label: qsTr("分栏视图"),
-                  detail: qsTr("直接切换到 Miller 分栏") },
-                { id: "explorer.zoomIn", label: qsTr("放大图标"),
-                  detail: qsTr("调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）") },
-                { id: "explorer.zoomOut", label: qsTr("缩小图标"),
-                  detail: qsTr("调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）") },
-                { id: "explorer.toggleSizeUnits", label: qsTr("切换大小单位"),
-                  detail: qsTr("在 KB/MB 与 KiB/MiB 之间切换") },
-                { id: "explorer.toggleFlatten", label: qsTr("压平视图"),
-                  detail: qsTr("将当前文件夹子目录中的文件平铺列出") },
-                { id: "explorer.toggleTreeInList", label: qsTr("列表树形展开"),
-                  detail: qsTr("在列表视图内用折叠三角就地展开子目录") },
-                { id: "explorer.toggleSyncBrowsing", label: qsTr("双栏同步浏览"),
-                  detail: qsTr("分屏时在一侧进入或返回子目录同步联动对侧") },
-                { id: "explorer.compareDirectories", label: qsTr("对比左右目录"),
-                  detail: qsTr("在分屏下高亮仅左侧、仅右侧、较新与不同哈希文件") },
-                { id: "explorer.toggleTabLock", label: qsTr("锁定标签页根目录"),
-                  detail: qsTr("允许浏览子目录并可随时点击锁徽章回到锁定根") },
-                { id: "explorer.manageWorkspaces", label: qsTr("命名工作区"),
-                  detail: qsTr("打开工作区管理器保存或切换整套标签与分屏布局") },
-                { id: "explorer.toggleShelf", label: qsTr("暂存篮"),
-                  detail: qsTr("显示或隐藏侧栏暂存篮") },
-                { id: "explorer.terminalJumpFolder", label: qsTr("终端跳转当前目录"),
-                  detail: qsTr("让内嵌终端 cd 到当前标签的文件夹") }
+                { id: "explorer.clearSelection", label: qsTr("清除选择") },
+                { id: "explorer.goBack", label: qsTr("后退") },
+                { id: "explorer.goForward", label: qsTr("前进") },
+                { id: "explorer.focusSearch", label: qsTr("搜索") },
+                { id: "explorer.selectAll", label: qsTr("全选") },
+                { id: "explorer.toggleHidden", label: qsTr("显示隐藏文件") },
+                { id: "explorer.rename", label: qsTr("重命名") },
+                { id: "explorer.preview", label: qsTr("预览") },
+                { id: "explorer.switchPane", label: qsTr("切换窗格") },
+                { id: "explorer.properties", label: qsTr("属性") },
+                { id: "explorer.refresh", label: qsTr("刷新") },
+                { id: "explorer.newFolder", label: qsTr("新建文件夹") },
+                { id: "explorer.toggleSplit", label: qsTr("切换分屏") },
+                { id: "explorer.displayOptions", label: qsTr("显示选项") },
+                { id: "explorer.filters", label: qsTr("过滤") },
+                { id: "explorer.cycleView", label: qsTr("切换视图") },
+                { id: "explorer.viewList", label: qsTr("列表视图") },
+                { id: "explorer.viewGrid", label: qsTr("网格视图") },
+                { id: "explorer.viewColumn", label: qsTr("分栏视图") },
+                { id: "explorer.zoomIn", label: qsTr("放大图标") },
+                { id: "explorer.zoomOut", label: qsTr("缩小图标") },
+                { id: "explorer.toggleSizeUnits", label: qsTr("切换大小单位") },
+                { id: "explorer.toggleFlatten", label: qsTr("压平视图") },
+                { id: "explorer.toggleTreeInList", label: qsTr("列表树形展开") },
+                { id: "explorer.toggleSyncBrowsing", label: qsTr("双栏同步浏览") },
+                { id: "explorer.compareDirectories", label: qsTr("对比左右目录") },
+                { id: "explorer.toggleTabLock", label: qsTr("锁定标签页根目录") },
+                { id: "explorer.manageWorkspaces", label: qsTr("命名工作区") },
+                { id: "explorer.toggleShelf", label: qsTr("暂存篮") },
+                { id: "explorer.terminalJumpFolder", label: qsTr("终端跳转当前目录") }
             ]
         },
         {
             title: qsTr("文件操作"),
             actions: [
-                { id: "explorer.copy", label: qsTr("复制"),
-                  detail: qsTr("把选中项复制到剪贴板") },
-                { id: "explorer.cut", label: qsTr("剪切"),
-                  detail: qsTr("把选中项剪切到剪贴板") },
-                { id: "explorer.paste", label: qsTr("粘贴"),
-                  detail: qsTr("把剪贴板内容粘贴到当前目录") },
-                { id: "explorer.undo", label: qsTr("撤销"),
-                  detail: qsTr("撤销上一次文件操作") },
-                { id: "explorer.redo", label: qsTr("重做"),
-                  detail: qsTr("重做上一次撤销的操作") },
-                { id: "explorer.redoAlt", label: qsTr("重做（备用键）"),
-                  detail: qsTr("重做的第二个快捷键") },
-                { id: "explorer.trash", label: qsTr("移到回收站"),
-                  detail: qsTr("把选中项移到回收站") },
-                { id: "explorer.deletePermanent", label: qsTr("永久删除"),
-                  detail: qsTr("不经过回收站直接删除") },
-                { id: "explorer.copyPath", label: qsTr("复制路径"),
-                  detail: qsTr("把选中项的完整路径复制到剪贴板") },
-                { id: "explorer.copyName", label: qsTr("复制名称"),
-                  detail: qsTr("只复制选中项的名称") },
-                { id: "explorer.openWith", label: qsTr("打开方式"),
-                  detail: qsTr("选择用哪个程序打开选中项") },
-                { id: "explorer.compressZip", label: qsTr("压缩为 ZIP"),
-                  detail: qsTr("把选中项压缩成一个 ZIP") },
-                { id: "explorer.extractHere", label: qsTr("解压到此处"),
-                  detail: qsTr("就地解开选中的压缩包") },
-                { id: "explorer.measureSize", label: qsTr("计算大小"),
-                  detail: qsTr("统计选中文件夹占用的空间") },
-                { id: "explorer.compareHashes", label: qsTr("比较 SHA-256"),
-                  detail: qsTr("比较两个本地文件的 SHA-256") },
-                { id: "explorer.findDuplicates", label: qsTr("查找重复文件"),
-                  detail: qsTr("扫描当前目录中的重复文件") },
-                { id: "explorer.analyzeSpace", label: qsTr("空间占用分析"),
-                  detail: qsTr("打开矩形树图与空间清理榜单统计磁盘占用") },
-                { id: "explorer.duplicate", label: qsTr("创建副本"),
-                  detail: qsTr("在同目录创建选中项的副本") },
-                { id: "explorer.createShortcut", label: qsTr("创建快捷方式"),
-                  detail: qsTr("为选中项创建快捷方式") },
-                { id: "explorer.moveTo", label: qsTr("移动到…"),
-                  detail: qsTr("把选中项移动到另一个文件夹") },
-                { id: "explorer.bulkRename", label: qsTr("批量重命名"),
-                  detail: qsTr("用规则重命名当前选择") },
-                { id: "explorer.openSystemTerminal", label: qsTr("在终端中打开"),
-                  detail: qsTr("在系统终端中打开当前目录") }
+                { id: "explorer.copy", label: qsTr("复制") },
+                { id: "explorer.cut", label: qsTr("剪切") },
+                { id: "explorer.paste", label: qsTr("粘贴") },
+                { id: "explorer.undo", label: qsTr("撤销") },
+                { id: "explorer.redo", label: qsTr("重做") },
+                { id: "explorer.redoAlt", label: qsTr("重做（备用键）") },
+                { id: "explorer.trash", label: qsTr("移到回收站") },
+                { id: "explorer.deletePermanent", label: qsTr("永久删除") },
+                { id: "explorer.copyPath", label: qsTr("复制路径") },
+                { id: "explorer.copyName", label: qsTr("复制名称") },
+                { id: "explorer.openWith", label: qsTr("打开方式") },
+                { id: "explorer.compressZip", label: qsTr("压缩为 ZIP") },
+                { id: "explorer.extractHere", label: qsTr("解压到此处") },
+                { id: "explorer.measureSize", label: qsTr("计算大小") },
+                { id: "explorer.compareHashes", label: qsTr("比较 SHA-256") },
+                { id: "explorer.findDuplicates", label: qsTr("查找重复文件") },
+                { id: "explorer.analyzeSpace", label: qsTr("空间占用分析") },
+                { id: "explorer.duplicate", label: qsTr("创建副本") },
+                { id: "explorer.createShortcut", label: qsTr("创建快捷方式") },
+                { id: "explorer.moveTo", label: qsTr("移动到…") },
+                { id: "explorer.bulkRename", label: qsTr("批量重命名") },
+                { id: "explorer.openSystemTerminal", label: qsTr("在终端中打开") }
             ]
         }
     ]
@@ -465,8 +390,7 @@ FocusScope {
                 rows.push({
                     header: false,
                     id: action.id,
-                    label: action.label,
-                    detail: action.detail
+                    label: action.label
                 })
             }
         }
@@ -1248,16 +1172,7 @@ FocusScope {
                         font.weight: Font.Medium
                     }
 
-                    Text {
-                        y: 6
-                        width: Math.min(parent.width, 620)
-                        text: qsTr("日常交互方式、安全确认、自定义工具栏按钮与默认应用关联。")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 18 }
+                    Item { width: 1; height: 12 }
 
                     Text {
                         height: 34
@@ -1271,7 +1186,6 @@ FocusScope {
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("项目打开方式")
-                        description: qsTr("控制单击文件或文件夹时的默认动作（按 Ctrl / Shift 仍可多选）。")
                         onReset: ExplorerPrefs.setBool("singleClickOpen", false)
 
                         Row {
@@ -1291,7 +1205,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("直接键入行为")
-                        description: qsTr("在列表内直接按下字符键时，按拼音首字母跳行定位或打开即时过滤栏。")
                         onReset: ExplorerPrefs.setString("typingAction", "jump")
 
                         Row {
@@ -1311,7 +1224,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("时间显示")
-                        description: qsTr("列表中“修改时间”与“创建时间”的呈现方式。")
                         onReset: ExplorerPrefs.setString("timestampFormat", "relative")
 
                         Row {
@@ -1331,7 +1243,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("大小单位")
-                        description: qsTr("选择 1024 进制 (KiB/MiB) 或 1000 进制 (KB/MB)。")
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
                         Row {
@@ -1351,7 +1262,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("新建标签页")
-                        description: qsTr("点击 + 或按 Ctrl+T 时打开的初始位置。")
                         onReset: ExplorerPrefs.setString("newTabTarget", "current")
 
                         Row {
@@ -1377,7 +1287,6 @@ FocusScope {
                     SettingsRow {
                         visible: Qt.platform.os === "windows"
                         label: qsTr("属性对话框")
-                        description: qsTr("点击“属性”时弹出 Windows 系统原生的属性对话框；默认关闭，使用内置属性页。")
                         onReset: ExplorerPrefs.setBool("nativeProperties", false)
 
                         Row {
@@ -1398,7 +1307,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("启动时恢复标签页")
                         showSeparator: false
-                        description: qsTr("下次打开应用时恢复上次退出前打开的文件夹标签。")
                         onReset: ExplorerPrefs.setBool("restoreSession", true)
 
                         Row {
@@ -1436,7 +1344,6 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("保留完整元数据")
                         showSeparator: false
-                        description: qsTr("本地复制和跨磁盘移动时保留权限、ACL、扩展属性及纳秒时间戳。关闭可加快大量小文件的复制，但目标文件只获得基本权限。")
                         onReset: Workspace.applyPreserveCopyMetadata(true)
 
                         Row {
@@ -1472,7 +1379,6 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("Vulkan 渲染后端")
                         showSeparator: false
-                        description: qsTr("让 Qt Quick 使用 Vulkan 后端（QSG_RHI_BACKEND=vulkan）绘制界面。修改后需要重启应用才生效；若环境中已设置 QSG_RHI_BACKEND，则以环境变量为准。")
                         onReset: ExplorerPrefs.setBool("vulkanRhi", false)
 
                         Row {
@@ -1510,7 +1416,6 @@ FocusScope {
                             visible: Qt.platform.os === "linux"
                             label: qsTr("懒加载元数据")
                             showSeparator: false
-                            description: qsTr("先显示文件名与类型，再在后台补齐大小、时间、权限等元数据。大目录的列表行会更早出现，但会多消耗约 20% CPU；对之后打开的目录生效，仅 Linux 支持。")
                             onReset: ExplorerPrefs.setBool("lazyMetadata", false)
 
                             Row {
@@ -1543,7 +1448,6 @@ FocusScope {
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("移到回收站前确认")
-                        description: qsTr("按 Delete 或从菜单删除本地文件时是否弹出确认窗口。")
                         onReset: ExplorerPrefs.setBool("confirmTrash", false)
 
                         Row {
@@ -1564,7 +1468,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("永久删除前确认")
                         showSeparator: false
-                        description: qsTr("使用 Shift+Delete 永久删除（无法撤回）时弹出确认窗口。")
                         onReset: ExplorerPrefs.setBool("confirmDelete", true)
 
                         Row {
@@ -1594,16 +1497,6 @@ FocusScope {
                         font.weight: Font.DemiBold
                     }
 
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        text: qsTr("启用常用快捷按钮显示在地址栏右侧；也可以直接拖动工具栏图标调整排序。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 8 }
-
                     SettingsCard {
                     Flow {
                         width: parent.width
@@ -1632,7 +1525,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("工具栏默认布局")
-                        description: qsTr("恢复默认图标顺序并清空附加快捷按钮。")
                         showReset: false
                         showSeparator: false
 
@@ -1681,16 +1573,6 @@ FocusScope {
                         font.pixelSize: Theme.typeCaption
                         font.weight: Font.DemiBold
                     }
-
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        text: qsTr("把 dae 注册为系统打开文件夹的默认应用，并在 Linux 上让其他应用的文件选择器改用 dae。该项修改操作系统关联，不写入 settings.toml。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 10 }
 
                     SettingsCard {
                     Row {
@@ -1815,16 +1697,7 @@ FocusScope {
                         font.weight: Font.Medium
                     }
 
-                    Text {
-                        y: 6
-                        width: Math.min(parent.width, 620)
-                        text: qsTr("颜色、密度、材质、背景与字体都在这里；外观与等宽字体立即生效。")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 18 }
+                    Item { width: 1; height: 12 }
 
                     // ── 颜色 ────────────────────────────────────────────────
                     Text {
@@ -2238,7 +2111,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("界面语言")
                         showSeparator: false
-                        description: qsTr("切换后整个窗口立即重新翻译。")
                         onReset: Appearance.chooseLanguage("system")
                     }
 
@@ -2273,7 +2145,6 @@ FocusScope {
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("界面密度")
-                        description: qsTr("影响文件列表的行高与网格间距。")
                         onReset: ExplorerPrefs.setString("density", "comfortable")
 
                         Row {
@@ -2298,7 +2169,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("缩略图形状")
-                        description: qsTr("网格视图的缩略图比例；1:1 更适合图标。")
                         onReset: ExplorerPrefs.setString("gridThumb", "portrait")
 
                         Row {
@@ -2323,7 +2193,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("文件大小单位")
                         showSeparator: false
-                        description: qsTr("只影响显示；排序与比较仍用字节数。")
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
                         Row {
@@ -2361,7 +2230,6 @@ FocusScope {
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("动效方案")
-                        description: qsTr("生动方案带弹簧过冲；标准方案平稳落入，不回弹。")
                         onReset: ExplorerPrefs.setString("motionScheme", "expressive")
 
                         Row {
@@ -2385,7 +2253,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("减少动效")
-                        description: qsTr("开启后所有过渡改为瞬时切换。")
                         onReset: ExplorerPrefs.setBool("reduceMotion", false)
 
                         M3Switch {
@@ -2397,7 +2264,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("窗口材质")
-                        description: qsTr("Mica 从壁纸取色，Mica Alt 色调更重、适合标签栏，Acrylic 实时模糊；仅作用于顶部标签栏。选择材质会开启背景效果，默认不透明。")
                         visible: root.showMaterialChoices
                         onReset: Appearance.chooseWindowMaterial("none")
 
@@ -2426,8 +2292,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("背景效果")
-                        description: root.backgroundNote !== ""
-                            ? root.backgroundNote : qsTr("关闭则使用实色，适合远程桌面环境。")
                         onReset: Appearance.chooseBlur(false)
 
                         M3Switch {
@@ -2438,7 +2302,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("浮层毛玻璃")
-                        description: qsTr("菜单、对话框等浮层模糊背后内容；关闭改为不透明表面，适合性能较弱的设备。")
                         onReset: Appearance.chooseFrostedGlass(true)
 
                         M3Switch {
@@ -2449,7 +2312,6 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("启动")
-                        description: qsTr("先显示纯色窗口，界面在它后面加载；下次启动生效。")
                         onReset: Appearance.chooseShellFirst(true)
 
                         M3Switch {
@@ -2461,7 +2323,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("主页小部件")
                         showSeparator: false
-                        description: qsTr("关闭一项后，概览页对应的分组整段隐藏。")
                         onReset: ExplorerPrefs.setString("hiddenHomeSections", "")
 
                         Row {
@@ -2501,7 +2362,6 @@ FocusScope {
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("背景图")
-                        description: qsTr("图片铺在列表后面，列表用半透明画布盖住它。")
                         onReset: ExplorerPrefs.setString("backgroundImage", "")
 
                         Row {
@@ -2589,7 +2449,6 @@ FocusScope {
                     SettingsRow {
                         label: qsTr("遮罩")
                         showSeparator: false
-                        description: qsTr("遮罩越高，背景图上的文字越清楚。")
                         onReset: ExplorerPrefs.setNumber("backgroundDim", 70)
 
                         Row {
@@ -2627,16 +2486,6 @@ FocusScope {
                     }
 
                     SettingsCard {
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        text: qsTr("输入系统已安装的字体族名；留空使用内置字体。界面字体在重启后生效，等宽字体立即生效。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 10 }
-
                     Row {
                         width: parent.width
                         spacing: 12
@@ -2658,18 +2507,7 @@ FocusScope {
                         }
                     }
 
-                    Item { width: 1; height: 4 }
-
-                    Text {
-                        leftPadding: 108
-                        width: Math.min(parent.width, 528)
-                        text: qsTr("留空使用内置 Google Sans Flex；中文回退到系统字体。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 12 }
+                    Item { width: 1; height: 10 }
 
                     Row {
                         width: parent.width
@@ -2690,17 +2528,6 @@ FocusScope {
                             accessibleName: qsTr("等宽字体")
                             onAccepted: root.saveFonts()
                         }
-                    }
-
-                    Item { width: 1; height: 4 }
-
-                    Text {
-                        leftPadding: 108
-                        width: Math.min(parent.width, 528)
-                        text: qsTr("留空使用内置 Google Sans Code；终端、大小、速率与代码预览共用。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
                     }
 
                     Text {
@@ -2732,22 +2559,6 @@ FocusScope {
                     }
 
                     }
-                    Item { width: 1; height: 18 }
-
-                    Rectangle {
-                        width: parent.width
-                        height: Theme.ruleWidth(Screen.devicePixelRatio)
-                        color: root.hairline
-                    }
-
-                    Text {
-                        y: 12
-                        width: parent.width
-                        text: qsTr("外观、语言、背景效果、启动方式与终端排版保存在 settings.toml；视图与交互偏好保存在 explorer-qt.ini。")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
                 }
             }
 
@@ -2771,18 +2582,10 @@ FocusScope {
                     font.pixelSize: Theme.typeHeading
                     font.weight: Font.Medium
                 }
-                Text {
-                    x: 24; y: 50
-                    width: content.width - 160
-                    text: qsTr("点击右侧按键重新录制。按 Backspace 清除绑定，按 Esc 取消；重复的绑定不会被保存。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
 
                 SmallButton {
                     x: content.width - 24 - width
-                    y: 24
+                    y: 20
                     label: qsTr("全部恢复默认")
                     onClicked: {
                         root.shortcutError = ""
@@ -2791,7 +2594,7 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 68
+                    x: 24; y: 50
                     width: content.width - 48
                     visible: text !== ""
                     text: root.shortcutError
@@ -2802,7 +2605,7 @@ FocusScope {
 
                 Rectangle {
                     x: 24
-                    y: root.shortcutError !== "" ? 92 : 76
+                    y: root.shortcutError !== "" ? 74 : 58
                     width: Math.min(880, content.width - 48)
                     height: content.height - y - 8
                     radius: Theme.radiusLg
@@ -2814,7 +2617,7 @@ FocusScope {
                 ListView {
                     id: shortcutList
                     x: 40
-                    y: root.shortcutError !== "" ? 92 : 76
+                    y: root.shortcutError !== "" ? 74 : 58
                     width: Math.min(880, content.width - 48) - 32
                     height: content.height - y - 8
                     spacing: 2
@@ -2872,19 +2675,11 @@ FocusScope {
 
                                     Text {
                                         x: 0
+                                        width: parent.width - 196
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: shortcutRow.modelData.label
                                         color: root.textColor
                                         font.pixelSize: Theme.typeRow
-                                        textFormat: Text.PlainText
-                                    }
-                                    Text {
-                                        x: Math.min(190, parent.width * 0.35)
-                                        width: parent.width - x - 180
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: shortcutRow.modelData.detail
-                                        color: root.faintColor
-                                        font.pixelSize: Theme.typeCaption
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
@@ -3020,14 +2815,6 @@ FocusScope {
                         color: root.textColor
                         font.pixelSize: Theme.typeHeading
                         font.weight: Font.Medium
-                    }
-
-                    Text {
-                        width: parent.width
-                        text: qsTr("动作把选中的文件或文件夹交给外部程序，参数逐个传递，不经过 shell。占位符：%f 首个选中项，%F 每一项（各成一个参数），%d 当前目录，%u 首个选中项的 file: 地址。参数每行一个。只列出程序在 PATH 上的动作。")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
                     }
 
                     Repeater {
@@ -3277,12 +3064,6 @@ FocusScope {
                         }
                     }
 
-                    Text {
-                        text: qsTr("名称 · 程序 · 参数（每行一个）")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
                     M3FieldGroup {
                         M3TextField {
                             width: 160
@@ -3467,20 +3248,12 @@ FocusScope {
                     font.pixelSize: Theme.typeHeading
                     font.weight: Font.Medium
                 }
-                Text {
-                    x: 24; y: 52
-                    width: Math.min(content.width - 48, 620)
-                    text: qsTr("终端配置保存在 settings.toml 中，修改字号、行高与选中即复制会立即生效。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
 
                 Rectangle {
                     x: 8
-                    y: 74
+                    y: 56
                     width: Math.min(content.width - 16, 896)
-                    height: 348
+                    height: 300
                     radius: Theme.radiusLg
                     color: Theme.raised
                     border.width: Theme.ruleWidth(Screen.devicePixelRatio)
@@ -3488,14 +3261,14 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 90
+                    x: 24; y: 74
                     text: qsTr("字号")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
                 M3TextField {
                     id: sizeInput
-                    x: 130; y: 84
+                    x: 130; y: 68
                     width: 68
                     fieldHeight: Theme.controlLg
                     inputHints: Qt.ImhDigitsOnly
@@ -3554,14 +3327,14 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 138
+                    x: 24; y: 122
                     text: qsTr("行高")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
                 M3TextField {
                     id: heightInput
-                    x: 130; y: 132
+                    x: 130; y: 116
                     width: 90
                     fieldHeight: Theme.controlLg
                     accessibleName: qsTr("行高")
@@ -3576,37 +3349,29 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 186
+                    x: 24; y: 170
                     text: qsTr("字体")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
                 M3TextField {
                     id: familyInput
-                    x: 130; y: 180
+                    x: 130; y: 164
                     width: Math.min(420, content.width - 178)
                     fieldHeight: Theme.controlLg
                     accessibleName: qsTr("字体")
                     onAccepted: root.saveTerminal()
                 }
-                Text {
-                    x: 130; y: 216
-                    width: Math.min(420, content.width - 178)
-                    text: qsTr("终端字体覆盖；留空使用「外观与字体」页的全局等宽字体")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    elide: Text.ElideRight
-                }
 
                 Text {
-                    x: 24; y: 250
+                    x: 24; y: 218
                     text: qsTr("Shell")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
                 M3TextField {
                     id: shellInput
-                    x: 130; y: 244
+                    x: 130; y: 212
                     width: Math.max(120, Math.min(300, content.width - 300))
                     fieldHeight: Theme.controlLg
                     accessibleName: qsTr("Shell")
@@ -3622,23 +3387,15 @@ FocusScope {
                     label: qsTr("已安装的 Shell…")
                     onClicked: root.openShellMenu(shellPickerButton)
                 }
-                Text {
-                    x: 130; y: 280
-                    width: Math.min(560, content.width - 178)
-                    text: qsTr("留空自动选择（Windows: PowerShell 7 / Windows PowerShell / cmd）；从菜单选中的 Shell 优先")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
 
                 Text {
-                    x: 24; y: 324
+                    x: 24; y: 266
                     text: qsTr("Shell 集成")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
                 Row {
-                    x: 130; y: 316
+                    x: 130; y: 258
                     spacing: 8
 
                     SecondaryButton {
@@ -3646,25 +3403,17 @@ FocusScope {
                         visible: Qt.platform.os === "windows"
                         onClicked: root.installShellIntegration()
                     }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(360, content.width - 380)
-                        text: qsTr("写入前备份，可重复执行")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                        elide: Text.ElideRight
-                    }
                 }
 
                 Text {
-                    x: 24; y: 366
+                    x: 24; y: 312
                     text: qsTr("选中即复制")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
                 }
 
                 Row {
-                    x: 130; y: 357
+                    x: 130; y: 303
                     spacing: 8
 
                     Repeater {
@@ -3683,15 +3432,8 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 402
-                    text: qsTr("字号与行高立即应用；Shell 在下次启动终端时生效。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                }
-
-                Text {
                     id: terminalErrorText
-                    x: 24; y: 432
+                    x: 24; y: 372
                     width: Math.min(content.width - 48, 620)
                     visible: text !== ""
                     text: root.terminalError
@@ -3702,7 +3444,7 @@ FocusScope {
 
                 Row {
                     x: 24
-                    y: 460
+                    y: 398
                     spacing: 12
 
                     PrimaryButton {
@@ -3747,18 +3489,9 @@ FocusScope {
                     font.pixelSize: Theme.typeHeading
                     font.weight: Font.Medium
                 }
-                Text {
-                    x: 24; y: 52
-                    width: Math.min(content.width - 48, 620)
-                    text: qsTr("标签会写进文件本身（NTFS 数据流、xattr）；网络位置、压缩包以及不支持的文件系统改为保存在 dae 的索引里，不会随文件移动。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                    lineHeight: Theme.leadingBody
-                }
 
                 Row {
-                    x: 24; y: 108
+                    x: 24; y: 58
                     height: Theme.controlLg
                     spacing: 10
 
@@ -3797,7 +3530,7 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 148
+                    x: 24; y: 98
                     width: Math.min(content.width - 48, 620)
                     visible: root.tagError !== ""
                     text: root.tagError
@@ -3806,23 +3539,19 @@ FocusScope {
                     wrapMode: Text.Wrap
                 }
 
-                /// The list is empty until the first tag exists; a bare blank
-                /// column reads as a failed load rather than as a fresh store.
                 Text {
-                    x: 24; y: 152
+                    x: 24; y: 106
                     width: Math.min(content.width - 48, 480)
                     visible: parent.tags.length === 0 && root.tagError === ""
-                    text: qsTr("还没有标签。输入名称、挑一个颜色，然后点「添加」——之后就能在文件列表和检查器里给文件打标签。")
+                    text: qsTr("暂无标签")
                     color: root.faintColor
                     font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                    lineHeight: Theme.leadingBody
                 }
 
                 Rectangle {
-                    x: 24; y: 172
+                    x: 24; y: 124
                     width: Math.min(880, content.width - 48)
-                    height: content.height - 256
+                    height: content.height - 208
                     radius: Theme.radiusLg
                     color: Theme.raised
                     border.width: Theme.ruleWidth(Screen.devicePixelRatio)
@@ -3830,9 +3559,9 @@ FocusScope {
                 }
 
                 ListView {
-                    x: 40; y: 172
+                    x: 40; y: 124
                     width: Math.min(880, content.width - 48) - 32
-                    height: content.height - 256
+                    height: content.height - 208
                     clip: true
                     reuseItems: true
                     cacheBuffer: 320
@@ -3986,21 +3715,12 @@ FocusScope {
                     font.pixelSize: Theme.typeHeading
                     font.weight: Font.Medium
                 }
-                Text {
-                    x: 24; y: 52
-                    width: Math.min(content.width - 48, 620)
-                    text: qsTr("运行日志保存在以下本地目录，便于排查启动或操作异常。日志可能包含文件路径，分享前请先检查内容。")
-                    color: root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                    lineHeight: Theme.leadingBody
-                }
 
                 Rectangle {
                     x: 8
-                    y: 84
+                    y: 56
                     width: Math.min(content.width - 16, 896)
-                    height: 278
+                    height: 232
                     radius: Theme.radiusLg
                     color: Theme.raised
                     border.width: Theme.ruleWidth(Screen.devicePixelRatio)
@@ -4008,7 +3728,7 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 96
+                    x: 24; y: 70
                     text: qsTr("日志目录")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
@@ -4016,7 +3736,7 @@ FocusScope {
                 }
 
                 Rectangle {
-                    x: 24; y: 120
+                    x: 24; y: 94
                     width: Math.min(560, content.width - 48)
                     height: Theme.controlLg
                     radius: Theme.radiusSm
@@ -4038,7 +3758,7 @@ FocusScope {
                 }
 
                 Row {
-                    x: 24; y: 166
+                    x: 24; y: 138
                     spacing: 8
 
                     PrimaryButton {
@@ -4048,16 +3768,7 @@ FocusScope {
                 }
 
                 Text {
-                    x: 24; y: 202
-                    width: content.width - 48
-                    text: qsTr("日志页只负责定位文件，不会上传或汇总任何内容。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    x: 24; y: 244
+                    x: 24; y: 186
                     text: qsTr("崩溃转储")
                     color: root.textColor
                     font.pixelSize: Theme.typeRow
@@ -4065,7 +3776,7 @@ FocusScope {
                 }
 
                 Rectangle {
-                    x: 24; y: 268
+                    x: 24; y: 210
                     width: Math.min(560, content.width - 48)
                     height: Theme.controlLg
                     radius: Theme.radiusSm
@@ -4087,22 +3798,13 @@ FocusScope {
                 }
 
                 Row {
-                    x: 24; y: 314
+                    x: 24; y: 254
                     spacing: 8
 
                     PrimaryButton {
                         label: qsTr("打开崩溃转储目录")
                         onClicked: Workspace.openCrashDumpDirectory()
                     }
-                }
-
-                Text {
-                    x: 24; y: 350
-                    width: content.width - 48
-                    text: qsTr("程序异常退出或发生未处理的异常时会在这里留下 .dmp 文件；反馈问题时请连同最近的 dae.log 一起附上。")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
                 }
             }
         }

@@ -231,7 +231,7 @@ Item {
         anchors.leftMargin: 16
         anchors.rightMargin: 16
         visible: shelf.expanded && shelf.itemCount === 0
-        text: qsTr("将不同文件夹的项目拖到此处暂存，或右键选择“加入暂存篮”")
+        text: qsTr("暂无暂存项目")
         color: Theme.inkTertiary
         font.pixelSize: Theme.typeMicro
         wrapMode: Text.Wrap

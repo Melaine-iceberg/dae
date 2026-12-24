@@ -124,7 +124,7 @@ FocusScope {
                 title: qsTr("命名工作区")
                 subtitle: WorkspaceStore.activeWorkspaceName !== ""
                     ? qsTr("当前激活：%1").arg(WorkspaceStore.activeWorkspaceName)
-                    : qsTr("保存多标签、双栏分屏与锁定根目录组合")
+                    : ""
                 onCloseRequested: root.close()
             }
 
@@ -144,7 +144,7 @@ FocusScope {
                         anchors.verticalCenter: parent.verticalCenter
                         fieldHeight: Theme.controlLg
                         accessibleName: qsTr("新工作区名称")
-                        placeholder: qsTr("输入名称以保存当前标签页与双栏布局…")
+                        placeholder: qsTr("工作区名称")
                         onAccepted: root.saveNew()
                     }
                 }
@@ -195,7 +195,7 @@ FocusScope {
                 Text {
                     anchors.centerIn: parent
                     visible: root.workspaces.length === 0
-                    text: qsTr("暂无已保存的工作区。保存当前标签与分屏配置即可一键切换。")
+                    text: qsTr("暂无已保存的工作区")
                     color: root.subtleColor
                     font.pixelSize: Theme.typeCaption
                 }

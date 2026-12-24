@@ -214,7 +214,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 40
+        visible: emptyTrashButton.visible
+        height: visible ? 40 : 0
         color: Theme.chrome
 
         Rectangle {
@@ -223,33 +224,6 @@ Item {
             anchors.bottom: parent.bottom
             height: Theme.ruleWidth(root.dpr)
             color: root.hairline
-        }
-
-        Row {
-            anchors.left: parent.left
-            anchors.leftMargin: 16
-            anchors.right: emptyTrashButton.visible ? emptyTrashButton.left : parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
-            Glyph {
-                width: 14
-                height: 14
-                anchors.verticalCenter: parent.verticalCenter
-                kind: "info"
-                dpr: root.dpr
-                tint: Theme.inkTertiary
-            }
-
-            Text {
-                width: Math.max(0, parent.width - 22)
-                text: qsTr("回收站中的项目不会被自动清理；还原会回到原位置，原位置不存在时放回主目录。")
-                color: Theme.inkSecondary
-                font.pixelSize: Theme.typeCaption
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-            }
         }
 
         M3Button {
@@ -382,7 +356,6 @@ Item {
                  && root.model.error === "" && root.model.count === 0
         glyph: "trash"
         title: qsTr("回收站为空")
-        hint: qsTr("删除的文件会先放在这里，可以随时还原。")
     }
 
     MouseArea {
