@@ -55,21 +55,29 @@ fn find_tool(qmake_bin: &Path, override_var: &str, name: &str) -> Option<PathBuf
     which(name).or_else(|| which(&format!("{name}.exe")))
 }
 
-/// Qt 6 keeps the RHI headers under a versioned include root (`QtGui/<ver>/QtGui/rhi`).
-/// The private QPA lookup on Linux already adds it; add it explicitly for every
-/// platform because the terminal glyph texture uses `QRhiTexture`.
-fn find_rhi_include(headers: &Path, libs: &Path) -> Option<PathBuf> {
-    let gui = headers.join("QtGui");
-    if gui.join("rhi").join("qrhi.h").is_file() {
-        return Some(gui);
+/// Checks `<dir>/rhi/qrhi.h` and `<dir>/<ver>/QtGui/rhi/qrhi.h`.
+fn rhi_include_under(dir: &Path) -> Option<PathBuf> {
+    if dir.join("rhi").join("qrhi.h").is_file() {
+        return Some(dir.to_path_buf());
     }
-    if let Ok(entries) = std::fs::read_dir(&gui) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let candidate = entry.path().join("QtGui");
             if candidate.join("rhi").join("qrhi.h").is_file() {
                 return Some(candidate);
             }
         }
+    }
+    None
+}
+
+/// Qt 6 keeps the RHI headers under a versioned include root (`QtGui/<ver>/QtGui/rhi`,
+/// or `QtGui.framework/Versions/A/Headers/<ver>/QtGui/rhi` on macOS).
+/// The private QPA lookup on Linux already adds it; add it explicitly for every
+/// platform because the terminal glyph texture uses `QRhiTexture`.
+fn find_rhi_include(headers: &Path, libs: &Path) -> Option<PathBuf> {
+    if let Some(found) = rhi_include_under(&headers.join("QtGui")) {
+        return Some(found);
     }
     for root in [headers, libs] {
         for candidate in [
@@ -79,8 +87,8 @@ fn find_rhi_include(headers: &Path, libs: &Path) -> Option<PathBuf> {
                 .join("A")
                 .join("Headers"),
         ] {
-            if candidate.join("rhi").join("qrhi.h").is_file() {
-                return Some(candidate);
+            if let Some(found) = rhi_include_under(&candidate) {
+                return Some(found);
             }
         }
     }

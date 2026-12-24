@@ -166,6 +166,73 @@ Menu {
         return mapped
     }
 
+    /// §6.2: the − / + pair the desktop interaction page asks for
+    /// beside a zoom control, so a pointer never has to drag the
+    /// strip or reach for the wheel. Declared at file scope because
+    /// Qt 6.12's `qmltc` segfaults on an inline component nested
+    /// inside a `Component` property wrapper.
+    component ZoomStep: Item {
+        id: step
+
+        property string glyph: "minus"
+        property string label: ""
+        signal clicked()
+
+        width: 24
+        height: 24
+
+        activeFocusOnTab: true
+        Keys.onReturnPressed: { stepRipple.pulse(); step.clicked() }
+        Keys.onSpacePressed: { stepRipple.pulse(); step.clicked() }
+
+        Accessible.role: Accessible.Button
+        Accessible.name: step.label
+        Accessible.onPressAction: step.clicked()
+
+        Rectangle {
+            id: stepPlate
+            anchors.fill: parent
+            radius: stepMouse.pressed ? Theme.radiusButtonPress : height / 2
+            color: stepMouse.pressed ? Theme.ripple
+                : (stepMouse.containsMouse ? Theme.hover : "transparent")
+            border.width: step.activeFocus ? 2 : 0
+            border.color: Theme.accent
+            Accessible.ignored: true
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
+            Behavior on radius {
+                enabled: Theme.motion
+                SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+            }
+
+            InkRipple { id: stepRipple; radius: stepPlate.radius }
+        }
+
+        Glyph {
+            anchors.centerIn: parent
+            width: 14
+            height: 14
+            kind: step.glyph
+            tint: stepMouse.containsMouse ? Theme.ink : Theme.inkSecondary
+        }
+
+        ToolTip { text: step.label }
+
+        MouseArea {
+            id: stepMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onPressed: function (mouse) { stepRipple.burst(mouse.x, mouse.y) }
+            onReleased: stepRipple.release()
+            onCanceled: stepRipple.release()
+            onClicked: step.clicked()
+        }
+    }
+
     onRowTriggered: function (index) { root.choose(root.items[index]) }
 
     /// The icon size is a discrete choice over a range, so it is a scroll field
@@ -200,73 +267,8 @@ Menu {
                     font.pixelSize: Theme.typeMicro
                 }
 
-                /// §6.2: the − / + pair the desktop interaction page asks for
-                /// beside a zoom control, so a pointer never has to drag the
-                /// strip or reach for the wheel.
-                component ZoomStep: Item {
-                    id: step
-
-                    property string glyph: "minus"
-                    property string label: ""
-                    signal clicked()
-
-                    width: 24
-                    height: 24
-                    anchors.verticalCenter: parent.verticalCenter
-
-                    activeFocusOnTab: true
-                    Keys.onReturnPressed: { stepRipple.pulse(); step.clicked() }
-                    Keys.onSpacePressed: { stepRipple.pulse(); step.clicked() }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: step.label
-                    Accessible.onPressAction: step.clicked()
-
-                    Rectangle {
-                        id: stepPlate
-                        anchors.fill: parent
-                        radius: stepMouse.pressed ? Theme.radiusButtonPress : height / 2
-                        color: stepMouse.pressed ? Theme.ripple
-                            : (stepMouse.containsMouse ? Theme.hover : "transparent")
-                        border.width: step.activeFocus ? 2 : 0
-                        border.color: Theme.accent
-                        Accessible.ignored: true
-
-                        Behavior on color {
-                            enabled: Theme.motion
-                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                        }
-                        Behavior on radius {
-                            enabled: Theme.motion
-                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
-                        }
-
-                        InkRipple { id: stepRipple; radius: stepPlate.radius }
-                    }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: 14
-                        height: 14
-                        kind: step.glyph
-                        tint: stepMouse.containsMouse ? Theme.ink : Theme.inkSecondary
-                    }
-
-                    ToolTip { text: step.label }
-
-                    MouseArea {
-                        id: stepMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: function (mouse) { stepRipple.burst(mouse.x, mouse.y) }
-                        onReleased: stepRipple.release()
-                        onCanceled: stepRipple.release()
-                        onClicked: step.clicked()
-                    }
-                }
-
                 ZoomStep {
+                    anchors.verticalCenter: parent.verticalCenter
                     glyph: "minus"
                     label: qsTr("减小图标")
                     onClicked: iconField.step(-1)
@@ -293,6 +295,7 @@ Menu {
                 }
 
                 ZoomStep {
+                    anchors.verticalCenter: parent.verticalCenter
                     glyph: "plus"
                     label: qsTr("增大图标")
                     onClicked: iconField.step(1)
