@@ -542,27 +542,6 @@ Window {
 
     /// A word-and-glyph chip in the 24 dp status strip. §7.3.3 puts tags,
     /// filters and the sidebar here, and they speak the one chip's language
-    /// (`M3Chip.qml`) rather than growing a third copy: outlined at rest, a
-    /// filled container when on. A status chip's mark is its identity, so an
-    /// active one keeps the mark and takes the strong weight instead of the
-    /// check.
-    component StatusChip: M3Chip {
-        id: chip
-
-        property bool checked: false
-
-        signal activated()
-
-        height: Theme.controlSm
-        pill: true
-        active: chip.checked
-        checkWhenActive: false
-        /// Keep the tab stop while it has focus: flipping the binding to false
-        /// on the focused item is the one transition Qt refuses.
-        activeFocusOnTab: chip.visible || chip.activeFocus
-        onClicked: chip.activated()
-    }
-
     Loader {
         id: configLoader
         active: root.firstWindow
@@ -1720,7 +1699,7 @@ Window {
         root.pathEditing = true
         // The field is only visible once `pathEditing` is on, and a hidden item
         // cannot take focus: wait for the state to settle before focusing.
-        Qt.callLater(locator.focusAddress)
+        Qt.callLater(pathBar.locator.focusAddress)
     }
 
     /// The split pane keeps its own trail: navigating it never moves the
@@ -2120,8 +2099,8 @@ Window {
     /// only exists while the component is instantiated.
     function toolbarItem(id: string): Item {
         const groups = [
-            { model: root.toolbarLeadingItems, repeater: leadingToolbarRepeater },
-            { model: root.toolbarTrailingItems, repeater: trailingToolbarRepeater }
+            { model: root.toolbarLeadingItems, repeater: pathBar.leadingToolbarRepeater },
+            { model: root.toolbarTrailingItems, repeater: pathBar.trailingToolbarRepeater }
         ]
         for (let group = 0; group < groups.length; group += 1) {
             const index = groups[group].model.indexOf(id)
@@ -2160,7 +2139,7 @@ Window {
     /// The index a drag that ends at `sceneX` should insert into: one past
     /// every item whose centre is left of the pointer.
     function toolbarDropIndex(group: string, sceneX: real): int {
-        const repeater = group === "leading" ? leadingToolbarRepeater : trailingToolbarRepeater
+        const repeater = group === "leading" ? pathBar.leadingToolbarRepeater : pathBar.trailingToolbarRepeater
         let index = 0
         for (let item = 0; item < repeater.count; item += 1) {
             const delegate = repeater.itemAt(item)
@@ -2203,11 +2182,11 @@ Window {
     /// The search field lives in the locator now, so the shell reaches it
     /// directly instead of through the toolbar model (proposal §7.2).
     function setSearchText(value) {
-        locator.setSearchText(value)
+        pathBar.locator.setSearchText(value)
     }
 
     function focusSearchField() {
-        locator.focusSearch()
+        pathBar.locator.focusSearch()
     }
 
     /// `Image.source` wants a URL, and the stored preference is a native path
@@ -3224,8 +3203,8 @@ Window {
         if (!root.searchOpen && !root.narrowWindow)
             return []
         const items = []
-        for (let index = 0; index < extraToolbarRepeater.count; index += 1) {
-            const loader = extraToolbarRepeater.itemAt(index)
+        for (let index = 0; index < pathBar.extraToolbarRepeater.count; index += 1) {
+            const loader = pathBar.extraToolbarRepeater.itemAt(index)
             if (loader === null || loader.modelData === "hidden")
                 continue
             // qmllint disable missing-property
@@ -3358,8 +3337,8 @@ Window {
     /// A folded row runs the live delegate rather than a second copy of the
     /// action, so the bar and the menu cannot drift apart.
     function runToolbarExtra(id) {
-        for (let index = 0; index < extraToolbarRepeater.count; index += 1) {
-            const loader = extraToolbarRepeater.itemAt(index)
+        for (let index = 0; index < pathBar.extraToolbarRepeater.count; index += 1) {
+            const loader = pathBar.extraToolbarRepeater.itemAt(index)
             if (loader === null || loader.modelData !== id)
                 continue
             // qmllint disable missing-property
@@ -5275,7 +5254,7 @@ Window {
             // gone by now, so the field can take the caret that would otherwise
             // fall through to the listing below.
             if (root.pathEditing) {
-                locator.focusAddress()
+                pathBar.locator.focusAddress()
                 return
             }
             if (root.overviewActive)
@@ -5652,935 +5631,88 @@ Window {
             }
         }
 
-        Rectangle {
+        ShellToolbar {
             id: pathBar
             width: parent.width
-            height: Theme.shellNav
-            color: Theme.toolbar
-            /// The address field's completion list hangs below the bar, so the
-            /// bar has to paint above the body that follows it in the column.
-            z: 20
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                visible: !searchFilterBar.visible
-                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                color: Theme.hairline
+            dark: root.dark
+            accent: root.accent
+            textColor: root.textColor
+            mutedColor: root.mutedColor
+            canGoBack: root.canGoBack
+            canGoForward: root.canGoForward
+            folderActive: root.folderActive
+            overviewActive: root.overviewActive
+            trashActive: root.trashActive
+            settingsActive: root.settingsActive
+            remoteLocation: root.remoteLocation
+            currentFavorite: root.currentFavorite
+            trashCount: trashModel.count
+            narrowWindow: root.narrowWindow
+            sidebarShown: root.sidebarShown
+            terminalActive: root.terminalActive
+            splitActive: root.splitActive
+            splitFocused: root.splitFocused
+            pathEditing: root.pathEditing
+            searchOpen: root.searchOpen
+            searchBusy: root.searchBusy
+            searchMode: root.searchMode
+            searchQuery: root.searchQuery
+            activePath: root.activePath
+            surfaceTitle: root.surfaceTitle
+            expandedCrumbPath: (menu.shown && root.contextKind === "breadcrumb"
+                && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
+            breadcrumbNames: root.activeTab !== null
+                ? root.activeTab.listing.breadcrumbNames : []
+            breadcrumbPaths: root.activeTab !== null
+                ? root.activeTab.listing.breadcrumbPaths : []
+            toolbarLeadingItems: root.toolbarLeadingItems
+            toolbarExtraItems: root.toolbarExtraItems
+            toolbarTrailingItems: root.toolbarTrailingItems
+            searchFilterBarVisible: searchFilterBar.visible
+            displayMenuShown: displayMenu.shown
+            moreMenuShown: moreMenu.shown
+            newMenuShown: newMenu.shown
+            onGoBackRequested: root.goBack()
+            onGoForwardRequested: root.goForward()
+            onGoUpRequested: root.goUp()
+            onRefreshRequested: {
+                if (root.folderActive && root.activeTab !== null)
+                    root.activeTab.listing.reload()
+                else if (root.trashActive)
+                    trashModel.refresh()
+                else if (root.overviewActive)
+                    overviewModelInstance.refresh()
             }
-
-            // The toolbar is a model, not a fixed row: every action is a
-            // Loader over `toolbarLeadingItems`/`toolbarTrailingItems`, so a
-            // drag reorders it and the order survives a restart. The nav
-            // buttons keep their box when they cannot act, so the address bar
-            // never shifts under the pointer. The action components are
-            // declared first so both Repeaters can bind `sourceComponent`
-            // directly during creation without `Qt.callLater`.
-            function toolbarComponent(id) {
-                switch (id) {
-                case "back": return backToolbarComponent
-                case "forward": return forwardToolbarComponent
-                case "up": return upToolbarComponent
-                case "refresh": return refreshToolbarComponent
-                case "search": return searchToolbarComponent
-                case "trash": return trashToolbarComponent
-                case "view": return viewToolbarComponent
-                case "more": return moreToolbarComponent
-                case "newFolder": return newFolderToolbarComponent
-                case "split": return splitToolbarComponent
-                case "terminal": return terminalToolbarComponent
-                case "copyPath": return copyPathToolbarComponent
-                case "hidden": return hiddenToolbarComponent
-                }
-                return null
+            onOpenSearchRequested: root.openSearch()
+            onCloseSearchRequested: root.closeSearch()
+            onEmptyTrashRequested: root.requestEmptyTrash()
+            onDisplayMenuRequested: root.openDisplayMenu()
+            onMoreMenuRequested: root.openMoreMenu()
+            onNewFolderRequested: root.promptCreateIn(root.activePath, true)
+            onNewMenuRequested: function (x, y) { root.openNewMenu(x, y) }
+            onToggleTerminalRequested: root.toggleTerminal()
+            onToggleSidebarRequested: root.toggleSidebar()
+            onPathCopied: toast.show(qsTr("已复制路径"), false)
+            onToolbarDragFinished: function (group, index, sceneX) {
+                root.finishToolbarDrag(group, index, sceneX)
             }
-
-            Component {
-                id: backToolbarComponent
-                Rectangle {
-                    width: Theme.toolbarButton
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    radius: width / 2
-                    color: root.canGoBack && backMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    opacity: root.canGoBack ? 1 : 0.34
-
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-
-                    InkRipple { id: backRipple; radius: Theme.toolbarButton / 2 }
-
-                    readonly property bool canGo: root.canGoBack
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: Theme.toolbarIcon
-                        height: Theme.toolbarIcon
-                        kind: "arrowLeft"
-                        tint: backMouse.containsMouse && parent.canGo
-                            ? root.textColor : root.mutedColor
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("后退")
-
-                    activeFocusOnTab: canGo || activeFocus
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.accent
-                    Keys.onReturnPressed: {
-                        if (canGo) {
-                            backRipple.pulse()
-                            root.goBack()
-                        }
-                    }
-                    Keys.onSpacePressed: {
-                        if (canGo) {
-                            backRipple.pulse()
-                            root.goBack()
-                        }
-                    }
-
-                    MouseArea {
-                        id: backMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        enabled: parent.canGo
-                        onPressed: function (mouse) { backRipple.burst(mouse.x, mouse.y) }
-                        onReleased: backRipple.release()
-                        onCanceled: backRipple.release()
-                        onClicked: root.goBack()
-                    }
-
-                    ToolTip { text: qsTr("后退") }
-                }
+            onNavigateRequested: function (path) { root.navigate(path) }
+            onBreadcrumbAncestorsRequested: function (x, y, names, paths) {
+                root.openBreadcrumbMenu(x, y, names, paths, false)
             }
-
-            Component {
-                id: forwardToolbarComponent
-                Rectangle {
-                    width: Theme.toolbarButton
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    radius: width / 2
-                    color: root.canGoForward && forwardMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    opacity: root.canGoForward ? 1 : 0.34
-
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-
-                    InkRipple { id: forwardRipple; radius: Theme.toolbarButton / 2 }
-
-                    readonly property bool canGo: root.canGoForward
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: Theme.toolbarIcon
-                        height: Theme.toolbarIcon
-                        kind: "arrowRight"
-                        tint: forwardMouse.containsMouse && parent.canGo
-                            ? root.textColor : root.mutedColor
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("前进")
-
-                    activeFocusOnTab: canGo || activeFocus
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.accent
-                    Keys.onReturnPressed: {
-                        if (canGo) {
-                            forwardRipple.pulse()
-                            root.goForward()
-                        }
-                    }
-                    Keys.onSpacePressed: {
-                        if (canGo) {
-                            forwardRipple.pulse()
-                            root.goForward()
-                        }
-                    }
-
-                    MouseArea {
-                        id: forwardMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        enabled: parent.canGo
-                        onPressed: function (mouse) { forwardRipple.burst(mouse.x, mouse.y) }
-                        onReleased: forwardRipple.release()
-                        onCanceled: forwardRipple.release()
-                        onClicked: root.goForward()
-                    }
-
-                    ToolTip { text: qsTr("前进") }
-                }
+            onBreadcrumbChildrenRequested: function (x, y, path) {
+                root.openCrumbChildrenMenu(x, y, path, false)
             }
-
-            Component {
-                id: upToolbarComponent
-                Rectangle {
-                    width: Theme.toolbarButton
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    radius: width / 2
-                    color: root.folderActive && upMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    opacity: root.folderActive ? 1 : 0.34
-
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-
-                    InkRipple { id: upRipple; radius: Theme.toolbarButton / 2 }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: Theme.toolbarIcon
-                        height: Theme.toolbarIcon
-                        kind: "arrowUp"
-                        tint: upMouse.containsMouse && root.folderActive
-                            ? root.textColor : root.mutedColor
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("上一级")
-
-                    activeFocusOnTab: root.folderActive || activeFocus
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.accent
-                    Keys.onReturnPressed: {
-                        if (root.folderActive) {
-                            upRipple.pulse()
-                            root.goUp()
-                        }
-                    }
-                    Keys.onSpacePressed: {
-                        if (root.folderActive) {
-                            upRipple.pulse()
-                            root.goUp()
-                        }
-                    }
-
-                    MouseArea {
-                        id: upMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        enabled: root.folderActive
-                        onPressed: function (mouse) { upRipple.burst(mouse.x, mouse.y) }
-                        onReleased: upRipple.release()
-                        onCanceled: upRipple.release()
-                        onClicked: root.goUp()
-                    }
-
-                    ToolTip { text: qsTr("上一级") }
-                }
+            onBreadcrumbContextMenuRequested: function (x, y) {
+                root.openBreadcrumbBarMenu(x, y, false)
             }
-
-            Component {
-                id: refreshToolbarComponent
-                Rectangle {
-                    id: refreshToolbarButton
-                    width: Theme.toolbarButton
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    radius: width / 2
-                    color: root.folderActive && refreshMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    opacity: root.folderActive ? 1 : 0.34
-
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-
-                    InkRipple { id: refreshRipple; radius: Theme.toolbarButton / 2 }
-
-                    function trigger() {
-                        if (root.folderActive && root.activeTab !== null)
-                            root.activeTab.listing.reload()
-                        else if (root.trashActive)
-                            trashModel.refresh()
-                        else if (root.overviewActive)
-                            overviewModelInstance.refresh()
-                    }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: Theme.toolbarIcon
-                        height: Theme.toolbarIcon
-                        kind: "refresh"
-                        tint: refreshMouse.containsMouse && root.folderActive
-                            ? root.textColor : root.mutedColor
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("刷新")
-
-                    activeFocusOnTab: root.folderActive || activeFocus
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.accent
-                    Keys.onReturnPressed: {
-                        refreshRipple.pulse()
-                        trigger()
-                    }
-                    Keys.onSpacePressed: {
-                        refreshRipple.pulse()
-                        trigger()
-                    }
-
-                    MouseArea {
-                        id: refreshMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: function (mouse) { refreshRipple.burst(mouse.x, mouse.y) }
-                        onReleased: refreshRipple.release()
-                        onCanceled: refreshRipple.release()
-                        onClicked: refreshToolbarButton.trigger()
-                    }
-
-                    ToolTip { text: qsTr("刷新") }
-                }
+            onFilesDropped: function (paths, targetPath) {
+                root.dropFilesOnPath(paths, targetPath)
             }
-
-            // ── Search ────────────────────────────────────────────────────
-            Component {
-                id: searchToolbarComponent
-                Item {
-                    id: searchSlot
-
-                    height: Theme.toolbarButton
-                    width: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    visible: root.folderActive
-
-                    opacity: root.remoteLocation ? 0.35 : 1
-
-                    activeFocusOnTab: !root.remoteLocation || activeFocus
-                    Keys.onReturnPressed: {
-                        searchRipple.pulse()
-                        root.openSearch()
-                    }
-                    Keys.onSpacePressed: {
-                        searchRipple.pulse()
-                        root.openSearch()
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: width / 2
-                        color: root.searchOpen
-                            ? Theme.selection
-                            : (searchIconMouse.containsMouse ? Theme.hover : "transparent")
-                        border.width: searchSlot.activeFocus ? 2 : 0
-                        border.color: Theme.accent
-
-                        Behavior on color {
-                            enabled: Theme.motion
-                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                        }
-
-                        InkRipple { id: searchRipple; radius: Theme.toolbarButton / 2 }
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            width: Theme.toolbarIcon
-                            height: Theme.toolbarIcon
-                            kind: "search"
-                            tint: root.searchOpen ? Theme.selectionInk
-                                : (searchIconMouse.containsMouse && !root.remoteLocation
-                                    ? root.textColor : root.mutedColor)
-                        }
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("搜索")
-
-                        MouseArea {
-                            id: searchIconMouse
-                            anchors.fill: parent
-                            enabled: !root.remoteLocation
-                            hoverEnabled: true
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onPressed: function (mouse) { searchRipple.burst(mouse.x, mouse.y) }
-                            onReleased: searchRipple.release()
-                            onCanceled: searchRipple.release()
-                            onClicked: root.openSearch()
-                        }
-
-                        ToolTip { text: qsTr("搜索") }
-                    }
-                }
-            }
-
-            // ── Trash ─────────────────────────────────────────────────────
-            // Emptying the bin is a text action that only exists here, and only
-            // while there is something to empty. The hover is the only place it
-            // turns dangerous.
-            Component {
-                id: trashToolbarComponent
-                Rectangle {
-                    id: trashClear
-                    // Longer translations (e.g. "Очистить", "空にする") widen
-                    // this text action instead of overflowing a fixed 44 dp.
-                    width: visible ? Math.max(48, trashClearLabel.implicitWidth + 24) : 0
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    radius: height / 2
-                    visible: root.trashActive && trashModel.count > 0
-                    color: trashClearMouse.containsMouse ? Theme.hover : "transparent"
-
-                    Text {
-                        id: trashClearLabel
-                        anchors.centerIn: parent
-                        text: qsTr("清空")
-                        color: trashClearMouse.containsMouse ? Theme.danger : root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("清空回收站")
-
-                    activeFocusOnTab: trashClear.visible || trashClear.activeFocus
-                    border.width: trashClear.activeFocus ? 2 : 0
-                    border.color: Theme.accent
-                    Keys.onReturnPressed: root.requestEmptyTrash()
-                    Keys.onSpacePressed: root.requestEmptyTrash()
-
-                    ToolTip { text: qsTr("清空回收站…") }
-
-                    MouseArea {
-                        id: trashClearMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.requestEmptyTrash()
-                    }
-                }
-            }
-
-            // ── View ──────────────────────────────────────────────────────
-            // An M3 Expressive connected button group switches the view
-            // directly (list / grid / column), the way Finder and Files put a
-            // segmented view switcher in the toolbar; the trailing chevron
-            // opens the full display menu (sort, group, density, columns).
-            Component {
-                id: viewToolbarComponent
-                Item {
-                    id: viewSlot
-                    width: viewGroup.implicitWidth + 24
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-                    visible: root.folderActive
-
-                    ButtonGroup {
-                        id: viewGroup
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        segmentHeight: Theme.toolbarButton
-                        iconEdge: 18
-                        model: [
-                            { id: "list", glyph: "list", tip: qsTr("列表视图") },
-                            { id: "grid", glyph: "grid", tip: qsTr("网格视图") },
-                            { id: "column", glyph: "column", tip: qsTr("分栏视图") }
-                        ]
-                        currentId: ExplorerPrefs.viewMode
-                        onSelected: function (id) { ExplorerPrefs.setString("viewMode", id) }
-                    }
-
-                    Item {
-                        id: viewMenuButton
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 24
-                        height: Theme.toolbarButton
-
-                        activeFocusOnTab: root.folderActive || activeFocus
-                        Keys.onReturnPressed: root.openDisplayMenu()
-                        Keys.onSpacePressed: root.openDisplayMenu()
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: width / 2
-                            color: viewMenuMouse.containsMouse || displayMenu.shown
-                                ? Theme.hover : "transparent"
-                            border.width: viewMenuButton.activeFocus ? 2 : 0
-                            border.color: Theme.accent
-
-                            Glyph {
-                                anchors.centerIn: parent
-                                width: 11
-                                height: 11
-                                kind: "chevronDown"
-                                tint: viewMenuMouse.containsMouse || displayMenu.shown
-                                    ? root.textColor : root.mutedColor
-                            }
-                        }
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("显示菜单")
-                        Accessible.onPressAction: root.openDisplayMenu()
-
-                        MouseArea {
-                            id: viewMenuMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.openDisplayMenu()
-                        }
-
-                        ToolTip { text: qsTr("排序、分组与密度") }
-                    }
-                }
-            }
-
-            // ── More ──────────────────────────────────────────────────────
-            // Refresh, the visibility toggles, filters and settings live here
-            // now that the sidebar gives up its hamburger and the status bar
-            // gives up its settings text.
-            Component {
-                id: moreToolbarComponent
-                Item {
-                    id: moreSlot
-                    width: Theme.toolbarButton
-                    height: Theme.toolbarButton
-                    implicitWidth: width
-                    implicitHeight: height
-
-                    activeFocusOnTab: true
-                    Keys.onReturnPressed: {
-                        moreRipple.pulse()
-                        moreSlot.openMenu()
-                    }
-                    Keys.onSpacePressed: {
-                        moreRipple.pulse()
-                        moreSlot.openMenu()
-                    }
-
-                    function openMenu() {
-                        root.openMoreMenu()
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: width / 2
-                        color: moreMouse.containsMouse || moreMenu.shown
-                            ? Theme.hover : "transparent"
-                        border.width: moreSlot.activeFocus ? 2 : 0
-                        border.color: Theme.accent
-
-                        Behavior on color {
-                            enabled: Theme.motion
-                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                        }
-
-                        InkRipple { id: moreRipple; radius: Theme.toolbarButton / 2 }
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            width: Theme.toolbarIcon
-                            height: Theme.toolbarIcon
-                            kind: "more"
-                            tint: moreMouse.containsMouse || moreMenu.shown
-                                ? root.textColor : root.mutedColor
-                        }
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("更多")
-                    Accessible.onPressAction: moreSlot.openMenu()
-
-                    MouseArea {
-                        id: moreMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: function (mouse) { moreRipple.burst(mouse.x, mouse.y) }
-                        onReleased: moreRipple.release()
-                        onCanceled: moreRipple.release()
-                        onClicked: moreSlot.openMenu()
-                    }
-
-                    ToolTip { text: qsTr("更多") }
-                }
-            }
-
-            component ToolbarExtraButton: Item {
-                id: extraBtn
-                property string glyph: "folder"
-                property string tip: ""
-                property bool active: false
-                property bool available: true
-                /// Whether the action belongs on the bar for this surface.
-                /// `visible` is not enough: a narrow window or open search
-                /// hides the Loader, and that hides the child item's
-                /// `visible` too, while the overflow menu still needs to
-                /// know which folded actions exist.
-                property bool present: true
-                signal triggered()
-
-                visible: present
-                width: visible ? Theme.toolbarButton : 0
-                height: Theme.toolbarButton
-                implicitWidth: width
-                implicitHeight: height
-                opacity: available ? 1 : 0.42
-                activeFocusOnTab: visible && available
-                Keys.onReturnPressed: if (available) { extraRipple.pulse(); triggered() }
-                Keys.onSpacePressed: if (available) { extraRipple.pulse(); triggered() }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: extraBtn.tip
-                Accessible.checkable: true
-                Accessible.checked: extraBtn.active
-                Accessible.onPressAction: if (extraBtn.available) extraBtn.triggered()
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: width / 2
-                    color: extraBtn.active
-                        ? Theme.accentSoft
-                        : (extraMouse.containsMouse && extraBtn.available ? Theme.hover : "transparent")
-                    border.width: extraBtn.activeFocus ? 2 : 0
-                    border.color: Theme.accent
-
-                    InkRipple { id: extraRipple; radius: Theme.toolbarButton / 2 }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: Theme.toolbarIcon
-                        height: Theme.toolbarIcon
-                        kind: extraBtn.glyph
-                        tint: extraBtn.active ? Theme.accent : root.mutedColor
-                    }
-                }
-
-                MouseArea {
-                    id: extraMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: extraBtn.available
-                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onPressed: function (mouse) { extraRipple.burst(mouse.x, mouse.y) }
-                    onReleased: extraRipple.release()
-                    onCanceled: extraRipple.release()
-                    onClicked: extraBtn.triggered()
-                }
-
-                ToolTip { text: extraBtn.tip }
-            }
-
-            Component {
-                id: newFolderToolbarComponent
-                ToolbarExtraButton {
-                    present: root.folderActive && !root.remoteLocation
-                    glyph: "plus"
-                    tip: qsTr("新建文件夹")
-                    onTriggered: root.promptCreateIn(root.activePath, true)
-                }
-            }
-
-            Component {
-                id: splitToolbarComponent
-                ToolbarExtraButton {
-                    present: root.folderActive
-                    glyph: "split"
-                    tip: qsTr("分栏")
-                    active: ExplorerPrefs.splitEnabled
-                    onTriggered: ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
-                }
-            }
-
-            Component {
-                id: terminalToolbarComponent
-                ToolbarExtraButton {
-                    present: root.folderActive && !root.remoteLocation
-                    glyph: "terminal"
-                    tip: qsTr("终端")
-                    active: root.terminalActive
-                    onTriggered: root.toggleTerminal()
-                }
-            }
-
-            Component {
-                id: copyPathToolbarComponent
-                ToolbarExtraButton {
-                    present: root.folderActive && root.activePath !== ""
-                    glyph: "copy"
-                    tip: qsTr("复制当前路径")
-                    onTriggered: {
-                        if (Workspace.copyText(root.activePath))
-                            toast.show(qsTr("已复制路径"), false)
-                    }
-                }
-            }
-
-            Component {
-                id: hiddenToolbarComponent
-                ToolbarExtraButton {
-                    present: root.folderActive
-                    glyph: "eye"
-                    tip: qsTr("显示隐藏文件")
-                    active: ExplorerPrefs.showHiddenFiles
-                    onTriggered: ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
-                }
-            }
-
-            // Narrow-window (< 840 dp) sidebar drawer trigger: gives a clear
-            // top-left affordance whenever the docked rail auto-collapses.
-            M3Button {
-                id: narrowSidebarBtn
-                anchors.left: parent.left
-                anchors.leftMargin: 6
-                anchors.verticalCenter: parent.verticalCenter
-                visible: root.narrowWindow && !root.settingsActive
-                variant: root.sidebarShown ? "tonal" : "icon"
-                size: "lg"
-                glyph: "panel"
-                tip: root.sidebarShown ? qsTr("收起侧栏") : qsTr("展开侧栏")
-                onClicked: root.toggleSidebar()
-            }
-
-            Row {
-                id: leadingToolbar
-                anchors.left: narrowSidebarBtn.visible ? narrowSidebarBtn.right : parent.left
-                anchors.leftMargin: narrowSidebarBtn.visible ? 2 : 8
-                anchors.verticalCenter: parent.verticalCenter
-                // A positioner does not take its implicit width as `width`;
-                // the path field anchors to this row's right edge.
-                width: implicitWidth
-                spacing: 2
-
-                Repeater {
-                    id: leadingToolbarRepeater
-                    model: root.toolbarLeadingItems
-                    delegate: Loader {
-                        id: leadingToolbarLoader
-                        required property int index
-                        required property string modelData
-                        sourceComponent: pathBar.toolbarComponent(modelData)
-
-                        DragHandler {
-                            target: null
-                            xAxis.enabled: true
-                            yAxis.enabled: false
-                            property real pressX: 0
-                            onActiveChanged: {
-                                if (active) {
-                                    pressX = centroid.scenePosition.x
-                                } else {
-                                    root.finishToolbarDrag("leading",
-                                                           leadingToolbarLoader.index,
-                                                           pressX + activeTranslation.x)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Item {
-                id: navSeparator
-                anchors.left: leadingToolbar.right
-                anchors.leftMargin: 0
-                anchors.verticalCenter: parent.verticalCenter
-                width: 0
-                height: 16
-                visible: false
-            }
-
-            Item {
-                id: pathField
-                anchors.left: navSeparator.right
-                anchors.leftMargin: 6
-                anchors.right: toolbarRightCluster.left
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                // Chrome Desktop Omnibox pill height.
-                height: Theme.locationBarHeight
-
-                // One Chrome-style capsule Omnibox, three modes + surface state.
-                Locator {
-                    id: locator
-                    anchors.fill: parent
-                    compactTrail: root.narrowWindow
-                    mode: !root.folderActive ? "surface"
-                        : (root.searchOpen ? "search"
-                            : (root.pathEditing ? "address" : "breadcrumb"))
-                    interactive: root.folderActive
-                    surfaceTitle: root.surfaceTitle
-                    surfaceGlyph: root.settingsActive ? "gear"
-                        : (root.trashActive ? "trash" : "home")
-                    isRemote: root.remoteLocation
-                    isFavorite: root.currentFavorite
-                    names: root.activeTab !== null
-                        ? root.activeTab.listing.breadcrumbNames : []
-                    paths: root.activeTab !== null
-                        ? root.activeTab.listing.breadcrumbPaths : []
-                    dark: root.dark
-                    accent: root.accent
-                    textColor: root.textColor
-                    mutedColor: root.mutedColor
-                    paneFocused: root.splitActive && !root.splitFocused
-                    addressPath: root.activePath
-                    searchMode: root.searchMode
-                    searchBusy: root.searchBusy
-                    searchText: root.searchQuery
-                    expandedPath: (menu.shown && root.contextKind === "breadcrumb"
-                        && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
-
-                    onCrumbActivated: function (path) {
-                        root.navigate(path)
-                    }
-                    onAncestorsRequested: function (x, y, names, paths) {
-                        root.openBreadcrumbMenu(x, y, names, paths, false)
-                    }
-                    onChildrenRequested: function (x, y, path) {
-                        root.openCrumbChildrenMenu(x, y, path, false)
-                    }
-                    onFilesDropped: function (paths, path) {
-                        root.dropFilesOnPath(paths, path)
-                    }
-                    onContextMenuRequested: function (x, y) {
-                        root.openBreadcrumbBarMenu(x, y, false)
-                    }
-                    onAddressRequested: root.beginPathEditing()
-                    onAddressAccepted: function (path) {
-                        root.navigate(path)
-                    }
-                    onAddressCanceled: root.pathEditing = false
-                    onSearchEdited: function (value) {
-                        root.acceptSearchText(value)
-                    }
-                    onSearchCleared: root.acceptSearchText("")
-                    onSearchDismissed: root.closeSearch()
-                    onModeRequested: function (mode) { root.setSearchMode(mode) }
-                    onFavoriteToggled: {
-                        if (root.folderActive && root.activePath !== "")
-                            Workspace.toggleFavorite(root.activePath)
-                    }
-                    onCopyPathRequested: {
-                        if (root.folderActive && root.activePath !== "" && Workspace.copyText(root.activePath))
-                            toast.show(qsTr("已复制路径"), false)
-                    }
-                }
-            }
-
-            // The trailing actions are the same model as the leading ones,
-            // mirrored on the other side of the address bar. The address field
-            // is measured against this box, so the box — not the row — is what
-            // moves: opening search, or a narrow window, folds the extras into
-            // "更多" and the field takes the room they used (§A3, §B1).
-            // Right-side toolbar cluster: primary "新建" split button and the
-            // customizable trailing actions (which already own the view mode
-            // switcher + display menu chevron). Secondary chrome yields while
-            // searching so the Omnibox capsule expands smoothly across the bar.
-            Row {
-                id: toolbarRightCluster
-
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.space100
-
-                M3SplitButton {
-                    id: newSplitButton
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.folderActive && !root.remoteLocation && !root.searchOpen
-                    compact: root.narrowWindow
-                    menuOpen: newMenu.shown
-                    tone: "filled"
-                    onPrimaryClicked: root.promptCreateIn(root.activePath, true)
-                    onMenuRequested: function (x, y) { root.openNewMenu(x, y) }
-                }
-
-                Item {
-                    id: trailingToolbar
-
-                    readonly property real targetWidth: trailingRow.implicitWidth
-                    /// The width the box last left, so the next change knows how far
-                    /// it travels (§B2). It only moves when the target does, which
-                    /// keeps the duration stable while the animation runs.
-                    property real settledWidth: 0
-
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: trailingToolbar.targetWidth
-                    height: trailingRow.implicitHeight
-
-                    onTargetWidthChanged: trailingToolbar.settledWidth = trailingToolbar.width
-
-                    Behavior on width {
-                        enabled: Theme.motion
-                        NumberAnimation {
-                            duration: Theme.motionFor(
-                                Math.abs(trailingToolbar.targetWidth
-                                         - trailingToolbar.settledWidth),
-                                trailingToolbar.targetWidth)
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-
-                    Row {
-                        id: trailingRow
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: implicitWidth
-                        spacing: 2
-
-                        Repeater {
-                            id: extraToolbarRepeater
-                            model: root.toolbarExtraItems
-                            delegate: Loader {
-                                required property string modelData
-                                sourceComponent: pathBar.toolbarComponent(modelData)
-                                visible: !root.searchOpen && !root.narrowWindow
-                            }
-                        }
-
-                        Repeater {
-                            id: trailingToolbarRepeater
-                            model: root.toolbarTrailingItems
-                            delegate: Loader {
-                                id: trailingToolbarLoader
-                                required property int index
-                                required property string modelData
-                                sourceComponent: pathBar.toolbarComponent(modelData)
-
-                                DragHandler {
-                                    target: null
-                                    xAxis.enabled: true
-                                    yAxis.enabled: false
-                                    property real pressX: 0
-                                    onActiveChanged: {
-                                        if (active) {
-                                            pressX = centroid.scenePosition.x
-                                        } else {
-                                            root.finishToolbarDrag("trailing",
-                                                                   trailingToolbarLoader.index,
-                                                                   pressX + activeTranslation.x)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            onAddressRequested: root.beginPathEditing()
+            onAddressCanceled: root.pathEditing = false
+            onSearchEdited: function (value) { root.acceptSearchText(value) }
+            onSearchModeRequested: function (mode) { root.setSearchMode(mode) }
         }
 
         // ── Search filters ────────────────────────────────────────────
@@ -6746,160 +5878,14 @@ Window {
                     width: parent.width
                     height: parent.height - terminalHost.height
 
-                    Rectangle {
+                    ShellCompareBanner {
                         id: compareBanner
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        height: visible ? 38 : 0
                         visible: root.splitActive && CompareBridge.active
-                        color: Theme.surface
-                        z: 22
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: Theme.ruleWidth(Screen.devicePixelRatio)
-                            color: root.hairline
-                        }
-
-                        Row {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 12
-                            anchors.right: compareControls.left
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: parent.height
-                            spacing: 8
-                            Accessible.ignored: true
-
-                            Rectangle {
-                                width: 7
-                                height: 7
-                                radius: 3.5
-                                y: Math.round((parent.height - height) / 2)
-                                color: CompareBridge.busy ? Theme.accent
-                                    : (CompareBridge.error !== "" ? Theme.danger
-                                        : (CompareBridge.totalDiffs > 0 ? Theme.warning : Theme.success))
-                            }
-
-                            Text {
-                                width: Math.max(0, parent.width - 15)
-                                y: Math.round((parent.height - height) / 2)
-                                text: CompareBridge.error !== ""
-                                    ? Localize.message(CompareBridge.error)
-                                    : (CompareBridge.busy
-                                        ? qsTr("正在对比目录…")
-                                        : (CompareBridge.totalDiffs === 0
-                                            ? qsTr("两栏目录完全一致")
-                                            : Localize.message(CompareBridge.summaryText)))
-                                color: CompareBridge.error !== "" ? Theme.danger : Theme.ink
-                                font.family: Theme.uiFamily
-                                font.pixelSize: Theme.typeCaption
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        Row {
-                            id: compareControls
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 26
-                            spacing: 6
-                            Accessible.ignored: true
-
-                            M3Chip {
-                                anchors.verticalCenter: parent.verticalCenter
-                                pill: true
-                                label: qsTr("只看差异")
-                                active: CompareBridge.diffOnly
-                                tip: qsTr("只看差异")
-                                onClicked: CompareBridge.setDiffOnly(!CompareBridge.diffOnly)
-                            }
-
-                            M3Chip {
-                                anchors.verticalCenter: parent.verticalCenter
-                                pill: true
-                                label: qsTr("SHA-256 校验")
-                                active: CompareBridge.checkHashes
-                                tip: qsTr("切换 SHA-256 内容哈希校验")
-                                onClicked: {
-                                    CompareBridge.setCheckHashes(!CompareBridge.checkHashes)
-                                    root.refreshCompareIfActive(true)
-                                }
-                            }
-
-                            M3Button {
-                                anchors.verticalCenter: parent.verticalCenter
-                                size: "sm"
-                                variant: "outlined"
-                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                label: qsTr("左 → 右")
-                                tip: qsTr("同步左栏差异到右栏")
-                                Accessible.name: qsTr("同步左栏差异到右栏")
-                                onClicked: CompareBridge.requestSyncPlan("leftToRight")
-                            }
-
-                            M3Button {
-                                anchors.verticalCenter: parent.verticalCenter
-                                size: "sm"
-                                variant: "outlined"
-                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                label: qsTr("右 → 左")
-                                tip: qsTr("同步右栏差异到左栏")
-                                Accessible.name: qsTr("同步右栏差异到左栏")
-                                onClicked: CompareBridge.requestSyncPlan("rightToLeft")
-                            }
-
-                            M3Button {
-                                anchors.verticalCenter: parent.verticalCenter
-                                size: "sm"
-                                variant: "tonal"
-                                enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                label: qsTr("双向同步")
-                                tip: qsTr("双向同步较新与缺失文件")
-                                Accessible.name: qsTr("双向同步较新与缺失文件")
-                                onClicked: CompareBridge.requestSyncPlan("bidirectional")
-                            }
-
-                            Rectangle {
-                                id: closeCompareBtn
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 26
-                                height: 26
-                                radius: Theme.radiusFull
-                                color: closeCompareMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
-                                border.width: activeFocus ? 2 : 0
-                                border.color: Theme.primary
-                                activeFocusOnTab: compareBanner.visible
-                                Keys.onReturnPressed: CompareBridge.clear()
-                                Keys.onSpacePressed: CompareBridge.clear()
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("关闭目录对比")
-                                Accessible.onPressAction: CompareBridge.clear()
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: "close"
-                                    width: 12
-                                    height: 12
-                                    tint: Theme.inkSecondary
-                                }
-
-                                ToolTip { text: qsTr("关闭目录对比") }
-
-                                MouseArea {
-                                    id: closeCompareMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: CompareBridge.clear()
-                                }
-                            }
-                        }
+                        hairline: root.hairline
+                        onRefreshCompareRequested: root.refreshCompareIfActive(true)
                     }
 
                     // Mirrors the right split pane's header height while
@@ -7978,138 +6964,31 @@ Window {
             /// window (~96 ms per window in the qmlprofiler trace). Calls that
             /// arrive while it is hidden — clearing the selection on every
             /// navigation — are kept and replayed when it loads.
-            Item {
+            ShellInspector {
                 id: inspector
-
-                readonly property bool wanted: root.inspectorVisible
+                wanted: root.inspectorVisible
                     && (root.folderActive || root.trashActive)
                     && root.width >= Theme.bpExpanded
-                readonly property int targetWidth: Math.min(ExplorerPrefs.previewWidth,
-                    Math.max(260, parent.width * 0.5))
-                /// §B2: like the sidebar, the pane's show and hide travel its
-                /// own width; the drag handle never touches this factor.
-                property real reveal: inspector.wanted ? 1 : 0
-                width: Math.round(inspector.targetWidth * inspector.reveal)
-                height: parent.height
-                visible: width > 0
-
-                Behavior on reveal {
-                    enabled: Theme.motion
-                    NumberAnimation {
-                        duration: Theme.motionFor(inspector.targetWidth,
-                                                  inspector.targetWidth)
-                        easing.type: Easing.OutCubic
-                    }
+                maxWidth: parent.width * 0.5
+                dark: root.dark
+                accent: root.accent
+                inTrash: root.trashActive
+                occluded: root.modalOpen
+                listing: root.activeTab !== null ? root.activeTab.listing : null
+                trashCount: trashModel.count
+                onCloseRequested: {
+                    root.inspectorVisible = false
+                    root.inspectorUserClosed = true
+                    if (root.trashActive)
+                        trashView.takeFocus()
+                    else
+                        fileList.takeFocus()
                 }
-
-                property bool onceShown: false
-                property list<string> pendingPaths: []
-                property string pendingBreakdown: ""
-                property list<string> pendingNeighbors: []
-                property var pendingTrash: null
-                /// What the shell reads to ask what the pane is showing.
-                readonly property list<string> paths: pendingPaths
-
-                onVisibleChanged: if (visible)
-                    onceShown = true
-                Component.onCompleted: if (visible)
-                    onceShown = true
-
-                function samePathList(left, right): bool {
-                    if (left.length !== right.length)
-                        return false
-                    for (let index = 0; index < left.length; index += 1) {
-                        if (String(left[index]) !== String(right[index]))
-                            return false
-                    }
-                    return true
+                onOpenRequested: function (path, isDir) {
+                    root.acceptPreview(path, isDir)
                 }
-
-                function showPaths(next, breakdownJson, neighborPaths) {
-                    const nextPaths = next || []
-                    const nextBreakdown = breakdownJson !== undefined ? breakdownJson : ""
-                    const nextNeighbors = neighborPaths || []
-                    if (inspector.pendingTrash === null
-                            && samePathList(inspector.pendingPaths, nextPaths)
-                            && inspector.pendingBreakdown === nextBreakdown
-                            && samePathList(inspector.pendingNeighbors, nextNeighbors))
-                        return
-                    inspector.pendingPaths = nextPaths.slice()
-                    inspector.pendingBreakdown = nextBreakdown
-                    inspector.pendingNeighbors = nextNeighbors.slice()
-                    inspector.pendingTrash = null
-                    if (loader.item !== null) {
-                        // qmllint disable missing-property
-                        loader.item.showPaths(inspector.pendingPaths,
-                                              inspector.pendingBreakdown,
-                                              inspector.pendingNeighbors)
-                        // qmllint enable missing-property
-                    }
-                }
-
-                function showTrash(item) {
-                    inspector.pendingPaths = []
-                    inspector.pendingBreakdown = ""
-                    inspector.pendingNeighbors = []
-                    inspector.pendingTrash =
-                        item && item.name !== undefined && item.name !== "" ? item : null
-                    if (loader.item !== null) {
-                        // qmllint disable missing-property
-                        loader.item.showTrash(inspector.pendingTrash)
-                        // qmllint enable missing-property
-                    }
-                }
-
-                function takeFocus() {
-                    if (loader.item !== null) {
-                        // qmllint disable missing-property
-                        loader.item.takeFocus()
-                        // qmllint enable missing-property
-                    }
-                }
-
-                Loader {
-                    id: loader
-
-                    anchors.fill: parent
-                    active: inspector.onceShown
-                    sourceComponent: Component {
-                        Inspector {
-                            anchors.fill: parent
-                            dark: root.dark
-                            accent: root.accent
-                            inTrash: root.trashActive
-                            occluded: root.modalOpen
-                            listing: root.activeTab !== null ? root.activeTab.listing : null
-                            trashCount: trashModel.count
-
-                            onCloseRequested: {
-                                root.inspectorVisible = false
-                                root.inspectorUserClosed = true
-                                if (root.trashActive)
-                                    trashView.takeFocus()
-                                else
-                                    fileList.takeFocus()
-                            }
-                            onOpenRequested: function (path, isDir) {
-                                root.acceptPreview(path, isDir)
-                            }
-                            onPropertiesRequested: function (path) {
-                                root.openProperties(path)
-                            }
-                        }
-                    }
-
-                    onLoaded: {
-                        // qmllint disable missing-property
-                        if (inspector.pendingTrash !== null)
-                            item.showTrash(inspector.pendingTrash)
-                        else
-                            item.showPaths(inspector.pendingPaths,
-                                           inspector.pendingBreakdown,
-                                           inspector.pendingNeighbors)
-                        // qmllint enable missing-property
-                    }
+                onPropertiesRequested: function (path) {
+                    root.openProperties(path)
                 }
             }
             }
@@ -8245,696 +7124,69 @@ Window {
             }
         }
 
-        Rectangle {
+        ShellStatusBar {
             id: statusBar
             width: parent.width
-            // Persistent status strip: selection actions now float above the
-            // listing in `FloatingActionBar`, so counts, Git status, filters,
-            // transfers and pane switches remain visible at all times.
-            height: Theme.shellStatus
-            clip: true
-            enabled: true
-            Accessible.ignored: false
-            color: root.chromeColor
-
-            // A hairline instead of a colour step: the strip is the same surface
-            // as the path bar above, and two shades of chrome would read as a
-            // third region rather than as the bottom of the window.
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                color: Theme.hairline
+            chromeColor: root.chromeColor
+            windowWidth: root.width
+            taskCardShown: taskProgressCard.shown
+            taskCardCollapsed: taskProgressCard.userCollapsed
+            statusCenterShown: statusCenter.shown
+            gitPanelShown: gitPanel.shown
+            gitVisible: root.gitVisible
+            gitBranch: root.gitListing !== null ? root.gitListing.gitBranch : ""
+            gitDetached: root.gitListing !== null && root.gitListing.gitDetached
+            folderActive: root.folderActive
+            trashActive: root.trashActive
+            filterActive: filterMenu.active
+            flattenActive: root.flattenActive
+            remoteLocation: root.remoteLocation
+            inspectorVisible: root.inspectorVisible
+            terminalActive: root.terminalActive
+            statusLabel: {
+                if (root.activeTab === null)
+                    return ""
+                if (Workspace.operationActive
+                        && (Workspace.progressTitle !== "" || Workspace.progressLabel !== ""))
+                    return root.operationProgressText()
+                if (root.overviewActive)
+                    return overviewModelInstance.projectBusy
+                        ? qsTr("查找项目…")
+                        : (overviewModelInstance.loaded
+                            ? overviewModelInstance.count + qsTr(" 个入口")
+                            : qsTr("读取概览…"))
+                if (root.trashActive) {
+                    const bin = trashModel.loaded
+                        ? root.localizeBackend(trashModel.status)
+                        : qsTr("读取回收站…")
+                    if (trashView.selectionCount > 0)
+                        return bin + " · " + qsTr("已选 %n 项", "", trashView.selectionCount)
+                    return bin
+                }
+                if (root.settingsActive)
+                    return qsTr("更改会立即生效")
+                if (root.searchActive) {
+                    const search = root.searchMode === "content"
+                        ? root.activeTab.contentSearch : root.activeTab.nameSearch
+                    if (search.busy)
+                        return root.searchMode === "content" ? qsTr("搜索文件内容…") : qsTr("搜索中…")
+                    return search.status !== ""
+                        ? root.localizeBackend(search.status) : qsTr("没有匹配项")
+                }
+                const listing = root.actionList !== null
+                    ? root.actionList.activeModel() : root.activeTab.listing
+                return root.listingSummary(listing)
             }
-
-            /// The shared operation's bar. Everything the shell runs that is not
-            /// a transfer — a delete, a trash purge, an extraction, a size walk —
-            /// reports into `progressDone` / `progressTotal`, and until now only
-            /// its caption reached the strip: a purge said what it was doing but
-            /// never how much was left. The bottom edge is the track, so the bar
-            /// takes no horizontal room and cannot push the transfer chip or the
-            /// pane switches aside on a narrow window.
-            M3Progress {
-                id: operationLine
-
-                /// Held back for a blink, the same rule the listing's loading
-                /// line follows: a rename or a single-file delete finishes
-                /// inside it and must not flash a bar. Shown only when the
-                /// floating `TaskProgressCard` is collapsed or not yet shown.
-                property bool armed: false
-                readonly property real total: Workspace.progressTotal
-                readonly property real done: Workspace.progressDone
-                /// No total yet — the operation is still working out how much
-                /// work there is (a trash purge lists the bin first) — so the
-                /// segment sweeps instead of sitting at zero.
-                readonly property bool pending: operationLine.total <= 0
-
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 6
-                visible: (operationLine.armed || taskProgressCard.userCollapsed)
-                    && Workspace.operationActive && !taskProgressCard.shown
-                thickness: 2.5
-                wavy: true
-                animateWave: operationLine.visible
-                value: operationLine.pending ? 0
-                    : Math.max(0, Math.min(1, operationLine.done / operationLine.total))
-                indeterminate: operationLine.pending
-                z: 5
-
-                Timer {
-                    repeat: false
-                    interval: 220
-                    running: Workspace.operationActive && !taskProgressCard.shown
-                    onTriggered: operationLine.armed = true
-                }
-
-                Connections {
-                    target: Workspace
-
-                    function onOperationActiveChanged() {
-                        if (!Workspace.operationActive)
-                            operationLine.armed = false
-                    }
-                }
-            }
-
-            // ── Left: what the listing holds ──────────────────────────────
-            Text {
-                id: statusText
-                x: 12
-                anchors.verticalCenter: parent.verticalCenter
-                text: {
-                    if (root.activeTab === null)
-                        return ""
-                    // A command the shell is running outranks whatever the page
-                    // would otherwise say, so it is asked here rather than at the
-                    // end: the per-surface summaries below return early, which is
-                    // why a purge started from the bin used to leave the bin's own
-                    // line on the strip while its entries were counted down.
-                    if (Workspace.operationActive
-                            && (Workspace.progressTitle !== "" || Workspace.progressLabel !== ""))
-                        return root.operationProgressText()
-                    if (root.overviewActive)
-                        return overviewModelInstance.projectBusy
-                            ? qsTr("查找项目…")
-                            : (overviewModelInstance.loaded
-                                ? overviewModelInstance.count + qsTr(" 个入口")
-                                : qsTr("读取概览…"))
-                    if (root.trashActive) {
-                        const bin = trashModel.loaded
-                            ? root.localizeBackend(trashModel.status)
-                            : qsTr("读取回收站…")
-                        if (trashView.selectionCount > 0)
-                            return bin + " · " + qsTr("已选 %n 项", "", trashView.selectionCount)
-                        return bin
-                    }
-                    if (root.settingsActive)
-                        return qsTr("更改会立即生效")
-                    if (root.searchActive) {
-                        const search = root.searchMode === "content"
-                            ? root.activeTab.contentSearch : root.activeTab.nameSearch
-                        if (search.busy)
-                            return root.searchMode === "content" ? qsTr("搜索文件内容…") : qsTr("搜索中…")
-                        return search.status !== ""
-                            ? root.localizeBackend(search.status) : qsTr("没有匹配项")
-                    }
-                    const listing = root.actionList !== null
-                        ? root.actionList.activeModel() : root.activeTab.listing
-                    const base = root.listingSummary(listing)
-                    return base
-                }
-                color: Theme.inkSecondary
-                font.family: Theme.uiFamily
-                font.pixelSize: Theme.typeCaption
-                font.features: { "tnum": 1 }
-                elide: Text.ElideRight
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
-                width: Math.min(implicitWidth,
-                    Math.max(0, statusRight.x - x - 12))
-            }
-
-            // Restore chip when the user collapsed the floating progress card
-            // during a non-transfer operation (emptying Trash, delete, etc.).
-            Rectangle {
-                id: operationChip
-                anchors.left: statusText.right
-                anchors.leftMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                visible: Workspace.operationActive && taskProgressCard.userCollapsed
-                width: opChipRow.implicitWidth + 16
-                height: Theme.controlSm
-                radius: opChipMouse.pressed ? Theme.radiusButtonPress : height / 2
-                color: opChipMouse.pressed ? Theme.accentSoftStrong
-                    : (opChipMouse.containsMouse ? Theme.secondaryContainer : Theme.surfaceContainer)
-                border.width: operationChip.activeFocus ? 2 : 1
-                border.color: operationChip.activeFocus ? Theme.accent : Theme.outlineVariant
-
-                Behavior on color {
-                    enabled: Theme.motion
-                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                }
-                Behavior on radius {
-                    enabled: Theme.motion
-                    SpringAnimation {
-                        spring: Theme.springSpatialFast
-                        damping: Theme.dampSpatialFast
-                        epsilon: 0.25
-                    }
-                }
-
-                InkRipple { id: opChipRipple; radius: operationChip.radius }
-
-                activeFocusOnTab: operationChip.visible || operationChip.activeFocus
-                Keys.onReturnPressed: { opChipRipple.pulse(); taskProgressCard.expand() }
-                Keys.onEnterPressed: { opChipRipple.pulse(); taskProgressCard.expand() }
-                Keys.onSpacePressed: { opChipRipple.pulse(); taskProgressCard.expand() }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("展开任务进度卡片")
-                Accessible.onPressAction: taskProgressCard.expand()
-
-                Row {
-                    id: opChipRow
-                    anchors.centerIn: parent
-                    spacing: 6
-
-                    M3Loader {
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: Workspace.progressTotal <= 0
-                        width: 13
-                        height: 13
-                        color: opChipMouse.containsMouse
-                            ? Theme.inkOnSecondaryContainer : Theme.accent
-                        running: operationChip.visible && Workspace.progressTotal <= 0
-                    }
-
-                    M3Progress {
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: Workspace.progressTotal > 0
-                        width: 36
-                        height: 8
-                        thickness: 2
-                        wavy: true
-                        animateWave: operationChip.visible && Workspace.progressTotal > 0
-                        value: Workspace.progressTotal > 0
-                            ? Math.max(0, Math.min(1, Workspace.progressDone / Workspace.progressTotal))
-                            : 0
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("任务进度")
-                        color: opChipMouse.containsMouse
-                            ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
-                        font.pixelSize: Theme.typeMicro
-                        font.weight: Theme.weightStrong
-                        textFormat: Text.PlainText
-                    }
-                }
-
-                ToolTip { text: qsTr("展开任务进度") }
-
-                MouseArea {
-                    id: opChipMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onPressed: function (mouse) { opChipRipple.burst(mouse.x, mouse.y) }
-                    onReleased: opChipRipple.release()
-                    onCanceled: opChipRipple.release()
-                    onClicked: taskProgressCard.expand()
-                }
-            }
-
-            /// What is on the clipboard, while something is. The in-app
-            /// clipboard outlives the menu that filled it, so the footer is the
-            /// only place that says a paste is still possible — and, per
-            /// §10.5, the place to clear it.
-            Rectangle {
-                id: clipboardChip
-                anchors.left: operationChip.visible ? operationChip.right : statusText.right
-                anchors.leftMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                visible: Workspace.clipboardMode !== "" && root.width > 900
-                width: clipboardRow.implicitWidth + 16
-                height: Theme.controlSm
-                radius: clipboardMouse.pressed ? Theme.radiusButtonPress : height / 2
-                color: clipboardMouse.pressed ? Theme.accentSoftStrong
-                    : (clipboardMouse.containsMouse ? Theme.accentSoft : Theme.secondaryContainer)
-                border.width: clipboardChip.activeFocus ? 2 : 0
-                border.color: Theme.accent
-
-                Behavior on color {
-                    enabled: Theme.motion
-                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                }
-                Behavior on radius {
-                    enabled: Theme.motion
-                    SpringAnimation {
-                        spring: Theme.springSpatialFast
-                        damping: Theme.dampSpatialFast
-                        epsilon: 0.25
-                    }
-                }
-
-                InkRipple { id: clipboardRipple; radius: clipboardChip.radius }
-
-                activeFocusOnTab: clipboardChip.visible || clipboardChip.activeFocus
-                Keys.onReturnPressed: { clipboardRipple.pulse(); root.clearClipboard() }
-                Keys.onEnterPressed: { clipboardRipple.pulse(); root.clearClipboard() }
-                Keys.onSpacePressed: { clipboardRipple.pulse(); root.clearClipboard() }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("剪贴板 %n 项，点击清空", "", clipboardCount)
-                Accessible.onPressAction: root.clearClipboard()
-
-                /// QStringList exposes `.length` to QML; qmllint's type model
-                /// does not (same caveat as the transfer chip).
-                // qmllint disable missing-property
-                readonly property int clipboardCount: Workspace.clipboardPaths.length
-                // qmllint enable missing-property
-
-                Row {
-                    id: clipboardRow
-                    anchors.centerIn: parent
-                    spacing: 5
-
-                    Glyph {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 11
-                        height: 11
-                        kind: Workspace.clipboardMode === "cut" ? "cut" : "copy"
-                        tint: Theme.inkOnSecondaryContainer
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("剪贴板") + " " + clipboardChip.clipboardCount
-                            + " · " + (Workspace.clipboardMode === "cut"
-                                       ? qsTr("剪切") : qsTr("复制"))
-                        color: Theme.inkOnSecondaryContainer
-                        font.pixelSize: Theme.typeMicro
-                        font.weight: Theme.weightStrong
-                        font.features: { "tnum": 1 }
-                        textFormat: Text.PlainText
-                    }
-
-                    Glyph {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 9
-                        height: 9
-                        kind: "close"
-                        tint: Theme.inkOnSecondaryContainer
-                        opacity: clipboardMouse.containsMouse ? 1 : 0.65
-                    }
-                }
-
-                ToolTip { text: qsTr("清空剪贴板") }
-
-                MouseArea {
-                    id: clipboardMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onPressed: function (mouse) { clipboardRipple.burst(mouse.x, mouse.y) }
-                    onReleased: clipboardRipple.release()
-                    onCanceled: clipboardRipple.release()
-                    onClicked: root.clearClipboard()
-                }
-            }
-
-            // ── Centre: the running transfer ──────────────────────────────
-            // The capsule is shared with the action bar (TransferChip.qml):
-            // both footer states must keep the queue's only door visible, and
-            // a paste is exactly what a selection leads to.
-            TransferChip {
-                id: statusTransfer
-                anchors.verticalCenter: parent.verticalCenter
-                x: Math.max(clipboardChip.visible
-                        ? clipboardChip.x + clipboardChip.width + 12
-                        : (operationChip.visible
-                            ? operationChip.x + operationChip.width + 12
-                            : statusText.x + statusText.width + 12),
-                    (parent.width - width) / 2)
-                visible: statusTransfer.count > 0
-                    && statusTransfer.x + statusTransfer.width < statusRight.x - 8
-                onOpenRequested: function (x, y) { transferQueue.openAbove(x, y) }
-            }
-
-            // ── Right: repository and pane switches ───────────────────────
-            Row {
-                id: statusRight
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
-
-                // The status center's door. The badge is the unread failure
-                // count; opening the panel clears it, the rows stay until the
-                // user clears the history.
-                Item {
-                    id: historyChip
-                    width: historyRow.implicitWidth + 12
-                    height: Theme.controlSm
-                    visible: Workspace.operationCount > 0
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: Workspace.failureCount > 0
-                        ? qsTr("状态中心，%n 项失败", "", Workspace.failureCount)
-                        : qsTr("状态中心")
-                    Accessible.onPressAction: historyChip.openPanel()
-
-                    activeFocusOnTab: historyChip.visible || historyChip.activeFocus
-                    Keys.onReturnPressed: historyChip.openPanel()
-                    Keys.onSpacePressed: historyChip.openPanel()
-
-                    function openPanel() {
-                        const point = historyChip.mapToItem(null, 0, 0)
-                        statusCenter.openAbove(point.x, point.y)
-                    }
-
-                    Rectangle {
-                        id: historyPlate
-                        anchors.fill: parent
-                        radius: historyMouse.pressed ? Theme.radiusButtonPress : height / 2
-                        color: statusCenter.shown ? Theme.secondaryContainer
-                            : (historyMouse.containsMouse ? Theme.hover : "transparent")
-                        border.width: historyChip.activeFocus ? 2 : 0
-                        border.color: Theme.accent
-
-                        Behavior on color {
-                            enabled: Theme.motion
-                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                        }
-                        Behavior on radius {
-                            enabled: Theme.motion
-                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
-                        }
-
-                        InkRipple { id: historyRipple; radius: historyPlate.radius }
-                    }
-
-                    Row {
-                        id: historyRow
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: "clock"
-                            implicitWidth: 12
-                            implicitHeight: 12
-                            tint: Workspace.failureCount > 0 ? Theme.danger
-                                : (statusCenter.shown ? Theme.inkOnSecondaryContainer : Theme.inkSecondary)
-                        }
-
-                        Text {
-                            visible: Workspace.failureCount > 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Workspace.failureCount
-                            color: Theme.danger
-                            font.pixelSize: Theme.typeMicro
-                            font.family: Theme.monoFamily
-                        }
-                    }
-
-                    ToolTip { text: qsTr("状态中心") }
-
-                    MouseArea {
-                        id: historyMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: function (mouse) { historyRipple.burst(mouse.x, mouse.y) }
-                        onReleased: historyRipple.release()
-                        onCanceled: historyRipple.release()
-                        onClicked: historyChip.openPanel()
-                    }
-                }
-
-                // The branch is a name, not a pill: the colour in this bar
-                // belongs to the signal and to nothing else.
-                Item {
-                    id: gitStatus
-                    width: gitStatusRow.implicitWidth + 14
-                    height: Theme.controlSm
-                    visible: root.gitVisible && root.width >= 900
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("分支 %1，打开分支面板")
-                        .arg(root.gitListing !== null ? root.gitListing.gitBranch : "")
-                    Accessible.onPressAction: gitStatus.openPanel()
-
-                    activeFocusOnTab: gitStatus.visible || gitStatus.activeFocus
-                    Keys.onReturnPressed: { gitRipple.pulse(); gitStatus.openPanel() }
-                    Keys.onSpacePressed: { gitRipple.pulse(); gitStatus.openPanel() }
-
-                    function openPanel(): void {
-                        const point = gitStatus.mapToItem(null, 0, 0)
-                        gitPanel.openAbove(point.x, point.y)
-                    }
-
-                    Rectangle {
-                        id: gitPlate
-                        anchors.fill: parent
-                        radius: gitStatusMouse.pressed ? Theme.radiusButtonPress : height / 2
-                        color: gitPanel.shown ? Theme.secondaryContainer
-                            : (gitStatusMouse.containsMouse ? Theme.hover : "transparent")
-                        border.width: gitStatus.activeFocus ? 2 : 0
-                        border.color: Theme.accent
-
-                        Behavior on color {
-                            enabled: Theme.motion
-                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                        }
-                        Behavior on radius {
-                            enabled: Theme.motion
-                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
-                        }
-
-                        InkRipple { id: gitRipple; radius: gitPlate.radius }
-                    }
-
-                    Row {
-                        id: gitStatusRow
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: "branch"
-                            implicitWidth: 12
-                            implicitHeight: 12
-                            tint: gitPanel.shown ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, 120)
-                            text: root.gitListing !== null ? root.gitListing.gitBranch : ""
-                            color: gitPanel.shown ? Theme.inkOnSecondaryContainer
-                                : (root.gitListing !== null && root.gitListing.gitDetached
-                                    ? Theme.inkTertiary : Theme.inkSecondary)
-                            font.family: Theme.monoFamily
-                            font.pixelSize: Theme.typeMicro
-                            textFormat: Text.PlainText
-                            elide: Text.ElideMiddle
-                        }
-                    }
-
-                    ToolTip { text: qsTr("Git 分支与状态") }
-
-                    MouseArea {
-                        id: gitStatusMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: function (mouse) { gitRipple.burst(mouse.x, mouse.y) }
-                        onReleased: gitRipple.release()
-                        onCanceled: gitRipple.release()
-                        onClicked: gitStatus.openPanel()
-                    }
-                }
-
-                Rectangle {
-                    width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    height: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.hairline
-                    visible: gitStatus.visible
-                }
-
-                // §7.3.3: tags, filters and the sidebar are status-bar
-                // entries, not view-menu secrets. They only make sense over a
-                // real listing, so the overview, a space and the bin keep
-                // their own footers.
-                StatusChip {
-                    id: filtersStatus
-                    label: qsTr("已筛选")
-                    glyph: "filter"
-                    checked: true
-                    visible: root.folderActive && filterMenu.active
-                    onActivated: {
-                        const point = filtersStatus.mapToItem(null, 0, 0)
-                        filterMenu.openAbove(point.x, point.y)
-                    }
-                }
-
-                StatusChip {
-                    id: flattenStatus
-                    label: qsTr("压平")
-                    glyph: "branch"
-                    checked: root.flattenActive
-                    visible: root.folderActive && !root.remoteLocation
-                    onActivated: root.toggleFlatten()
-                }
-
-                StatusChip {
-                    id: shelfStatus
-                    label: ShelfStore.count > 0
-                        ? qsTr("暂存篮 (%1)").arg(ShelfStore.count)
-                        : qsTr("暂存篮")
-                    glyph: "plus"
-                    checked: ShelfStore.panelOpen
-                    visible: ShelfStore.count > 0 || ShelfStore.panelOpen
-                    onActivated: root.toggleShelf()
-                }
-
-                Rectangle {
-                    width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    height: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.hairline
-                    visible: filtersStatus.visible || flattenStatus.visible || shelfStatus.visible
-                }
-
-                Item {
-                    id: inspectorToggle
-                    width: inspectorToggleRow.implicitWidth + 12
-                    height: Theme.controlSm
-                    visible: root.folderActive || root.trashActive
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: root.inspectorVisible ? qsTr("隐藏检查器") : qsTr("显示检查器")
-
-                    /// The status bar closes the tab chain, so its two pane
-                    /// switches are the last stops: Enter flips them the way a
-                    /// click does.
-                    activeFocusOnTab: inspectorToggle.visible || inspectorToggle.activeFocus
-                    Keys.onReturnPressed: root.toggleInspector()
-                    Keys.onSpacePressed: root.toggleInspector()
-
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: inspectorToggle.activeFocus
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Theme.accent
-                        radius: Theme.radiusSm
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: inspectorToggleMouse.containsMouse
-                            ? Theme.hover : "transparent"
-                    }
-
-                    Row {
-                        id: inspectorToggleRow
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: "panel"
-                            implicitWidth: 14
-                            implicitHeight: 14
-                            tint: root.inspectorVisible ? Theme.ink : Theme.inkTertiary
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("检查器")
-                            visible: root.width >= 720
-                            color: root.inspectorVisible ? Theme.ink : Theme.inkTertiary
-                            font.pixelSize: Theme.typeMicro
-                        }
-                    }
-
-                    MouseArea {
-                        id: inspectorToggleMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.toggleInspector()
-                    }
-                }
-
-                Item {
-                    id: terminalToggle
-                    width: terminalToggleRow.implicitWidth + 12
-                    height: Theme.controlSm
-                    visible: root.folderActive
-                    opacity: root.remoteLocation ? 0.35 : 1
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: root.terminalActive ? qsTr("隐藏终端") : qsTr("显示终端")
-
-                    activeFocusOnTab: (terminalToggle.visible && !root.remoteLocation) || terminalToggle.activeFocus
-                    Keys.onReturnPressed: root.toggleTerminal()
-                    Keys.onSpacePressed: root.toggleTerminal()
-
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: terminalToggle.activeFocus
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Theme.accent
-                        radius: Theme.radiusSm
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: terminalToggleMouse.containsMouse
-                            ? Theme.hover : "transparent"
-                    }
-
-                    Row {
-                        id: terminalToggleRow
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: "terminal"
-                            implicitWidth: 14
-                            implicitHeight: 14
-                            tint: root.terminalActive ? Theme.ink : Theme.inkTertiary
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("终端")
-                            visible: root.width >= 720
-                            color: root.terminalActive ? Theme.ink : Theme.inkTertiary
-                            font.pixelSize: Theme.typeMicro
-                        }
-                    }
-
-                    MouseArea {
-                        id: terminalToggleMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: !root.remoteLocation
-                        onClicked: root.toggleTerminal()
-                    }
-                }
-            }
+            onTaskCardExpandRequested: taskProgressCard.expand()
+            onClearClipboardRequested: root.clearClipboard()
+            onTransferQueueRequested: function (x, y) { transferQueue.openAbove(x, y) }
+            onStatusCenterRequested: function (x, y) { statusCenter.openAbove(x, y) }
+            onGitPanelRequested: function (x, y) { gitPanel.openAbove(x, y) }
+            onFilterMenuRequested: function (x, y) { filterMenu.openAbove(x, y) }
+            onToggleFlattenRequested: root.toggleFlatten()
+            onToggleShelfRequested: root.toggleShelf()
+            onToggleInspectorRequested: root.toggleInspector()
+            onToggleTerminalRequested: root.toggleTerminal()
         }
     }
     }

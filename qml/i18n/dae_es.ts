@@ -12388,4 +12388,292 @@
         <translation>Aún no hay etiquetas</translation>
     </message>
 </context>
+<context>
+    <name>ShellCompareBanner</name>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>SHA-256 校验</source>
+        <translation>Comprobación SHA-256</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>两栏目录完全一致</source>
+        <translation>Ambos directorios son idénticos</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭目录对比</source>
+        <translation>Cerrar comparación de directorios</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>切换 SHA-256 内容哈希校验</source>
+        <translation>Alternar comparación de hash de contenido SHA-256</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步</source>
+        <translation>Sincronización bidireccional</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步较新与缺失文件</source>
+        <translation>Sincronizar bidireccionalmente entradas más nuevas y faltantes</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>只看差异</source>
+        <translation>Solo diferencias</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>右 → 左</source>
+        <translation>Derecha → Izquierda</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步右栏差异到左栏</source>
+        <translation>Sincronizar las diferencias de la derecha al panel izquierdo</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步左栏差异到右栏</source>
+        <translation>Sincronizar las diferencias de la izquierda al panel derecho</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>左 → 右</source>
+        <translation>Izquierda → Derecha</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>正在对比目录…</source>
+        <translation>Comparando directorios…</translation>
+    </message>
+</context>
+<context>
+    <name>ShellStatusBar</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="4928"/>
+        <source>分支 %1，打开分支面板</source>
+        <translation>Rama %1, abrir el panel de ramas</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2446"/>
+        <location filename="../ShellWindow.qml" line="4805"/>
+        <source>剪切</source>
+        <translation>Cortar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4803"/>
+        <source>剪贴板</source>
+        <translation>Portapapeles</translation>
+    </message>
+    <message numerus="yes">
+        <source>剪贴板 %n 项，点击清空</source>
+        <translation>
+            <numerusform>Portapapeles: %n elemento, clic para limpiar</numerusform>
+            <numerusform>Portapapeles: %n elementos, clic para limpiar</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>压平</source>
+        <translation>Aplanar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="293"/>
+        <location filename="../ShellWindow.qml" line="2444"/>
+        <location filename="../ShellWindow.qml" line="4805"/>
+        <source>复制</source>
+        <translation>Copiar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已筛选</source>
+        <translation>Filtrado</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5006"/>
+        <source>显示检查器</source>
+        <translation>Mostrar inspector</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5068"/>
+        <source>显示终端</source>
+        <translation>Mostrar terminal</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮</source>
+        <translation>Bandeja</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮 (%1)</source>
+        <translation>Bandeja (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5046"/>
+        <source>检查器</source>
+        <translation>Inspector</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>清空剪贴板</source>
+        <translation>Vaciar portapapeles</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4869"/>
+        <source>状态中心</source>
+        <translation>Centro de estado</translation>
+    </message>
+    <message numerus="yes">
+        <source>状态中心，%n 项失败</source>
+        <translation>
+            <numerusform>Centro de estado, %n error</numerusform>
+            <numerusform>Centro de estado, %n errores</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5105"/>
+        <source>终端</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5006"/>
+        <source>隐藏检查器</source>
+        <translation>Ocultar inspector</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5068"/>
+        <source>隐藏终端</source>
+        <translation>Ocultar terminal</translation>
+    </message>
+    <message>
+        <source>Git 分支与状态</source>
+        <translation>Rama y estado de Git</translation>
+    </message>
+    <message>
+        <source>任务进度</source>
+        <translation>Progreso de la tarea</translation>
+    </message>
+    <message>
+        <source>展开任务进度</source>
+        <translation>Expandir progreso de la tarea</translation>
+    </message>
+    <message>
+        <source>展开任务进度卡片</source>
+        <translation>Expandir tarjeta de progreso de la tarea</translation>
+    </message>
+</context>
+<context>
+    <name>ShellToolbar</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="3877"/>
+        <source>上一级</source>
+        <translation>Carpeta contenedora</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>分栏</source>
+        <translation>Vista dividida</translation>
+    </message>
+    <message>
+        <source>分栏视图</source>
+        <translation>Vista de columnas</translation>
+    </message>
+    <message>
+        <source>列表视图</source>
+        <translation>Vista de lista</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2182"/>
+        <location filename="../ShellWindow.qml" line="2772"/>
+        <source>刷新</source>
+        <translation>Actualizar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3831"/>
+        <source>前进</source>
+        <translation>Adelante</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3780"/>
+        <source>后退</source>
+        <translation>Atrás</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制当前路径</source>
+        <translation>Copiar ruta actual</translation>
+    </message>
+    <message>
+        <source>展开侧栏</source>
+        <translation>Expandir barra lateral</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>排序、分组与密度</source>
+        <translation>Ordenación, agrupación y densidad</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3942"/>
+        <source>搜索</source>
+        <translation>Buscar</translation>
+    </message>
+    <message>
+        <source>收起侧栏</source>
+        <translation>Contraer barra lateral</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="1982"/>
+        <location filename="../ShellWindow.qml" line="1983"/>
+        <location filename="../ShellWindow.qml" line="1991"/>
+        <location filename="../ShellWindow.qml" line="1992"/>
+        <location filename="../ShellWindow.qml" line="2761"/>
+        <source>新建文件夹</source>
+        <translation>Nueva carpeta</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>显示菜单</source>
+        <translation>Opciones de visualización</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2186"/>
+        <source>显示隐藏文件</source>
+        <translation>Mostrar archivos ocultos</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4091"/>
+        <source>更多</source>
+        <translation>Más</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3974"/>
+        <source>清空</source>
+        <translation>Vaciar</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="1223"/>
+        <location filename="../ShellWindow.qml" line="3980"/>
+        <source>清空回收站</source>
+        <translation>Vaciar Papelera</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="333"/>
+        <source>清空回收站…</source>
+        <translation>Vaciando la Papelera…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5105"/>
+        <source>终端</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <source>网格视图</source>
+        <translation>Vista de cuadrícula</translation>
+    </message>
+</context>
 </TS>

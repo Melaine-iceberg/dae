@@ -39,6 +39,10 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/qmldir", "qml/qmldir"),
     ("../../qml/Main.qml", "qml/Main.qml"),
     ("../../qml/ShellWindow.qml", "qml/ShellWindow.qml"),
+    ("../../qml/ShellCompareBanner.qml", "qml/ShellCompareBanner.qml"),
+    ("../../qml/ShellInspector.qml", "qml/ShellInspector.qml"),
+    ("../../qml/ShellStatusBar.qml", "qml/ShellStatusBar.qml"),
+    ("../../qml/ShellToolbar.qml", "qml/ShellToolbar.qml"),
     // Built by `ShellWindow.qml` for its on-demand dialogs and views.
     ("../../qml/LazySurface.qml", "qml/LazySurface.qml"),
     ("../../qml/Locator.qml", "qml/Locator.qml"),

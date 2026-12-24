@@ -12347,4 +12347,290 @@
         <translation>暂无标签</translation>
     </message>
 </context>
+<context>
+    <name>ShellCompareBanner</name>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>SHA-256 校验</source>
+        <translation>SHA-256 校验</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>两栏目录完全一致</source>
+        <translation>两栏目录完全一致</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭目录对比</source>
+        <translation>关闭目录对比</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>切换 SHA-256 内容哈希校验</source>
+        <translation>切换 SHA-256 内容哈希校验</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步</source>
+        <translation>双向同步</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>双向同步较新与缺失文件</source>
+        <translation>双向同步较新与缺失文件</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>只看差异</source>
+        <translation>只看差异</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>右 → 左</source>
+        <translation>右 → 左</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步右栏差异到左栏</source>
+        <translation>同步右栏差异到左栏</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步左栏差异到右栏</source>
+        <translation>同步左栏差异到右栏</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>左 → 右</source>
+        <translation>左 → 右</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>正在对比目录…</source>
+        <translation>正在对比目录…</translation>
+    </message>
+</context>
+<context>
+    <name>ShellStatusBar</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="4928"/>
+        <source>分支 %1，打开分支面板</source>
+        <translation>分支 %1，打开分支面板</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2446"/>
+        <location filename="../ShellWindow.qml" line="4805"/>
+        <source>剪切</source>
+        <translation>剪切</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4803"/>
+        <source>剪贴板</source>
+        <translation>剪贴板</translation>
+    </message>
+    <message numerus="yes">
+        <source>剪贴板 %n 项，点击清空</source>
+        <translation>
+            <numerusform>剪贴板 %n 项，点击清空</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>压平</source>
+        <translation>压平</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="293"/>
+        <location filename="../ShellWindow.qml" line="2444"/>
+        <location filename="../ShellWindow.qml" line="4805"/>
+        <source>复制</source>
+        <translation>复制</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已筛选</source>
+        <translation>已筛选</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5006"/>
+        <source>显示检查器</source>
+        <translation>显示检查器</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5068"/>
+        <source>显示终端</source>
+        <translation>显示终端</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮</source>
+        <translation>暂存篮</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>暂存篮 (%1)</source>
+        <translation>暂存篮 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5046"/>
+        <source>检查器</source>
+        <translation>检查器</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>清空剪贴板</source>
+        <translation>清空剪贴板</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4869"/>
+        <source>状态中心</source>
+        <translation>状态中心</translation>
+    </message>
+    <message numerus="yes">
+        <source>状态中心，%n 项失败</source>
+        <translation>
+            <numerusform>状态中心，%n 项失败</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5105"/>
+        <source>终端</source>
+        <translation>终端</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5006"/>
+        <source>隐藏检查器</source>
+        <translation>隐藏检查器</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5068"/>
+        <source>隐藏终端</source>
+        <translation>隐藏终端</translation>
+    </message>
+    <message>
+        <source>Git 分支与状态</source>
+        <translation>Git 分支与状态</translation>
+    </message>
+    <message>
+        <source>任务进度</source>
+        <translation>任务进度</translation>
+    </message>
+    <message>
+        <source>展开任务进度</source>
+        <translation>展开任务进度</translation>
+    </message>
+    <message>
+        <source>展开任务进度卡片</source>
+        <translation>展开任务进度卡片</translation>
+    </message>
+</context>
+<context>
+    <name>ShellToolbar</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="3877"/>
+        <source>上一级</source>
+        <translation>上一级</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>分栏</source>
+        <translation>分栏</translation>
+    </message>
+    <message>
+        <source>分栏视图</source>
+        <translation>分栏视图</translation>
+    </message>
+    <message>
+        <source>列表视图</source>
+        <translation>列表视图</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2182"/>
+        <location filename="../ShellWindow.qml" line="2772"/>
+        <source>刷新</source>
+        <translation>刷新</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3831"/>
+        <source>前进</source>
+        <translation>前进</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3780"/>
+        <source>后退</source>
+        <translation>后退</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制当前路径</source>
+        <translation>复制当前路径</translation>
+    </message>
+    <message>
+        <source>展开侧栏</source>
+        <translation>展开侧栏</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>排序、分组与密度</source>
+        <translation>排序、分组与密度</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3942"/>
+        <source>搜索</source>
+        <translation>搜索</translation>
+    </message>
+    <message>
+        <source>收起侧栏</source>
+        <translation>收起侧栏</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="1982"/>
+        <location filename="../ShellWindow.qml" line="1983"/>
+        <location filename="../ShellWindow.qml" line="1991"/>
+        <location filename="../ShellWindow.qml" line="1992"/>
+        <location filename="../ShellWindow.qml" line="2761"/>
+        <source>新建文件夹</source>
+        <translation>新建文件夹</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>显示菜单</source>
+        <translation>显示菜单</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="2186"/>
+        <source>显示隐藏文件</source>
+        <translation>显示隐藏文件</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="4091"/>
+        <source>更多</source>
+        <translation>更多</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="3974"/>
+        <source>清空</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="1223"/>
+        <location filename="../ShellWindow.qml" line="3980"/>
+        <source>清空回收站</source>
+        <translation>清空回收站</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="333"/>
+        <source>清空回收站…</source>
+        <translation>清空回收站…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="5105"/>
+        <source>终端</source>
+        <translation>终端</translation>
+    </message>
+    <message>
+        <source>网格视图</source>
+        <translation>网格视图</translation>
+    </message>
+</context>
 </TS>
