@@ -504,7 +504,8 @@ Item {
                 Rectangle {
                     id: plate
                     anchors.fill: parent
-                    radius: height / 2
+                    radius: (plateMouse.pressed && slot.modelData.current !== true)
+                        ? Theme.radiusButtonPress : height / 2
                     color: slot.modelData.current === true
                         ? Theme.selection
                         : ((plateMouse.containsMouse || chevronMouse.containsMouse || slot.expanded)
@@ -514,10 +515,18 @@ Item {
                         enabled: Theme.motion
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
+                    Behavior on radius {
+                        enabled: Theme.motion
+                        SpringAnimation {
+                            spring: Theme.springSpatialFast
+                            damping: Theme.dampSpatialFast
+                            epsilon: 0.25
+                        }
+                    }
 
                     InkRipple {
                         id: plateRipple
-                        radius: plate.height / 2
+                        radius: plate.radius
                     }
 
                     MouseArea {
@@ -592,17 +601,32 @@ Item {
                             radius: height / 2
                             color: slot.expanded || chevronMouse.containsMouse
                                 ? Theme.hover : "transparent"
+
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
                         }
 
                         Glyph {
                             anchors.centerIn: parent
                             width: 10
                             height: 10
-                            kind: slot.expanded ? "chevronDown" : "chevronRight"
+                            kind: "chevronRight"
+                            rotation: slot.expanded ? 90 : 0
                             tint: (chevronMouse.containsMouse || slot.expanded)
                                 ? bar.textColor
                                 : (slot.modelData.current === true
                                     ? Theme.selectionInk : Theme.inkTertiary)
+
+                            Behavior on rotation {
+                                enabled: Theme.motion
+                                SpringAnimation {
+                                    spring: Theme.springSpatialFast
+                                    damping: Theme.dampSpatialFast
+                                    epsilon: 0.5
+                                }
+                            }
                         }
 
                         Accessible.role: Accessible.Button

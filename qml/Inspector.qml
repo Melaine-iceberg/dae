@@ -608,35 +608,55 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            width: Theme.controlXs
-            height: Theme.controlXs
+            width: Theme.controlSm
+            height: Theme.controlSm
 
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("关闭检查器")
 
             activeFocusOnTab: true
-            Keys.onReturnPressed: root.closeRequested()
-            Keys.onSpacePressed: root.closeRequested()
+            Keys.onReturnPressed: { closeInspectorRipple.pulse(); root.closeRequested() }
+            Keys.onSpacePressed: { closeInspectorRipple.pulse(); root.closeRequested() }
 
             Rectangle {
+                id: closeInspectorPlate
                 anchors.fill: parent
-                radius: Theme.radiusFull
-                color: closeMouse.containsMouse ? Theme.hover : "transparent"
+                radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
+                color: closeMouse.pressed ? Theme.ripple
+                    : (closeMouse.containsMouse ? Theme.hover : "transparent")
+                border.width: closeButton.activeFocus ? 2 : 0
+                border.color: Theme.accent
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: closeInspectorRipple; radius: closeInspectorPlate.radius }
             }
 
             Glyph {
                 anchors.centerIn: parent
-                width: 14
-                height: 14
+                width: 13
+                height: 13
                 kind: "close"
                 tint: closeMouse.containsMouse ? root.textColor : root.faintColor
             }
+
+            ToolTip { text: qsTr("关闭检查器 (Ctrl+I)") }
 
             MouseArea {
                 id: closeMouse
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onPressed: function (mouse) { closeInspectorRipple.burst(mouse.x, mouse.y) }
+                onReleased: closeInspectorRipple.release()
+                onCanceled: closeInspectorRipple.release()
                 onClicked: root.closeRequested()
             }
         }

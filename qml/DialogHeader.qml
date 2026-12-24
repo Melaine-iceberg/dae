@@ -81,14 +81,33 @@ Item {
         height: Theme.controlMd
         visible: root.showClose
 
+        activeFocusOnTab: root.showClose || closeButton.activeFocus
+        Keys.onReturnPressed: { closeRipple.pulse(); root.closeRequested() }
+        Keys.onSpacePressed: { closeRipple.pulse(); root.closeRequested() }
+
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("关闭")
         Accessible.onPressAction: root.closeRequested()
 
         Rectangle {
+            id: closePlate
             anchors.fill: parent
-            radius: Theme.radiusFull
-            color: closeMouse.containsMouse ? Theme.hover : "transparent"
+            radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
+            color: closeMouse.pressed ? Theme.ripple
+                : (closeMouse.containsMouse ? Theme.hover : "transparent")
+            border.width: closeButton.activeFocus ? 2 : 0
+            border.color: Theme.accent
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
+            Behavior on radius {
+                enabled: Theme.motion
+                SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+            }
+
+            InkRipple { id: closeRipple; radius: closePlate.radius }
         }
 
         Glyph {
@@ -99,11 +118,16 @@ Item {
             tint: closeMouse.containsMouse ? Theme.ink : Theme.inkTertiary
         }
 
+        ToolTip { text: qsTr("关闭 (Esc)") }
+
         MouseArea {
             id: closeMouse
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            onPressed: function (mouse) { closeRipple.burst(mouse.x, mouse.y) }
+            onReleased: closeRipple.release()
+            onCanceled: closeRipple.release()
             onClicked: root.closeRequested()
         }
     }

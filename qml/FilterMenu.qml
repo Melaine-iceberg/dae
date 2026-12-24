@@ -149,13 +149,24 @@ Menu {
                 id: clearBox
                 visible: nameInput.text !== ""
                 anchors.right: parent.right
-                anchors.rightMargin: 10
+                anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: 16
-                height: 16
+                width: 20
+                height: 20
 
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("清除名称筛选")
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: clearMouse.containsMouse ? Theme.hover : "transparent"
+
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                }
 
                 Glyph {
                     anchors.centerIn: parent
@@ -164,6 +175,8 @@ Menu {
                     kind: "close"
                     tint: clearMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                 }
+
+                ToolTip { text: qsTr("清除名称筛选") }
 
                 MouseArea {
                     id: clearMouse
@@ -214,7 +227,7 @@ Menu {
 
     footer: Component {
         Item {
-            implicitHeight: root.active ? 29 : 0
+            implicitHeight: root.active ? 34 : 0
 
             Rectangle {
                 anchors.left: parent.left
@@ -224,20 +237,48 @@ Menu {
                 color: Theme.hairline
             }
 
-            Text {
+            Rectangle {
+                id: resetPlate
                 anchors.centerIn: parent
-                text: qsTr("清除筛选")
-                color: root.accent
-                font.pixelSize: Theme.typeMicro
-            }
+                width: Math.max(84, resetText.implicitWidth + 24)
+                height: Theme.controlSm
+                radius: resetMouse.pressed ? Theme.radiusButtonPress : height / 2
+                color: resetMouse.pressed ? Theme.accentSoftStrong
+                    : (resetMouse.containsMouse ? Theme.accentSoft : "transparent")
 
-            MouseArea {
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("清除筛选")
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: ExplorerPrefs.resetFilters()
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: resetRipple; radius: resetPlate.radius }
+
+                Text {
+                    id: resetText
+                    anchors.centerIn: parent
+                    text: qsTr("清除筛选")
+                    color: root.accent
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Theme.weightStrong
+                    textFormat: Text.PlainText
+                }
+
+                MouseArea {
+                    id: resetMouse
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("清除筛选")
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { resetRipple.burst(mouse.x, mouse.y) }
+                    onReleased: resetRipple.release()
+                    onCanceled: resetRipple.release()
+                    onClicked: ExplorerPrefs.resetFilters()
+                }
             }
         }
     }
