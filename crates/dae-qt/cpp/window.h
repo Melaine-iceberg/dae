@@ -117,6 +117,12 @@
 
 namespace dae_qt {
 
+inline bool& app_icon_dark_state()
+{
+    static bool dark = false;
+    return dark;
+}
+
 // ---------------------------------------------------------------------------
 // Startup timeline.
 //
@@ -640,22 +646,31 @@ inline void style_window(HWND hwnd)
     DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
 }
 
-/// Gives the window the icon resource compiled into the executable.
+/// Gives the window the light (resource 1) or dark (resource 2) icon
+/// compiled into the executable.
 ///
 /// Windows draws the taskbar button and Alt+Tab from the window's icon; when
 /// the window has none it falls back to the generic application icon, not to
 /// the executable's icon. `build.rs` embeds `packaging/icons/icon.ico` as
-/// resource 1, and this hands that resource to the window.
-inline void set_window_icon(HWND hwnd)
+/// resource 1 and `packaging/icons/icon-dark.ico` as resource 2.
+inline void set_window_icon(HWND hwnd, bool dark)
 {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     const UINT dpi = GetDpiForWindow(hwnd);
     const int big_px = GetSystemMetricsForDpi(SM_CXICON, dpi);
     const int small_px = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
-    auto big_icon = static_cast<HICON>(
-        LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, big_px, big_px, LR_SHARED));
-    auto small_icon = static_cast<HICON>(
-        LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, small_px, small_px, LR_SHARED));
+    const WORD res_id = dark ? 2 : 1;
+    auto load = [instance](WORD id, int px) {
+        HICON h = static_cast<HICON>(
+            LoadImageW(instance, MAKEINTRESOURCEW(id), IMAGE_ICON, px, px, LR_SHARED));
+        if (!h && id != 1) {
+            h = static_cast<HICON>(
+                LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_SHARED));
+        }
+        return h;
+    };
+    auto big_icon = load(res_id, big_px);
+    auto small_icon = load(res_id, small_px);
     if (big_icon)
         SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));
     if (small_icon)
@@ -933,6 +948,7 @@ public:
         case WM_DPICHANGED:
             if (state->window)
                 state->dpr = state->window->devicePixelRatio();
+            set_window_icon(msg->hwnd, app_icon_dark_state());
             return false;
         // Windows broadcasts the three OS changes the shell follows to every
         // top-level window, so the main window is already the delivery
@@ -1017,7 +1033,7 @@ inline bool dae_qt_attach(const QString& token)
     }
 
     style_window(hwnd);
-    set_window_icon(hwnd);
+    set_window_icon(hwnd, app_icon_dark_state());
     // No cloak: the window shows immediately and the QML tree paints into it
     // as it loads (the user prefers a visible-but-empty first moment over a
     // delayed appearance; see docs/qml-aot.md §17 for the tradeoff).
@@ -1731,6 +1747,73 @@ inline double dae_qt_native_handle(const QString&)
 
 #endif // Q_OS_WIN
 
+/// Builds the light or dark multi-size QIcon from embedded QRC assets.
+inline QIcon build_app_icon(bool dark)
+{
+    struct IconAsset {
+        const char* path;
+        int size;
+    };
+    static const IconAsset kLightAssets[] = {
+        { ":/qt/qml/dae/qml/assets/dae-icon-16.png", 16 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-24.png", 24 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-32.png", 32 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-48.png", 48 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-64.png", 64 },
+        { ":/qt/qml/dae/qml/assets/dae-icon.png", 128 },
+        { ":/qt/qml/dae/qml/assets/dae-icon@2x.png", 256 },
+    };
+    static const IconAsset kDarkAssets[] = {
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark-16.png", 16 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark-24.png", 24 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark-32.png", 32 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark-48.png", 48 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark-64.png", 64 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark.png", 128 },
+        { ":/qt/qml/dae/qml/assets/dae-icon-dark@2x.png", 256 },
+    };
+
+    const auto load_set = [](const IconAsset* assets, size_t count) {
+        QIcon icon;
+        for (size_t i = 0; i < count; ++i) {
+            const QString path = QString::fromLatin1(assets[i].path);
+            if (QFile::exists(path))
+                icon.addFile(path, QSize(assets[i].size, assets[i].size));
+        }
+        return icon;
+    };
+
+    if (dark) {
+        QIcon icon = load_set(kDarkAssets, sizeof(kDarkAssets) / sizeof(kDarkAssets[0]));
+        if (!icon.isNull())
+            return icon;
+    }
+    return load_set(kLightAssets, sizeof(kLightAssets) / sizeof(kLightAssets[0]));
+}
+
+/// Switches the process-wide and open-window app icons to match the OS theme.
+inline void dae_qt_apply_app_icon(bool dark)
+{
+    if (!QGuiApplication::instance())
+        return;
+
+    app_icon_dark_state() = dark;
+    const QIcon icon = build_app_icon(dark);
+    if (!icon.isNull())
+        QGuiApplication::setWindowIcon(icon);
+
+    for (QWindow* window : QGuiApplication::topLevelWindows()) {
+        if (!window)
+            continue;
+        if (!icon.isNull())
+            window->setIcon(icon);
+#ifdef Q_OS_WIN
+        if (window->handle())
+            set_window_icon(reinterpret_cast<HWND>(window->winId()), dark);
+#endif
+    }
+}
+
 /// Sets the process-wide application identity and window icon before any
 /// window is created.
 ///
@@ -1748,28 +1831,9 @@ inline void dae_qt_apply_app_identity()
     QGuiApplication::setApplicationDisplayName(QStringLiteral("dae"));
     QGuiApplication::setDesktopFileName(QStringLiteral("dae"));
 
-    struct IconAsset {
-        const char* path;
-        int size;
-    };
-    static const IconAsset kAssets[] = {
-        { ":/qt/qml/dae/qml/assets/dae-icon-16.png", 16 },
-        { ":/qt/qml/dae/qml/assets/dae-icon-24.png", 24 },
-        { ":/qt/qml/dae/qml/assets/dae-icon-32.png", 32 },
-        { ":/qt/qml/dae/qml/assets/dae-icon-48.png", 48 },
-        { ":/qt/qml/dae/qml/assets/dae-icon-64.png", 64 },
-        { ":/qt/qml/dae/qml/assets/dae-icon.png", 128 },
-        { ":/qt/qml/dae/qml/assets/dae-icon@2x.png", 256 },
-    };
-
-    QIcon icon;
-    for (const IconAsset& asset : kAssets) {
-        const QString path = QString::fromLatin1(asset.path);
-        if (QFile::exists(path))
-            icon.addFile(path, QSize(asset.size, asset.size));
-    }
-    if (!icon.isNull())
-        QGuiApplication::setWindowIcon(icon);
+    const bool dark =
+        QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+    dae_qt_apply_app_icon(dark);
 }
 
 enum class TextRenderMode {

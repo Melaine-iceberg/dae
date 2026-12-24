@@ -86,6 +86,8 @@ const QML_FILES: &[(&str, &str)] = &[
     // The open-with list and Linux window/shell identity need the app icon
     // embedded in QRC: development builds have no hicolor `dae` icon, and
     // Linux/Wayland/X11 windows draw from `QGuiApplication::windowIcon()`.
+    // Both light and dark variants ship so the window icon follows the OS
+    // colour scheme at runtime.
     ("../../Assets/AppList.targetsize-16.png", "qml/assets/dae-icon-16.png"),
     ("../../Assets/AppList.targetsize-24.png", "qml/assets/dae-icon-24.png"),
     ("../../Assets/AppList.targetsize-32.png", "qml/assets/dae-icon-32.png"),
@@ -93,6 +95,13 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../Assets/AppList.targetsize-64.png", "qml/assets/dae-icon-64.png"),
     ("../../packaging/icons/128x128.png", "qml/assets/dae-icon.png"),
     ("../../packaging/icons/128x128@2x.png", "qml/assets/dae-icon@2x.png"),
+    ("../../packaging/icons/dark/16.png", "qml/assets/dae-icon-dark-16.png"),
+    ("../../packaging/icons/dark/24.png", "qml/assets/dae-icon-dark-24.png"),
+    ("../../packaging/icons/dark/32.png", "qml/assets/dae-icon-dark-32.png"),
+    ("../../packaging/icons/dark/48.png", "qml/assets/dae-icon-dark-48.png"),
+    ("../../packaging/icons/dark/64.png", "qml/assets/dae-icon-dark-64.png"),
+    ("../../packaging/icons/dark/128.png", "qml/assets/dae-icon-dark.png"),
+    ("../../packaging/icons/dark/256.png", "qml/assets/dae-icon-dark@2x.png"),
     ("../../qml/DisplayMenu.qml", "qml/DisplayMenu.qml"),
     ("../../qml/FilterMenu.qml", "qml/FilterMenu.qml"),
     ("../../qml/ContentResults.qml", "qml/ContentResults.qml"),
@@ -1120,13 +1129,24 @@ fn main() {
 
     // The shell draws its own chrome and never sets a QWindow icon, so the
     // taskbar button and Alt+Tab fell back to the generic application icon.
-    // Embed the icon as resource 1; `set_window_icon` in
-    // `crates/dae-qt/cpp/window.h` hands it to every window, and Explorer uses
-    // it for the portable exe.
+    // Embed the light icon as resource 1 and the dark variant as resource 2;
+    // `set_window_icon` in `crates/dae-qt/cpp/window.h` swaps between them
+    // with the OS colour scheme, and Explorer uses resource 1 for the exe.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=../../packaging/icons/icon.ico");
+        println!("cargo:rerun-if-changed=../../packaging/icons/icon-dark.ico");
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("../../packaging/icons/icon.ico");
+        let dark_ico = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/icons/icon-dark.ico")
+            .canonicalize()
+            .expect("locate packaging/icons/icon-dark.ico");
+        let dark_ico_owned = dark_ico.to_string_lossy().into_owned();
+        let dark_ico_rc = dark_ico_owned
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&dark_ico_owned)
+            .replace('\\', "/");
+        resource.append_rc_content(&format!("2 ICON \"{dark_ico_rc}\"\n"));
         let manifest = WINDOWS_MANIFEST.replace(
             "{version}",
             &format!("{}.0", env!("CARGO_PKG_VERSION")),
@@ -1134,7 +1154,7 @@ fn main() {
         resource.set_manifest(&manifest);
         resource
             .compile()
-            .expect("compile packaging/icons/icon.ico and the SegmentHeap manifest into dae.exe");
+            .expect("compile packaging/icons/icon{,-dark}.ico and the SegmentHeap manifest into dae.exe");
     }
 
     // The C++ type descriptions for the two modules registered by hand at run

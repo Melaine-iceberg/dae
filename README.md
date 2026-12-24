@@ -270,12 +270,17 @@ untested, for the same reason there is no macOS artifact above. The record is
 
 ## App icon
 
-The app icon (a white goose with an orange beak and a red line on a rounded
-charcoal plate) starts from a 2048×2048 raster artwork:
+The app icon ships paired light and dark variants (a restrained white goose
+with an amber-orange beak peeking from a layered folder and document sheet) and
+switches automatically with the OS colour scheme at runtime:
 
-- `packaging/icons/source/goose-source.jpg` — the original artwork
-- `packaging/icons/source/goose-master.png` — 1024×1024 master rendered from it
-- `packaging/icons/source/goose-preview.png` — 256px preview for quick review
+- `packaging/icons/source/goose-source.svg` / `goose-source-dark.svg` — vector source artworks
+- `packaging/icons/source/goose-source.png` / `goose-source.jpg` / `goose-source-dark.png` — 2048×2048 full-bleed raster exports
+- `packaging/icons/source/goose-master.png` / `goose-master-dark.png` — 1024×1024 rounded masters rendered from them
+- `packaging/icons/source/goose-preview.png` / `goose-preview-dark.png` — 256px previews for quick review
+- `packaging/icons/icon.ico` / `icon-dark.ico` — Windows exe icon resources (1 and 2)
+- `packaging/icons/dark/*.png` — dark icon PNGs embedded in QRC alongside the light set
+- `Assets/AppList.targetsize-*_altform-lightunplated.png` (light) and `_altform-unplated.png` (dark) — MSIX taskbar theme variants
 
 `bun run icons:icon` re-renders the master, the preview and the MSIX tiles in
 `Assets/`. The per-size PNGs and `icon.ico` the packages use come from the same

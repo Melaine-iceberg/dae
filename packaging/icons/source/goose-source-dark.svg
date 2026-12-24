@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Ultra-clean dark companion plate (true obsidian graphite, matches dae dark Theme.qml #1f2020!) -->
+    <linearGradient id="p2d-bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#27292E"/>
+      <stop offset="100%" stop-color="#141518"/>
+    </linearGradient>
+
+    <!-- Steel-blue dark folder back + refined dark-cobalt front -->
+    <linearGradient id="p2d-back" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#22498A"/>
+      <stop offset="100%" stop-color="#152E5C"/>
+    </linearGradient>
+    <linearGradient id="p2d-front" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3167BD"/>
+      <stop offset="100%" stop-color="#1C4285"/>
+    </linearGradient>
+
+    <!-- Restrained pearl-white goose (easy on dark-mode eyes, sharp silhouette) -->
+    <linearGradient id="p2d-goose" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EEF2F8"/>
+      <stop offset="72%" stop-color="#D5DFEC"/>
+      <stop offset="100%" stop-color="#B1C0D4"/>
+    </linearGradient>
+
+    <linearGradient id="p2d-beak-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EC8222"/>
+      <stop offset="100%" stop-color="#C2510A"/>
+    </linearGradient>
+
+    <filter id="p2d-sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#000000" flood-opacity="0.54"/>
+    </filter>
+    <filter id="p2d-sh-sm" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#060A14" flood-opacity="0.34"/>
+    </filter>
+
+    <clipPath id="p2d-above-flap">
+      <rect x="0" y="0" width="1024" height="538"/>
+    </clipPath>
+
+    <path id="p2d-goose-path"
+          d="M 412 560
+             C 414 486, 434 422, 428 352
+             C 424 298, 418 250, 444 210
+             C 468 174, 514 164, 558 178
+             C 590 188, 610 212, 616 244
+             C 620 264, 614 282, 598 296
+             C 574 316, 540 326, 524 358
+             C 502 402, 512 478, 534 560 Z"/>
+    <clipPath id="p2d-goose-clip">
+      <use href="#p2d-goose-path"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. Background -->
+  <rect width="1024" height="1024" fill="url(#p2d-bg)"/>
+  <rect x="1.5" y="1.5" width="1021" height="1021" fill="none" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="3"/>
+
+  <!-- 2. Folder Back Plate -->
+  <g filter="url(#p2d-sh)">
+    <path d="M 164 388 C 164 350, 194 320, 232 320 L 382 320 C 408 320, 426 334, 442 356 L 464 386 C 476 402, 494 412, 518 412 L 792 412 C 830 412, 860 442, 860 480 L 860 792 C 860 826, 832 854, 798 854 L 226 854 C 192 854, 164 826, 164 792 Z"
+          fill="url(#p2d-back)"/>
+  </g>
+
+  <!-- 3. Toned dark-mode paper sheet -->
+  <g clip-path="url(#p2d-above-flap)">
+    <g transform="rotate(-7 294 504)" filter="url(#p2d-sh-sm)">
+      <rect x="214" y="408" width="236" height="196" rx="20" fill="#46546B"/>
+      <rect x="246" y="448" width="92" height="13" rx="6.5" fill="#8AB4F8" opacity="0.86"/>
+      <rect x="246" y="476" width="128" height="11" rx="5.5" fill="#7087AD" opacity="0.72"/>
+    </g>
+  </g>
+
+  <!-- 4. Crisp Pearl-White Goose -->
+  <g filter="url(#p2d-sh-sm)">
+    <g clip-path="url(#p2d-above-flap)">
+      <use href="#p2d-goose-path" fill="url(#p2d-goose)"/>
+      <g clip-path="url(#p2d-goose-clip)">
+        <path d="M 412 560 C 414 486, 434 422, 428 352 C 424 298, 418 250, 444 210 C 436 260, 444 310, 448 362 C 454 426, 442 496, 448 560 Z"
+              fill="#A6B6CC" opacity="0.55"/>
+        <path d="M 596 294 C 570 314, 536 326, 520 356 C 516 368, 514 382, 516 392 C 528 356, 558 334, 594 314 Z"
+              fill="#9AAEC7" opacity="0.52"/>
+      </g>
+    </g>
+    <path d="M 594 274 L 700 288 C 708 290, 706 306, 692 310 C 660 318, 616 312, 588 294 Z" fill="#9D3B06"/>
+    <path d="M 594 226 C 608 212, 628 214, 638 228 C 648 242, 676 250, 718 260 C 736 265, 742 278, 734 290 C 726 302, 706 300, 682 296 C 646 289, 612 286, 590 282 C 584 268, 586 240, 594 226 Z"
+          fill="url(#p2d-beak-top)"/>
+    <ellipse cx="662" cy="264" rx="7" ry="3.5" transform="rotate(11 662 264)" fill="#853003" opacity="0.65"/>
+    <circle cx="556" cy="230" r="13" fill="#131B29"/>
+    <circle cx="552" cy="226" r="3.6" fill="#E8EFF8" opacity="0.90"/>
+  </g>
+
+  <!-- 5. Solid Deep-Cobalt Front Folder Pocket -->
+  <g>
+    <rect x="164" y="534" width="696" height="320" rx="52" fill="#000000" opacity="0.26"/>
+    <rect x="164" y="536" width="696" height="318" rx="52" fill="url(#p2d-front)"/>
+    <rect x="165" y="537" width="694" height="316" rx="51" fill="none" stroke="#8AB4F8" stroke-opacity="0.34" stroke-width="2"/>
+    <line x1="216" y1="538" x2="808" y2="538" stroke="#A8C7FA" stroke-opacity="0.58" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

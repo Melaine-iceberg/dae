@@ -3252,6 +3252,7 @@ mod workspace_impl {
                 return;
             }
             self.set_system_dark(dark);
+            crate::window::apply_app_icon(dark);
         }
 
         pub(crate) fn notify_volumes_changed(&mut self) {

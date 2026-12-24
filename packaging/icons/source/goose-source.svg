@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Restrained classic cobalt plate (no neon, no glowing AI blob!) -->
+    <linearGradient id="p1l-bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2E74E8"/>
+      <stop offset="100%" stop-color="#1952B8"/>
+    </linearGradient>
+
+    <!-- Crisp layered folder back (matte anodized blue) -->
+    <linearGradient id="p1l-back" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6DA8FA"/>
+      <stop offset="100%" stop-color="#4482E3"/>
+    </linearGradient>
+
+    <!-- Crisp paper sheet (warm neutral white, editorial restraint) -->
+    <linearGradient id="p1l-paper" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E6EEF9"/>
+    </linearGradient>
+
+    <!-- Crisp sculpted goose (clean flat-editorial shading, zero plastic glare) -->
+    <linearGradient id="p1l-goose" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#F2F5FA"/>
+      <stop offset="100%" stop-color="#DCE4F0"/>
+    </linearGradient>
+
+    <!-- Matte terracotta-amber beak (two clean structural planes) -->
+    <linearGradient id="p1l-beak-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F78F28"/>
+      <stop offset="100%" stop-color="#DE640C"/>
+    </linearGradient>
+    <linearGradient id="p1l-beak-bot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C85008"/>
+      <stop offset="100%" stop-color="#A63D05"/>
+    </linearGradient>
+
+    <!-- Solid tactile front folder pocket (cool frosted ice-blue, crisp contrast against white goose!) -->
+    <linearGradient id="p1l-front" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EDF4FC"/>
+      <stop offset="100%" stop-color="#C8DAF3"/>
+    </linearGradient>
+
+    <!-- Subtle realistic grounded shadows (tight, crisp, never muddy glow) -->
+    <filter id="p1l-sh-main" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#0C2A66" flood-opacity="0.34"/>
+    </filter>
+    <filter id="p1l-sh-obj" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#143A82" flood-opacity="0.18"/>
+    </filter>
+
+    <clipPath id="p1l-above-flap">
+      <rect x="0" y="0" width="1024" height="538"/>
+    </clipPath>
+
+    <!-- Hand-crafted, poised, characterful goose silhouette (distinctive straighter back, crisp knob brow, zero baby-duck roundness) -->
+    <path id="p1l-goose-path"
+          d="M 412 560
+             C 414 486, 434 422, 428 352
+             C 424 298, 418 250, 444 210
+             C 468 174, 514 164, 558 178
+             C 590 188, 610 212, 616 244
+             C 620 264, 614 282, 598 296
+             C 574 316, 540 326, 524 358
+             C 502 402, 512 478, 534 560 Z"/>
+    <clipPath id="p1l-goose-clip">
+      <use href="#p1l-goose-path"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. Background -->
+  <rect width="1024" height="1024" fill="url(#p1l-bg)"/>
+  <!-- Quiet 2px inner hairline edge -->
+  <rect x="1" y="1" width="1022" height="1022" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
+
+  <!-- 2. Folder Back Plate -->
+  <g filter="url(#p1l-sh-main)">
+    <path d="M 164 388 C 164 350, 194 320, 232 320 L 382 320 C 408 320, 426 334, 442 356 L 464 386 C 476 402, 494 412, 518 412 L 792 412 C 830 412, 860 442, 860 480 L 860 792 C 860 826, 832 854, 798 854 L 226 854 C 192 854, 164 826, 164 792 Z"
+          fill="url(#p1l-back)"/>
+    <!-- Crisp top edge bevel on back tab -->
+    <path d="M 166 388 C 166 351, 195 322, 232 322 L 382 322 C 407 322, 425 335, 441 357 L 463 387 C 475 403, 493 414, 518 414 L 792 414 C 829 414, 858 443, 858 480"
+          fill="none" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="2.5"/>
+  </g>
+
+  <!-- 3. Document sheet peeking neatly at left -->
+  <g clip-path="url(#p1l-above-flap)">
+    <g transform="rotate(-7 294 504)" filter="url(#p1l-sh-obj)">
+      <rect x="214" y="408" width="236" height="196" rx="20" fill="url(#p1l-paper)"/>
+      <rect x="246" y="448" width="92" height="13" rx="6.5" fill="#7CA8ED"/>
+      <rect x="246" y="476" width="128" height="11" rx="5.5" fill="#B9D2F7"/>
+    </g>
+  </g>
+
+  <!-- 4. Editorial White Goose (clean, poised, unmistakable!) -->
+  <g filter="url(#p1l-sh-obj)">
+    <g clip-path="url(#p1l-above-flap)">
+      <use href="#p1l-goose-path" fill="url(#p1l-goose)"/>
+      <!-- Crisp subtle cel-editorial shadow plane along back of neck & jaw (deliberate designer shadow, NOT blurry fog!) -->
+      <g clip-path="url(#p1l-goose-clip)">
+        <path d="M 412 560 C 414 486, 434 422, 428 352 C 424 298, 418 250, 444 210 C 436 260, 444 310, 448 362 C 454 426, 442 496, 448 560 Z"
+              fill="#D2DCEF" opacity="0.62"/>
+        <path d="M 596 294 C 570 314, 536 326, 520 356 C 516 368, 514 382, 516 392 C 528 356, 558 334, 594 314 Z"
+              fill="#C7D4EA" opacity="0.58"/>
+      </g>
+    </g>
+
+    <!-- Crisp geometric goose beak with distinctive knob step -->
+    <path d="M 594 274 L 700 288 C 708 290, 706 306, 692 310 C 660 318, 616 312, 588 294 Z"
+          fill="url(#p1l-beak-bot)"/>
+    <path d="M 594 226
+             C 608 212, 628 214, 638 228
+             C 648 242, 676 250, 718 260
+             C 736 265, 742 278, 734 290
+             C 726 302, 706 300, 682 296
+             C 646 289, 612 286, 590 282
+             C 584 268, 586 240, 594 226 Z"
+          fill="url(#p1l-beak-top)"/>
+    <!-- Crisp minimal nostril dash -->
+    <ellipse cx="662" cy="264" rx="7" ry="3.5" transform="rotate(11 662 264)" fill="#A93E04" opacity="0.65"/>
+
+    <!-- Sharp, smart dark eye (tiny disciplined catchlight, zero cartoon sparkle!) -->
+    <circle cx="556" cy="230" r="13" fill="#131B29"/>
+    <circle cx="552" cy="226" r="3.6" fill="#FFFFFF" opacity="0.92"/>
+  </g>
+
+  <!-- 5. Solid Tactile Front Folder Pocket (clean layered paper-metal craft) -->
+  <g>
+    <!-- Crisp dark crease seam directly under lip -->
+    <rect x="164" y="534" width="696" height="320" rx="52" fill="#0E3073" opacity="0.16"/>
+    <!-- Main solid front pocket -->
+    <rect x="164" y="536" width="696" height="318" rx="52" fill="url(#p1l-front)"/>
+    <!-- Clean 2px top highlight edge -->
+    <rect x="165" y="537" width="694" height="316" rx="51" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="2"/>
+    <!-- Minimal debossed center notch pill? Better: ultra-clean solid pocket or subtle single bottom bar! Keep pure & timeless -->
+    <line x1="216" y1="538" x2="808" y2="538" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -5,12 +5,16 @@
 // 用的 packaging/icons/128x128.png 与 @2x 是从同一张母版导出的；旧 WebView
 // 壳的那份 src/assets/app-icon.png 随它一起退役。
 import sharp from "sharp";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import zlib from "node:zlib";
 
 const SRC = "packaging/icons/source/goose-source.jpg";
+const SRC_DARK = "packaging/icons/source/goose-source-dark.png";
 const MASTER = "packaging/icons/source/goose-master.png";
+const MASTER_DARK = "packaging/icons/source/goose-master-dark.png";
 const PREVIEW = "packaging/icons/source/goose-preview.png";
+const PREVIEW_DARK = "packaging/icons/source/goose-preview-dark.png";
+const DARK_DIR = "packaging/icons/dark";
 const MSIX = "Assets";
 
 // 18% 圆角，与旧图标在 1024 画布上的 186px 半径一致。透明四角让系统
@@ -28,6 +32,25 @@ await sharp(SRC)
   .toFile(MASTER);
 await sharp(MASTER).resize(256, 256, { kernel: "lanczos3" }).png().toFile(PREVIEW);
 console.log("rendered", MASTER, "and", PREVIEW);
+
+const hasDark = existsSync(SRC_DARK);
+if (hasDark) {
+  await sharp(SRC_DARK)
+    .resize(1024, 1024, { kernel: "lanczos3" })
+    .ensureAlpha()
+    .composite([{ input: ROUNDED_MASK, blend: "dest-in" }])
+    .png()
+    .toFile(MASTER_DARK);
+  await sharp(MASTER_DARK).resize(256, 256, { kernel: "lanczos3" }).png().toFile(PREVIEW_DARK);
+  mkdirSync(DARK_DIR, { recursive: true });
+  for (const size of [16, 24, 32, 48, 64, 128, 256]) {
+    await sharp(MASTER_DARK)
+      .resize(size, size, { kernel: "lanczos3" })
+      .png()
+      .toFile(`${DARK_DIR}/${size}.png`);
+  }
+  console.log("rendered", MASTER_DARK, PREVIEW_DARK, "and", DARK_DIR);
+}
 
 // ---- MSIX 资源 ----
 // Windows 的磁贴清单引用 Assets/ 下的固定文件名，尺寸由系统按 DPI 缩放选取。
@@ -50,13 +73,20 @@ for (const [name, size] of squares) {
 }
 
 // 列表图标另外需要 targetsize 变体，Windows 在任务栏和开始菜单按像素尺寸取用。
+// `_altform-lightunplated` 给浅色任务栏，`_altform-unplated` 给深色任务栏。
 for (const size of [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]) {
-  for (const suffix of ["", "_altform-unplated"]) {
-    await sharp(MASTER)
-      .resize(size, size, { kernel: "lanczos3" })
-      .png()
-      .toFile(`${MSIX}/AppList.targetsize-${size}${suffix}.png`);
-  }
+  await sharp(MASTER)
+    .resize(size, size, { kernel: "lanczos3" })
+    .png()
+    .toFile(`${MSIX}/AppList.targetsize-${size}.png`);
+  await sharp(MASTER)
+    .resize(size, size, { kernel: "lanczos3" })
+    .png()
+    .toFile(`${MSIX}/AppList.targetsize-${size}_altform-lightunplated.png`);
+  await sharp(hasDark ? MASTER_DARK : MASTER)
+    .resize(size, size, { kernel: "lanczos3" })
+    .png()
+    .toFile(`${MSIX}/AppList.targetsize-${size}_altform-unplated.png`);
 }
 
 // 宽磁贴是 310×150 的透明画布，图标居中、保持 150px 见方（与旧资源一致）。
