@@ -271,40 +271,68 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: 4
 
                 Item {
                     id: speedButton
-                    width: 56
+                    width: speedText.implicitWidth + 16
                     height: Theme.controlSm
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("传输限速")
                     Accessible.onPressAction: root.speedMenuOpen = !root.speedMenuOpen
 
+                    Rectangle {
+                        id: speedPlate
+                        anchors.fill: parent
+                        radius: speedMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: (root.speedMenuOpen || Workspace.transferSpeedLimit > 0)
+                            ? Theme.secondaryContainer
+                            : (speedMouse.containsMouse ? Theme.hover : "transparent")
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: speedRipple; radius: speedPlate.radius }
+                    }
+
                     Text {
                         id: speedText
                         anchors.centerIn: parent
                         text: root.speedLimitLabel
-                        color: root.speedMenuOpen
-                            ? Theme.accent
+                        color: (root.speedMenuOpen || Workspace.transferSpeedLimit > 0)
+                            ? Theme.inkOnSecondaryContainer
                             : (speedMouse.containsMouse ? root.textColor : root.faintColor)
                         font.pixelSize: Theme.typeMicro
+                        font.weight: (root.speedMenuOpen || Workspace.transferSpeedLimit > 0)
+                            ? Theme.weightStrong : Font.Normal
                         font.features: { "tnum": 1 }
                         textFormat: Text.PlainText
                     }
+
+                    ToolTip { text: qsTr("设置传输限速") }
 
                     MouseArea {
                         id: speedMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { speedRipple.burst(mouse.x, mouse.y) }
+                        onReleased: speedRipple.release()
+                        onCanceled: speedRipple.release()
                         onClicked: root.speedMenuOpen = !root.speedMenuOpen
                     }
                 }
 
                 Item {
                     id: cancelAll
-                    width: 52
+                    width: 60
                     height: Theme.controlSm
                     visible: root.queuedCount > 0
 
@@ -312,10 +340,28 @@ Item {
                     Accessible.name: qsTr("全部取消")
                     Accessible.onPressAction: Workspace.cancelQueuedTransfers()
 
+                    Rectangle {
+                        id: cancelAllPlate
+                        anchors.fill: parent
+                        radius: cancelAllMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: cancelAllMouse.containsMouse ? Theme.errorContainer : "transparent"
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: cancelAllRipple; radius: cancelAllPlate.radius }
+                    }
+
                     Text {
                         anchors.centerIn: parent
                         text: qsTr("全部取消")
-                        color: cancelAllMouse.containsMouse ? root.textColor : root.faintColor
+                        color: cancelAllMouse.containsMouse ? Theme.inkOnErrorContainer : root.faintColor
                         font.pixelSize: Theme.typeMicro
                         textFormat: Text.PlainText
                     }
@@ -324,23 +370,39 @@ Item {
                         id: cancelAllMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { cancelAllRipple.burst(mouse.x, mouse.y) }
+                        onReleased: cancelAllRipple.release()
+                        onCanceled: cancelAllRipple.release()
                         onClicked: Workspace.cancelQueuedTransfers()
                     }
                 }
 
                 Item {
                     id: closeButton
-                    width: 20
-                    height: Theme.controlXs
+                    width: Theme.controlSm
+                    height: Theme.controlSm
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("关闭传输队列")
                     Accessible.onPressAction: root.close()
 
                     Rectangle {
+                        id: closeBtnPlate
                         anchors.fill: parent
-                        radius: Theme.radiusFull
+                        radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
                         color: closeMouse.containsMouse ? Theme.hover : "transparent"
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: closeBtnRipple; radius: closeBtnPlate.radius }
                     }
 
                     Glyph {
@@ -351,10 +413,16 @@ Item {
                         tint: closeMouse.containsMouse ? root.textColor : root.faintColor
                     }
 
+                    ToolTip { text: qsTr("关闭 (Esc)") }
+
                     MouseArea {
                         id: closeMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { closeBtnRipple.burst(mouse.x, mouse.y) }
+                        onReleased: closeBtnRipple.release()
+                        onCanceled: closeBtnRipple.release()
                         onClicked: root.close()
                     }
                 }
@@ -421,9 +489,17 @@ Item {
                             id: preset
                             required property var modelData
 
-                            width: speedColumn.width
+                            x: 4
+                            width: speedColumn.width - 8
                             height: Theme.controlMd
-                            color: presetMouse.containsMouse ? Theme.hover : "transparent"
+                            radius: Theme.radiusMd
+                            color: preset.active ? Theme.secondaryContainer
+                                : (presetMouse.containsMouse ? Theme.hover : "transparent")
+
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
 
                             readonly property bool active: Workspace.transferSpeedLimit === modelData.kib
 
@@ -432,9 +508,10 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: preset.modelData.label
                                 color: preset.active
-                                    ? Theme.accent
+                                    ? Theme.inkOnSecondaryContainer
                                     : (presetMouse.containsMouse ? root.textColor : root.mutedColor)
                                 font.pixelSize: Theme.typeCaption
+                                font.weight: preset.active ? Theme.weightStrong : Font.Normal
                                 textFormat: Text.PlainText
                             }
 
@@ -446,7 +523,7 @@ Item {
                                 height: 12
                                 visible: preset.active
                                 kind: "check"
-                                tint: Theme.accent
+                                tint: Theme.inkOnSecondaryContainer
                             }
 
                             Accessible.role: Accessible.Button
@@ -460,6 +537,7 @@ Item {
                                 id: presetMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     Workspace.applyTransferSpeedLimit(preset.modelData.kib)
                                     root.speedMenuOpen = false
@@ -668,6 +746,11 @@ Item {
             anchors.rightMargin: 4
             radius: Theme.radiusMd
             color: rowMouse.containsMouse ? Theme.hover : "transparent"
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
         }
 
         Column {
@@ -709,13 +792,23 @@ Item {
 
                     Item {
                         id: pauseButton
-                        width: row.pausable ? 18 : 0
+                        width: row.pausable ? 20 : 0
                         height: Theme.controlXs
                         visible: row.pausable
 
                         Accessible.role: Accessible.Button
                         Accessible.name: row.paused ? qsTr("继续 ") + row.name : qsTr("暂停 ") + row.name
                         Accessible.onPressAction: row.pauseToggled()
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                            color: pauseMouse.containsMouse ? Theme.hover : "transparent"
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                        }
 
                         Glyph {
                             anchors.centerIn: parent
@@ -725,10 +818,13 @@ Item {
                             tint: pauseMouse.containsMouse ? root.textColor : root.faintColor
                         }
 
+                        ToolTip { text: row.paused ? qsTr("继续") : qsTr("暂停") }
+
                         MouseArea {
                             id: pauseMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: row.pauseToggled()
                         }
                     }
@@ -736,7 +832,7 @@ Item {
                     Item {
                         id: cancelButton
                         anchors.verticalCenter: parent.verticalCenter
-                        width: row.cancellable ? 18 : 0
+                        width: row.cancellable ? 20 : 0
                         height: Theme.controlXs
                         visible: row.cancellable
 
@@ -744,18 +840,31 @@ Item {
                         Accessible.name: qsTr("取消 ") + row.name
                         Accessible.onPressAction: row.cancelRequested()
 
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                            color: cancelMouse.containsMouse ? Theme.errorContainer : "transparent"
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                        }
+
                         Glyph {
                             anchors.centerIn: parent
                             width: 10
                             height: 10
                             kind: "close"
-                            tint: cancelMouse.containsMouse ? root.textColor : root.faintColor
+                            tint: cancelMouse.containsMouse ? Theme.inkOnErrorContainer : root.faintColor
                         }
+
+                        ToolTip { text: qsTr("取消") }
 
                         MouseArea {
                             id: cancelMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: row.cancelRequested()
                         }
                     }

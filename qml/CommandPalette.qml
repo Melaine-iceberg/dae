@@ -872,6 +872,11 @@ Item {
                 color: input.activeFocus ? Theme.toolbar : Theme.field
                 border.width: input.activeFocus ? 2 : 0
                 border.color: Theme.accent
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
             }
 
             Glyph {
@@ -957,27 +962,47 @@ Item {
                 font.pixelSize: Theme.typeInput
             }
 
-            // 20 × 18, the one keycap in the surface: there is no button to
-            // close the palette with, so the way out has to be stated.
+            // Clickable Esc keycap: states the shortcut and also lets pointer
+            // users dismiss the palette with one click.
             Rectangle {
                 id: escChip
 
                 anchors.right: parent.right
-                anchors.rightMargin: 24
+                anchors.rightMargin: 22
                 anchors.verticalCenter: parent.verticalCenter
-                width: 26
+                width: 30
                 height: Theme.controlXs
-                radius: Theme.radiusSm
-                color: "transparent"
+                radius: escMouse.pressed ? Theme.radiusButtonPress : height / 2
+                color: escMouse.containsMouse ? Theme.hover : "transparent"
                 border.width: 1
-                border.color: Theme.outlineVariant
+                border.color: escMouse.containsMouse ? Theme.outline : Theme.outlineVariant
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("关闭命令面板")
+                Accessible.onPressAction: root.closePalette()
 
                 Text {
                     anchors.centerIn: parent
                     text: "Esc"
-                    color: Theme.inkTertiary
+                    color: escMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeMicro
+                    textFormat: Text.PlainText
+                }
+
+                ToolTip { text: qsTr("关闭 (Esc)") }
+
+                MouseArea {
+                    id: escMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.closePalette()
                 }
             }
         }

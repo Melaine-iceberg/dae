@@ -388,10 +388,21 @@ Item {
                     readonly property var named: root.sessions[pill.index]
                     readonly property bool current: pill.index === root.activeIndex
                     width: pillRow.implicitWidth + 16
-                    height: 22
-                    radius: Theme.radiusSm
-                    color: pillMouse.containsMouse ? Theme.hover
-                        : (pill.current ? Theme.selection : "transparent")
+                    height: Theme.controlSm
+                    radius: pillMouse.pressed ? Theme.radiusButtonPress : height / 2
+                    color: pill.current ? Theme.secondaryContainer
+                        : (pillMouse.containsMouse ? Theme.hover : "transparent")
+
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                    Behavior on radius {
+                        enabled: Theme.motion
+                        SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                    }
+
+                    InkRipple { id: pillRipple; radius: pill.radius }
 
                     Row {
                         id: pillRow
@@ -402,9 +413,10 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             text: (pill.index + 1) + " "
                                 + (pill.named.running ? root.shellOf(pill.named) : qsTr("已退出"))
-                            color: pill.current ? Theme.terminalInkStrong : Theme.terminalInk
+                            color: pill.current ? Theme.inkOnSecondaryContainer : Theme.terminalInk
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeCaption
+                            font.weight: pill.current ? Theme.weightStrong : Font.Normal
                             textFormat: Text.PlainText
                         }
                     }
@@ -417,6 +429,10 @@ Item {
                         id: pillMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { pillRipple.burst(mouse.x, mouse.y) }
+                        onReleased: pillRipple.release()
+                        onCanceled: pillRipple.release()
                         onClicked: {
                             root.activeIndex = pill.index
                             Qt.callLater(root.focusTerminal)
@@ -427,10 +443,22 @@ Item {
 
             /// New session. Opens in the active tab's folder.
             Rectangle {
-                width: 24
-                height: 22
-                radius: Theme.radiusFull
+                id: newSessionBtn
+                width: Theme.controlSm
+                height: Theme.controlSm
+                radius: newMouse.pressed ? Theme.radiusButtonPress : height / 2
                 color: newMouse.containsMouse ? Theme.hover : "transparent"
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: newSessionRipple; radius: newSessionBtn.radius }
 
                 Glyph {
                     anchors.centerIn: parent
@@ -441,6 +469,8 @@ Item {
                         ? Theme.terminalInkStrong : Theme.terminalInk
                 }
 
+                ToolTip { text: qsTr("新建终端") }
+
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("新建终端")
                 Accessible.onPressAction: root.newSession()
@@ -449,17 +479,33 @@ Item {
                     id: newMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { newSessionRipple.burst(mouse.x, mouse.y) }
+                    onReleased: newSessionRipple.release()
+                    onCanceled: newSessionRipple.release()
                     onClicked: root.newSession()
                 }
             }
 
             /// Closes the active session; the others keep running.
             Rectangle {
-                width: 24
-                height: 22
-                radius: Theme.radiusFull
+                id: closeSessionBtn
+                width: Theme.controlSm
+                height: Theme.controlSm
+                radius: closeSessionMouse.pressed ? Theme.radiusButtonPress : height / 2
                 visible: root.sessions.length > 0
                 color: closeSessionMouse.containsMouse ? Theme.hover : "transparent"
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: closeSessionRipple; radius: closeSessionBtn.radius }
 
                 Glyph {
                     anchors.centerIn: parent
@@ -470,6 +516,8 @@ Item {
                         ? Theme.terminalInkStrong : Theme.terminalInk
                 }
 
+                ToolTip { text: qsTr("关闭此终端") }
+
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("关闭此终端")
                 Accessible.onPressAction: root.closeSession(root.activeIndex)
@@ -478,6 +526,10 @@ Item {
                     id: closeSessionMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { closeSessionRipple.burst(mouse.x, mouse.y) }
+                    onReleased: closeSessionRipple.release()
+                    onCanceled: closeSessionRipple.release()
                     onClicked: root.closeSession(root.activeIndex)
                 }
             }
@@ -488,17 +540,29 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            spacing: 4
 
             /// 清屏: one command, spelled for the shell that is running. It is a
             /// shell command rather than a grid wipe, because the scrollback the
             /// user can scroll back into is the shell's, not this panel's.
             Rectangle {
-                width: 46
-                height: 22
-                radius: Theme.radiusSm
+                id: clearTermBtn
+                width: 48
+                height: Theme.controlSm
+                radius: clearMouse.pressed ? Theme.radiusButtonPress : height / 2
                 visible: root.running
                 color: clearMouse.containsMouse ? Theme.hover : "transparent"
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: clearTermRipple; radius: clearTermBtn.radius }
 
                 Text {
                     anchors.centerIn: parent
@@ -509,6 +573,8 @@ Item {
                     textFormat: Text.PlainText
                 }
 
+                ToolTip { text: qsTr("清空终端输出") }
+
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("清屏")
                 Accessible.onPressAction: root.clearScreen()
@@ -517,17 +583,33 @@ Item {
                     id: clearMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { clearTermRipple.burst(mouse.x, mouse.y) }
+                    onReleased: clearTermRipple.release()
+                    onCanceled: clearTermRipple.release()
                     onClicked: root.clearScreen()
                 }
             }
 
             /// 跳转: the deliberate `cd` the user asked for (G-9).
             Rectangle {
-                width: 46
-                height: 22
-                radius: Theme.radiusSm
+                id: jumpTermBtn
+                width: 48
+                height: Theme.controlSm
+                radius: jumpMouse.pressed ? Theme.radiusButtonPress : height / 2
                 visible: root.running
                 color: jumpMouse.containsMouse ? Theme.hover : "transparent"
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: jumpTermRipple; radius: jumpTermBtn.radius }
 
                 Text {
                     anchors.centerIn: parent
@@ -538,6 +620,8 @@ Item {
                     textFormat: Text.PlainText
                 }
 
+                ToolTip { text: qsTr("在终端中跳转到当前文件夹") }
+
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("跳转")
                 Accessible.onPressAction: root.jumpToFolder()
@@ -546,6 +630,10 @@ Item {
                     id: jumpMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { jumpTermRipple.burst(mouse.x, mouse.y) }
+                    onReleased: jumpTermRipple.release()
+                    onCanceled: jumpTermRipple.release()
                     onClicked: root.jumpToFolder()
                 }
             }
@@ -554,18 +642,30 @@ Item {
             /// 重新启动: the active session died; start it again in the
             /// folder it was born in.
             Rectangle {
-                width: 62
-                height: 22
-                radius: Theme.radiusSm
+                id: restartTermBtn
+                width: 66
+                height: Theme.controlSm
+                radius: restartMouse.pressed ? Theme.radiusButtonPress : height / 2
                 visible: root.sessions.length > 0 && !root.running
-                color: restartMouse.containsMouse ? Theme.hover : "transparent"
+                color: restartMouse.containsMouse ? Theme.accentSoft : Theme.secondaryContainer
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                }
+
+                InkRipple { id: restartTermRipple; radius: restartTermBtn.radius }
 
                 Text {
                     anchors.centerIn: parent
                     text: qsTr("重新启动")
-                    color: restartMouse.containsMouse
-                        ? Theme.terminalInkStrong : Theme.terminalInk
+                    color: Theme.inkOnSecondaryContainer
                     font.pixelSize: Theme.typeCaption
+                    font.weight: Theme.weightStrong
                     textFormat: Text.PlainText
                 }
 
@@ -575,6 +675,10 @@ Item {
                     Accessible.name: qsTr("重新启动终端")
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { restartTermRipple.burst(mouse.x, mouse.y) }
+                    onReleased: restartTermRipple.release()
+                    onCanceled: restartTermRipple.release()
                     onClicked: {
                         root.start()
                         Qt.callLater(root.focusTerminal)
@@ -586,17 +690,29 @@ Item {
             /// second ✕: the strip already has one for ending a session, and
             /// two identical crosses two centimetres apart read as a mistake.
             Item {
-                width: 24
-                height: 22
+                width: Theme.controlSm
+                height: Theme.controlSm
 
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("隐藏终端")
                 Accessible.onPressAction: root.hideRequested()
 
                 Rectangle {
+                    id: hideTermPlate
                     anchors.fill: parent
-                    radius: Theme.radiusFull
+                    radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
                     color: closeMouse.containsMouse ? Theme.hover : "transparent"
+
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                    Behavior on radius {
+                        enabled: Theme.motion
+                        SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                    }
+
+                    InkRipple { id: hideTermRipple; radius: hideTermPlate.radius }
                 }
 
                 Glyph {
@@ -607,10 +723,16 @@ Item {
                     tint: closeMouse.containsMouse ? Theme.terminalInkStrong : Theme.terminalInk
                 }
 
+                ToolTip { text: qsTr("隐藏终端面板") }
+
                 MouseArea {
                     id: closeMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { hideTermRipple.burst(mouse.x, mouse.y) }
+                    onReleased: hideTermRipple.release()
+                    onCanceled: hideTermRipple.release()
                     onClicked: root.hideRequested()
                 }
             }
