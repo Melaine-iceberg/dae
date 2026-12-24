@@ -151,6 +151,13 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/SettingsRow.qml", "qml/SettingsRow.qml"),
     ("../../qml/SettingsLogsPage.qml", "qml/SettingsLogsPage.qml"),
     ("../../qml/SettingsShortcutsPage.qml", "qml/SettingsShortcutsPage.qml"),
+    ("../../qml/SettingsChoiceChip.qml", "qml/SettingsChoiceChip.qml"),
+    ("../../qml/SettingsTagSwatch.qml", "qml/SettingsTagSwatch.qml"),
+    ("../../qml/SettingsGeneralPage.qml", "qml/SettingsGeneralPage.qml"),
+    ("../../qml/SettingsAppearancePage.qml", "qml/SettingsAppearancePage.qml"),
+    ("../../qml/SettingsActionsPage.qml", "qml/SettingsActionsPage.qml"),
+    ("../../qml/SettingsTerminalPage.qml", "qml/SettingsTerminalPage.qml"),
+    ("../../qml/SettingsTagsPage.qml", "qml/SettingsTagsPage.qml"),
     ("../../qml/ConnectDialog.qml", "qml/ConnectDialog.qml"),
     (
         "../../qml/CloudAccountDialog.qml",

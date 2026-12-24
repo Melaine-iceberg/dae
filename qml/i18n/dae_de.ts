@@ -11526,4 +11526,866 @@
         <translation>Kurzbefehl festlegen: %1</translation>
     </message>
 </context>
+<context>
+    <name>SettingsTagSwatch</name>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>标签颜色 %1</source>
+        <translation>Tag-Farbe %1</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsGeneralPage</name>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1404"/>
+        <source>Vulkan 渲染后端</source>
+        <translation>Vulkan-Render-Backend</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>主目录</source>
+        <translation>Home</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>二进制 (KiB)</source>
+        <translation>Binär (KiB)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1101"/>
+        <source>仅基本权限</source>
+        <translation>Nur grundlegende Berechtigungen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1089"/>
+        <source>保留完整元数据</source>
+        <translation>Vollständige Metadaten erhalten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="832"/>
+        <location filename="../SettingsPanel.qml" line="923"/>
+        <source>关闭</source>
+        <translation>Aus</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1317"/>
+        <source>内置属性页</source>
+        <translation>Integrierte Eigenschaftsseite</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>分栏开关</source>
+        <translation>Geteilte Ansicht</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>删除与安全确认</source>
+        <translation>Löschen &amp; Bestätigungen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>十进制 (KB)</source>
+        <translation>Dezimal (KB)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>单击打开</source>
+        <translation>Zum Öffnen einmal klicken</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>即时过滤</source>
+        <translation>Sofortfilter</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>双击打开</source>
+        <translation>Zum Öffnen doppelklicken</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2318"/>
+        <source>取消默认</source>
+        <translation>Standard aufheben</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>启动时恢复标签页</source>
+        <translation>Tabs beim Start wiederherstellen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="188"/>
+        <location filename="../SettingsPanel.qml" line="1392"/>
+        <source>图形渲染</source>
+        <translation>Grafikdarstellung</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1080"/>
+        <source>复制与移动</source>
+        <translation>Kopieren und Verschieben</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>复制当前路径</source>
+        <translation>Pfad kopieren</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>大小单位</source>
+        <translation>Größeneinheiten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1096"/>
+        <source>完整保留</source>
+        <translation>Vollständige Metadaten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>完整时间</source>
+        <translation>Absolut (JJJJ-MM-TT HH:mm)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1310"/>
+        <source>属性对话框</source>
+        <translation>Eigenschaftendialog</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>工具栏按钮</source>
+        <translation>Symbolleistenschaltflächen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>工具栏默认布局</source>
+        <translation>Standard-Symbolleistenlayout</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>常规与工具栏</source>
+        <translation>Allgemein &amp; Symbolleiste</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="831"/>
+        <location filename="../SettingsPanel.qml" line="922"/>
+        <source>开启</source>
+        <translation>Ein</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>弹窗确认</source>
+        <translation>Zuerst fragen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>当前目录</source>
+        <translation>Aktueller Ordner</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1187"/>
+        <source>恢复默认</source>
+        <translation>Standard wiederherstellen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1195"/>
+        <source>恢复默认工具栏</source>
+        <translation>Standard-Symbolleiste wiederherstellen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1450"/>
+        <source>懒加载元数据</source>
+        <translation>Verzögertes Laden von Metadaten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1438"/>
+        <source>文件列表</source>
+        <translation>Dateiliste</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="260"/>
+        <source>新建文件夹</source>
+        <translation>Neuer Ordner</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="219"/>
+        <source>新建标签页</source>
+        <translation>Neuer Tab</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>时间显示</source>
+        <translation>Zeitstempel</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>概览页</source>
+        <translation>Übersicht</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>永久删除前确认</source>
+        <translation>Endgültiges Löschen bestätigen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>浏览与交互</source>
+        <translation>Navigation &amp; Interaktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接删除</source>
+        <translation>Direkt löschen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接移入</source>
+        <translation>Direkt verschieben</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>直接键入行为</source>
+        <translation>Verhalten bei direkter Eingabe</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>相对时间</source>
+        <translation>Relativ</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>移到回收站前确认</source>
+        <translation>Verschieben in den Papierkorb bestätigen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1322"/>
+        <source>系统原生</source>
+        <translation>Systemeigen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端开关</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2313"/>
+        <source>设为默认</source>
+        <translation>Als Standard festlegen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>跳行定位</source>
+        <translation>Zum Treffer springen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>隐藏文件开关</source>
+        <translation>Versteckte Dateien</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>项目打开方式</source>
+        <translation>Klickverhalten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="634"/>
+        <location filename="../SettingsPanel.qml" line="2246"/>
+        <source>默认文件管理器</source>
+        <translation>Standard-Dateimanager</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsAppearancePage</name>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>1:1</source>
+        <translation>1:1</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>3:4</source>
+        <translation>3:4</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1137"/>
+        <source>中</source>
+        <translation>Mittel</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="979"/>
+        <source>主页小部件</source>
+        <translation>Home-Widgets</translation>
+    </message>
+    <message>
+        <source>保存字体</source>
+        <translation>Schriften speichern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>减少动效</source>
+        <translation>Bewegung reduzieren</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>动效方案</source>
+        <translation>Bewegungsschema</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="897"/>
+        <source>启动</source>
+        <translation>Start</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1889"/>
+        <location filename="../SettingsPanel.qml" line="1996"/>
+        <source>品牌色</source>
+        <translation>Markenfarbe</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外观与字体</source>
+        <translation>Darstellung &amp; Schriften</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1887"/>
+        <source>字体</source>
+        <translation>Schriftfamilie</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>宽松</source>
+        <translation>Locker</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1005"/>
+        <source>已固定</source>
+        <translation>Angeheftet</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1138"/>
+        <source>强</source>
+        <translation>Stark</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1135"/>
+        <source>无遮罩</source>
+        <translation>Keine</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1006"/>
+        <source>最近</source>
+        <translation>Zuletzt verwendet</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>标准</source>
+        <translation>Standard</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="633"/>
+        <location filename="../SettingsPanel.qml" line="1008"/>
+        <location filename="../SettingsPanel.qml" line="2013"/>
+        <source>标签</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>浮层毛玻璃</source>
+        <translation>Überlagerungs-Weichzeichnung</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1110"/>
+        <source>清除</source>
+        <translation>Leeren</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1118"/>
+        <source>清除背景图片</source>
+        <translation>Hintergrundbild entfernen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>生动</source>
+        <translation>Ausdrucksstark</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>界面</source>
+        <translation>Oberfläche</translation>
+    </message>
+    <message>
+        <source>界面字体</source>
+        <translation>UI-Schrift</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>界面密度</source>
+        <translation>Dichte</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="740"/>
+        <source>界面语言</source>
+        <translation>Oberflächensprache</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="846"/>
+        <source>窗口材质</source>
+        <translation>Fenstermaterial</translation>
+    </message>
+    <message>
+        <source>等宽字体</source>
+        <translation>Monospace-Schrift</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>紧凑</source>
+        <translation>Kompakt</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>缩略图形状</source>
+        <translation>Vorschaubild-Seitenverhältnis</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>网格与密度</source>
+        <translation>Raster und Dichte</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>背景</source>
+        <translation>Hintergrund</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1024"/>
+        <source>背景图</source>
+        <translation>Hintergrundbild</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1056"/>
+        <source>背景图片路径</source>
+        <translation>Pfad des Hintergrundbilds</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="810"/>
+        <source>背景效果</source>
+        <translation>Hintergrundeffekte</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2021"/>
+        <location filename="../SettingsPanel.qml" line="2073"/>
+        <source>自定义颜色</source>
+        <translation>Benutzerdefinierte Farbe</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1136"/>
+        <source>轻</source>
+        <translation>Leicht</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1083"/>
+        <source>选择…</source>
+        <translation>Auswählen…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1091"/>
+        <location filename="../SettingsPanel.qml" line="2776"/>
+        <source>选择背景图片</source>
+        <translation>Hintergrundbild auswählen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>遮罩</source>
+        <translation>Abdunkelung</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2100"/>
+        <location filename="../SettingsPanel.qml" line="2111"/>
+        <source>遵循设备强调色</source>
+        <translation>Geräteakzentfarbe übernehmen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1004"/>
+        <source>项目</source>
+        <translation>Projekte</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2076"/>
+        <source>颜色</source>
+        <translation>Farbe</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1009"/>
+        <source>驱动器</source>
+        <translation>Laufwerke</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsActionsPage</name>
+    <message>
+        <source>VS Code 打开</source>
+        <translation>In VS Code öffnen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>二级菜单</source>
+        <translation>Weiteres Untermenü</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1550"/>
+        <location filename="../SettingsPanel.qml" line="1707"/>
+        <source>任意</source>
+        <translation>Beliebig</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1592"/>
+        <location filename="../SettingsPanel.qml" line="2192"/>
+        <source>保存</source>
+        <translation>Speichern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1600"/>
+        <source>保存动作</source>
+        <translation>Aktion speichern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1614"/>
+        <location filename="../SettingsPanel.qml" line="2198"/>
+        <source>删除</source>
+        <translation>Löschen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1622"/>
+        <source>删除动作</source>
+        <translation>Aktion löschen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1570"/>
+        <source>动作参数</source>
+        <translation>Aktionsargumente</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1507"/>
+        <source>动作名称</source>
+        <translation>Aktionsname</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1528"/>
+        <source>动作命令</source>
+        <translation>Aktionsbefehl</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>动作扩展名</source>
+        <translation>Aktionserweiterungen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>动作类别</source>
+        <translation>Aktionskategorien</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>外部动作</source>
+        <translation>Externe Aktionen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1553"/>
+        <location filename="../SettingsPanel.qml" line="1710"/>
+        <source>多选</source>
+        <translation>Mehrfachauswahl</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1775"/>
+        <location filename="../SettingsPanel.qml" line="1783"/>
+        <source>恢复内置动作</source>
+        <translation>Integrierte Aktionen wiederherstellen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>扩展名（如 jpg,png）</source>
+        <translation>Erweiterungen (z. B. jpg,png)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1551"/>
+        <location filename="../SettingsPanel.qml" line="1708"/>
+        <source>文件</source>
+        <translation>Datei</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1552"/>
+        <location filename="../SettingsPanel.qml" line="1709"/>
+        <source>文件夹</source>
+        <translation>Ordner</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1727"/>
+        <source>新动作参数</source>
+        <translation>Argumente der neuen Aktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1664"/>
+        <source>新动作名称</source>
+        <translation>Name der neuen Aktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1685"/>
+        <source>新动作命令</source>
+        <translation>Befehl der neuen Aktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>新动作扩展名</source>
+        <translation>Erweiterungen der neuen Aktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>新动作类别</source>
+        <translation>Kategorien der neuen Aktion</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1643"/>
+        <source>新增动作</source>
+        <translation>Neue Aktion</translation>
+    </message>
+    <message>
+        <source>查看 Git 状态</source>
+        <translation>Git-Status anzeigen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1748"/>
+        <location filename="../SettingsPanel.qml" line="2082"/>
+        <source>添加</source>
+        <translation>Hinzufügen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1756"/>
+        <source>添加动作</source>
+        <translation>Aktion hinzufügen</translation>
+    </message>
+    <message>
+        <source>用 Code 编辑</source>
+        <translation>Mit Code bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>类别（如 image,archive）</source>
+        <translation>Kategorien (z. B. image,archive)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>终端运行</source>
+        <translation>Im Terminal ausführen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：Git 状态检查</source>
+        <translation>Voreinstellung: Git-Status</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：VS Code 打开目录</source>
+        <translation>Voreinstellung: Ordner in VS Code öffnen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>预设：用文本编辑器打开文件</source>
+        <translation>Voreinstellung: Datei in VS Code bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>首页上下文</source>
+        <translation>Kontext inline</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>首页顶部</source>
+        <translation>Oben im Menü</translation>
+    </message>
+    <message>
+        <source>已配置动作</source>
+        <translation>Konfigurierte Aktionen</translation>
+    </message>
+    <message>
+        <source>名称</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>命令</source>
+        <translation>Befehl</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsTerminalPage</name>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1880"/>
+        <source>0.80 – 3.00</source>
+        <translation>0,80 – 3,00</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1847"/>
+        <source>8 – 24</source>
+        <translation>8 – 24</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1920"/>
+        <source>Shell</source>
+        <translation>Shell</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3774"/>
+        <source>Shell 集成</source>
+        <translation>Shell-Integration</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1977"/>
+        <source>保存终端设置</source>
+        <translation>Terminal-Einstellungen speichern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="832"/>
+        <location filename="../SettingsPanel.qml" line="923"/>
+        <source>关闭</source>
+        <translation>Aus</translation>
+    </message>
+    <message>
+        <source>减小终端字号</source>
+        <translation>Terminal-Schriftgröße verkleinern</translation>
+    </message>
+    <message>
+        <source>增大终端字号</source>
+        <translation>Terminal-Schriftgröße vergrößern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1887"/>
+        <source>字体</source>
+        <translation>Schriftfamilie</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1820"/>
+        <source>字号</source>
+        <translation>Schriftgröße</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3783"/>
+        <source>安装到 PowerShell $PROFILE</source>
+        <translation>In PowerShell-$PROFILE installieren</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="3760"/>
+        <source>已安装的 Shell…</source>
+        <translation>Installierte Shells…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="831"/>
+        <location filename="../SettingsPanel.qml" line="922"/>
+        <source>开启</source>
+        <translation>Ein</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="632"/>
+        <location filename="../SettingsPanel.qml" line="1804"/>
+        <source>终端</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <source>终端字号</source>
+        <translation>Terminal-Schriftgröße</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1854"/>
+        <source>行高</source>
+        <translation>Zeilenhöhe</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>选中即复制</source>
+        <translation>Beim Auswählen kopieren</translation>
+    </message>
+    <message>
+        <source>排版</source>
+        <translation>Typografie</translation>
+    </message>
+    <message>
+        <source>默认等宽字体</source>
+        <translation>Standard-Festbreitenschrift</translation>
+    </message>
+    <message>
+        <source>Shell 与交互</source>
+        <translation>Shell und Interaktion</translation>
+    </message>
+    <message>
+        <source>默认 Shell</source>
+        <translation>Standard-Shell</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsTagsPage</name>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2181"/>
+        <source>%1 项</source>
+        <translation>%1 Elemente</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1592"/>
+        <location filename="../SettingsPanel.qml" line="2192"/>
+        <source>保存</source>
+        <translation>Speichern</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="832"/>
+        <location filename="../SettingsPanel.qml" line="923"/>
+        <source>关闭</source>
+        <translation>Aus</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1614"/>
+        <location filename="../SettingsPanel.qml" line="2198"/>
+        <source>删除</source>
+        <translation>Löschen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2229"/>
+        <source>导入…</source>
+        <translation>Importieren…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2225"/>
+        <source>导出…</source>
+        <translation>Exportieren…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2051"/>
+        <source>新标签名称</source>
+        <translation>Neuer Tag-Name</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="633"/>
+        <location filename="../SettingsPanel.qml" line="1008"/>
+        <location filename="../SettingsPanel.qml" line="2013"/>
+        <source>标签</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2137"/>
+        <source>标签名称</source>
+        <translation>Tag-Name</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="1748"/>
+        <location filename="../SettingsPanel.qml" line="2082"/>
+        <source>添加</source>
+        <translation>Hinzufügen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml" line="2233"/>
+        <source>重建索引</source>
+        <translation>Index neu aufbauen</translation>
+    </message>
+    <message>
+        <source>输入标签名称</source>
+        <translation>Tag-Namen eingeben</translation>
+    </message>
+    <message>
+        <source>暂无标签</source>
+        <translation>Noch keine Tags</translation>
+    </message>
+</context>
 </TS>
