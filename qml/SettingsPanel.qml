@@ -228,6 +228,11 @@ FocusScope {
         }
     }
 
+    readonly property var navOrder: [
+        "general", "appearance", "terminal", "shortcuts", "actions", "tags", "logs"
+    ]
+    property int searchCursor: 0
+
     readonly property var searchResults: {
         const query = settingsSearch.text.trim().toLowerCase()
         if (query === "")
@@ -390,7 +395,9 @@ FocusScope {
                 rows.push({
                     header: false,
                     id: action.id,
-                    label: action.label
+                    label: action.label,
+                    first: actionIndex === 0,
+                    last: actionIndex === group.actions.length - 1
                 })
             }
         }
@@ -441,6 +448,7 @@ FocusScope {
 
     function syncTerminalFields(): void {
         sizeInput.text = Workspace.terminalFontSize
+        terminalSizeScroll.value = Workspace.terminalFontSize
         heightInput.text = Workspace.terminalLineHeight.toFixed(2)
         familyInput.text = Workspace.terminalFontFamily
         shellInput.text = ExplorerPrefs.terminalShell
@@ -724,33 +732,233 @@ FocusScope {
     // being recorded that handler is disabled and the capture layer cancels
     // instead of closing the whole panel.
 
-    /// One section's rows on one raised plate, the way Chrome groups a
-    /// settings sub-page: 12 dp corners, a hairline edge, and rows inset so
-    /// their dividers stop short of the card edge. The default property
-    /// feeds the inner column, so a section reads as plain rows between
-    /// `SettingsCard { ... }` braces.
-    component SettingsCard: Rectangle {
+    /// Material 2026 Wrapped segmented group. A section is no longer one
+    /// plate with hairlines between its rows: every visible child sits on its
+    /// own tonal segment, neighbours 2 dp apart, the group's outer corners
+    /// generous (`radiusSegOuter`) and the joins tight (`radiusSegInner`) —
+    /// the segmented list M3's 2026 list update recommends for settings.
+    ///
+    /// The tiles are painted here, behind the content column, so rows and
+    /// blocks stay plain items and a hidden child (a Linux-only row) simply
+    /// drops out of the run, re-rounding its neighbours. A child whose
+    /// `segmentJoin` is true shares the previous child's tile — a label row
+    /// and the chip flow under it read as one segment.
+    component SettingsCard: Item {
         id: card
 
-        property int contentSpacing: 0
         default property alias content: cardColumn.data
 
         width: parent ? parent.width : 0
-        height: cardColumn.implicitHeight + 16
-        radius: Theme.radiusLg
-        color: Theme.raised
-        border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-        border.color: root.hairline
+        height: cardColumn.implicitHeight
+
+        // The children are typed `Item`; the two optional segment hints are
+        // declared by SettingsRow and SettingsBlock only.
+        // qmllint disable missing-property
+        readonly property var segments: {
+            const out = []
+            const kids = cardColumn.children
+            for (let index = 0; index < kids.length; index += 1) {
+                const kid = kids[index]
+                if (!kid.visible || kid.height <= 0)
+                    continue
+                if (kid.segmentJoin === true && out.length > 0) {
+                    const previous = out[out.length - 1]
+                    previous.h = kid.y + kid.height - previous.y
+                    continue
+                }
+                out.push({
+                    y: kid.y,
+                    h: kid.height,
+                    row: kid.isSettingsRow === true ? kid : null
+                })
+            }
+            return out
+        }
+        // qmllint enable missing-property
+
+        Repeater {
+            model: card.segments
+
+            delegate: Rectangle {
+                id: tile
+
+                required property var modelData
+                required property int index
+
+                readonly property real topCorner: tile.index === 0
+                    ? Theme.radiusSegOuter : Theme.radiusSegInner
+                readonly property real bottomCorner: tile.index === card.segments.length - 1
+                    ? Theme.radiusSegOuter : Theme.radiusSegInner
+                // qmllint disable missing-property
+                readonly property bool hovered: tile.modelData.row !== null
+                    && tile.modelData.row.hovered === true
+                // qmllint enable missing-property
+
+                y: tile.modelData.y
+                width: card.width
+                height: tile.modelData.h
+                topLeftRadius: tile.topCorner
+                topRightRadius: tile.topCorner
+                bottomLeftRadius: tile.bottomCorner
+                bottomRightRadius: tile.bottomCorner
+                color: Theme.raised
+
+                /// The M3 hover state layer, on the segment rather than a
+                /// smaller plate inside it: the whole row is the target.
+                Rectangle {
+                    anchors.fill: parent
+                    topLeftRadius: tile.topCorner
+                    topRightRadius: tile.topCorner
+                    bottomLeftRadius: tile.bottomCorner
+                    bottomRightRadius: tile.bottomCorner
+                    color: Theme.hover
+                    opacity: tile.hovered ? 1 : 0
+
+                    Behavior on opacity {
+                        enabled: Theme.motion
+                        NumberAnimation {
+                            duration: Theme.motionFast
+                            easing.type: Theme.motionEaseEffects
+                        }
+                    }
+                }
+            }
+        }
 
         Column {
             id: cardColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
+            x: 16
+            width: card.width - 32
+            spacing: 2
+        }
+    }
+
+    /// A free-form segment for content that is not a key/value row: a chip
+    /// flow, a status block, a pair of buttons. It only adds the segment's
+    /// vertical padding; `segmentJoin` folds it into the row above.
+    component SettingsBlock: Column {
+        property bool segmentJoin: false
+
+        width: parent ? parent.width : 0
+        topPadding: segmentJoin ? 0 : 16
+        bottomPadding: 16
+        spacing: 12
+    }
+
+    /// The page's hero: a tonal shape badge carrying the destination's mark
+    /// beside a headline. The badge springs in each time the page is shown,
+    /// the one piece of expressive motion a settings page can afford.
+    component PageHeader: Item {
+        id: header
+
+        property string title: ""
+        property string glyph: ""
+        default property alias trailing: trailingHost.data
+
+        width: parent ? parent.width : 0
+        height: 84
+
+        onVisibleChanged: {
+            if (header.visible && Theme.motion)
+                badgeEntrance.restart()
+        }
+
+        Rectangle {
+            id: badge
+
+            x: 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: 48
+            height: 48
+            radius: Theme.radiusControl
+            color: Theme.primaryContainer
+
+            Glyph {
+                anchors.centerIn: parent
+                width: 24
+                height: 24
+                kind: header.glyph
+                tint: Theme.inkOnPrimaryContainer
+            }
+
+            SequentialAnimation {
+                id: badgeEntrance
+
+                ParallelAnimation {
+                    PropertyAction { target: badge; property: "scale"; value: 0.72 }
+                    PropertyAction { target: badge; property: "rotation"; value: -12 }
+                    PropertyAction { target: badge; property: "radius"; value: 24 }
+                }
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: badge
+                        property: "scale"
+                        to: 1
+                        duration: Theme.motionPanel
+                        easing.type: Theme.motionEaseSpatial
+                    }
+                    NumberAnimation {
+                        target: badge
+                        property: "rotation"
+                        to: 0
+                        duration: Theme.motionPanel
+                        easing.type: Theme.motionEaseSpatial
+                    }
+                    NumberAnimation {
+                        target: badge
+                        property: "radius"
+                        to: Theme.radiusControl
+                        duration: Theme.motionPanel
+                        easing.type: Theme.motionEaseEffects
+                    }
+                }
+            }
+        }
+
+        Text {
+            anchors.left: badge.right
             anchors.leftMargin: 16
-            anchors.rightMargin: 16
-            anchors.top: parent.top
-            anchors.topMargin: 8
-            spacing: card.contentSpacing
+            anchors.right: trailingHost.left
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: header.title
+            color: root.textColor
+            font.pixelSize: Theme.typeHeadlineSmall
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            Accessible.role: Accessible.Heading
+            Accessible.name: header.title
+        }
+
+        Item {
+            id: trailingHost
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: childrenRect.width
+            height: childrenRect.height
+        }
+    }
+
+    /// A section label above a segmented group: primary-tinted, inset to the
+    /// segment's content edge, and the only space between two groups.
+    component SectionHeader: Item {
+        property alias text: sectionLabel.text
+
+        width: parent ? parent.width : 0
+        height: 44
+
+        Text {
+            id: sectionLabel
+            x: 16
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 10
+            color: Theme.readableInk(Theme.inset, Theme.accent)
+            font.pixelSize: Theme.typeRow
+            font.weight: Theme.weightEmphasis
+            textFormat: Text.PlainText
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
         }
     }
 
@@ -762,45 +970,49 @@ FocusScope {
         property string label
         property string description
         property bool showReset: true
-        /// The last row of a card carries no divider: the card's own edge
-        /// closes the group.
-        property bool showSeparator: true
         default property alias control: controlHost.data
         signal reset()
 
+        /// Read by SettingsCard: a row's segment carries the hover layer.
+        readonly property bool isSettingsRow: true
+        readonly property bool segmentJoin: false
+        readonly property bool hovered: rowHover.hovered
+
         width: parent ? parent.width : 0
-        /// A row with a second line needs the extra 14 dp: at 40 dp the 12 px
-        /// note sat two pixels under the 14 px label and the pair read as one
-        /// smudged line, with the separator touching the descenders.
-        height: setting.description !== "" ? 54 : 44
+        /// Each row is its own segment now, so it gets the breathing room a
+        /// divider used to fake: 52 dp for a single line, 64 with a note.
+        /// Still well short of the 56–88 dp touch rows; this is a desktop.
+        height: Math.max(setting.description !== "" ? 64 : 52,
+                         controlHost.height + 20)
 
         HoverHandler {
             id: rowHover
         }
 
-        Text {
-            id: rowLabel
-            x: 0
-            y: setting.description !== ""
-                ? 7 : Math.round((setting.height - rowLabel.height) / 2)
-            width: Math.max(80, controlHost.x - 12)
-            text: setting.label
-            color: root.textColor
-            font.pixelSize: Theme.typeBody
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-        }
+        Column {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(80, controlHost.x - 16)
+            spacing: 2
 
-        Text {
-            visible: setting.description !== ""
-            x: 0
-            y: rowLabel.y + rowLabel.height + 3
-            width: Math.max(80, controlHost.x - 12)
-            text: setting.description
-            color: root.faintColor
-            font.pixelSize: Theme.typeCaption
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
+            Text {
+                width: parent.width
+                text: setting.label
+                color: root.textColor
+                font.pixelSize: Theme.typeBody
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+            }
+
+            Text {
+                visible: setting.description !== ""
+                width: parent.width
+                text: setting.description
+                color: Theme.inkOnSurfaceVariant
+                font.pixelSize: Theme.typeCaption
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+            }
         }
 
         Item {
@@ -894,16 +1106,6 @@ FocusScope {
             }
         }
 
-        Rectangle {
-            visible: setting.showSeparator
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(Screen.devicePixelRatio)
-            color: root.hairline
-            opacity: 0.7
-        }
-
         /// §6.2: the reset's second entrance. Hover and focus show the mark;
         /// a right click anywhere on the row opens the same action, so the
         /// secondary operation is never reachable by hover alone.
@@ -952,9 +1154,9 @@ FocusScope {
         clip: true
 
         // ---------------------------------------------------------------- nav
-        // Chrome's settings rail: a title, a search pill, then destinations
-        // with icons whose selection is a full pill. No divider — the page
-        // ground continues under the rail.
+        // Material 2026 Wrapped settings rail: a clean headline, a contained
+        // tonal search pill with segmented results, and destinations whose
+        // shared capsule indicator rides the fast spatial spring between rows.
         Rectangle {
             id: sidebar
             width: panel.width < 900 ? 216 : 264
@@ -968,6 +1170,8 @@ FocusScope {
                 color: root.textColor
                 font.pixelSize: Theme.typeTitleLarge
                 font.weight: Font.Medium
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
 
             Rectangle {
@@ -977,14 +1181,42 @@ FocusScope {
                 z: 20
 
                 x: 16
-                y: 62
+                y: 64
                 width: parent.width - 32
                 height: 40
                 radius: height / 2
-                color: root.fieldColor
-                border.width: 1
-                border.color: settingsSearch.activeFocus
-                    ? root.accent : Theme.outlineVariant
+                color: settingsSearch.activeFocus ? Theme.raised : Theme.surfaceContainerHigh
+                border.width: settingsSearch.activeFocus ? 2 : 0
+                border.color: root.accent
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEaseEffects
+                    }
+                }
+
+                // Tonal hover layer when unfocused.
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: Theme.hover
+                    opacity: searchHover.hovered && !settingsSearch.activeFocus ? 1 : 0
+                    Accessible.ignored: true
+
+                    Behavior on opacity {
+                        enabled: Theme.motion
+                        NumberAnimation {
+                            duration: Theme.motionFast
+                            easing.type: Theme.motionEaseEffects
+                        }
+                    }
+                }
+
+                HoverHandler {
+                    id: searchHover
+                }
 
                 Glyph {
                     x: 14
@@ -992,7 +1224,7 @@ FocusScope {
                     width: 18
                     height: 18
                     kind: "search"
-                    tint: root.mutedColor
+                    tint: settingsSearch.activeFocus ? root.accent : Theme.inkOnSurfaceVariant
                 }
 
                 TextInput {
@@ -1004,7 +1236,7 @@ FocusScope {
                     anchors.left: parent.left
                     anchors.leftMargin: 40
                     anchors.right: parent.right
-                    anchors.rightMargin: 12
+                    anchors.rightMargin: settingsSearch.text !== "" ? 38 : 14
                     anchors.verticalCenter: parent.verticalCenter
                     color: root.textColor
                     selectionColor: root.accent
@@ -1012,9 +1244,22 @@ FocusScope {
                     font.pixelSize: Theme.typeBody
                     selectByMouse: true
                     clip: true
+                    onTextChanged: root.searchCursor = 0
                     onAccepted: {
+                        if (root.searchResults.length > 0) {
+                            const idx = Math.max(0, Math.min(root.searchResults.length - 1,
+                                                             root.searchCursor))
+                            root.goToPage(root.searchResults[idx].page)
+                        }
+                    }
+                    Keys.onDownPressed: {
                         if (root.searchResults.length > 0)
-                            root.goToPage(root.searchResults[0].page)
+                            root.searchCursor = (root.searchCursor + 1) % root.searchResults.length
+                    }
+                    Keys.onUpPressed: {
+                        if (root.searchResults.length > 0)
+                            root.searchCursor = (root.searchCursor - 1 + root.searchResults.length)
+                                % root.searchResults.length
                     }
                     Keys.onEscapePressed: text = ""
                 }
@@ -1027,29 +1272,89 @@ FocusScope {
                     x: 40
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("搜索设置")
-                    color: root.faintColor
+                    color: Theme.inkOnSurfaceVariant
                     font.pixelSize: Theme.typeBody
                 }
 
                 Rectangle {
+                    id: clearSearchButton
+                    visible: settingsSearch.text !== ""
+                    anchors.right: parent.right
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 28
+                    height: 28
+                    radius: 14
+                    color: clearSearchMouse.containsMouse ? Theme.hover : "transparent"
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        kind: "close"
+                        tint: clearSearchMouse.containsMouse
+                            ? root.textColor : Theme.inkOnSurfaceVariant
+                    }
+
+                    MouseArea {
+                        id: clearSearchMouse
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("清除搜索")
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            settingsSearch.text = ""
+                            settingsSearch.forceActiveFocus()
+                        }
+                    }
+                }
+
+                // Soft shadow halo under the search results popup.
+                Rectangle {
+                    visible: searchResultsPopup.visible
+                    anchors.fill: searchResultsPopup
+                    anchors.topMargin: 4
+                    anchors.bottomMargin: -4
+                    anchors.leftMargin: -1
+                    anchors.rightMargin: -1
+                    radius: Theme.radiusControl + 1
+                    color: Theme.dark ? Qt.rgba(0, 0, 0, 0.34) : Qt.rgba(0.06, 0.09, 0.16, 0.12)
+                    Accessible.ignored: true
+                    z: 9
+                }
+
+                Rectangle {
+                    id: searchResultsPopup
                     visible: settingsSearch.text.trim() !== ""
-                        && root.searchResults.length > 0
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.bottom
                     anchors.topMargin: 6
-                    height: searchResultsColumn.implicitHeight + 12
-                    radius: Theme.radiusLg
-                    color: Theme.raised
+                    height: root.searchResults.length > 0
+                        ? searchResultsColumn.implicitHeight + 12 : 48
+                    radius: Theme.radiusControl
+                    color: Theme.surfaceContainer
                     border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    border.color: root.hairline
+                    border.color: Theme.glassEdge
                     z: 10
+
+                    Text {
+                        visible: root.searchResults.length === 0
+                        anchors.centerIn: parent
+                        text: qsTr("无匹配结果")
+                        color: Theme.inkOnSurfaceVariant
+                        font.pixelSize: Theme.typeCaption
+                    }
 
                     Column {
                         id: searchResultsColumn
 
+                        visible: root.searchResults.length > 0
                         anchors.left: parent.left
                         anchors.right: parent.right
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
                         anchors.top: parent.top
                         anchors.topMargin: 6
                         spacing: 2
@@ -1061,12 +1366,31 @@ FocusScope {
                                 id: searchResultRow
 
                                 required property var modelData
+                                required property int index
+
+                                readonly property bool active: root.searchCursor === searchResultRow.index
+                                readonly property bool isFirst: searchResultRow.index === 0
+                                readonly property bool isLast:
+                                    searchResultRow.index === root.searchResults.length - 1
 
                                 width: parent.width
-                                height: 40
-                                radius: height / 2
-                                color: searchResultMouse.containsMouse
-                                    ? root.hoverFill : "transparent"
+                                height: 42
+                                topLeftRadius: isFirst ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                topRightRadius: isFirst ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                bottomLeftRadius: isLast ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                bottomRightRadius: isLast ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                color: searchResultRow.active ? Theme.secondaryContainer : Theme.raised
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    topLeftRadius: parent.topLeftRadius
+                                    topRightRadius: parent.topRightRadius
+                                    bottomLeftRadius: parent.bottomLeftRadius
+                                    bottomRightRadius: parent.bottomRightRadius
+                                    color: Theme.hover
+                                    opacity: searchResultMouse.containsMouse ? 1 : 0
+                                    Accessible.ignored: true
+                                }
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: searchResultRow.modelData.title
@@ -1074,25 +1398,37 @@ FocusScope {
                                     root.goToPage(searchResultRow.modelData.page)
 
                                 Text {
-                                    x: 16
+                                    x: 12
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - resultPageLabel.width - 32
+                                    width: parent.width - resultPagePill.width - 30
                                     text: searchResultRow.modelData.title
-                                    color: root.textColor
+                                    color: searchResultRow.active
+                                        ? Theme.inkOnSecondaryContainer : root.textColor
                                     font.pixelSize: Theme.typeBody
+                                    font.weight: searchResultRow.active
+                                        ? Theme.weightStrong : Font.Normal
                                     elide: Text.ElideRight
                                 }
 
-                                Text {
-                                    id: resultPageLabel
-
+                                Rectangle {
+                                    id: resultPagePill
                                     anchors.right: parent.right
-                                    anchors.rightMargin: 16
+                                    anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: root.pageTitleOf(searchResultRow.modelData.page)
-                                    color: root.faintColor
-                                    font.pixelSize: Theme.typeCaption
-                                    elide: Text.ElideRight
+                                    width: resultPageLabel.implicitWidth + 14
+                                    height: 20
+                                    radius: 10
+                                    color: searchResultRow.active
+                                        ? Theme.raised : Theme.surfaceContainer
+
+                                    Text {
+                                        id: resultPageLabel
+                                        anchors.centerIn: parent
+                                        text: root.pageTitleOf(searchResultRow.modelData.page)
+                                        color: Theme.inkOnSurfaceVariant
+                                        font.pixelSize: Theme.typeMicro
+                                        elide: Text.ElideRight
+                                    }
                                 }
 
                                 MouseArea {
@@ -1101,6 +1437,7 @@ FocusScope {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    onEntered: root.searchCursor = searchResultRow.index
                                     onClicked:
                                         root.goToPage(searchResultRow.modelData.page)
                                 }
@@ -1110,21 +1447,48 @@ FocusScope {
                 }
             }
 
-            Column {
+            Item {
+                id: navHost
                 x: 16
-                y: 118
+                y: 122
                 width: parent.width - 32
-                /// §A5 segmented: each destination is its own rounded segment,
-                /// and neighbours keep 2 dp between them.
-                spacing: 2
+                height: navColumn.implicitHeight
 
-                NavItem { label: qsTr("常规与工具栏"); value: "general"; glyph: "gear" }
-                NavItem { label: qsTr("外观与字体"); value: "appearance"; glyph: "eye" }
-                NavItem { label: qsTr("终端"); value: "terminal"; glyph: "terminal" }
-                NavItem { label: qsTr("快捷键"); value: "shortcuts"; glyph: "list" }
-                NavItem { label: qsTr("外部动作"); value: "actions"; glyph: "external" }
-                NavItem { label: qsTr("标签"); value: "tags"; glyph: "tag" }
-                NavItem { label: qsTr("日志"); value: "logs"; glyph: "text" }
+                /// Shared Material 2026 pill indicator sliding behind the
+                /// destinations on the fast spatial spring.
+                Rectangle {
+                    id: navIndicator
+                    readonly property int currentIndex: root.navOrder.indexOf(root.page)
+                    visible: currentIndex >= 0
+                    width: parent.width
+                    height: 44
+                    y: Math.max(0, currentIndex) * 46
+                    radius: height / 2
+                    color: Theme.secondaryContainer
+
+                    Behavior on y {
+                        enabled: Theme.motion
+                        SpringAnimation {
+                            spring: Theme.springSpatialFast
+                            damping: Theme.dampSpatialFast
+                            epsilon: 0.25
+                        }
+                    }
+                }
+
+                Column {
+                    id: navColumn
+                    width: parent.width
+                    spacing: 2
+
+                    NavItem { label: qsTr("常规与工具栏"); value: "general"; glyph: "gear" }
+                    NavItem { label: qsTr("外观与字体"); value: "appearance"; glyph: "eye" }
+                    NavItem { label: qsTr("终端"); value: "terminal"; glyph: "terminal" }
+                    NavItem { label: qsTr("快捷键"); value: "shortcuts"; glyph: "list" }
+                    NavItem { label: qsTr("外部动作"); value: "actions"; glyph: "external" }
+                    NavItem { label: qsTr("标签"); value: "tags"; glyph: "tag" }
+                    NavItem { label: qsTr("日志"); value: "logs"; glyph: "text" }
+                }
             }
         }
 
@@ -1165,22 +1529,13 @@ FocusScope {
                     width: Math.min(880, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    Text {
-                        text: qsTr("常规与工具栏")
-                        color: root.textColor
-                        font.pixelSize: Theme.typeHeading
-                        font.weight: Font.Medium
+                    PageHeader {
+                        title: qsTr("常规与工具栏")
+                        glyph: "gear"
                     }
 
-                    Item { width: 1; height: 12 }
-
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("浏览与交互")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
@@ -1189,7 +1544,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setBool("singleClickOpen", false)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("双击打开")
                                 selected: !ExplorerPrefs.singleClickOpen
@@ -1208,7 +1563,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("typingAction", "jump")
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("跳行定位")
                                 selected: ExplorerPrefs.typingAction !== "filter"
@@ -1227,7 +1582,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("timestampFormat", "relative")
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("相对时间")
                                 selected: ExplorerPrefs.timestampFormat !== "absolute"
@@ -1246,7 +1601,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("二进制 (KiB)")
                                 selected: ExplorerPrefs.sizeUnits !== "decimal"
@@ -1265,7 +1620,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("newTabTarget", "current")
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("当前目录")
                                 selected: ExplorerPrefs.newTabTarget === "current"
@@ -1290,7 +1645,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setBool("nativeProperties", false)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("内置属性页")
                                 selected: !ExplorerPrefs.nativeProperties
@@ -1306,11 +1661,10 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("启动时恢复标签页")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setBool("restoreSession", true)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("关闭")
                                 selected: !ExplorerPrefs.restoreSession
@@ -1325,15 +1679,9 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("复制与移动")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                         visible: Qt.platform.os === "linux"
                     }
 
@@ -1343,11 +1691,10 @@ FocusScope {
                         SettingsRow {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("保留完整元数据")
-                        showSeparator: false
                         onReset: Workspace.applyPreserveCopyMetadata(true)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("完整保留")
                                 selected: Workspace.preserveCopyMetadata
@@ -1362,13 +1709,8 @@ FocusScope {
                     }
                     }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("图形渲染")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                         visible: Qt.platform.os === "linux"
                     }
 
@@ -1378,11 +1720,10 @@ FocusScope {
                         SettingsRow {
                         visible: Qt.platform.os === "linux"
                         label: qsTr("Vulkan 渲染后端")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setBool("vulkanRhi", false)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("开启")
                                 selected: ExplorerPrefs.vulkanRhi
@@ -1397,15 +1738,9 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("文件列表")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                         visible: Qt.platform.os === "linux"
                     }
 
@@ -1415,11 +1750,10 @@ FocusScope {
                         SettingsRow {
                             visible: Qt.platform.os === "linux"
                             label: qsTr("懒加载元数据")
-                            showSeparator: false
                             onReset: ExplorerPrefs.setBool("lazyMetadata", false)
 
                             Row {
-                                spacing: 6
+                                spacing: 2
                                 ChoiceChip {
                                     label: qsTr("关闭")
                                     selected: !ExplorerPrefs.lazyMetadata
@@ -1434,15 +1768,9 @@ FocusScope {
                         }
                     }
 
-                    Item { width: 1; height: 14 }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("删除与安全确认")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
@@ -1451,7 +1779,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setBool("confirmTrash", false)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("直接移入")
                                 selected: !ExplorerPrefs.confirmTrash
@@ -1467,11 +1795,10 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("永久删除前确认")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setBool("confirmDelete", true)
 
                         Row {
-                            spacing: 6
+                            spacing: 2
                             ChoiceChip {
                                 label: qsTr("直接删除")
                                 selected: !ExplorerPrefs.confirmDelete
@@ -1486,71 +1813,46 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("工具栏按钮")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
-                    Flow {
-                        width: parent.width
-                        spacing: 8
+                        SettingsBlock {
+                            Flow {
+                                width: parent.width
+                                spacing: 8
 
-                        Repeater {
-                            model: [
-                                { id: "newFolder", label: qsTr("新建文件夹") },
-                                { id: "split", label: qsTr("分栏开关") },
-                                { id: "terminal", label: qsTr("终端开关") },
-                                { id: "copyPath", label: qsTr("复制当前路径") },
-                                { id: "hidden", label: qsTr("隐藏文件开关") }
-                            ]
+                                Repeater {
+                                    model: [
+                                        { id: "newFolder", label: qsTr("新建文件夹") },
+                                        { id: "split", label: qsTr("分栏开关") },
+                                        { id: "terminal", label: qsTr("终端开关") },
+                                        { id: "copyPath", label: qsTr("复制当前路径") },
+                                        { id: "hidden", label: qsTr("隐藏文件开关") }
+                                    ]
 
-                            delegate: ChoiceChip {
-                                required property var modelData
-                                Accessible.role: Accessible.CheckBox
-                                label: modelData.label
-                                selected: root.hasToolbarExtra(modelData.id)
-                                onClicked: root.toggleToolbarExtra(modelData.id)
+                                    delegate: ChoiceChip {
+                                        required property var modelData
+                                        Accessible.role: Accessible.CheckBox
+                                        connected: false
+                                        label: modelData.label
+                                        selected: root.hasToolbarExtra(modelData.id)
+                                        onClicked: root.toggleToolbarExtra(modelData.id)
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    Item { width: 1; height: 6 }
+                        SettingsRow {
+                            label: qsTr("工具栏默认布局")
+                            showReset: false
 
-                    SettingsRow {
-                        label: qsTr("工具栏默认布局")
-                        showReset: false
-                        showSeparator: false
-
-                        Rectangle {
-                            width: 96
-                            height: Theme.controlMd
-                            radius: Theme.radiusSm
-                            color: toolbarResetMouse.containsMouse
-                                ? root.hoverFill : "transparent"
-                            border.width: 1
-                            border.color: Theme.outlineVariant
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: qsTr("恢复默认")
-                                color: root.accent
-                                font.pixelSize: Theme.typeCaption
-                                font.weight: Theme.weightStrong
-                            }
-
-                            MouseArea {
-                                id: toolbarResetMouse
-                                Accessible.role: Accessible.Button
+                            SecondaryButton {
+                                size: "md"
+                                label: qsTr("恢复默认")
                                 Accessible.name: qsTr("恢复默认工具栏")
-                                anchors.fill: parent
-                                hoverEnabled: true
                                 onClicked: {
                                     ExplorerPrefs.setString("toolbarLeading",
                                                             "back,forward,up,refresh")
@@ -1561,97 +1863,108 @@ FocusScope {
                             }
                         }
                     }
-                    }
 
-                    Item { width: 1; height: 14 }
 
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("默认文件管理器")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
-                    Row {
-                        height: Theme.controlXs
-                        spacing: 7
+                        SettingsBlock {
+                            Rectangle {
+                                width: Math.min(parent.width, defaultStateRow.implicitWidth + 24)
+                                height: 32
+                                radius: 16
+                                color: Workspace.defaultManagerIsDefault
+                                    ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.14)
+                                    : (Workspace.defaultManagerIsRegistered
+                                       ? Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.14)
+                                       : Theme.surfaceContainer)
 
-                        Glyph {
-                            visible: Workspace.defaultManagerBusy
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 12
-                            height: 12
-                            kind: "refresh"
-                            tint: root.faintColor
+                                Row {
+                                    id: defaultStateRow
+                                    anchors.centerIn: parent
+                                    spacing: 8
 
-                            RotationAnimator on rotation {
-                                running: Workspace.defaultManagerBusy && Theme.motion
-                                loops: Animation.Infinite
-                                from: 0
-                                to: 360
-                                duration: Theme.motionSpin
+                                    Glyph {
+                                        visible: Workspace.defaultManagerBusy
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 14
+                                        height: 14
+                                        kind: "refresh"
+                                        tint: Theme.inkOnSurfaceVariant
+
+                                        RotationAnimator on rotation {
+                                            running: Workspace.defaultManagerBusy && Theme.motion
+                                            loops: Animation.Infinite
+                                            from: 0
+                                            to: 360
+                                            duration: Theme.motionSpin
+                                        }
+                                    }
+
+                                    Glyph {
+                                        visible: !Workspace.defaultManagerBusy && Workspace.defaultManagerIsDefault
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 14
+                                        height: 14
+                                        kind: "check"
+                                        tint: Theme.success
+                                    }
+
+                                    Rectangle {
+                                        visible: !Workspace.defaultManagerBusy && !Workspace.defaultManagerIsDefault
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: root.defaultManagerStateColor
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: root.defaultManagerState
+                                        color: root.defaultManagerStateColor
+                                        font.pixelSize: Theme.typeCaption
+                                        font.weight: Theme.weightStrong
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: Math.min(parent.width, 620)
+                                visible: text !== ""
+                                text: root.localizeDetail(Workspace.defaultManagerDetail)
+                                color: Theme.inkOnSurfaceVariant
+                                font.pixelSize: Theme.typeCaption
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Row {
+                                spacing: 8
+
+                                PrimaryButton {
+                                    label: qsTr("设为默认")
+                                    enabled: root.defaultManagerCanSet
+                                    onClicked: Workspace.setDefaultFileManager()
+                                }
+                                SecondaryButton {
+                                    label: qsTr("取消默认")
+                                    enabled: root.defaultManagerCanUnset
+                                    onClicked: Workspace.unsetDefaultFileManager()
+                                }
+                            }
+
+                            Text {
+                                width: Math.min(parent.width, 620)
+                                visible: text !== ""
+                                text: root.backendError(Workspace.defaultManagerError)
+                                color: Theme.danger
+                                font.pixelSize: Theme.typeCaption
+                                wrapMode: Text.WordWrap
                             }
                         }
-
-                        Glyph {
-                            visible: !Workspace.defaultManagerBusy && Workspace.defaultManagerIsDefault
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 12
-                            height: 12
-                            kind: "check"
-                            tint: Theme.success
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.defaultManagerState
-                            color: root.defaultManagerStateColor
-                            font.pixelSize: Theme.typeCaption
-                        }
-                    }
-
-                    Item {
-                        width: 1
-                        height: Workspace.defaultManagerDetail !== "" ? 6 : 0
-                    }
-
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        visible: text !== ""
-                        text: root.localizeDetail(Workspace.defaultManagerDetail)
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 10 }
-
-                    Row {
-                        spacing: 8
-
-                        PrimaryButton {
-                            label: qsTr("设为默认")
-                            enabled: root.defaultManagerCanSet
-                            onClicked: Workspace.setDefaultFileManager()
-                        }
-                        SecondaryButton {
-                            label: qsTr("取消默认")
-                            enabled: root.defaultManagerCanUnset
-                            onClicked: Workspace.unsetDefaultFileManager()
-                        }
-                    }
-
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        visible: text !== ""
-                        text: root.backendError(Workspace.defaultManagerError)
-                        color: Theme.danger
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
                     }
                 }
             }
@@ -1690,143 +2003,182 @@ FocusScope {
                     width: Math.min(880, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    Text {
-                        text: qsTr("外观与字体")
-                        color: root.textColor
-                        font.pixelSize: Theme.typeHeading
-                        font.weight: Font.Medium
+                    PageHeader {
+                        title: qsTr("外观与字体")
+                        glyph: "eye"
                     }
 
-                    Item { width: 1; height: 12 }
-
                     // ── 颜色 ────────────────────────────────────────────────
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("颜色")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
-                    // Chrome's 自定义外观 panel, mapped onto the store's two
-                    // axes: the segmented control is Appearance.theme (设备
-                    // is "system"), a circle picks the accent seed (brand
-                    // first, then the custom palette), the eyedropper cell
-                    // opens the colour dialog, and the switch under the grid
-                    // is accent === "system" — Chrome's follow-device-colours
-                    // is the OS accent, separate from the light/dark mode.
-                    // Picking a circle while the switch is on therefore turns
-                    // it off: the accent source moves with the pick.
-                    Item {
-                        width: parent.width
-                        height: appearancePicker.implicitHeight + 20
+                        // Material 2026 Wrapped colour studio: a connected
+                        // theme-mode group above a tonal grid of three-tone
+                        // seed circles (plus custom eyedropper), then separate
+                        // segmented rows for OS accent sync and language.
+                        SettingsBlock {
+                            spacing: 16
 
-                        Column {
-                            id: appearancePicker
-
-                            x: 0
-                            y: 10
-                            /// Chrome's panel is a narrow column; in a wide
-                            /// card the same grid would stretch its tiles to
-                            /// banners, so the picker keeps a panel measure.
-                            width: Math.min(parent.width, 560)
-                            spacing: 14
-
-                            // ── 浅色 / 深色 / 设备 ──────────────────────
-                            Rectangle {
+                            // ── 浅色 / 深色 / 设备 (Connected Button Group) ──
+                            Row {
+                                id: themeModeRow
                                 width: parent.width
-                                height: 44
-                                radius: height / 2
-                                color: Theme.canvas
-                                border.width: Theme.edgeWidth
-                                border.color: Theme.outlineVariant
+                                spacing: 4
 
-                                Row {
-                                    anchors.fill: parent
-                                    anchors.margins: 4
-                                    spacing: 0
+                                Repeater {
+                                    model: root.themeOptions
+                                    delegate: Rectangle {
+                                        id: segmentItem
+                                        required property int index
+                                        required property var modelData
+                                        readonly property bool picked:
+                                            Appearance.theme === modelData.value
+                                        readonly property bool isFirst: segmentItem.index === 0
+                                        readonly property bool isLast:
+                                            segmentItem.index === root.themeOptions.length - 1
+                                        readonly property real pill: height / 2
+                                        readonly property real restLeft:
+                                            (segmentItem.picked || segmentItem.isFirst)
+                                                ? segmentItem.pill : Theme.radiusSegInner
+                                        readonly property real restRight:
+                                            (segmentItem.picked || segmentItem.isLast)
+                                                ? segmentItem.pill : Theme.radiusSegInner
+                                        readonly property real leftCorner: segmentMouse.pressed
+                                            ? Math.min(segmentItem.restLeft, Theme.radiusButtonPress)
+                                            : segmentItem.restLeft
+                                        readonly property real rightCorner: segmentMouse.pressed
+                                            ? Math.min(segmentItem.restRight, Theme.radiusButtonPress)
+                                            : segmentItem.restRight
 
-                                    Repeater {
-                                        model: root.themeOptions
-                                        delegate: Rectangle {
-                                            id: segmentItem
-                                            required property var modelData
-                                            readonly property bool picked:
-                                                Appearance.theme === modelData.value
-                                            width: parent.width / 3
-                                            height: parent.height
-                                            radius: height / 2
+                                        width: (themeModeRow.width - 8) / 3
+                                        height: 44
+                                        topLeftRadius: segmentItem.leftCorner
+                                        bottomLeftRadius: segmentItem.leftCorner
+                                        topRightRadius: segmentItem.rightCorner
+                                        bottomRightRadius: segmentItem.rightCorner
+                                        color: segmentItem.picked
+                                            ? Theme.primary : Theme.surfaceContainer
+                                        border.width: segmentItem.activeFocus ? 2 : 0
+                                        border.color: segmentItem.picked
+                                            ? Theme.inkOnAccent : Theme.accent
+
+                                        Behavior on color {
+                                            enabled: Theme.motion
+                                            ColorAnimation {
+                                                duration: Theme.motionFast
+                                                easing.type: Theme.motionEaseEffects
+                                            }
+                                        }
+                                        Behavior on topLeftRadius {
+                                            enabled: Theme.motion
+                                            SpringAnimation {
+                                                spring: Theme.springSpatialFast
+                                                damping: Theme.dampSpatialFast
+                                                epsilon: 0.25
+                                            }
+                                        }
+                                        Behavior on bottomLeftRadius {
+                                            enabled: Theme.motion
+                                            SpringAnimation {
+                                                spring: Theme.springSpatialFast
+                                                damping: Theme.dampSpatialFast
+                                                epsilon: 0.25
+                                            }
+                                        }
+                                        Behavior on topRightRadius {
+                                            enabled: Theme.motion
+                                            SpringAnimation {
+                                                spring: Theme.springSpatialFast
+                                                damping: Theme.dampSpatialFast
+                                                epsilon: 0.25
+                                            }
+                                        }
+                                        Behavior on bottomRightRadius {
+                                            enabled: Theme.motion
+                                            SpringAnimation {
+                                                spring: Theme.springSpatialFast
+                                                damping: Theme.dampSpatialFast
+                                                epsilon: 0.25
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            topLeftRadius: parent.topLeftRadius
+                                            bottomLeftRadius: parent.bottomLeftRadius
+                                            topRightRadius: parent.topRightRadius
+                                            bottomRightRadius: parent.bottomRightRadius
+                                            color: Theme.hover
+                                            opacity: segmentMouse.containsMouse
+                                                && !segmentItem.picked ? 1 : 0
+                                            Accessible.ignored: true
+                                        }
+
+                                        InkRipple {
+                                            id: segmentRipple
+                                            radius: Math.max(segmentItem.topLeftRadius,
+                                                             segmentItem.topRightRadius)
                                             color: segmentItem.picked
-                                                ? Theme.accent
-                                                : (segmentMouse.containsMouse
-                                                   ? Theme.hover : "transparent")
+                                                ? Theme.accentRipple : Theme.ripple
+                                        }
 
-                                            Behavior on color {
-                                                enabled: Theme.motion
-                                                ColorAnimation {
-                                                    duration: Theme.motionFast
-                                                    easing.type: Theme.motionEaseEffects
-                                                }
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.name: modelData.label
+                                        Accessible.checkable: true
+                                        Accessible.checked: segmentItem.picked
+                                        Accessible.onPressAction:
+                                            Appearance.chooseTheme(segmentItem.modelData.value)
+
+                                        activeFocusOnTab: true
+                                        Keys.onReturnPressed: {
+                                            segmentRipple.pulse()
+                                            Appearance.chooseTheme(segmentItem.modelData.value)
+                                        }
+                                        Keys.onSpacePressed: {
+                                            segmentRipple.pulse()
+                                            Appearance.chooseTheme(segmentItem.modelData.value)
+                                        }
+
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: 8
+
+                                            Glyph {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 16
+                                                height: 16
+                                                kind: segmentItem.picked
+                                                    ? "check" : segmentItem.modelData.glyph
+                                                tint: segmentItem.picked
+                                                    ? Theme.inkOnAccent : Theme.inkOnSurfaceVariant
                                             }
 
-                                            Accessible.role: Accessible.RadioButton
-                                            Accessible.name: modelData.label
-                                            Accessible.checkable: true
-                                            Accessible.checked: segmentItem.picked
-                                            Accessible.onPressAction:
-                                                Appearance.chooseTheme(segmentItem.modelData.value)
-
-                                            activeFocusOnTab: true
-                                            Keys.onReturnPressed:
-                                                Appearance.chooseTheme(segmentItem.modelData.value)
-                                            Keys.onSpacePressed:
-                                                Appearance.chooseTheme(segmentItem.modelData.value)
-
-                                            Rectangle {
-                                                anchors.fill: parent
-                                                anchors.margins: 2
-                                                radius: height / 2
-                                                color: "transparent"
-                                                border.width: 2
-                                                border.color: Theme.accent
-                                                visible: segmentItem.activeFocus
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: segmentItem.modelData.label
+                                                color: segmentItem.picked
+                                                    ? Theme.inkOnAccent : Theme.inkOnSurfaceVariant
+                                                font.pixelSize: Theme.typeBody
+                                                font.weight: segmentItem.picked
+                                                    ? Theme.weightEmphasis : Font.Normal
+                                                textFormat: Text.PlainText
                                             }
+                                        }
 
-                                            Row {
-                                                anchors.centerIn: parent
-                                                spacing: 8
-
-                                                Glyph {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    width: 16
-                                                    height: 16
-                                                    kind: segmentItem.picked
-                                                        ? "check" : segmentItem.modelData.glyph
-                                                    tint: segmentItem.picked
-                                                        ? Theme.inkOnAccent : Theme.inkSecondary
-                                                }
-
-                                                Text {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: segmentItem.modelData.label
-                                                    color: segmentItem.picked
-                                                        ? Theme.inkOnAccent : root.mutedColor
-                                                    font.pixelSize: Theme.typeBody
-                                                    font.weight: segmentItem.picked
-                                                        ? Theme.weightStrong : Font.Normal
-                                                }
+                                        MouseArea {
+                                            id: segmentMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onPressed: function (mouse) {
+                                                segmentRipple.burst(mouse.x, mouse.y)
                                             }
-
-                                            MouseArea {
-                                                id: segmentMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: Appearance.chooseTheme(
-                                                    segmentItem.modelData.value)
-                                            }
+                                            onReleased: segmentRipple.release()
+                                            onCanceled: segmentRipple.release()
+                                            onClicked: Appearance.chooseTheme(
+                                                segmentItem.modelData.value)
                                         }
                                     }
                                 }
@@ -1834,8 +2186,9 @@ FocusScope {
 
                             // ── 色圈网格 + 取色格 ───────────────────────
                             Grid {
+                                id: swatchGrid
                                 width: parent.width
-                                columns: 4
+                                columns: width >= 540 ? 7 : 4
                                 spacing: 8
 
                                 Repeater {
@@ -1849,32 +2202,49 @@ FocusScope {
                                               && Appearance.customAccent === modelData.seed
                                         property color seed: modelData.seed
                                         readonly property var hsl: Theme.rgbToHsl(swatchTile.seed)
-                                        // Chrome's circle is three tones of one
-                                        // hue: pale container on top, primary
-                                        // bottom-left, mid secondary bottom-right.
+                                        // Three tones of one hue: pale container
+                                        // on top, primary bottom-left, mid
+                                        // secondary bottom-right.
                                         readonly property color toneTop:
                                             Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.90, 1)
                                         readonly property color toneLeft:
                                             Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.40, 1)
                                         readonly property color toneRight:
                                             Theme.hslColor(swatchTile.hsl.h, swatchTile.hsl.s, 0.68, 1)
-                                        width: (appearancePicker.width - 24) / 4
-                                        height: 84
-                                        radius: Theme.radiusLg
-                                        color: swatchMouse.containsMouse
-                                            ? Theme.fieldHover : Theme.inset
+                                        width: (swatchGrid.width - (swatchGrid.columns - 1) * 8)
+                                            / swatchGrid.columns
+                                        height: 76
+                                        radius: swatchMouse.pressed
+                                            ? Theme.radiusMd : Theme.radiusControl
+                                        color: swatchTile.picked
+                                            ? Theme.secondaryContainer
+                                            : (swatchMouse.containsMouse
+                                               ? Theme.fieldHover : Theme.surfaceContainer)
+                                        border.width: swatchTile.activeFocus ? 2 : 0
+                                        border.color: Theme.accent
+
+                                        Behavior on radius {
+                                            enabled: Theme.motion
+                                            SpringAnimation {
+                                                spring: Theme.springSpatialFast
+                                                damping: Theme.dampSpatialFast
+                                                epsilon: 0.25
+                                            }
+                                        }
+                                        Behavior on color {
+                                            enabled: Theme.motion
+                                            ColorAnimation {
+                                                duration: Theme.motionFast
+                                                easing.type: Theme.motionEaseEffects
+                                            }
+                                        }
 
                                         Accessible.role: Accessible.RadioButton
                                         Accessible.name: modelData.brand
                                             ? qsTr("品牌色") : modelData.seed
                                         Accessible.checkable: true
                                         Accessible.checked: swatchTile.picked
-                                        Accessible.onPressAction: {
-                                            if (swatchTile.modelData.brand)
-                                                Appearance.chooseAccent("brand")
-                                            else
-                                                Appearance.chooseCustomAccent(swatchTile.modelData.seed)
-                                        }
+                                        Accessible.onPressAction: swatchTile.pickedClicked()
 
                                         activeFocusOnTab: true
                                         Keys.onReturnPressed: swatchTile.pickedClicked()
@@ -1886,22 +2256,23 @@ FocusScope {
                                                 Appearance.chooseCustomAccent(swatchTile.modelData.seed)
                                         }
 
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            anchors.margins: 3
-                                            radius: Theme.radiusMd
-                                            color: "transparent"
-                                            border.width: 2
-                                            border.color: Theme.accent
-                                            visible: swatchTile.activeFocus
-                                        }
-
                                         Item {
                                             id: swatchCircle
 
                                             anchors.centerIn: parent
-                                            width: Math.min(58, parent.width - 24)
+                                            width: Math.min(50, parent.width - 20)
                                             height: width
+                                            scale: swatchMouse.pressed ? 0.90
+                                                : (swatchTile.picked ? 1.06 : 1)
+
+                                            Behavior on scale {
+                                                enabled: Theme.motion
+                                                SpringAnimation {
+                                                    spring: Theme.springSpatialFast
+                                                    damping: Theme.dampSpatialFast
+                                                    epsilon: 0.01
+                                                }
+                                            }
 
                                             Rectangle {
                                                 anchors.fill: parent
@@ -1913,10 +2284,6 @@ FocusScope {
                                                 anchors.fill: parent
                                                 preferredRendererType: Shape.CurveRenderer
 
-                                                // Top semicircle, then the
-                                                // bottom-left quadrant; the
-                                                // base circle shows through as
-                                                // the bottom-right quadrant.
                                                 ShapePath {
                                                     strokeWidth: -1
                                                     fillColor: swatchTile.toneTop
@@ -1990,12 +2357,32 @@ FocusScope {
                                     id: pickerTile
 
                                     readonly property bool picked: root.customAccentOffPalette
-                                    width: (appearancePicker.width - 24) / 4
-                                    height: 84
-                                    radius: Theme.radiusLg
-                                    color: pickerTile.picked ? Theme.selection
+                                    width: (swatchGrid.width - (swatchGrid.columns - 1) * 8)
+                                        / swatchGrid.columns
+                                    height: 76
+                                    radius: pickerMouse.pressed
+                                        ? Theme.radiusMd : Theme.radiusControl
+                                    color: pickerTile.picked ? Theme.secondaryContainer
                                         : (pickerMouse.containsMouse
-                                           ? Theme.fieldHover : Theme.inset)
+                                           ? Theme.fieldHover : Theme.surfaceContainer)
+                                    border.width: pickerTile.activeFocus ? 2 : 0
+                                    border.color: Theme.accent
+
+                                    Behavior on radius {
+                                        enabled: Theme.motion
+                                        SpringAnimation {
+                                            spring: Theme.springSpatialFast
+                                            damping: Theme.dampSpatialFast
+                                            epsilon: 0.25
+                                        }
+                                    }
+                                    Behavior on color {
+                                        enabled: Theme.motion
+                                        ColorAnimation {
+                                            duration: Theme.motionFast
+                                            easing.type: Theme.motionEaseEffects
+                                        }
+                                    }
 
                                     Accessible.role: Accessible.RadioButton
                                     Accessible.name: qsTr("自定义颜色")
@@ -2007,23 +2394,13 @@ FocusScope {
                                     Keys.onReturnPressed: accentPicker.open()
                                     Keys.onSpacePressed: accentPicker.open()
 
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        anchors.margins: 3
-                                        radius: Theme.radiusMd
-                                        color: "transparent"
-                                        border.width: 2
-                                        border.color: Theme.accent
-                                        visible: pickerTile.activeFocus
-                                    }
-
                                     Glyph {
                                         anchors.centerIn: parent
                                         width: 22
                                         height: 22
                                         kind: "eyedropper"
                                         tint: pickerTile.picked
-                                            ? Theme.accent : Theme.inkSecondary
+                                            ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
                                     }
 
                                     Rectangle {
@@ -2063,83 +2440,58 @@ FocusScope {
                                 }
                             }
 
-                            Rectangle {
+                            ColorDialog {
+                                id: accentPicker
+                                onAccepted: Appearance.chooseCustomAccent(selectedColor)
+                            }
+                        }
+
+                        // ── 遵循设备强调色 ──────────────────────────────
+                        SettingsRow {
+                            label: qsTr("遵循设备强调色")
+                            onReset: Appearance.chooseAccent("brand")
+
+                            M3Switch {
+                                id: followDeviceSwitch
+
+                                checked: Appearance.accent === "system"
+                                Accessible.name: qsTr("遵循设备强调色")
+                                onClicked: Appearance.chooseAccent(
+                                    Appearance.accent === "system" ? "brand" : "system")
+                            }
+                        }
+
+                        // ── 界面语言 ────────────────────────────────────
+                        SettingsRow {
+                            label: qsTr("界面语言")
+                            onReset: Appearance.chooseLanguage("system")
+                        }
+
+                        SettingsBlock {
+                            segmentJoin: true
+
+                            Flow {
                                 width: parent.width
-                                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                color: root.hairline
-                            }
+                                spacing: 8
 
-                            // ── 遵循设备强调色 ──────────────────────────
-                            Item {
-                                width: parent.width
-                                height: 40
-
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("遵循设备强调色")
-                                    color: root.textColor
-                                    font.pixelSize: Theme.typeBody
-                                }
-
-                                M3Switch {
-                                    id: followDeviceSwitch
-
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    checked: Appearance.accent === "system"
-                                    Accessible.name: qsTr("遵循设备强调色")
-                                    onClicked: Appearance.chooseAccent(
-                                        Appearance.accent === "system" ? "brand" : "system")
+                                Repeater {
+                                    model: root.languageOptions
+                                    delegate: ChoiceChip {
+                                        required property var modelData
+                                        connected: false
+                                        label: modelData.label
+                                        selected: Appearance.language === modelData.value
+                                        onClicked: Appearance.chooseLanguage(modelData.value)
+                                    }
                                 }
                             }
                         }
-
-                        ColorDialog {
-                            id: accentPicker
-                            onAccepted: Appearance.chooseCustomAccent(selectedColor)
-                        }
                     }
 
-                    Rectangle {
-                        x: 0
-                        width: Math.min(parent.width, 560)
-                        height: Theme.ruleWidth(Screen.devicePixelRatio)
-                        color: root.hairline
-                    }
-
-                    SettingsRow {
-                        label: qsTr("界面语言")
-                        showSeparator: false
-                        onReset: Appearance.chooseLanguage("system")
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 8
-
-                        Repeater {
-                            model: root.languageOptions
-                            delegate: ChoiceChip {
-                                required property var modelData
-                                label: modelData.label
-                                selected: Appearance.language === modelData.value
-                                onClicked: Appearance.chooseLanguage(modelData.value)
-                            }
-                        }
-                    }
-                    }
-
-                    Item { width: 1; height: 14 }
 
                     // ── 网格与密度 ──────────────────────────────────────────
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("网格与密度")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
@@ -2148,7 +2500,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("density", "comfortable")
 
                         Row {
-                            spacing: 8
+                            spacing: 2
 
                             Repeater {
                                 model: [
@@ -2172,7 +2524,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("gridThumb", "portrait")
 
                         Row {
-                            spacing: 8
+                            spacing: 2
 
                             Repeater {
                                 model: [
@@ -2192,11 +2544,10 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("文件大小单位")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
                         Row {
-                            spacing: 8
+                            spacing: 2
 
                             Repeater {
                                 model: [
@@ -2215,16 +2566,10 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
                     // ── 界面 ────────────────────────────────────────────────
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("界面")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
@@ -2233,7 +2578,7 @@ FocusScope {
                         onReset: ExplorerPrefs.setString("motionScheme", "expressive")
 
                         Row {
-                            spacing: 8
+                            spacing: 2
 
                             Repeater {
                                 model: [
@@ -2266,14 +2611,21 @@ FocusScope {
                         label: qsTr("窗口材质")
                         visible: root.showMaterialChoices
                         onReset: Appearance.chooseWindowMaterial("none")
+                    }
 
-                        Row {
-                            spacing: 8
+                    SettingsBlock {
+                        segmentJoin: true
+                        visible: root.showMaterialChoices
+
+                        Flow {
+                            width: parent.width
+                            spacing: 6
 
                             Repeater {
                                 model: root.materialOptions
                                 delegate: ChoiceChip {
                                     required property var modelData
+                                    connected: false
                                     label: modelData.label
                                     selected: Appearance.windowMaterial === modelData.value
                                     onClicked: {
@@ -2322,10 +2674,14 @@ FocusScope {
 
                     SettingsRow {
                         label: qsTr("主页小部件")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setString("hiddenHomeSections", "")
+                    }
 
-                        Row {
+                    SettingsBlock {
+                        segmentJoin: true
+
+                        Flow {
+                            width: parent.width
                             spacing: 8
 
                             Repeater {
@@ -2338,6 +2694,8 @@ FocusScope {
                                 ]
                                 delegate: ChoiceChip {
                                     required property var modelData
+                                    Accessible.role: Accessible.CheckBox
+                                    connected: false
                                     label: modelData.label
                                     selected: !root.homeSectionHidden(modelData.value)
                                     onClicked: root.toggleHomeSection(modelData.value)
@@ -2347,29 +2705,29 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
                     // ── 背景 ───────────────────────────────────────────────
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("背景")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
                     SettingsRow {
                         label: qsTr("背景图")
                         onReset: ExplorerPrefs.setString("backgroundImage", "")
+                    }
+
+                    SettingsBlock {
+                        segmentJoin: true
 
                         Row {
+                            width: parent.width
                             spacing: 8
 
                             M3TextField {
                                 id: backgroundField
-                                width: 220
+                                width: Math.max(120, Math.min(380, parent.width - 156))
+                                fieldHeight: Theme.controlLg
                                 accessibleName: qsTr("背景图片路径")
                                 Component.onCompleted: text = ExplorerPrefs.backgroundImage
                                 onEditingFinished:
@@ -2387,72 +2745,30 @@ FocusScope {
                                 }
                             }
 
-                            Rectangle {
-                                width: 68
-                                height: Theme.controlMd
-                                radius: Theme.radiusSm
-                                color: chooseMouse.containsMouse
-                                    ? root.hoverFill : "transparent"
-                                border.width: 1
-                                border.color: Theme.outlineVariant
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: qsTr("选择…")
-                                    color: root.accent
-                                    font.pixelSize: Theme.typeCaption
-                                    font.weight: Theme.weightStrong
-                                }
-
-                                MouseArea {
-                                    id: chooseMouse
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("选择背景图片")
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: root.chooseBackgroundImage()
-                                }
+                            SecondaryButton {
+                                size: "lg"
+                                label: qsTr("选择…")
+                                Accessible.name: qsTr("选择背景图片")
+                                onClicked: root.chooseBackgroundImage()
                             }
 
-                            Rectangle {
-                                width: 68
-                                height: Theme.controlMd
-                                radius: Theme.radiusSm
-                                color: clearMouse.containsMouse
-                                    ? root.hoverFill : "transparent"
-                                border.width: 1
-                                border.color: Theme.outlineVariant
+                            M3Button {
+                                variant: "outlined"
+                                size: "lg"
+                                label: qsTr("清除")
+                                Accessible.name: qsTr("清除背景图片")
                                 enabled: ExplorerPrefs.backgroundImage !== ""
-                                opacity: enabled ? 1 : 0.45
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: qsTr("清除")
-                                    color: root.mutedColor
-                                    font.pixelSize: Theme.typeCaption
-                                }
-
-                                MouseArea {
-                                    id: clearMouse
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("清除背景图片")
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: parent.enabled
-                                    onClicked:
-                                        ExplorerPrefs.setString("backgroundImage", "")
-                                }
+                                onClicked: ExplorerPrefs.setString("backgroundImage", "")
                             }
                         }
                     }
 
                     SettingsRow {
                         label: qsTr("遮罩")
-                        showSeparator: false
                         onReset: ExplorerPrefs.setNumber("backgroundDim", 70)
 
                         Row {
-                            spacing: 8
+                            spacing: 2
 
                             Repeater {
                                 model: [
@@ -2473,91 +2789,97 @@ FocusScope {
                     }
                     }
 
-                    Item { width: 1; height: 14 }
 
                     // ── 字体 ───────────────────────────────────────────────
-                    Text {
-                        height: 34
-                        verticalAlignment: Text.AlignBottom
+                    SectionHeader {
                         text: qsTr("字体")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.DemiBold
                     }
 
                     SettingsCard {
-                    Row {
-                        width: parent.width
-                        spacing: 12
+                        SettingsBlock {
+                            spacing: 12
 
-                        Text {
-                            width: 96
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("界面字体")
-                            color: root.textColor
-                            font.pixelSize: Theme.typeRow
+                            Row {
+                                width: parent.width
+                                spacing: 12
+
+                                Text {
+                                    width: 96
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("界面字体")
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeRow
+                                }
+
+                                M3TextField {
+                                    id: uiFontInput
+                                    width: Math.min(420, Math.max(120, parent.width - 108))
+                                    fieldHeight: Theme.controlLg
+                                    accessibleName: qsTr("界面字体")
+                                    onAccepted: root.saveFonts()
+                                }
+                            }
+
+                            Row {
+                                width: parent.width
+                                spacing: 12
+
+                                Text {
+                                    width: 96
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("等宽字体")
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeRow
+                                }
+
+                                M3TextField {
+                                    id: monoFontInput
+                                    width: Math.min(420, Math.max(120, parent.width - 108))
+                                    fieldHeight: Theme.controlLg
+                                    accessibleName: qsTr("等宽字体")
+                                    onAccepted: root.saveFonts()
+                                }
+                            }
+
+                            Text {
+                                width: Math.min(parent.width, 620)
+                                visible: text !== ""
+                                text: root.fontError
+                                color: Theme.danger
+                                font.pixelSize: Theme.typeCaption
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Row {
+                                spacing: 12
+
+                                PrimaryButton {
+                                    label: qsTr("保存字体")
+                                    onClicked: root.saveFonts()
+                                }
+
+                                Row {
+                                    visible: root.fontStatus !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+
+                                    Glyph {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 14
+                                        height: 14
+                                        kind: "check"
+                                        tint: Theme.success
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: root.fontStatus
+                                        color: Theme.success
+                                        font.pixelSize: Theme.typeCaption
+                                    }
+                                }
+                            }
                         }
-
-                        M3TextField {
-                            id: uiFontInput
-                            width: Math.min(420, parent.width - 108)
-                            fieldHeight: Theme.controlLg
-                            accessibleName: qsTr("界面字体")
-                            onAccepted: root.saveFonts()
-                        }
-                    }
-
-                    Item { width: 1; height: 10 }
-
-                    Row {
-                        width: parent.width
-                        spacing: 12
-
-                        Text {
-                            width: 96
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("等宽字体")
-                            color: root.textColor
-                            font.pixelSize: Theme.typeRow
-                        }
-
-                        M3TextField {
-                            id: monoFontInput
-                            width: Math.min(420, parent.width - 108)
-                            fieldHeight: Theme.controlLg
-                            accessibleName: qsTr("等宽字体")
-                            onAccepted: root.saveFonts()
-                        }
-                    }
-
-                    Text {
-                        width: Math.min(parent.width, 620)
-                        visible: text !== ""
-                        topPadding: 8
-                        text: root.fontError
-                        color: Theme.danger
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Item { width: 1; height: 10 }
-
-                    Row {
-                        spacing: 12
-
-                        PrimaryButton {
-                            label: qsTr("保存字体")
-                            onClicked: root.saveFonts()
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.fontStatus
-                            color: Theme.success
-                            font.pixelSize: Theme.typeCaption
-                        }
-                    }
-
                     }
                 }
             }
@@ -2572,54 +2894,60 @@ FocusScope {
 
             // ------------------------------------------------------- shortcuts
             Item {
+                id: shortcutsPage
                 anchors.fill: parent
                 visible: root.page === "shortcuts"
 
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("快捷键")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
-
-                SmallButton {
-                    x: content.width - 24 - width
+                PageHeader {
+                    id: shortcutsHeader
+                    x: 24
                     y: 20
-                    label: qsTr("全部恢复默认")
-                    onClicked: {
-                        root.shortcutError = ""
-                        Workspace.resetShortcuts()
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    title: qsTr("快捷键")
+                    glyph: "list"
+
+                    SecondaryButton {
+                        size: "md"
+                        label: qsTr("全部恢复默认")
+                        onClicked: {
+                            root.shortcutError = ""
+                            Workspace.resetShortcuts()
+                        }
                     }
                 }
 
-                Text {
-                    x: 24; y: 50
-                    width: content.width - 48
-                    visible: text !== ""
-                    text: root.shortcutError
-                    color: Theme.warning
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
                 Rectangle {
+                    id: shortcutErrorBanner
                     x: 24
-                    y: root.shortcutError !== "" ? 74 : 58
-                    width: Math.min(880, content.width - 48)
-                    height: content.height - y - 8
-                    radius: Theme.radiusLg
-                    color: Theme.raised
-                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    border.color: root.hairline
+                    y: shortcutsHeader.y + shortcutsHeader.height
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    height: shortcutErrorLabel.implicitHeight + 16
+                    visible: root.shortcutError !== ""
+                    radius: Theme.radiusMd
+                    color: Theme.errorContainer
+
+                    Text {
+                        id: shortcutErrorLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.shortcutError
+                        color: Theme.inkOnErrorContainer
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
                 ListView {
                     id: shortcutList
-                    x: 40
-                    y: root.shortcutError !== "" ? 74 : 58
-                    width: Math.min(880, content.width - 48) - 32
-                    height: content.height - y - 8
+                    x: 24
+                    y: root.shortcutError !== ""
+                        ? shortcutErrorBanner.y + shortcutErrorBanner.height + 8
+                        : shortcutsHeader.y + shortcutsHeader.height
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    height: Math.max(0, content.height - y - 16)
                     spacing: 2
                     clip: true
                     reuseItems: true
@@ -2639,20 +2967,18 @@ FocusScope {
 
                                 required property var modelData
                                 width: shortcutList.width
-                                height: 34
+                                height: 42
 
-                                /// The group is the header text; giving it an
-                                /// explicit name keeps AT-SPI clean.
                                 Text {
-                                    anchors.left: parent.left
+                                    x: 16
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 8
                                     text: headerRow.modelData.title
-                                    color: Theme.inkSecondary
-                                    font.pixelSize: Theme.typeCaption
-                                    font.weight: Font.DemiBold
+                                    color: Theme.readableInk(Theme.inset, Theme.accent)
+                                    font.pixelSize: Theme.typeRow
+                                    font.weight: Theme.weightEmphasis
                                     textFormat: Text.PlainText
-                                    Accessible.role: Accessible.StaticText
+                                    Accessible.role: Accessible.Heading
                                     Accessible.name: text
                                 }
                             }
@@ -2665,21 +2991,53 @@ FocusScope {
                                 id: shortcutRow
 
                                 required property var modelData
+                                readonly property bool isFirst: shortcutRow.modelData.first === true
+                                readonly property bool isLast: shortcutRow.modelData.last === true
+                                readonly property real topCorner: isFirst
+                                    ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                readonly property real bottomCorner: isLast
+                                    ? Theme.radiusSegOuter : Theme.radiusSegInner
+                                readonly property string binding:
+                                    root.bindingFor(shortcutRow.modelData.id)
+
                                 width: shortcutList.width
-                                height: 40
+                                height: 50
 
                                 Rectangle {
                                     anchors.fill: parent
-                                    radius: Theme.radiusSm
-                                    color: rowMouse.containsMouse ? root.hoverFill : "transparent"
+                                    topLeftRadius: shortcutRow.topCorner
+                                    topRightRadius: shortcutRow.topCorner
+                                    bottomLeftRadius: shortcutRow.bottomCorner
+                                    bottomRightRadius: shortcutRow.bottomCorner
+                                    color: Theme.raised
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        topLeftRadius: parent.topLeftRadius
+                                        topRightRadius: parent.topRightRadius
+                                        bottomLeftRadius: parent.bottomLeftRadius
+                                        bottomRightRadius: parent.bottomRightRadius
+                                        color: Theme.hover
+                                        opacity: rowMouse.containsMouse
+                                            || keyMouse.containsMouse ? 1 : 0
+                                        Accessible.ignored: true
+
+                                        Behavior on opacity {
+                                            enabled: Theme.motion
+                                            NumberAnimation {
+                                                duration: Theme.motionFast
+                                                easing.type: Theme.motionEaseEffects
+                                            }
+                                        }
+                                    }
 
                                     Text {
-                                        x: 0
-                                        width: parent.width - 196
+                                        x: 16
+                                        width: Math.max(80, bindingKey.x - 28)
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: shortcutRow.modelData.label
                                         color: root.textColor
-                                        font.pixelSize: Theme.typeRow
+                                        font.pixelSize: Theme.typeBody
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
@@ -2689,22 +3047,36 @@ FocusScope {
                                         anchors.right: resetKey.left
                                         anchors.rightMargin: 8
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: Math.min(156, bindingLabel.implicitWidth + 22)
-                                        height: Theme.controlSm + 2
-                                        radius: Theme.radiusSm
-                                        color: keyMouse.containsMouse ? root.selectedFill : root.fieldColor
-                                        border.width: 1
-                                        border.color: keyMouse.containsMouse ? root.accent : root.hairline
+                                        width: Math.min(180, Math.max(58, bindingLabel.implicitWidth + 24))
+                                        height: Theme.controlMd
+                                        radius: height / 2
+                                        color: keyMouse.containsMouse
+                                            ? Theme.secondaryContainer
+                                            : Theme.surfaceContainer
+                                        border.width: keyMouse.containsMouse ? 1 : 0
+                                        border.color: root.accent
+
+                                        Behavior on color {
+                                            enabled: Theme.motion
+                                            ColorAnimation {
+                                                duration: Theme.motionFast
+                                                easing.type: Theme.motionEaseEffects
+                                            }
+                                        }
 
                                         Text {
                                             id: bindingLabel
                                             anchors.centerIn: parent
-                                            width: parent.width - 12
+                                            width: parent.width - 14
                                             horizontalAlignment: Text.AlignHCenter
-                                            text: root.bindingText(root.bindingFor(shortcutRow.modelData.id))
-                                            color: root.bindingFor(shortcutRow.modelData.id)
-                                                ? root.textColor : root.faintColor
+                                            text: root.bindingText(shortcutRow.binding)
+                                            color: shortcutRow.binding
+                                                ? (keyMouse.containsMouse
+                                                   ? Theme.inkOnSecondaryContainer : root.textColor)
+                                                : Theme.inkOnSurfaceVariant
                                             font.pixelSize: Theme.typeCaption
+                                            font.weight: shortcutRow.binding
+                                                ? Theme.weightStrong : Font.Normal
                                             font.family: Theme.monoFamily
                                             textFormat: Text.PlainText
                                             elide: Text.ElideRight
@@ -2716,6 +3088,7 @@ FocusScope {
                                             Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
                                             anchors.fill: parent
                                             hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
                                             onClicked: root.beginCapture(shortcutRow.modelData.id,
                                                 shortcutRow.modelData.label)
                                         }
@@ -2724,15 +3097,14 @@ FocusScope {
                                     Rectangle {
                                         id: resetKey
                                         anchors.right: parent.right
-                                        anchors.rightMargin: 4
+                                        anchors.rightMargin: 12
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 28
-                                        height: Theme.controlSm
-                                        radius: Theme.radiusSm
-                                        color: resetMouse.containsMouse ? root.hoverFill : "transparent"
+                                        height: 28
+                                        radius: 14
+                                        color: shortcutResetMouse.containsMouse
+                                            ? Theme.hover : "transparent"
 
-                                        /// A glyph-only button: the arrow is the
-                                        /// picture, the name is the meaning.
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("恢复默认快捷键")
                                         Accessible.onPressAction: {
@@ -2745,8 +3117,8 @@ FocusScope {
                                             width: 14
                                             height: 14
                                             kind: "undo"
-                                            tint: resetMouse.containsMouse
-                                                ? root.textColor : root.faintColor
+                                            tint: shortcutResetMouse.containsMouse
+                                                ? root.textColor : Theme.inkOnSurfaceVariant
                                         }
 
                                         ToolTip {
@@ -2754,9 +3126,10 @@ FocusScope {
                                         }
 
                                         MouseArea {
-                                            id: resetMouse
+                                            id: shortcutResetMouse
                                             anchors.fill: parent
                                             hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 root.shortcutError = ""
                                                 Workspace.resetShortcut(shortcutRow.modelData.id)
@@ -2773,6 +3146,7 @@ FocusScope {
                                     z: -1
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
                                     onClicked: root.beginCapture(shortcutRow.modelData.id,
                                         shortcutRow.modelData.label)
                                 }
@@ -2781,12 +3155,10 @@ FocusScope {
                     }
                 }
 
-                /// The shortcut table is its own scroller under the page
-                /// header; its bar is the shared capsule, not a thinner
-                /// special case.
                 ScrollBar {
                     target: shortcutList
-                    x: shortcutList.x + shortcutList.width + 2
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
                     y: shortcutList.y
                     height: shortcutList.height
                 }
@@ -2798,7 +3170,7 @@ FocusScope {
                 anchors.fill: parent
                 visible: root.page === "actions"
                 contentWidth: width
-                contentHeight: actionsColumn.height + 48
+                contentHeight: actionsColumn.implicitHeight + 48
                 clip: true
                 flickableDirection: Flickable.VerticalFlick
                 boundsBehavior: Flickable.StopAtBounds
@@ -2807,65 +3179,279 @@ FocusScope {
                     id: actionsColumn
                     x: 24
                     y: 20
-                    width: actionsPage.width - 48
-                    spacing: 10
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    spacing: 0
 
-                    Text {
-                        text: qsTr("动作")
-                        color: root.textColor
-                        font.pixelSize: Theme.typeHeading
-                        font.weight: Font.Medium
+                    PageHeader {
+                        title: qsTr("外部动作")
+                        glyph: "external"
                     }
 
-                    Repeater {
-                        model: root.actionDefinitions
+                    SectionHeader {
+                        visible: root.actionDefinitions.length > 0
+                        text: qsTr("已配置动作")
+                    }
 
-                        delegate: Column {
-                            id: actionRow
-                            required property var modelData
-                            required property int index
+                    SettingsCard {
+                        visible: root.actionDefinitions.length > 0
 
-                            width: actionsColumn.width
-                            spacing: 6
+                        Repeater {
+                            model: root.actionDefinitions
 
-                            property string editName: modelData.name
-                            property string editCommand: modelData.command
-                            property string editArgs: modelData.args
-                            property string editSelection: modelData.selection
-                            property string editExtensions: modelData.extensions !== undefined ? modelData.extensions : ""
-                            property string editCategories: modelData.categories !== undefined ? modelData.categories : ""
-                            property string editPlacement: modelData.placement !== undefined && modelData.placement !== "" ? modelData.placement : "submenu"
-                            property bool editTerminal: modelData.terminal === true
+                            delegate: SettingsBlock {
+                                id: actionRow
+                                required property var modelData
+                                required property int index
 
-                            Rectangle {
-                                width: parent.width
-                                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                color: root.hairline
-                            }
+                                spacing: 10
 
-                            M3FieldGroup {
-                                M3TextField {
-                                    width: 160
-                                    accessibleName: qsTr("动作名称")
-                                    Synchronizer on text {
-                                        sourceObject: actionRow
-                                        sourceProperty: "editName"
+                                property string editName: modelData.name
+                                property string editCommand: modelData.command
+                                property string editArgs: modelData.args
+                                property string editSelection: modelData.selection
+                                property string editExtensions:
+                                    modelData.extensions !== undefined ? modelData.extensions : ""
+                                property string editCategories:
+                                    modelData.categories !== undefined ? modelData.categories : ""
+                                property string editPlacement:
+                                    modelData.placement !== undefined && modelData.placement !== ""
+                                        ? modelData.placement : "submenu"
+                                property bool editTerminal: modelData.terminal === true
+
+                                M3FieldGroup {
+                                    M3TextField {
+                                        width: Math.max(120, Math.min(200, (actionRow.width - 2) * 0.4))
+                                        fieldHeight: Theme.controlLg
+                                        accessibleName: qsTr("动作名称")
+                                        placeholder: qsTr("名称")
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editName"
+                                        }
+                                    }
+
+                                    M3TextField {
+                                        width: Math.max(120, Math.min(260, (actionRow.width - 2) * 0.6))
+                                        fieldHeight: Theme.controlLg
+                                        mono: true
+                                        accessibleName: qsTr("动作命令")
+                                        placeholder: qsTr("命令")
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editCommand"
+                                        }
+                                    }
+                                }
+
+                                Row {
+                                    spacing: 2
+
+                                    Repeater {
+                                        model: [
+                                            { value: "any", label: qsTr("任意") },
+                                            { value: "file", label: qsTr("文件") },
+                                            { value: "directory", label: qsTr("文件夹") },
+                                            { value: "multiple", label: qsTr("多选") }
+                                        ]
+                                        delegate: ChoiceChip {
+                                            required property var modelData
+                                            label: modelData.label
+                                            selected: actionRow.editSelection === modelData.value
+                                            onClicked: actionRow.editSelection = modelData.value
+                                        }
                                     }
                                 }
 
                                 M3TextField {
-                                    width: 180
+                                    width: parent.width
+                                    fieldHeight: 46
+                                    multiline: true
                                     mono: true
-                                    accessibleName: qsTr("动作命令")
+                                    accessibleName: qsTr("动作参数")
                                     Synchronizer on text {
                                         sourceObject: actionRow
-                                        sourceProperty: "editCommand"
+                                        sourceProperty: "editArgs"
+                                    }
+                                }
+
+                                Row {
+                                    width: parent.width
+                                    spacing: 8
+
+                                    M3TextField {
+                                        width: Math.max(120, (parent.width - 8) / 2)
+                                        fieldHeight: Theme.controlLg
+                                        mono: true
+                                        accessibleName: qsTr("动作扩展名")
+                                        placeholder: qsTr("扩展名（如 jpg,png）")
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editExtensions"
+                                        }
+                                    }
+
+                                    M3TextField {
+                                        width: Math.max(120, (parent.width - 8) / 2)
+                                        fieldHeight: Theme.controlLg
+                                        mono: true
+                                        accessibleName: qsTr("动作类别")
+                                        placeholder: qsTr("类别（如 image,archive）")
+                                        Synchronizer on text {
+                                            sourceObject: actionRow
+                                            sourceProperty: "editCategories"
+                                        }
+                                    }
+                                }
+
+                                Flow {
+                                    width: parent.width
+                                    spacing: 8
+
+                                    Row {
+                                        spacing: 2
+
+                                        Repeater {
+                                            model: [
+                                                { value: "submenu", label: qsTr("二级菜单") },
+                                                { value: "inline", label: qsTr("首页上下文") },
+                                                { value: "top", label: qsTr("首页顶部") }
+                                            ]
+                                            delegate: ChoiceChip {
+                                                required property var modelData
+                                                label: modelData.label
+                                                selected: actionRow.editPlacement === modelData.value
+                                                onClicked: actionRow.editPlacement = modelData.value
+                                            }
+                                        }
+                                    }
+
+                                    ChoiceChip {
+                                        Accessible.role: Accessible.CheckBox
+                                        connected: false
+                                        label: qsTr("终端运行")
+                                        selected: actionRow.editTerminal
+                                        onClicked: actionRow.editTerminal = !actionRow.editTerminal
+                                    }
+                                }
+
+                                Row {
+                                    spacing: 8
+
+                                    SecondaryButton {
+                                        size: "md"
+                                        label: qsTr("保存")
+                                        Accessible.name: qsTr("保存动作")
+                                        onClicked: {
+                                            Workspace.saveCustomAction(actionRow.modelData.id,
+                                                actionRow.editName, actionRow.editCommand,
+                                                actionRow.editArgs, actionRow.editSelection,
+                                                actionRow.editExtensions, actionRow.editCategories,
+                                                actionRow.editPlacement, actionRow.editTerminal)
+                                            root.refreshActions()
+                                        }
+                                    }
+
+                                    M3Button {
+                                        variant: "outlined"
+                                        size: "md"
+                                        label: qsTr("删除")
+                                        Accessible.name: qsTr("删除动作")
+                                        onClicked: {
+                                            Workspace.removeCustomAction(actionRow.modelData.id)
+                                            root.refreshActions()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SectionHeader {
+                        text: qsTr("新增动作")
+                    }
+
+                    SettingsCard {
+                        SettingsBlock {
+                            spacing: 12
+
+                            Flow {
+                                width: parent.width
+                                spacing: 8
+
+                                Repeater {
+                                    model: [
+                                        {
+                                            label: qsTr("预设：VS Code 打开目录"),
+                                            name: qsTr("VS Code 打开"),
+                                            command: "code",
+                                            args: "%d",
+                                            selection: "directory",
+                                            placement: "top",
+                                            terminal: false
+                                        },
+                                        {
+                                            label: qsTr("预设：用文本编辑器打开文件"),
+                                            name: qsTr("用 Code 编辑"),
+                                            command: "code",
+                                            args: "%f",
+                                            selection: "file",
+                                            placement: "submenu",
+                                            terminal: false
+                                        },
+                                        {
+                                            label: qsTr("预设：Git 状态检查"),
+                                            name: qsTr("查看 Git 状态"),
+                                            command: "git",
+                                            args: "-C\n%d\nstatus",
+                                            selection: "any",
+                                            placement: "submenu",
+                                            terminal: true
+                                        }
+                                    ]
+
+                                    delegate: SecondaryButton {
+                                        required property var modelData
+                                        size: "md"
+                                        label: modelData.label
+                                        onClicked: {
+                                            root.newActionName = modelData.name
+                                            root.newActionCommand = modelData.command
+                                            root.newActionArgs = modelData.args
+                                            root.newActionSelection = modelData.selection
+                                            root.newActionPlacement = modelData.placement
+                                            root.newActionTerminal = modelData.terminal
+                                        }
+                                    }
+                                }
+                            }
+
+                            M3FieldGroup {
+                                M3TextField {
+                                    width: Math.max(120, Math.min(200, (actionsColumn.width - 34) * 0.4))
+                                    fieldHeight: Theme.controlLg
+                                    accessibleName: qsTr("新动作名称")
+                                    placeholder: qsTr("名称")
+                                    Synchronizer on text {
+                                        sourceObject: root
+                                        sourceProperty: "newActionName"
+                                    }
+                                }
+
+                                M3TextField {
+                                    width: Math.max(120, Math.min(260, (actionsColumn.width - 34) * 0.6))
+                                    fieldHeight: Theme.controlLg
+                                    mono: true
+                                    accessibleName: qsTr("新动作命令")
+                                    placeholder: qsTr("命令")
+                                    Synchronizer on text {
+                                        sourceObject: root
+                                        sourceProperty: "newActionCommand"
                                     }
                                 }
                             }
 
                             Row {
-                                spacing: 6
+                                spacing: 2
 
                                 Repeater {
                                     model: [
@@ -2877,8 +3463,8 @@ FocusScope {
                                     delegate: ChoiceChip {
                                         required property var modelData
                                         label: modelData.label
-                                        selected: actionRow.editSelection === modelData.value
-                                        onClicked: actionRow.editSelection = modelData.value
+                                        selected: root.newActionSelection === modelData.value
+                                        onClicked: root.newActionSelection = modelData.value
                                     }
                                 }
                             }
@@ -2888,10 +3474,10 @@ FocusScope {
                                 fieldHeight: 46
                                 multiline: true
                                 mono: true
-                                accessibleName: qsTr("动作参数")
+                                accessibleName: qsTr("新动作参数")
                                 Synchronizer on text {
-                                    sourceObject: actionRow
-                                    sourceProperty: "editArgs"
+                                    sourceObject: root
+                                    sourceProperty: "newActionArgs"
                                 }
                             }
 
@@ -2901,329 +3487,94 @@ FocusScope {
 
                                 M3TextField {
                                     width: Math.max(120, (parent.width - 8) / 2)
+                                    fieldHeight: Theme.controlLg
                                     mono: true
-                                    accessibleName: qsTr("动作扩展名")
+                                    accessibleName: qsTr("新动作扩展名")
                                     placeholder: qsTr("扩展名（如 jpg,png）")
                                     Synchronizer on text {
-                                        sourceObject: actionRow
-                                        sourceProperty: "editExtensions"
+                                        sourceObject: root
+                                        sourceProperty: "newActionExtensions"
                                     }
                                 }
 
                                 M3TextField {
                                     width: Math.max(120, (parent.width - 8) / 2)
+                                    fieldHeight: Theme.controlLg
                                     mono: true
-                                    accessibleName: qsTr("动作类别")
+                                    accessibleName: qsTr("新动作类别")
                                     placeholder: qsTr("类别（如 image,archive）")
                                     Synchronizer on text {
-                                        sourceObject: actionRow
-                                        sourceProperty: "editCategories"
+                                        sourceObject: root
+                                        sourceProperty: "newActionCategories"
                                     }
                                 }
                             }
 
                             Flow {
                                 width: parent.width
-                                spacing: 6
+                                spacing: 8
 
-                                Repeater {
-                                    model: [
-                                        { value: "submenu", label: qsTr("二级菜单") },
-                                        { value: "inline", label: qsTr("首页上下文") },
-                                        { value: "top", label: qsTr("首页顶部") }
-                                    ]
-                                    delegate: ChoiceChip {
-                                        required property var modelData
-                                        label: modelData.label
-                                        selected: actionRow.editPlacement === modelData.value
-                                        onClicked: actionRow.editPlacement = modelData.value
+                                Row {
+                                    spacing: 2
+
+                                    Repeater {
+                                        model: [
+                                            { value: "submenu", label: qsTr("二级菜单") },
+                                            { value: "inline", label: qsTr("首页上下文") },
+                                            { value: "top", label: qsTr("首页顶部") }
+                                        ]
+                                        delegate: ChoiceChip {
+                                            required property var modelData
+                                            label: modelData.label
+                                            selected: root.newActionPlacement === modelData.value
+                                            onClicked: root.newActionPlacement = modelData.value
+                                        }
                                     }
                                 }
 
                                 ChoiceChip {
+                                    Accessible.role: Accessible.CheckBox
+                                    connected: false
                                     label: qsTr("终端运行")
-                                    selected: actionRow.editTerminal
-                                    onClicked: actionRow.editTerminal = !actionRow.editTerminal
+                                    selected: root.newActionTerminal
+                                    onClicked: root.newActionTerminal = !root.newActionTerminal
                                 }
                             }
 
                             Row {
-                                spacing: 10
+                                spacing: 8
 
-                                Text {
-                                    id: saveAction
-                                    text: qsTr("保存")
-                                    color: saveActionMouse.containsMouse
-                                        ? root.accent : root.textColor
-                                    font.pixelSize: Theme.typeCaption
-
-                                    MouseArea {
-                                        id: saveActionMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("保存动作")
-                                        anchors.fill: parent
-                                        anchors.margins: -4
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            Workspace.saveCustomAction(actionRow.modelData.id,
-                                                actionRow.editName, actionRow.editCommand,
-                                                actionRow.editArgs, actionRow.editSelection,
-                                                actionRow.editExtensions, actionRow.editCategories,
-                                                actionRow.editPlacement, actionRow.editTerminal)
-                                            root.refreshActions()
-                                        }
+                                PrimaryButton {
+                                    label: qsTr("添加")
+                                    Accessible.name: qsTr("添加动作")
+                                    onClicked: {
+                                        if (root.newActionName.trim() === ""
+                                                || root.newActionCommand.trim() === "")
+                                            return
+                                        Workspace.saveCustomAction("", root.newActionName,
+                                            root.newActionCommand, root.newActionArgs,
+                                            root.newActionSelection, root.newActionExtensions,
+                                            root.newActionCategories, root.newActionPlacement,
+                                            root.newActionTerminal)
+                                        root.newActionName = ""
+                                        root.newActionArgs = "%d"
+                                        root.newActionExtensions = ""
+                                        root.newActionCategories = ""
+                                        root.newActionPlacement = "submenu"
+                                        root.newActionTerminal = false
+                                        root.refreshActions()
                                     }
                                 }
 
-                                Text {
-                                    text: qsTr("删除")
-                                    color: deleteActionMouse.containsMouse
-                                        ? Theme.danger : root.faintColor
-                                    font.pixelSize: Theme.typeCaption
-
-                                    MouseArea {
-                                        id: deleteActionMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("删除动作")
-                                        anchors.fill: parent
-                                        anchors.margins: -4
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            Workspace.removeCustomAction(actionRow.modelData.id)
-                                            root.refreshActions()
-                                        }
+                                SecondaryButton {
+                                    label: qsTr("恢复内置动作")
+                                    onClicked: {
+                                        Workspace.resetCustomActions()
+                                        root.refreshActions()
                                     }
                                 }
                             }
                         }
-                    }
-
-                    Rectangle {
-                        width: parent.width
-                        height: Theme.ruleWidth(Screen.devicePixelRatio)
-                        color: root.hairline
-                    }
-
-                    Text {
-                        text: qsTr("新增动作")
-                        color: root.textColor
-                        font.pixelSize: Theme.typeCaption
-                        font.weight: Font.Medium
-                    }
-
-                    SettingsCard {
-                        contentSpacing: 10
-
-                    Flow {
-                        width: parent.width
-                        spacing: 6
-
-                        Repeater {
-                            model: [
-                                {
-                                    label: qsTr("预设：VS Code 打开目录"),
-                                    name: qsTr("VS Code 打开"),
-                                    command: "code",
-                                    args: "%d",
-                                    selection: "directory",
-                                    placement: "top",
-                                    terminal: false
-                                },
-                                {
-                                    label: qsTr("预设：用文本编辑器打开文件"),
-                                    name: qsTr("用 Code 编辑"),
-                                    command: "code",
-                                    args: "%f",
-                                    selection: "file",
-                                    placement: "submenu",
-                                    terminal: false
-                                },
-                                {
-                                    label: qsTr("预设：Git 状态检查"),
-                                    name: qsTr("查看 Git 状态"),
-                                    command: "git",
-                                    args: "-C\n%d\nstatus",
-                                    selection: "any",
-                                    placement: "submenu",
-                                    terminal: true
-                                }
-                            ]
-
-                            delegate: SecondaryButton {
-                                required property var modelData
-                                label: modelData.label
-                                onClicked: {
-                                    root.newActionName = modelData.name
-                                    root.newActionCommand = modelData.command
-                                    root.newActionArgs = modelData.args
-                                    root.newActionSelection = modelData.selection
-                                    root.newActionPlacement = modelData.placement
-                                    root.newActionTerminal = modelData.terminal
-                                }
-                            }
-                        }
-                    }
-
-                    M3FieldGroup {
-                        M3TextField {
-                            width: 160
-                            accessibleName: qsTr("新动作名称")
-                            Synchronizer on text {
-                                sourceObject: root
-                                sourceProperty: "newActionName"
-                            }
-                        }
-
-                        M3TextField {
-                            width: 180
-                            mono: true
-                            accessibleName: qsTr("新动作命令")
-                            Synchronizer on text {
-                                sourceObject: root
-                                sourceProperty: "newActionCommand"
-                            }
-                        }
-                    }
-
-                    Row {
-                        spacing: 6
-
-                        Repeater {
-                            model: [
-                                { value: "any", label: qsTr("任意") },
-                                { value: "file", label: qsTr("文件") },
-                                { value: "directory", label: qsTr("文件夹") },
-                                { value: "multiple", label: qsTr("多选") }
-                            ]
-                            delegate: ChoiceChip {
-                                required property var modelData
-                                label: modelData.label
-                                selected: root.newActionSelection === modelData.value
-                                onClicked: root.newActionSelection = modelData.value
-                            }
-                        }
-                    }
-
-                    M3TextField {
-                        width: parent.width
-                        fieldHeight: 46
-                        multiline: true
-                        mono: true
-                        accessibleName: qsTr("新动作参数")
-                        Synchronizer on text {
-                            sourceObject: root
-                            sourceProperty: "newActionArgs"
-                        }
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: 8
-
-                        M3TextField {
-                            width: Math.max(120, (parent.width - 8) / 2)
-                            mono: true
-                            accessibleName: qsTr("新动作扩展名")
-                            placeholder: qsTr("扩展名（如 jpg,png）")
-                            Synchronizer on text {
-                                sourceObject: root
-                                sourceProperty: "newActionExtensions"
-                            }
-                        }
-
-                        M3TextField {
-                            width: Math.max(120, (parent.width - 8) / 2)
-                            mono: true
-                            accessibleName: qsTr("新动作类别")
-                            placeholder: qsTr("类别（如 image,archive）")
-                            Synchronizer on text {
-                                sourceObject: root
-                                sourceProperty: "newActionCategories"
-                            }
-                        }
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 6
-
-                        Repeater {
-                            model: [
-                                { value: "submenu", label: qsTr("二级菜单") },
-                                { value: "inline", label: qsTr("首页上下文") },
-                                { value: "top", label: qsTr("首页顶部") }
-                            ]
-                            delegate: ChoiceChip {
-                                required property var modelData
-                                label: modelData.label
-                                selected: root.newActionPlacement === modelData.value
-                                onClicked: root.newActionPlacement = modelData.value
-                            }
-                        }
-
-                        ChoiceChip {
-                            label: qsTr("终端运行")
-                            selected: root.newActionTerminal
-                            onClicked: root.newActionTerminal = !root.newActionTerminal
-                        }
-                    }
-
-                    Row {
-                        spacing: 10
-
-                        Text {
-                            text: qsTr("添加")
-                            color: addActionMouse.containsMouse
-                                ? root.accent : root.textColor
-                            font.pixelSize: Theme.typeCaption
-
-                            MouseArea {
-                                id: addActionMouse
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("添加动作")
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                hoverEnabled: true
-                                onClicked: {
-                                    if (root.newActionName.trim() === ""
-                                            || root.newActionCommand.trim() === "")
-                                        return
-                                    Workspace.saveCustomAction("", root.newActionName,
-                                        root.newActionCommand, root.newActionArgs,
-                                        root.newActionSelection, root.newActionExtensions,
-                                        root.newActionCategories, root.newActionPlacement,
-                                        root.newActionTerminal)
-                                    root.newActionName = ""
-                                    root.newActionArgs = "%d"
-                                    root.newActionExtensions = ""
-                                    root.newActionCategories = ""
-                                    root.newActionPlacement = "submenu"
-                                    root.newActionTerminal = false
-                                    root.refreshActions()
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: qsTr("恢复内置动作")
-                            color: resetActionsMouse.containsMouse
-                                ? root.accent : root.faintColor
-                            font.pixelSize: Theme.typeCaption
-
-                            MouseArea {
-                                id: resetActionsMouse
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("恢复内置动作")
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                hoverEnabled: true
-                                onClicked: {
-                                    Workspace.resetCustomActions()
-                                    root.refreshActions()
-                                }
-                            }
-                        }
-                    }
                     }
                 }
             }
@@ -3237,229 +3588,271 @@ FocusScope {
             }
 
             // -------------------------------------------------------- terminal
-            Item {
+            Flickable {
+                id: terminalPage
                 anchors.fill: parent
                 visible: root.page === "terminal"
+                contentWidth: width
+                contentHeight: terminalColumn.implicitHeight + 48
+                clip: true
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
 
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("终端")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
-
-                Rectangle {
-                    x: 8
-                    y: 56
-                    width: Math.min(content.width - 16, 896)
-                    height: 300
-                    radius: Theme.radiusLg
-                    color: Theme.raised
-                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    border.color: root.hairline
-                }
-
-                Text {
-                    x: 24; y: 74
-                    text: qsTr("字号")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                M3TextField {
-                    id: sizeInput
-                    x: 130; y: 68
-                    width: 68
-                    fieldHeight: Theme.controlLg
-                    inputHints: Qt.ImhDigitsOnly
-                    accessibleName: qsTr("字号")
-                    onAccepted: root.saveTerminal()
-                    onEdited: {
-                        const parsed = parseInt(sizeInput.text)
-                        if (!isNaN(parsed) && parsed >= 8 && parsed <= 24
-                                && terminalSizeScroll.value !== parsed)
-                            terminalSizeScroll.value = parsed
-                    }
-                }
-                Row {
-                    x: 210
-                    anchors.verticalCenter: sizeInput.verticalCenter
-                    spacing: Theme.space050
-
-                    M3Button {
-                        variant: "icon"
-                        size: "sm"
-                        glyph: "minus"
-                        tip: qsTr("减小终端字号")
-                        onClicked: terminalSizeScroll.step(-1)
-                    }
-
-                    ScrollField {
-                        id: terminalSizeScroll
-                        width: 112
-                        rowHeight: Theme.controlLg
-                        from: 8
-                        to: 24
-                        stepSize: 1
-                        label: qsTr("终端字号")
-                        Component.onCompleted: terminalSizeScroll.value = Workspace.terminalFontSize
-                        onMoved: function (value) {
-                            const next = String(value)
-                            if (sizeInput.text !== next)
-                                sizeInput.text = next
-                        }
-                    }
-
-                    M3Button {
-                        variant: "icon"
-                        size: "sm"
-                        glyph: "plus"
-                        tip: qsTr("增大终端字号")
-                        onClicked: terminalSizeScroll.step(1)
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("8 – 24")
-                        color: root.faintColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-                }
-
-                Text {
-                    x: 24; y: 122
-                    text: qsTr("行高")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                M3TextField {
-                    id: heightInput
-                    x: 130; y: 116
-                    width: 90
-                    fieldHeight: Theme.controlLg
-                    accessibleName: qsTr("行高")
-                    onAccepted: root.saveTerminal()
-                }
-                Text {
-                    x: 234
-                    anchors.verticalCenter: heightInput.verticalCenter
-                    text: qsTr("0.80 – 3.00")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
-                }
-
-                Text {
-                    x: 24; y: 170
-                    text: qsTr("字体")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                M3TextField {
-                    id: familyInput
-                    x: 130; y: 164
-                    width: Math.min(420, content.width - 178)
-                    fieldHeight: Theme.controlLg
-                    accessibleName: qsTr("字体")
-                    onAccepted: root.saveTerminal()
-                }
-
-                Text {
-                    x: 24; y: 218
-                    text: qsTr("Shell")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                M3TextField {
-                    id: shellInput
-                    x: 130; y: 212
-                    width: Math.max(120, Math.min(300, content.width - 300))
-                    fieldHeight: Theme.controlLg
-                    accessibleName: qsTr("Shell")
-                    onAccepted: root.saveTerminal()
-                    /// A hand-typed command is the custom path; picking a
-                    /// profile from the menu is the other one.
-                    onEdited: ExplorerPrefs.setString("terminalProfile", "")
-                }
-                SecondaryButton {
-                    id: shellPickerButton
-                    x: shellInput.x + shellInput.width + 8
-                    anchors.verticalCenter: shellInput.verticalCenter
-                    label: qsTr("已安装的 Shell…")
-                    onClicked: root.openShellMenu(shellPickerButton)
-                }
-
-                Text {
-                    x: 24; y: 266
-                    text: qsTr("Shell 集成")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-                Row {
-                    x: 130; y: 258
-                    spacing: 8
-
-                    SecondaryButton {
-                        label: qsTr("安装到 PowerShell $PROFILE")
-                        visible: Qt.platform.os === "windows"
-                        onClicked: root.installShellIntegration()
-                    }
-                }
-
-                Text {
-                    x: 24; y: 312
-                    text: qsTr("选中即复制")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                }
-
-                Row {
-                    x: 130; y: 303
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { value: false, label: qsTr("关闭") },
-                            { value: true, label: qsTr("开启") }
-                        ]
-                        delegate: ChoiceChip {
-                            required property var modelData
-                            label: modelData.label
-                            selected: ExplorerPrefs.copyOnSelect === modelData.value
-                            onClicked: ExplorerPrefs.setBool("copyOnSelect",
-                                                             modelData.value)
-                        }
-                    }
-                }
-
-                Text {
-                    id: terminalErrorText
-                    x: 24; y: 372
-                    width: Math.min(content.width - 48, 620)
-                    visible: text !== ""
-                    text: root.terminalError
-                    color: Theme.danger
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.WordWrap
-                }
-
-                Row {
+                Column {
+                    id: terminalColumn
                     x: 24
-                    y: 398
-                    spacing: 12
+                    y: 20
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    spacing: 0
 
-                    PrimaryButton {
-                        label: qsTr("保存终端设置")
-                        onClicked: root.saveTerminal()
+                    PageHeader {
+                        title: qsTr("终端")
+                        glyph: "terminal"
                     }
+
+                    SectionHeader {
+                        text: qsTr("排版")
+                    }
+
+                    SettingsCard {
+                        SettingsRow {
+                            label: qsTr("字号")
+                            showReset: false
+
+                            Flow {
+                                spacing: 8
+
+                                M3TextField {
+                                    id: sizeInput
+                                    width: 68
+                                    fieldHeight: Theme.controlLg
+                                    inputHints: Qt.ImhDigitsOnly
+                                    accessibleName: qsTr("字号")
+                                    onAccepted: root.saveTerminal()
+                                    onEdited: {
+                                        const parsed = parseInt(sizeInput.text)
+                                        if (!isNaN(parsed) && parsed >= 8 && parsed <= 24
+                                                && terminalSizeScroll.value !== parsed)
+                                            terminalSizeScroll.value = parsed
+                                    }
+                                }
+
+                                Row {
+                                    spacing: Theme.space050
+
+                                    M3Button {
+                                        variant: "icon"
+                                        size: "sm"
+                                        glyph: "minus"
+                                        tip: qsTr("减小终端字号")
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        onClicked: terminalSizeScroll.step(-1)
+                                    }
+
+                                    ScrollField {
+                                        id: terminalSizeScroll
+                                        width: 112
+                                        rowHeight: Theme.controlLg
+                                        from: 8
+                                        to: 24
+                                        stepSize: 1
+                                        label: qsTr("终端字号")
+                                        Component.onCompleted:
+                                            terminalSizeScroll.value = Workspace.terminalFontSize
+                                        onMoved: function (value) {
+                                            const next = String(value)
+                                            if (sizeInput.text !== next)
+                                                sizeInput.text = next
+                                        }
+                                    }
+
+                                    M3Button {
+                                        variant: "icon"
+                                        size: "sm"
+                                        glyph: "plus"
+                                        tip: qsTr("增大终端字号")
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        onClicked: terminalSizeScroll.step(1)
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        leftPadding: 4
+                                        text: qsTr("8 – 24")
+                                        color: Theme.inkOnSurfaceVariant
+                                        font.pixelSize: Theme.typeCaption
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsRow {
+                            label: qsTr("行高")
+                            showReset: false
+
+                            Row {
+                                spacing: 8
+
+                                M3TextField {
+                                    id: heightInput
+                                    width: 90
+                                    fieldHeight: Theme.controlLg
+                                    accessibleName: qsTr("行高")
+                                    onAccepted: root.saveTerminal()
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("0.80 – 3.00")
+                                    color: Theme.inkOnSurfaceVariant
+                                    font.pixelSize: Theme.typeCaption
+                                }
+                            }
+                        }
+
+                        SettingsRow {
+                            label: qsTr("字体")
+                            showReset: false
+
+                            M3TextField {
+                                id: familyInput
+                                width: Math.min(340, Math.max(140, terminalColumn.width - 180))
+                                fieldHeight: Theme.controlLg
+                                accessibleName: qsTr("字体")
+                                placeholder: qsTr("默认等宽字体")
+                                onAccepted: root.saveTerminal()
+                            }
+                        }
+                    }
+
+                    SectionHeader {
+                        text: qsTr("Shell 与交互")
+                    }
+
+                    SettingsCard {
+                        SettingsRow {
+                            label: qsTr("Shell")
+                            showReset: false
+                        }
+
+                        SettingsBlock {
+                            segmentJoin: true
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                M3TextField {
+                                    id: shellInput
+                                    width: Math.max(120, Math.min(360,
+                                        parent.width - shellPickerButton.width - 8))
+                                    fieldHeight: Theme.controlLg
+                                    mono: true
+                                    accessibleName: qsTr("Shell")
+                                    placeholder: qsTr("默认 Shell")
+                                    onAccepted: root.saveTerminal()
+                                    /// A hand-typed command is the custom path; picking a
+                                    /// profile from the menu is the other one.
+                                    onEdited: ExplorerPrefs.setString("terminalProfile", "")
+                                }
+
+                                SecondaryButton {
+                                    id: shellPickerButton
+                                    size: "lg"
+                                    label: qsTr("已安装的 Shell…")
+                                    onClicked: root.openShellMenu(shellPickerButton)
+                                }
+                            }
+                        }
+
+                        SettingsRow {
+                            visible: Qt.platform.os === "windows"
+                            label: qsTr("Shell 集成")
+                            showReset: false
+
+                            SecondaryButton {
+                                size: "md"
+                                label: qsTr("安装到 PowerShell $PROFILE")
+                                onClicked: root.installShellIntegration()
+                            }
+                        }
+
+                        SettingsRow {
+                            label: qsTr("选中即复制")
+                            onReset: ExplorerPrefs.setBool("copyOnSelect", false)
+
+                            Row {
+                                spacing: 2
+
+                                Repeater {
+                                    model: [
+                                        { value: false, label: qsTr("关闭") },
+                                        { value: true, label: qsTr("开启") }
+                                    ]
+                                    delegate: ChoiceChip {
+                                        required property var modelData
+                                        label: modelData.label
+                                        selected: ExplorerPrefs.copyOnSelect === modelData.value
+                                        onClicked: ExplorerPrefs.setBool("copyOnSelect",
+                                                                         modelData.value)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Item { width: 1; height: 16 }
 
                     Text {
-                        id: terminalStatusText
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.terminalStatus
-                        color: Theme.success
+                        id: terminalErrorText
+                        width: Math.min(parent.width, 620)
+                        visible: text !== ""
+                        bottomPadding: 10
+                        text: root.terminalError
+                        color: Theme.danger
                         font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Row {
+                        spacing: 12
+
+                        PrimaryButton {
+                            label: qsTr("保存终端设置")
+                            onClicked: root.saveTerminal()
+                        }
+
+                        Row {
+                            visible: root.terminalStatus !== ""
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            Glyph {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 14
+                                kind: "check"
+                                tint: Theme.success
+                            }
+
+                            Text {
+                                id: terminalStatusText
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.terminalStatus
+                                color: Theme.success
+                                font.pixelSize: Theme.typeCaption
+                            }
+                        }
                     }
                 }
+            }
+
+            ScrollBar {
+                target: root.page === "terminal" ? terminalPage : null
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
             }
 
             // ------------------------------------------------------------ tags
@@ -3468,6 +3861,7 @@ FocusScope {
             // an index elsewhere) is stated once, here, rather than in every
             // row that writes a tag.
             Item {
+                id: tagsPage
                 anchors.fill: parent
                 visible: root.page === "tags"
 
@@ -3482,100 +3876,159 @@ FocusScope {
                     return []
                 }
 
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("标签")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
+                readonly property int measure: Math.min(880, Math.max(320, content.width - 48))
 
-                Row {
-                    x: 24; y: 58
-                    height: Theme.controlLg
-                    spacing: 10
-
-                    M3TextField {
-                        id: draftName
-                        width: 180
-                        fieldHeight: Theme.controlLg
-                        tabStop: true
-                        accessibleName: qsTr("新标签名称")
-                        onAccepted: root.createTag(draftName.text,
-                            Theme.tagPaletteLight[root.draftTagIndex])
-                    }
-
-                    Row {
-                        height: parent.height
-                        spacing: 3
-
-                        Repeater {
-                            model: [0, 1, 2, 3, 4, 5, 6, 7]
-
-                            TagSwatch {
-                                required property int modelData
-                                anchors.verticalCenter: parent.verticalCenter
-                                option: modelData
-                                selected: root.draftTagIndex === modelData
-                                onClicked: root.draftTagIndex = modelData
-                            }
-                        }
-                    }
-
-                    PrimaryButton {
-                        label: qsTr("添加")
-                        onClicked: root.createTag(draftName.text,
-                            Theme.tagPaletteLight[root.draftTagIndex])
-                    }
-                }
-
-                Text {
-                    x: 24; y: 98
-                    width: Math.min(content.width - 48, 620)
-                    visible: root.tagError !== ""
-                    text: root.tagError
-                    color: Theme.danger
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    x: 24; y: 106
-                    width: Math.min(content.width - 48, 480)
-                    visible: parent.tags.length === 0 && root.tagError === ""
-                    text: qsTr("暂无标签")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
+                PageHeader {
+                    id: tagsHeader
+                    x: 24
+                    y: 20
+                    width: tagsPage.measure
+                    title: qsTr("标签")
+                    glyph: "tag"
                 }
 
                 Rectangle {
-                    x: 24; y: 124
-                    width: Math.min(880, content.width - 48)
-                    height: content.height - 208
-                    radius: Theme.radiusLg
+                    id: tagCreateCard
+                    x: 24
+                    y: tagsHeader.y + tagsHeader.height
+                    width: tagsPage.measure
+                    height: tagCreateFlow.implicitHeight + 24
+                    radius: Theme.radiusSegOuter
                     color: Theme.raised
-                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    border.color: root.hairline
+
+                    Flow {
+                        id: tagCreateFlow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 12
+
+                        M3TextField {
+                            id: draftName
+                            width: Math.min(200, Math.max(120, tagCreateCard.width - 32))
+                            fieldHeight: Theme.controlLg
+                            tabStop: true
+                            accessibleName: qsTr("新标签名称")
+                            placeholder: qsTr("输入标签名称")
+                            onAccepted: root.createTag(draftName.text,
+                                Theme.tagPaletteLight[root.draftTagIndex])
+                        }
+
+                        Row {
+                            height: Theme.controlLg
+                            spacing: 8
+
+                            Repeater {
+                                model: [0, 1, 2, 3, 4, 5, 6, 7]
+
+                                TagSwatch {
+                                    required property int modelData
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    option: modelData
+                                    selected: root.draftTagIndex === modelData
+                                    onClicked: root.draftTagIndex = modelData
+                                }
+                            }
+                        }
+
+                        PrimaryButton {
+                            label: qsTr("添加")
+                            onClicked: root.createTag(draftName.text,
+                                Theme.tagPaletteLight[root.draftTagIndex])
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: tagErrorBanner
+                    x: 24
+                    y: tagCreateCard.y + tagCreateCard.height + 10
+                    width: tagsPage.measure
+                    height: tagErrorLabel.implicitHeight + 16
+                    visible: root.tagError !== ""
+                    radius: Theme.radiusMd
+                    color: Theme.errorContainer
+
+                    Text {
+                        id: tagErrorLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.tagError
+                        color: Theme.inkOnErrorContainer
+                        font.pixelSize: Theme.typeCaption
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    x: 24
+                    y: tagCreateCard.y + tagCreateCard.height + 14
+                    width: tagsPage.measure
+                    height: 76
+                    visible: tagsPage.tags.length === 0 && root.tagError === ""
+                    radius: Theme.radiusSegOuter
+                    color: Theme.raised
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 10
+
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 18
+                            height: 18
+                            kind: "tag"
+                            tint: Theme.inkOnSurfaceVariant
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("暂无标签")
+                            color: Theme.inkOnSurfaceVariant
+                            font.pixelSize: Theme.typeBody
+                        }
+                    }
                 }
 
                 ListView {
-                    x: 40; y: 124
-                    width: Math.min(880, content.width - 48) - 32
-                    height: content.height - 208
+                    id: tagList
+                    x: 24
+                    y: (root.tagError !== ""
+                        ? tagErrorBanner.y + tagErrorBanner.height
+                        : tagCreateCard.y + tagCreateCard.height) + 12
+                    width: tagsPage.measure
+                    height: Math.max(0, tagFooter.y - y - 12)
                     clip: true
                     reuseItems: true
                     cacheBuffer: 320
-                    model: parent.tags
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: tagsPage.tags
                     spacing: 2
 
                     delegate: Rectangle {
                         id: tagRow
+                        required property int index
                         required property var modelData
 
+                        readonly property bool isFirst: tagRow.index === 0
+                        readonly property bool isLast: tagRow.index === tagsPage.tags.length - 1
+                        readonly property real topCorner: isFirst
+                            ? Theme.radiusSegOuter : Theme.radiusSegInner
+                        readonly property real bottomCorner: isLast
+                            ? Theme.radiusSegOuter : Theme.radiusSegInner
+
                         width: ListView.view.width
-                        height: Theme.controlLg
-                        radius: Theme.radiusSm
-                        color: "transparent"
+                        height: 54
+                        topLeftRadius: tagRow.topCorner
+                        topRightRadius: tagRow.topCorner
+                        bottomLeftRadius: tagRow.bottomCorner
+                        bottomRightRadius: tagRow.bottomCorner
+                        color: Theme.raised
 
                         ListView.onPooled: {
                             if (nameInput.activeFocus)
@@ -3584,9 +4037,9 @@ FocusScope {
                         ListView.onReused: nameInput.text = tagRow.modelData.name
 
                         Rectangle {
-                            x: 0
-                            width: 8
-                            height: 8
+                            x: 16
+                            width: 10
+                            height: 10
                             radius: width / 2
                             anchors.verticalCenter: parent.verticalCenter
                             color: Theme.tagColorFor(tagRow.modelData.color)
@@ -3594,22 +4047,22 @@ FocusScope {
 
                         Rectangle {
                             id: nameField
-                            x: 20
-                            width: 200
-                            height: Theme.controlMd
+                            x: 38
+                            width: Math.max(96, Math.min(200, tagRow.width - 436))
+                            height: Theme.controlLg
                             anchors.verticalCenter: parent.verticalCenter
                             radius: Theme.radiusSm
-                            color: Theme.field
-                            border.width: nameInput.activeFocus ? 2 : 1
-                            border.color: nameInput.activeFocus ? Theme.accent : Theme.outlineVariant
+                            color: Theme.surfaceContainer
+                            border.width: nameInput.activeFocus ? 2 : 0
+                            border.color: Theme.accent
 
                             TextInput {
                                 id: nameInput
                                 Accessible.role: Accessible.EditableText
                                 Accessible.name: qsTr("标签名称")
                                 anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
                                 verticalAlignment: TextInput.AlignVCenter
                                 color: Theme.ink
                                 font.pixelSize: Theme.typeBody
@@ -3620,10 +4073,11 @@ FocusScope {
                         }
 
                         Row {
-                            x: nameField.x + nameField.width + 8
+                            id: tagRowSwatches
+                            x: nameField.x + nameField.width + 14
                             height: parent.height
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 3
+                            spacing: 8
 
                             Repeater {
                                 model: [0, 1, 2, 3, 4, 5, 6, 7]
@@ -3641,18 +4095,32 @@ FocusScope {
                             }
                         }
 
-                        Text {
-                            x: nameField.x + nameField.width + 8 + 8 * 14 + 7 * 3 + 12
+                        Rectangle {
+                            x: tagRowSwatches.x + tagRowSwatches.width + 14
+                            visible: tagRow.width >= 580
                             anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("%1 项").arg(tagRow.modelData.count)
-                            color: Theme.inkTertiary
-                            font.pixelSize: Theme.typeCaption
+                            width: tagCountLabel.implicitWidth + 14
+                            height: 22
+                            radius: 11
+                            color: Theme.surfaceContainer
+
+                            Text {
+                                id: tagCountLabel
+                                anchors.centerIn: parent
+                                text: qsTr("%1 项").arg(tagRow.modelData.count)
+                                color: Theme.inkOnSurfaceVariant
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.typeMicro
+                                font.features: { "tnum": 1 }
+                                textFormat: Text.PlainText
+                            }
                         }
 
                         Row {
                             anchors.right: parent.right
+                            anchors.rightMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 14
+                            spacing: 4
 
                             SmallButton {
                                 label: qsTr("保存")
@@ -3669,143 +4137,174 @@ FocusScope {
                     }
                 }
 
-                Text {
-                    x: 24
-                    y: content.height - 82
-                    width: content.width - 48
-                    height: 34
-                    visible: root.tagTaskStatus !== ""
-                    text: root.tagTaskStatus
-                    color: root.tagTaskFailed ? Theme.danger : root.mutedColor
-                    font.pixelSize: Theme.typeCaption
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                ScrollBar {
+                    target: tagList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    y: tagList.y
+                    height: tagList.height
                 }
 
-                Row {
+                Column {
+                    id: tagFooter
                     x: 24
-                    y: content.height - 42
-                    spacing: 8
+                    y: content.height - implicitHeight - 16
+                    width: tagsPage.measure
+                    spacing: 10
 
-                    SecondaryButton {
-                        label: qsTr("导出…")
-                        onClicked: root.chooseTagExport()
+                    Rectangle {
+                        width: Math.min(parent.width, tagTaskLabel.implicitWidth + 28)
+                        height: tagTaskLabel.implicitHeight + 14
+                        visible: root.tagTaskStatus !== ""
+                        radius: Theme.radiusMd
+                        color: root.tagTaskFailed
+                            ? Theme.errorContainer : Theme.secondaryContainer
+
+                        Text {
+                            id: tagTaskLabel
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.tagTaskStatus
+                            color: root.tagTaskFailed
+                                ? Theme.inkOnErrorContainer : Theme.inkOnSecondaryContainer
+                            font.pixelSize: Theme.typeCaption
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
                     }
-                    SecondaryButton {
-                        label: qsTr("导入…")
-                        onClicked: root.chooseTagImport()
-                    }
-                    SecondaryButton {
-                        label: qsTr("重建索引")
-                        onClicked: root.rebuildTagIndex()
+
+                    Row {
+                        spacing: 8
+
+                        SecondaryButton {
+                            label: qsTr("导出…")
+                            onClicked: root.chooseTagExport()
+                        }
+                        SecondaryButton {
+                            label: qsTr("导入…")
+                            onClicked: root.chooseTagImport()
+                        }
+                        SecondaryButton {
+                            label: qsTr("重建索引")
+                            onClicked: root.rebuildTagIndex()
+                        }
                     }
                 }
             }
 
             // ------------------------------------------------------------ logs
-            Item {
+            Flickable {
+                id: logsPage
                 anchors.fill: parent
                 visible: root.page === "logs"
+                contentWidth: width
+                contentHeight: logsColumn.implicitHeight + 48
+                clip: true
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
 
-                Text {
-                    x: 24; y: 20
-                    text: qsTr("日志")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeHeading
-                    font.weight: Font.Medium
-                }
+                Column {
+                    id: logsColumn
+                    x: 24
+                    y: 20
+                    width: Math.min(880, Math.max(320, content.width - 48))
+                    spacing: 0
 
-                Rectangle {
-                    x: 8
-                    y: 56
-                    width: Math.min(content.width - 16, 896)
-                    height: 232
-                    radius: Theme.radiusLg
-                    color: Theme.raised
-                    border.width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    border.color: root.hairline
-                }
+                    PageHeader {
+                        title: qsTr("日志")
+                        glyph: "text"
+                    }
 
-                Text {
-                    x: 24; y: 70
-                    text: qsTr("日志目录")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                    font.weight: Font.Medium
-                }
+                    SectionHeader {
+                        text: qsTr("诊断文件")
+                    }
 
-                Rectangle {
-                    x: 24; y: 94
-                    width: Math.min(560, content.width - 48)
-                    height: Theme.controlLg
-                    radius: Theme.radiusSm
-                    color: root.fieldColor
-                    border.width: 1
-                    border.color: Theme.outlineVariant
+                    SettingsCard {
+                        SettingsBlock {
+                            spacing: 10
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        verticalAlignment: Text.AlignVCenter
-                        text: Workspace.logDirectory
-                        color: root.textColor
-                        font.pixelSize: Theme.typeRow
-                        font.family: Theme.monoFamily
-                        elide: Text.ElideMiddle
+                            Text {
+                                text: qsTr("日志目录")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Theme.weightStrong
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: Theme.controlLg + 4
+                                radius: Theme.radiusMd
+                                color: Theme.surfaceContainer
+
+                                Text {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: Workspace.logDirectory
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeRow
+                                    font.family: Theme.monoFamily
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+
+                            PrimaryButton {
+                                glyph: "external"
+                                label: qsTr("打开日志目录")
+                                onClicked: Workspace.openLogDirectory()
+                            }
+                        }
+
+                        SettingsBlock {
+                            spacing: 10
+
+                            Text {
+                                text: qsTr("崩溃转储")
+                                color: root.textColor
+                                font.pixelSize: Theme.typeBody
+                                font.weight: Theme.weightStrong
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: Theme.controlLg + 4
+                                radius: Theme.radiusMd
+                                color: Theme.surfaceContainer
+
+                                Text {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: Workspace.crashDumpDirectory
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeRow
+                                    font.family: Theme.monoFamily
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+
+                            SecondaryButton {
+                                glyph: "external"
+                                label: qsTr("打开崩溃转储目录")
+                                onClicked: Workspace.openCrashDumpDirectory()
+                            }
+                        }
                     }
                 }
+            }
 
-                Row {
-                    x: 24; y: 138
-                    spacing: 8
-
-                    PrimaryButton {
-                        label: qsTr("打开日志目录")
-                        onClicked: Workspace.openLogDirectory()
-                    }
-                }
-
-                Text {
-                    x: 24; y: 186
-                    text: qsTr("崩溃转储")
-                    color: root.textColor
-                    font.pixelSize: Theme.typeRow
-                    font.weight: Font.Medium
-                }
-
-                Rectangle {
-                    x: 24; y: 210
-                    width: Math.min(560, content.width - 48)
-                    height: Theme.controlLg
-                    radius: Theme.radiusSm
-                    color: root.fieldColor
-                    border.width: 1
-                    border.color: Theme.outlineVariant
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        verticalAlignment: Text.AlignVCenter
-                        text: Workspace.crashDumpDirectory
-                        color: root.textColor
-                        font.pixelSize: Theme.typeRow
-                        font.family: Theme.monoFamily
-                        elide: Text.ElideMiddle
-                    }
-                }
-
-                Row {
-                    x: 24; y: 254
-                    spacing: 8
-
-                    PrimaryButton {
-                        label: qsTr("打开崩溃转储目录")
-                        onClicked: Workspace.openCrashDumpDirectory()
-                    }
-                }
+            ScrollBar {
+                target: root.page === "logs" ? logsPage : null
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
             }
         }
 
@@ -3841,9 +4340,9 @@ FocusScope {
             active: root.captureId !== ""
             dark: root.dark
             accessibleTitle: qsTr("设置快捷键")
-            panelWidth: Math.min(420, root.width - 64)
-            panelHeight: 164
-            radius: Theme.radiusXl
+            panelWidth: Math.min(440, root.width - 64)
+            panelHeight: 176
+            radius: Theme.radiusControl
             closeOnScrim: false
             interceptKeys: false
 
@@ -3856,89 +4355,178 @@ FocusScope {
                     root.handleCaptureKey(event)
                 }
 
-                Text {
-                    x: 22; y: 20
-                    width: parent.width - 44
-                    text: qsTr("为“%1”录制快捷键").arg(root.captureLabel)
-                    color: root.textColor
-                    font.pixelSize: Theme.typeBody
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
-                }
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 22
+                    spacing: 14
 
-                Rectangle {
-                    x: 22; y: 54
-                    width: parent.width - 44
-                    height: 46
-                    radius: Theme.radiusSm
-                    color: root.fieldColor
-                    border.width: 2
-                    border.color: root.accent
+                    Row {
+                        width: parent.width
+                        spacing: 10
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("按下新的组合键…")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
+                        Rectangle {
+                            width: 32
+                            height: 32
+                            radius: 10
+                            color: Theme.primaryContainer
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            Glyph {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                kind: "list"
+                                tint: Theme.inkOnPrimaryContainer
+                            }
+                        }
+
+                        Text {
+                            width: parent.width - 42
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("为“%1”录制快捷键").arg(root.captureLabel)
+                            color: root.textColor
+                            font.pixelSize: Theme.typeBody
+                            font.weight: Theme.weightEmphasis
+                            elide: Text.ElideRight
+                        }
                     }
-                }
 
-                Text {
-                    x: 22; y: 114
-                    width: parent.width - 44
-                    text: qsTr("Backspace 清除绑定 · Esc 取消")
-                    color: root.faintColor
-                    font.pixelSize: Theme.typeCaption
+                    Rectangle {
+                        width: parent.width
+                        height: 50
+                        radius: Theme.radiusSegOuter
+                        color: Theme.surfaceContainer
+                        border.width: 2
+                        border.color: root.accent
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("按下新的组合键…")
+                            color: Theme.inkOnSurfaceVariant
+                            font.pixelSize: Theme.typeBody
+                        }
+                    }
+
+                    Row {
+                        spacing: 8
+
+                        Rectangle {
+                            height: 22
+                            width: clearHint.implicitWidth + 14
+                            radius: 11
+                            color: Theme.surfaceContainer
+
+                            Text {
+                                id: clearHint
+                                anchors.centerIn: parent
+                                text: qsTr("Backspace 清除绑定")
+                                color: Theme.inkOnSurfaceVariant
+                                font.pixelSize: Theme.typeMicro
+                            }
+                        }
+
+                        Rectangle {
+                            height: 22
+                            width: cancelHint.implicitWidth + 14
+                            radius: 11
+                            color: Theme.surfaceContainer
+
+                            Text {
+                                id: cancelHint
+                                anchors.centerIn: parent
+                                text: qsTr("Esc 取消")
+                                color: Theme.inkOnSurfaceVariant
+                                font.pixelSize: Theme.typeMicro
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     // ------------------------------------------------------------ components
-    component NavItem: Rectangle {
+    /// A rail destination. The selection itself is the shared indicator the
+    /// rail slides between rows (see `navIndicator`); a row only paints its
+    /// hover layer, ripple and focus ring, and switches its ink when current.
+    component NavItem: Item {
         id: nav
+
         property string label: ""
         property string value: ""
         property string glyph: ""
+        readonly property bool current: root.page === nav.value
 
-        width: parent.width
-        height: 40
-        radius: height / 2
-        color: root.page === nav.value
-            ? root.selectedFill
-            : (navMouse.containsMouse ? root.hoverFill : "transparent")
-
-        Behavior on color {
-            enabled: Theme.motion
-            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-        }
+        width: parent ? parent.width : 0
+        height: 44
 
         /// The settings pages are a tab list: the label is the name and the
         /// current page is the selection.
         Accessible.role: Accessible.PageTab
         Accessible.name: nav.label
         Accessible.selectable: true
-        Accessible.selected: root.page === nav.value
+        Accessible.selected: nav.current
         Accessible.onPressAction: root.goToPage(nav.value)
 
+        activeFocusOnTab: true
+        Keys.onReturnPressed: {
+            navRipple.pulse()
+            root.goToPage(nav.value)
+        }
+        Keys.onSpacePressed: {
+            navRipple.pulse()
+            root.goToPage(nav.value)
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: Theme.hover
+            opacity: navMouse.containsMouse && !nav.current ? 1 : 0
+
+            Behavior on opacity {
+                enabled: Theme.motion
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Theme.motionEaseEffects
+                }
+            }
+        }
+
+        InkRipple {
+            id: navRipple
+            radius: nav.height / 2
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.accent
+            visible: nav.activeFocus
+        }
+
         Glyph {
-            x: 16
+            x: 18
             anchors.verticalCenter: parent.verticalCenter
-            width: 18
-            height: 18
+            width: 20
+            height: 20
             kind: nav.glyph
-            tint: root.page === nav.value ? Theme.selectionInk : root.mutedColor
+            tint: nav.current ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
         }
 
         Text {
             anchors.left: parent.left
-            anchors.leftMargin: 44
+            anchors.leftMargin: 52
+            anchors.right: parent.right
+            anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             text: nav.label
-            color: root.page === nav.value ? Theme.selectionInk : root.mutedColor
+            color: nav.current ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
             font.pixelSize: Theme.typeBody
-            font.weight: root.page === nav.value
-                ? Theme.weightEmphasis : Font.Normal
+            font.weight: nav.current ? Theme.weightEmphasis : Font.Normal
+            textFormat: Text.PlainText
             elide: Text.ElideRight
         }
 
@@ -3947,174 +4535,229 @@ FocusScope {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            onPressed: function (mouse) { navRipple.burst(mouse.x, mouse.y) }
+            onReleased: navRipple.release()
+            onCanceled: navRipple.release()
             onClicked: root.goToPage(nav.value)
         }
     }
 
+    /// One option of a setting, in one of two Material 2026 shapes:
+    ///
+    ///  * connected (the default) — a segment of a connected button group.
+    ///    Siblings in the same Row sit 2 dp apart with tight 4 dp joins and
+    ///    pill ends; the chosen segment morphs into a full pill, grows a
+    ///    check and breathes 2 dp wider on the fast spatial spring, and a
+    ///    press squeezes its corners toward `radiusButtonPress`.
+    ///  * `connected: false` — a filter chip, for multi-select sets and long
+    ///    flows (toolbar buttons, languages, home widgets): 8 dp corners and
+    ///    an outline at rest, tonal with a leading check when on.
+    ///
+    /// Either way the choice never rests on colour alone: the check and the
+    /// heavier label carry it too.
     component ChoiceChip: Rectangle {
         id: chip
+
         property string label: ""
         property bool selected: false
+        property bool connected: true
         property color swatch: "transparent"
         signal clicked()
 
-        // 24px for the swatch and 16px right padding, plus 2px of slack so the
-        // last glyph never lands under the elide threshold.
-        width: chipText.implicitWidth + (chip.swatch.a > 0 ? 45 : 32)
+        readonly property bool isChoiceChip: true
+        // A Row's children are typed `Item`; only chips declare the marker.
+        // qmllint disable missing-property
+        readonly property var peers: {
+            const out = []
+            const kids = chip.parent ? chip.parent.children : []
+            for (let index = 0; index < kids.length; index += 1) {
+                const kid = kids[index]
+                if (kid.isChoiceChip === true && kid.visible)
+                    out.push(kid)
+            }
+            return out
+        }
+        // qmllint enable missing-property
+        readonly property bool isFirst: chip.peers.length === 0 || chip.peers[0] === chip
+        readonly property bool isLast: chip.peers.length === 0
+            || chip.peers[chip.peers.length - 1] === chip
+        readonly property bool pressed: chipMouse.pressed
+        readonly property bool hasSwatch: chip.swatch.a > 0
+        readonly property bool showCheck: chip.selected && !chip.hasSwatch
+        readonly property real pill: chip.height / 2
+        readonly property real restLeft: !chip.connected
+            ? (chip.selected ? chip.pill : Theme.radiusMd)
+            : (chip.selected || chip.isFirst ? chip.pill : Theme.radiusSegInner)
+        readonly property real restRight: !chip.connected
+            ? (chip.selected ? chip.pill : Theme.radiusMd)
+            : (chip.selected || chip.isLast ? chip.pill : Theme.radiusSegInner)
+        readonly property real leftCorner: chip.pressed
+            ? Math.min(chip.restLeft, Theme.radiusButtonPress) : chip.restLeft
+        readonly property real rightCorner: chip.pressed
+            ? Math.min(chip.restRight, Theme.radiusButtonPress) : chip.restRight
+        readonly property real sidePad: chip.connected
+            ? (chip.selected ? 16 : 14) : (chip.showCheck ? 10 : 14)
+
+        width: contentRow.implicitWidth + chip.sidePad * 2
         height: Theme.controlLg
-        radius: Theme.radiusSm
-        color: chip.selected
-            ? Theme.selection
-            : (chipMouse.containsMouse ? root.hoverFill : "transparent")
-        border.width: chip.selected ? 0 : 1
-        border.color: Theme.outlineVariant
+        topLeftRadius: chip.leftCorner
+        bottomLeftRadius: chip.leftCorner
+        topRightRadius: chip.rightCorner
+        bottomRightRadius: chip.rightCorner
+        color: chip.selected ? Theme.secondaryContainer
+            : (chip.connected ? Theme.surfaceContainer : "transparent")
+        border.width: chip.activeFocus ? 2 : (!chip.connected && !chip.selected ? 1 : 0)
+        border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
+        opacity: chip.enabled ? 1 : 0.38
+
+        Behavior on width {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+        Behavior on topLeftRadius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+        Behavior on bottomLeftRadius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+        Behavior on topRightRadius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+        Behavior on bottomRightRadius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
 
         /// A chip is one choice in a mutually exclusive set, which is a radio
-        /// button however it is drawn.
+        /// button however it is drawn; multi-select call sites say CheckBox.
         Accessible.role: Accessible.RadioButton
         Accessible.name: chip.label
         Accessible.checkable: true
         Accessible.checked: chip.selected
         Accessible.onPressAction: chip.clicked()
 
-        Rectangle {
-            visible: chip.swatch.a > 0
-            x: 9
-            anchors.verticalCenter: parent.verticalCenter
-            width: 11
-            height: 11
-            radius: width / 2
-            color: chip.swatch
-            border.width: 1
-            border.color: chip.selected ? Theme.selectionInk : Theme.outlineVariant
+        activeFocusOnTab: true
+        Keys.onReturnPressed: {
+            chipRipple.pulse()
+            chip.clicked()
+        }
+        Keys.onSpacePressed: {
+            chipRipple.pulse()
+            chip.clicked()
         }
 
-        Text {
-            id: chipText
-            anchors.left: parent.left
-            anchors.leftMargin: chip.swatch.a > 0 ? 28 : 16
-            anchors.right: parent.right
-            anchors.rightMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            text: chip.label
-            color: chip.selected ? Theme.selectionInk : root.mutedColor
-            font.pixelSize: Theme.typeCaption
-            font.weight: chip.selected ? Theme.weightStrong : Font.Normal
-            elide: Text.ElideRight
+        /// The hover state layer, shaped like the segment it sits on.
+        Rectangle {
+            anchors.fill: parent
+            topLeftRadius: chip.topLeftRadius
+            bottomLeftRadius: chip.bottomLeftRadius
+            topRightRadius: chip.topRightRadius
+            bottomRightRadius: chip.bottomRightRadius
+            color: Theme.hover
+            opacity: chipMouse.containsMouse ? 1 : 0
+        }
+
+        InkRipple {
+            id: chipRipple
+            radius: Math.max(chip.topLeftRadius, chip.topRightRadius)
+        }
+
+        Row {
+            id: contentRow
+            anchors.centerIn: parent
+            spacing: 6
+
+            Glyph {
+                visible: chip.showCheck
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                kind: "check"
+                tint: Theme.inkOnSecondaryContainer
+            }
+
+            Rectangle {
+                visible: chip.hasSwatch
+                anchors.verticalCenter: parent.verticalCenter
+                width: 12
+                height: 12
+                radius: width / 2
+                color: chip.swatch
+                border.width: 1
+                border.color: chip.selected ? Theme.inkOnSecondaryContainer : Theme.outlineVariant
+            }
+
+            Text {
+                id: chipText
+                anchors.verticalCenter: parent.verticalCenter
+                text: chip.label
+                color: chip.selected ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
+                font.pixelSize: Theme.typeCaption
+                font.weight: chip.selected ? Theme.weightEmphasis : Font.Normal
+                textFormat: Text.PlainText
+            }
         }
 
         MouseArea {
             id: chipMouse
             anchors.fill: parent
             hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onPressed: function (mouse) { chipRipple.burst(mouse.x, mouse.y) }
+            onReleased: chipRipple.release()
+            onCanceled: chipRipple.release()
             onClicked: chip.clicked()
         }
     }
 
-    component PrimaryButton: Rectangle {
-        id: button
-        property string label: ""
-        signal clicked()
-
-        width: buttonText.implicitWidth + 32
-        height: Theme.controlLg
-        radius: Theme.radiusSm
-        opacity: button.enabled ? 1 : 0.45
-        color: button.enabled && buttonMouse.containsMouse
-            ? Theme.accentHover : Theme.accent
-
-        Accessible.role: Accessible.Button
-        Accessible.name: button.label
-        Accessible.onPressAction: {
-            if (button.enabled)
-                button.clicked()
-        }
-
-        Text {
-            id: buttonText
-            anchors.centerIn: parent
-            text: button.label
-            color: Theme.inkOnAccent
-            font.pixelSize: Theme.typeCaption
-            font.weight: Theme.weightStrong
-        }
-
-        MouseArea {
-            id: buttonMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: button.clicked()
-        }
+    /// The page's buttons are the shell's one M3 Expressive button: pill
+    /// shaped, ripple, focus ring and the press morph. Filled for the page's
+    /// commit action, tonal for everything beside it, text for row actions.
+    component PrimaryButton: M3Button {
+        variant: "filled"
+        size: "lg"
     }
 
-    component SecondaryButton: Rectangle {
-        id: button
-        property string label: ""
-        signal clicked()
-
-        width: buttonText.implicitWidth + 32
-        height: Theme.controlLg
-        radius: Theme.radiusSm
-        opacity: button.enabled ? 1 : 0.45
-        color: button.enabled && buttonMouse.containsMouse
-            ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
-            : "transparent"
-        border.width: 1
-        border.color: Theme.outline
-
-        Accessible.role: Accessible.Button
-        Accessible.name: button.label
-        Accessible.onPressAction: {
-            if (button.enabled)
-                button.clicked()
-        }
-
-        Text {
-            id: buttonText
-            anchors.centerIn: parent
-            text: button.label
-            color: Theme.accent
-            font.pixelSize: Theme.typeCaption
-            font.weight: Theme.weightStrong
-        }
-
-        MouseArea {
-            id: buttonMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: button.clicked()
-        }
+    component SecondaryButton: M3Button {
+        variant: "tonal"
+        size: "lg"
     }
 
-    component SmallButton: Rectangle {
-        id: button
-        property string label: ""
-        signal clicked()
-
-        width: smallText.implicitWidth + 24
-        height: Theme.controlMd
-        radius: Theme.radiusSm
-        color: smallMouse.containsMouse
-            ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
-            : "transparent"
-
-        Text {
-            id: smallText
-            anchors.centerIn: parent
-            text: button.label
-            color: Theme.accent
-            font.pixelSize: Theme.typeCaption
-            font.weight: Theme.weightStrong
-        }
-
-        MouseArea {
-            id: smallMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: button.clicked()
-        }
+    component SmallButton: M3Button {
+        variant: "text"
+        size: "md"
     }
 
+    /// One of the eight tag colours. The chosen one wears an outer ring and a
+    /// check, so the pick reads without telling hues apart; a press squeezes
+    /// the dot on the fast spatial spring.
     component TagSwatch: Rectangle {
         id: swatch
 
@@ -4123,12 +4766,20 @@ FocusScope {
 
         signal clicked()
 
-        width: 14
-        height: 14
+        width: 20
+        height: 20
         radius: width / 2
         color: Theme.tagColor(option)
-        border.width: selected ? 2 : 1
-        border.color: selected ? Theme.ink : Theme.hairline
+        scale: tagSwatchMouse.pressed ? 0.86 : 1
+
+        Behavior on scale {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.01
+            }
+        }
 
         Accessible.role: Accessible.RadioButton
         Accessible.name: qsTr("标签颜色 %1").arg(swatch.option + 1)
@@ -4136,7 +4787,28 @@ FocusScope {
         Accessible.checked: swatch.selected
         Accessible.onPressAction: swatch.clicked()
 
+        Rectangle {
+            anchors.centerIn: parent
+            width: parent.width + 6
+            height: parent.height + 6
+            radius: width / 2
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.ink
+            visible: swatch.selected
+        }
+
+        Glyph {
+            anchors.centerIn: parent
+            width: 12
+            height: 12
+            visible: swatch.selected
+            kind: "check"
+            tint: Theme.readableInk(swatch.color, Theme.white)
+        }
+
         MouseArea {
+            id: tagSwatchMouse
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: swatch.clicked()

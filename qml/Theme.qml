@@ -79,7 +79,7 @@ QtObject {
     /// Derived from the resolved seed so a desktop accent moves the whole
     /// family, with the container ink contrast-guarded.
     readonly property color primaryContainer: dark
-        ? mix(accent, window, 0.34) : mix(accent, white, 0.84)
+        ? mix(accent, window, 0.34) : mix(accent, white, 0.16)
     /// Secondary in M3 is the seed hue at low chroma: it carries selection
     /// without shouting.
     readonly property color secondary: dark
