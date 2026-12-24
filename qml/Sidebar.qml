@@ -792,7 +792,7 @@ Item {
                     id: chevron
 
                     visible: row.isVolume && row.mounted
-                    x: 8
+                    x: 12
                     y: Math.round((rowBody.height - Theme.controlXs) / 2)
                     width: 16
                     height: Theme.controlXs
@@ -834,20 +834,22 @@ Item {
                 Glyph {
                     id: rowIcon
 
-                    x: row.isVolume ? 26 : 18
+                    x: row.isVolume ? 30 : 18
                     y: Math.round((rowBody.height - 16) / 2)
                     width: 16
                     height: 16
                     kind: root.glyphKind(row.icon)
                     dpr: root.dpr
-                    tint: row.focused && !row.armed ? Theme.selectionInk
+                    tint: row.isHint
+                        ? (root.favoriteDropActive ? Theme.accent : Theme.inkTertiary)
+                        : row.focused && !row.armed ? Theme.selectionInk
                         : (row.lit ? Theme.inkSecondary : Theme.inkTertiary)
                 }
 
                 Text {
                     id: nameText
 
-                    x: row.isVolume ? 46 : 40
+                    x: row.isVolume ? 50 : 40
                     y: 0
                     height: rowBody.height
                     // A volume's free-space figure owns the right edge, so the
@@ -903,9 +905,9 @@ Item {
                     id: capacity
 
                     visible: row.isVolume && row.mounted
-                    x: 46
+                    x: 50
                     y: rowBody.height + 2
-                    width: Math.max(0, rowBody.width - 46 - 16)
+                    width: Math.max(0, rowBody.width - 50 - 16)
                     height: 3
                     radius: height / 2
                     color: Theme.outlineVariant

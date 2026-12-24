@@ -5513,18 +5513,6 @@ Window {
                 return
             toast.show(root.localizeBackend(message), true)
         }
-
-        function onOperationInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable) {
-            if (kind === "compress" || kind === "extract")
-                root.resetArchiveState()
-            if (passwordDialog.shown && kind === root.archiveMode) {
-                passwordDialog.close()
-                root.modalClosed()
-            }
-            // Clear any optimistic trash banner before presenting the blocking lock.
-            toast.dismissAll()
-            locksmithDialog.openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
-        }
     }
 
     // Everything in the main window scene below overlays (wallpaper, chrome,
