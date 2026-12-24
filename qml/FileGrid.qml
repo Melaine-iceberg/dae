@@ -181,8 +181,8 @@ Item {
     readonly property color cardSurfaceColor: Theme.surfaceContainerLow
     readonly property color cardInsetColor: Theme.inset
     readonly property color cardOutlineColor: Theme.outlineVariant
-    readonly property real cardRadius: Theme.radiusMd
-    readonly property real cardInsetRadius: Theme.radiusXs
+    readonly property real cardRadius: Theme.radiusLg
+    readonly property real cardInsetRadius: Theme.radiusMd
     readonly property int cardBorderWidth: Theme.edgeWidth
     readonly property real nameFontSize: Theme.typeRow
     readonly property real sizeFontSize: Theme.typeMicro
@@ -349,23 +349,62 @@ Item {
     }
 
     Component {
-        id: selectedBadgeComponent
-        Rectangle {
+        id: selectionCheckComponent
+        Item {
+            id: checkRoot
             anchors.fill: parent
-            radius: 9
-            color: root.accentColor
-            border.width: 2
-            border.color: root.selectionColor
-            Accessible.ignored: true
+            // qmllint disable missing-property
+            readonly property bool isSelected: parent ? parent.tileSelected : false
+            readonly property int tileIndex: parent ? parent.tileIndex : -1
+            // qmllint enable missing-property
 
-            Glyph {
-                anchors.centerIn: parent
-                width: 9
-                height: 9
-                kind: "check"
-                dpr: root.dpr
-                tint: Theme.inkOnAccent
-                Accessible.ignored: true
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: checkRoot.isSelected ? qsTr("取消选择") : qsTr("选择此项")
+            Accessible.checked: checkRoot.isSelected
+            Accessible.onPressAction: if (checkRoot.tileIndex >= 0)
+                root.handleClick(checkRoot.tileIndex, true, false)
+
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: checkRoot.isSelected ? root.accentColor
+                    : (checkMouse.containsMouse ? Theme.surfaceContainerHigh
+                        : Qt.rgba(Theme.surfaceContainerHigh.r,
+                                  Theme.surfaceContainerHigh.g,
+                                  Theme.surfaceContainerHigh.b, 0.88))
+                border.width: checkRoot.isSelected ? 2 : 1.5
+                border.color: checkRoot.isSelected ? root.selectionColor
+                    : (checkMouse.containsMouse ? root.accentColor : Theme.outline)
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+
+                Glyph {
+                    anchors.centerIn: parent
+                    visible: checkRoot.isSelected || checkMouse.containsMouse
+                    width: 10
+                    height: 10
+                    kind: "check"
+                    dpr: root.dpr
+                    tint: checkRoot.isSelected ? Theme.inkOnAccent : root.accentColor
+                    opacity: checkRoot.isSelected ? 1 : 0.72
+                    Accessible.ignored: true
+                }
+            }
+
+            MouseArea {
+                id: checkMouse
+                anchors.fill: parent
+                anchors.margins: -3
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function (mouse) {
+                    mouse.accepted = true
+                    if (checkRoot.tileIndex >= 0)
+                        root.handleClick(checkRoot.tileIndex, true, false)
+                }
             }
         }
     }
@@ -741,10 +780,15 @@ Item {
                 radius: root.cardRadius
                 color: cell.dropTarget ? root.accentSoftColor
                     : cell.selected ? root.selectionColor
-                    : (hover.containsMouse ? root.hoverColor : "transparent")
+                    : (cellHover.hovered ? root.hoverColor : "transparent")
                 border.width: (cell.dropTarget || (cell.focusedCursor && !cell.selected)) ? 2 : 0
                 border.color: root.accentColor
                 Accessible.ignored: true
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
             }
 
             /// §6.2: the tile a drag cannot land on wears a dashed frame where
@@ -817,21 +861,29 @@ Item {
                         Accessible.ignored: true
                     }
                 }
+            }
 
-                /// §11.2: a 16 dp accent dot with a white check marks the
-                /// chosen tile, loaded only on selected tiles.
-                Loader {
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.rightMargin: 6
-                    anchors.topMargin: 6
-                    width: 18
-                    height: 18
-                    active: cell.selected
-                    visible: active
-                    Accessible.ignored: true
-                    sourceComponent: selectedBadgeComponent
-                }
+            HoverHandler {
+                id: cellHover
+            }
+
+            /// Desktop hover/selection check circle: sits above `hover`
+            /// (`z: 5`) and uses `cellHover.hovered` so moving onto the
+            /// checkbox never drops the tile hover state.
+            Loader {
+                id: checkLoader
+                property bool tileSelected: cell.selected
+                property int tileIndex: cell.index
+                anchors.right: thumb.right
+                anchors.top: thumb.top
+                anchors.rightMargin: 6
+                anchors.topMargin: 6
+                width: 20
+                height: 20
+                z: 5
+                active: cell.selected || cellHover.hovered
+                visible: active
+                sourceComponent: selectionCheckComponent
             }
 
             /// Two lines of name, then the figure. The label is centred and

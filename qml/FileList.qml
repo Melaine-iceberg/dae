@@ -4025,6 +4025,7 @@ Item {
                     anchors.fill: parent
                     tab: root.tab
                     dpr: root.dpr
+                    floatingBarActive: root.selectionCount > 0
                     keyHandler: root.handleKey
 
                     onActivateRequested: function (path, isDir) {

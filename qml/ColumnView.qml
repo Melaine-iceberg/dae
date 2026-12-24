@@ -18,6 +18,9 @@ Item {
     id: root
 
     property var tab: null
+    /// True while a floating contextual selection bar hovers over the bottom
+    /// of the listing; every column reserves matching scroll clearance.
+    property bool floatingBarActive: false
     /// The shell's shared key handler. Navigation keys stay with the column
     /// (they mean drill and pop here); commands use the same bindings as the
     /// list and grid instead of a second, smaller shortcut set.
@@ -325,6 +328,9 @@ Item {
         /// arrow keys will move.
         readonly property bool activePane: root.activePaneIndex === pane.depth
         property var tab: null
+    /// True while a floating contextual selection bar hovers over the bottom
+    /// of the listing; every column reserves matching scroll clearance.
+    property bool floatingBarActive: false
         property int rowHeight: Theme.controlLg
         property real dpr: Screen.devicePixelRatio
         property bool keyboardCursor: false
@@ -642,6 +648,11 @@ Item {
                 anchors.fill: parent
                 color: pane.activePane ? Theme.surfaceContainerLow : "transparent"
                 Accessible.ignored: true
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
             }
 
             Row {
@@ -657,7 +668,7 @@ Item {
                     height: 14
                     dpr: pane.dpr
                     kind: pane.isArchiveHeader ? "archive" : "folder"
-                    tint: pane.activePane ? Theme.ink : Theme.inkSecondary
+                    tint: pane.activePane ? Theme.accent : Theme.inkSecondary
                 }
 
                 Text {
@@ -679,6 +690,11 @@ Item {
                 radius: pane.activePane ? 1 : 0
                 color: pane.activePane ? Theme.accent : Theme.hairline
                 Accessible.ignored: true
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
             }
         }
 
@@ -688,6 +704,7 @@ Item {
             anchors.right: parent.right
             anchors.top: headerBar.bottom
             anchors.bottom: parent.bottom
+            bottomMargin: root.floatingBarActive ? Theme.floatingBarClearance : 0
             model: pane.listing
             clip: true
             reuseItems: true

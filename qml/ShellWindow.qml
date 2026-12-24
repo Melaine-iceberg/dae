@@ -8397,13 +8397,39 @@ Window {
             /// clipboard outlives the menu that filled it, so the footer is the
             /// only place that says a paste is still possible — and, per
             /// §10.5, the place to clear it.
-            Row {
+            Rectangle {
                 id: clipboardChip
                 anchors.left: statusText.right
-                anchors.leftMargin: 14
+                anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: Workspace.clipboardMode !== "" && root.width > 900
-                spacing: 5
+                width: clipboardRow.implicitWidth + 16
+                height: Theme.controlSm
+                radius: clipboardMouse.pressed ? Theme.radiusButtonPress : height / 2
+                color: clipboardMouse.pressed ? Theme.accentSoftStrong
+                    : (clipboardMouse.containsMouse ? Theme.accentSoft : Theme.secondaryContainer)
+                border.width: clipboardChip.activeFocus ? 2 : 0
+                border.color: Theme.accent
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.25
+                    }
+                }
+
+                InkRipple { id: clipboardRipple; radius: clipboardChip.radius }
+
+                activeFocusOnTab: clipboardChip.visible || clipboardChip.activeFocus
+                Keys.onReturnPressed: { clipboardRipple.pulse(); root.clearClipboard() }
+                Keys.onEnterPressed: { clipboardRipple.pulse(); root.clearClipboard() }
+                Keys.onSpacePressed: { clipboardRipple.pulse(); root.clearClipboard() }
 
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("剪贴板 %1 项，点击清空").arg(
@@ -8416,51 +8442,52 @@ Window {
                 readonly property int clipboardCount: Workspace.clipboardPaths.length
                 // qmllint enable missing-property
 
-                Rectangle {
-                    width: 6
-                    height: 12
-                    color: Theme.accent
-                }
-
-                Text {
-                    text: qsTr("剪贴板") + " " + clipboardChip.clipboardCount
-                        + " · " + (Workspace.clipboardMode === "cut"
-                                   ? qsTr("剪切") : qsTr("复制"))
-                    color: clipboardHover.hovered
-                        ? Theme.ink : Theme.inkSecondary
-                    font.family: Theme.monoFamily
-                    font.pixelSize: Theme.typeCaption
-                    font.features: { "tnum": 1 }
-                }
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 12
-                    height: 12
-                    visible: clipboardHover.hovered
-                    color: "transparent"
+                Row {
+                    id: clipboardRow
+                    anchors.centerIn: parent
+                    spacing: 5
 
                     Glyph {
-                        anchors.centerIn: parent
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 11
+                        height: 11
+                        kind: Workspace.clipboardMode === "cut" ? "cut" : "copy"
+                        tint: Theme.inkOnSecondaryContainer
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("剪贴板") + " " + clipboardChip.clipboardCount
+                            + " · " + (Workspace.clipboardMode === "cut"
+                                       ? qsTr("剪切") : qsTr("复制"))
+                        color: Theme.inkOnSecondaryContainer
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Theme.weightStrong
+                        font.features: { "tnum": 1 }
+                        textFormat: Text.PlainText
+                    }
+
+                    Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
                         width: 9
                         height: 9
                         kind: "close"
-                        tint: Theme.inkSecondary
+                        tint: Theme.inkOnSecondaryContainer
+                        opacity: clipboardMouse.containsMouse ? 1 : 0.65
                     }
                 }
 
                 ToolTip { text: qsTr("清空剪贴板") }
 
-                /// Handlers, not a MouseArea: a positioner may not lay out a
-                /// child that fills its parent, and the chip is a `Row`.
-                HoverHandler {
-                    id: clipboardHover
+                MouseArea {
+                    id: clipboardMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                }
-
-                TapHandler {
-                    acceptedButtons: Qt.LeftButton
-                    onTapped: root.clearClipboard()
+                    onPressed: function (mouse) { clipboardRipple.burst(mouse.x, mouse.y) }
+                    onReleased: clipboardRipple.release()
+                    onCanceled: clipboardRipple.release()
+                    onClicked: root.clearClipboard()
                 }
             }
 
@@ -8513,10 +8540,24 @@ Window {
                     }
 
                     Rectangle {
+                        id: historyPlate
                         anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: historyMouse.containsMouse || statusCenter.shown
-                            ? Theme.hover : "transparent"
+                        radius: historyMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: statusCenter.shown ? Theme.secondaryContainer
+                            : (historyMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: historyChip.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: historyRipple; radius: historyPlate.radius }
                     }
 
                     Row {
@@ -8529,7 +8570,8 @@ Window {
                             kind: "clock"
                             implicitWidth: 12
                             implicitHeight: 12
-                            tint: Workspace.failureCount > 0 ? Theme.danger : Theme.inkSecondary
+                            tint: Workspace.failureCount > 0 ? Theme.danger
+                                : (statusCenter.shown ? Theme.inkOnSecondaryContainer : Theme.inkSecondary)
                         }
 
                         Text {
@@ -8542,10 +8584,16 @@ Window {
                         }
                     }
 
+                    ToolTip { text: qsTr("状态中心") }
+
                     MouseArea {
                         id: historyMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { historyRipple.burst(mouse.x, mouse.y) }
+                        onReleased: historyRipple.release()
+                        onCanceled: historyRipple.release()
                         onClicked: historyChip.openPanel()
                     }
                 }
@@ -8554,7 +8602,7 @@ Window {
                 // belongs to the signal and to nothing else.
                 Item {
                     id: gitStatus
-                    width: gitStatusRow.implicitWidth + 8
+                    width: gitStatusRow.implicitWidth + 14
                     height: Theme.controlSm
                     visible: root.gitVisible && root.width >= 900
 
@@ -8564,17 +8612,8 @@ Window {
                     Accessible.onPressAction: gitStatus.openPanel()
 
                     activeFocusOnTab: gitStatus.visible || gitStatus.activeFocus
-                    Keys.onReturnPressed: gitStatus.openPanel()
-                    Keys.onSpacePressed: gitStatus.openPanel()
-
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: gitStatus.activeFocus
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Theme.accent
-                        radius: Theme.radiusSm
-                    }
+                    Keys.onReturnPressed: { gitRipple.pulse(); gitStatus.openPanel() }
+                    Keys.onSpacePressed: { gitRipple.pulse(); gitStatus.openPanel() }
 
                     function openPanel(): void {
                         const point = gitStatus.mapToItem(null, 0, 0)
@@ -8582,10 +8621,24 @@ Window {
                     }
 
                     Rectangle {
+                        id: gitPlate
                         anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: gitStatusMouse.containsMouse || gitPanel.shown
-                            ? Theme.hover : "transparent"
+                        radius: gitStatusMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: gitPanel.shown ? Theme.secondaryContainer
+                            : (gitStatusMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: gitStatus.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: gitRipple; radius: gitPlate.radius }
                     }
 
                     Row {
@@ -8598,15 +8651,16 @@ Window {
                             kind: "branch"
                             implicitWidth: 12
                             implicitHeight: 12
-                            tint: Theme.inkSecondary
+                            tint: gitPanel.shown ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
                         }
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(implicitWidth, 120)
                             text: root.gitListing !== null ? root.gitListing.gitBranch : ""
-                            color: root.gitListing !== null && root.gitListing.gitDetached
-                                ? Theme.inkTertiary : Theme.inkSecondary
+                            color: gitPanel.shown ? Theme.inkOnSecondaryContainer
+                                : (root.gitListing !== null && root.gitListing.gitDetached
+                                    ? Theme.inkTertiary : Theme.inkSecondary)
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             textFormat: Text.PlainText
@@ -8614,10 +8668,16 @@ Window {
                         }
                     }
 
+                    ToolTip { text: qsTr("Git 分支与状态") }
+
                     MouseArea {
                         id: gitStatusMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: function (mouse) { gitRipple.burst(mouse.x, mouse.y) }
+                        onReleased: gitRipple.release()
+                        onCanceled: gitRipple.release()
                         onClicked: gitStatus.openPanel()
                     }
                 }

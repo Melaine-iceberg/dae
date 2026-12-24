@@ -260,21 +260,40 @@ Item {
                             readonly property bool hovered: chipHover.containsMouse
 
                             visible: chip.index < 6
-                            implicitWidth: visible ? (chipRow.implicitWidth + 24) : 0
-                            height: visible ? 32 : 0
-                            radius: Theme.radiusSm
-                            color: chipHover.containsMouse ? Theme.hover : Theme.inset
-                            border.width: 1
+                            implicitWidth: visible ? (chipRow.implicitWidth + 26) : 0
+                            height: visible ? Theme.controlLg : 0
+                            radius: chipHover.pressed ? Theme.radiusButtonPress : height / 2
+                            color: chipHover.pressed ? Theme.selection
+                                : (chipHover.containsMouse ? Theme.hover : Theme.surfaceContainer)
+                            border.width: chip.activeFocus ? 2 : Theme.edgeWidth
                             border.color: chip.activeFocus ? Theme.accent : Theme.outlineVariant
+
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                            Behavior on radius {
+                                enabled: Theme.motion
+                                SpringAnimation {
+                                    spring: Theme.springSpatialFast
+                                    damping: Theme.dampSpatialFast
+                                    epsilon: 0.25
+                                }
+                            }
+
+                            InkRipple {
+                                id: chipRipple
+                                radius: chip.radius
+                            }
 
                             activeFocusOnTab: chip.visible
                             Accessible.role: Accessible.Button
                             Accessible.name: root.placeLabel(chip.icon) !== ""
                                 ? root.placeLabel(chip.icon) : chip.name
                             Accessible.onPressAction: root.openNote(chip.kind, chip.path, chip.isDir)
-                            Keys.onReturnPressed: root.openNote(chip.kind, chip.path, chip.isDir)
-                            Keys.onEnterPressed: root.openNote(chip.kind, chip.path, chip.isDir)
-                            Keys.onSpacePressed: root.openNote(chip.kind, chip.path, chip.isDir)
+                            Keys.onReturnPressed: { chipRipple.pulse(); root.openNote(chip.kind, chip.path, chip.isDir) }
+                            Keys.onEnterPressed: { chipRipple.pulse(); root.openNote(chip.kind, chip.path, chip.isDir) }
+                            Keys.onSpacePressed: { chipRipple.pulse(); root.openNote(chip.kind, chip.path, chip.isDir) }
 
                             RowLayout {
                                 id: chipRow
@@ -282,19 +301,20 @@ Item {
                                 spacing: 8
 
                                 Glyph {
-                                    Layout.preferredWidth: 16
-                                    Layout.preferredHeight: 16
+                                    Layout.preferredWidth: 15
+                                    Layout.preferredHeight: 15
                                     dpr: root.dpr
                                     kind: root.glyphKind(chip.icon)
-                                    tint: Theme.inkSecondary
+                                    tint: chipHover.pressed ? Theme.selectionInk : Theme.inkSecondary
                                 }
 
                                 Text {
                                     text: root.placeLabel(chip.icon) !== ""
                                         ? root.placeLabel(chip.icon)
                                         : chip.name
-                                    color: Theme.ink
-                                    font.pixelSize: Theme.typeBody
+                                    color: chipHover.pressed ? Theme.selectionInk : Theme.ink
+                                    font.pixelSize: Theme.typeRow
+                                    font.weight: chipHover.containsMouse ? Theme.weightStrong : Font.Normal
                                     textFormat: Text.PlainText
                                 }
                             }
@@ -304,6 +324,9 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onPressed: function (mouse) { chipRipple.burst(mouse.x, mouse.y) }
+                                onReleased: chipRipple.release()
+                                onCanceled: chipRipple.release()
                                 onClicked: root.openNote(chip.kind, chip.path, chip.isDir)
                             }
                         }
@@ -474,17 +497,20 @@ Item {
                                 Layout.alignment: Qt.AlignVCenter
 
                                 Rectangle {
+                                    readonly property real ratio: root.driveRatio(entry.detail)
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 160
-                                    height: 3
-                                    color: Theme.line
+                                    height: 4
+                                    radius: height / 2
+                                    color: Theme.outlineVariant
                                     Accessible.ignored: true
 
                                     Rectangle {
-                                        width: Math.round(parent.width
-                                            * root.driveRatio(entry.detail))
+                                        width: Math.round(parent.width * parent.ratio)
                                         height: parent.height
-                                        color: Theme.accent
+                                        radius: height / 2
+                                        color: parent.ratio > 0.95 ? Theme.danger
+                                            : (parent.ratio > 0.85 ? Theme.warning : Theme.primary)
                                         Accessible.ignored: true
                                     }
                                 }

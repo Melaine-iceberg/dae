@@ -454,18 +454,44 @@ Item {
                 ? qsTr("已折叠，点击展开") : qsTr("已展开，点击折叠")
             Accessible.onPressAction: root.toggleSection(sectionRow.section)
 
+            Rectangle {
+                x: 8
+                y: 2
+                width: parent.width - 16
+                height: parent.height - 4
+                radius: Theme.radiusSm
+                color: sectionRow.lit ? Theme.accentSoft
+                    : (headerMouse.containsMouse ? Theme.hover : "transparent")
+                Accessible.ignored: true
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+            }
+
             Glyph {
                 id: foldMark
                 x: 20
                 width: 12
                 height: 12
                 anchors.verticalCenter: parent.verticalCenter
-                kind: sectionRow.folded ? "chevronRight" : "chevronDown"
+                kind: "chevronRight"
+                rotation: sectionRow.folded ? 0 : 90
                 dpr: root.dpr
                 tint: sectionRow.pinnedSection && sectionRow.lit
                     ? Theme.accent
                     : (headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary)
                 Accessible.ignored: true
+
+                Behavior on rotation {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.5
+                    }
+                }
             }
 
             Text {
@@ -697,7 +723,7 @@ Item {
                     y: 1
                     width: rowBody.width - 16
                     height: rowBody.height - 2
-                    radius: height / 2
+                    radius: rowMouse.pressed ? Theme.radiusButtonPress : height / 2
                     /// M3 Navigation Drawer pill (`secondaryContainer`) for the
                     /// active destination, smooth state layer and ink ripple.
                     color: row.armed ? Theme.accentSoft
@@ -710,10 +736,18 @@ Item {
                         enabled: Theme.motion
                         ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                     }
+                    Behavior on radius {
+                        enabled: Theme.motion
+                        SpringAnimation {
+                            spring: Theme.springSpatialFast
+                            damping: Theme.dampSpatialFast
+                            epsilon: 0.25
+                        }
+                    }
 
                     InkRipple {
                         id: sidebarRowRipple
-                        radius: plate.height / 2
+                        radius: plate.radius
                     }
                 }
 
@@ -755,6 +789,15 @@ Item {
                         dpr: root.dpr
                         tint: row.lit ? Theme.inkSecondary : Theme.inkTertiary
                         rotation: row.treeOpen ? 90 : 0
+
+                        Behavior on rotation {
+                            enabled: Theme.motion
+                            SpringAnimation {
+                                spring: Theme.springSpatialFast
+                                damping: Theme.dampSpatialFast
+                                epsilon: 0.5
+                            }
+                        }
                     }
 
                     MouseArea {
@@ -844,7 +887,8 @@ Item {
                             * Math.max(0, Math.min(1, row.fill)))
                         height: parent.height
                         radius: height / 2
-                        color: row.fill > 0.9 ? Theme.warning : Theme.primary
+                        color: row.fill > 0.95 ? Theme.danger
+                            : (row.fill > 0.85 ? Theme.warning : Theme.primary)
                     }
                 }
 
@@ -875,10 +919,10 @@ Item {
 
                     visible: row.quickActionShown
                     anchors.right: parent.right
-                    anchors.rightMargin: 12
+                    anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 16
-                    height: 16
+                    width: 20
+                    height: 20
                     z: 3
 
                     Accessible.role: Accessible.Button
@@ -886,18 +930,32 @@ Item {
                     Accessible.onPressAction: root.quickActionRequested(
                         row.quickActionId, row.path)
 
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: quickActionMouse.containsMouse ? Theme.hover : "transparent"
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                    }
+
                     Glyph {
                         anchors.centerIn: parent
                         width: 12
                         height: 12
                         kind: row.quickActionGlyph
                         dpr: root.dpr
-                        tint: Theme.inkTertiary
+                        tint: quickActionMouse.containsMouse ? Theme.ink : Theme.inkTertiary
                     }
 
+                    ToolTip { text: row.quickActionLabel }
+
                     MouseArea {
+                        id: quickActionMouse
                         anchors.fill: parent
-                        anchors.margins: -4
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.quickActionRequested(
                             row.quickActionId, row.path)

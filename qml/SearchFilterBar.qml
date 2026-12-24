@@ -158,53 +158,54 @@ Item {
             height: filterFlick.height
             spacing: 6
 
-        /// Scope chips: the three places a name search can look (§10.7).
-        /// 此文件夹 is the depth-one walk, 子文件夹 the recursive one under the
-        /// same root, 所有位置 every mounted volume.
-        Chip {
-            label: qsTr("此文件夹")
-            active: root.scope === "here"
+        /// Scope selector: the three mutually exclusive places a name search
+        /// can look (§10.7), grouped as a Material 2026 Connected Button Group
+        /// so exclusive scope reads distinctly from additive filter chips.
+        ButtonGroup {
+            id: scopeGroup
             visible: root.mode === "name"
-            onClicked: root.scopeRequested("here")
+            segmentHeight: Theme.controlMd
+            labelPad: 10
+            currentId: {
+                if (root.scope === "here")
+                    return "here"
+                if (root.scope === "all" || root.scope === "volumes")
+                    return "all"
+                return "subfolders"
+            }
+            model: [
+                { id: "here", label: qsTr("此文件夹") },
+                { id: "subfolders", label: qsTr("子文件夹") },
+                { id: "all", label: qsTr("所有位置") }
+            ]
+            onSelected: function (id) { root.scopeRequested(id) }
         }
 
         Chip {
-            label: qsTr("子文件夹")
-            active: root.scope === "subfolders" || root.scope === "current"
-            visible: root.mode === "name"
-            onClicked: root.scopeRequested("subfolders")
-        }
-
-        Chip {
-            label: qsTr("所有位置")
-            active: root.scope === "all" || root.scope === "volumes"
-            visible: root.mode === "name"
-            onClicked: root.scopeRequested("all")
-        }
-
-        Chip {
+            id: filterChip
             label: qsTr("筛选")
+            glyph: "filter"
+            trailingGlyph: "chevronDown"
             visible: root.mode === "name"
             onClicked: {
                 const point = filterChip.mapToItem(null, 0, 0)
                 root.filtersRequested(point.x, point.y + filterChip.height + 4)
             }
-
-            id: filterChip
         }
 
         /// The history lives in a menu rather than a popup under the field:
         /// the nav bar clips its children, and a list drawn outside it would
         /// be cut off at the first row.
         Chip {
+            id: historyChip
             label: qsTr("历史")
+            glyph: "clock"
+            trailingGlyph: "chevronDown"
             visible: root.mode === "name" && root.hasHistory
             onClicked: {
                 const point = historyChip.mapToItem(null, 0, 0)
                 root.historyRequested(point.x, point.y + historyChip.height + 4)
             }
-
-            id: historyChip
         }
 
         /// Saving the live query: one chip, one prompt. It only exists while
@@ -212,6 +213,7 @@ Item {
         /// restore.
         Chip {
             label: qsTr("保存")
+            glyph: "star"
             visible: root.query.length > 0
             onClicked: root.saveRequested()
         }

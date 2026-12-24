@@ -85,18 +85,18 @@ Item {
 
                 property real pillX: 0
                 property real pillY: 0
-                /// §B2: the pill slides up the last 12 dp into place. The
-                /// distance is small, so the duration comes from its own size.
-                property real entrance: 1
-
-                NumberAnimation {
-                    id: entranceAnim
-                    target: slot
-                    property: "entrance"
-                    from: 0
-                    to: 1
-                    duration: Theme.motionFor(12, slot.pillHeight)
-                    easing.type: Easing.OutCubic
+                /// Pause auto-dismiss while the pointer hovers the snackbar so
+                /// the user never loses an Undo offer while reaching for it.
+                property bool hovered: false
+                /// M3 Expressive spatial spring entrance.
+                property real entrance: Theme.motion ? 0 : 1
+                Behavior on entrance {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.01
+                    }
                 }
                 readonly property int maxPillWidth: 440
                 readonly property int pillHeight: 40
@@ -140,10 +140,7 @@ Item {
                 Component.onCompleted: {
                     slot.syncWindowPos()
                     Qt.callLater(slot.syncWindowPos)
-                    if (Theme.motion) {
-                        slot.entrance = 0
-                        entranceAnim.restart()
-                    }
+                    slot.entrance = 1
                 }
                 onXChanged: slot.syncWindowPos()
                 onYChanged: slot.syncWindowPos()
@@ -166,7 +163,7 @@ Item {
 
                 Timer {
                     interval: slot.undoable ? root.dwellUndoable : root.dwell
-                    running: true
+                    running: !slot.hovered
                     repeat: false
                     onTriggered: root.dismiss(slot.uid)
                 }
@@ -227,12 +224,25 @@ Item {
                         }
 
                         Rectangle {
+                            id: undoBtn
                             visible: slot.undoable
                             anchors.verticalCenter: parent.verticalCenter
                             width: slot.undoWidth
                             height: Theme.controlSm
-                            radius: Theme.radiusSm
-                            color: undoMouse.containsMouse ? Theme.hover : "transparent"
+                            radius: undoMouse.pressed ? Theme.radiusButtonPress : height / 2
+                            color: undoMouse.pressed ? Theme.accentSoftStrong
+                                : (undoMouse.containsMouse ? Theme.accentSoft : "transparent")
+
+                            Behavior on color {
+                                enabled: Theme.motion
+                                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                            }
+                            Behavior on radius {
+                                enabled: Theme.motion
+                                SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                            }
+
+                            InkRipple { id: undoRipple; radius: undoBtn.radius }
 
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("撤销")
@@ -259,6 +269,9 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onPressed: function (mouse) { undoRipple.burst(mouse.x, mouse.y) }
+                                onReleased: undoRipple.release()
+                                onCanceled: undoRipple.release()
                                 onClicked: {
                                     // Undo first, then close: the toast must not
                                     // outlive the action it is offering to reverse.
@@ -308,7 +321,7 @@ Item {
 
                     hostWindow: root.hostWindow
                     darkTheme: root.dark
-                    cornerRadius: Theme.radiusMd
+                    cornerRadius: Theme.radiusLg
                     nonActivating: true
                     dismissOnHostInput: false
 
@@ -331,6 +344,10 @@ Item {
                         border.width: toastWindow.plateBorderWidth
                         border.color: toastWindow.plateBorderColor
 
+                        HoverHandler {
+                            onHoveredChanged: slot.hovered = hovered
+                        }
+
                         Loader {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
@@ -351,10 +368,14 @@ Item {
                     y: Math.round((1 - slot.entrance) * 12)
                     width: slot.pillWidth
                     height: slot.pillHeight
-                    radius: Theme.radiusMd
+                    radius: Theme.radiusLg
                     color: Theme.raised
                     border.width: 1
                     border.color: Theme.overlayLine
+
+                    HoverHandler {
+                        onHoveredChanged: slot.hovered = hovered
+                    }
 
                     Loader {
                         anchors.verticalCenter: parent.verticalCenter

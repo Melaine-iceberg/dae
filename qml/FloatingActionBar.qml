@@ -146,7 +146,7 @@ Item {
                 id: clearBtn
                 height: Theme.controlLg
                 width: clearRow.implicitWidth + 16
-                radius: height / 2
+                radius: clearMouse.pressed ? Theme.radiusButtonPress : height / 2
                 color: clearMouse.pressed ? Theme.ripple
                     : (clearMouse.containsMouse ? Theme.hover : "transparent")
                 border.width: activeFocus ? 2 : 0
@@ -156,8 +156,16 @@ Item {
                     enabled: Theme.motion
                     ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                 }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.25
+                    }
+                }
 
-                InkRipple { id: clearRipple; radius: clearBtn.height / 2 }
+                InkRipple { id: clearRipple; radius: clearBtn.radius }
 
                 activeFocusOnTab: bar.shown || activeFocus
                 Accessible.role: Accessible.Button
