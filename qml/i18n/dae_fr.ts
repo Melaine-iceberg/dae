@@ -12676,4 +12676,70 @@
         <translation>Vue grille</translation>
     </message>
 </context>
+<context>
+    <name>ShellSplitPane</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="4398"/>
+        <source>关闭分屏</source>
+        <translation>Fermer la vue fractionnée</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="788"/>
+        <source>关闭标签页</source>
+        <translation>Fermer l'onglet</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>在此窗格新建标签页</source>
+        <translation>Nouvel onglet dans ce volet</translation>
+    </message>
+</context>
+<context>
+    <name>ShellSplitQuickBar</name>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>交换左右窗格目录</source>
+        <translation>Inverser les dossiers des volets gauche et droit</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭同步浏览</source>
+        <translation>Désactiver la navigation synchronisée</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭目录对比</source>
+        <translation>Fermer la comparaison de dossiers</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已关闭</source>
+        <translation>Navigation synchronisée : désactivée</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已开启</source>
+        <translation>Navigation synchronisée : activée</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制到对侧窗格 (F5)</source>
+        <translation>Copier vers le volet opposé (F5)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>对比左右目录</source>
+        <translation>Comparer les dossiers</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>开启同步浏览</source>
+        <translation>Activer la navigation synchronisée</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>移动到对侧窗格 (Ctrl+F5)</source>
+        <translation>Déplacer vers le volet opposé (Ctrl+F5)</translation>
+    </message>
+</context>
 </TS>

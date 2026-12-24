@@ -228,6 +228,8 @@ Menu {
     footer: Component {
         Item {
             implicitHeight: root.active ? 34 : 0
+            visible: root.active
+            clip: true
 
             Rectangle {
                 visible: root.active

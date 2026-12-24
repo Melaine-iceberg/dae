@@ -6038,346 +6038,65 @@ Window {
                         active: root.splitLoaded
 
                         sourceComponent: Component {
-                    Item {
-                        id: splitPane
-                        anchors.fill: parent
-                        readonly property alias list: splitListItem
-                        readonly property alias locator: splitLocatorItem
-
-                        /// §11.4: the pane's own tab strip. It is one row and
-                        /// scrolls horizontally like the primary one; the
-                        /// chips name their directory, close on middle click
-                        /// or their own ×, and keep the whole strip usable
-                        /// when several tabs are open in a narrow pane.
-                        Rectangle {
-                            id: splitStrip
-                            width: parent.width
-                            height: 32
-                            color: root.chromeColor
-
-                            function reveal(chip) {
-                                if (chip.x < splitTabFlick.contentX)
-                                    splitTabFlick.contentX = chip.x
-                                else if (chip.x + chip.width
-                                         > splitTabFlick.contentX + splitTabFlick.width)
-                                    splitTabFlick.contentX = chip.x + chip.width
-                                        - splitTabFlick.width
-                            }
-
-                            Flickable {
-                                id: splitTabFlick
-                                anchors.left: parent.left
-                                anchors.leftMargin: 8
-                                anchors.right: splitTabPlus.left
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                height: 24
-                                contentWidth: splitStripRow.width
-                                contentHeight: height
-                                clip: true
-                                boundsBehavior: Flickable.StopAtBounds
-                                flickableDirection: Flickable.HorizontalFlick
-
-                                Row {
-                                    id: splitStripRow
-                                    width: implicitWidth
-                                    height: splitTabFlick.height
-                                    spacing: 2
-
-                                    Repeater {
-                                        model: root.splitTabs
-
-                                        Rectangle {
-                                            id: splitChip
-                                            required property int index
-                                            required property var modelData
-
-                                            readonly property bool active:
-                                                root.splitActiveIndex === splitChip.index
-                                            readonly property string label:
-                                                root.tabLabelOf(splitChip.modelData)
-                                            readonly property bool closeShown:
-                                                splitChip.active || chipMouse.containsMouse
-                                                || splitChip.activeFocus
-                                            width: Math.min(176,
-                                                Math.max(88, splitChipText.implicitWidth + 32))
-                                            height: 24
-                                            radius: Theme.radiusSm
-                                            color: active ? Theme.selection
-                                                : (chipMouse.containsMouse ? Theme.hover : "transparent")
-                                            border.width: splitChip.activeFocus ? 2 : 0
-                                            border.color: Theme.accent
-
-                                            Accessible.role: Accessible.PageTab
-                                            Accessible.name: splitChip.modelData
-                                                ? splitChip.modelData.title : ""
-                                            Accessible.selectable: true
-                                            Accessible.selected: splitChip.active
-                                            Accessible.onPressAction:
-                                                root.splitSelectTab(splitChip.index)
-
-                                            activeFocusOnTab: true
-                                            Keys.onReturnPressed:
-                                                root.splitSelectTab(splitChip.index)
-                                            Keys.onSpacePressed:
-                                                root.splitSelectTab(splitChip.index)
-                                            onActiveFocusChanged: {
-                                                if (activeFocus)
-                                                    splitStrip.reveal(splitChip)
-                                            }
-
-                                            Text {
-                                                id: splitChipText
-                                                anchors.left: parent.left
-                                                anchors.leftMargin: 8
-                                                anchors.right: splitChipClose.left
-                                                anchors.rightMargin: 2
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: splitChip.label
-                                                color: splitChip.active
-                                                    ? Theme.selectionInk : root.mutedColor
-                                                font.pixelSize: Theme.typeCaption
-                                                font.weight: splitChip.active
-                                                    ? Theme.weightEmphasis : Font.Normal
-                                                elide: Text.ElideMiddle
-                                            }
-
-                                            Item {
-                                                id: splitChipClose
-                                                anchors.right: parent.right
-                                                anchors.rightMargin: 2
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                width: 20
-                                                height: 20
-                                                visible: splitChip.closeShown
-
-                                                Accessible.role: Accessible.Button
-                                                Accessible.name: qsTr("关闭标签页")
-                                                Accessible.onPressAction:
-                                                    root.splitCloseTab(splitChip.index)
-
-                                                Rectangle {
-                                                    anchors.fill: parent
-                                                    radius: Theme.radiusFull
-                                                    color: splitChipCloseMouse.containsMouse
-                                                        ? Theme.hover : "transparent"
-                                                }
-
-                                                Glyph {
-                                                    anchors.centerIn: parent
-                                                    width: 10
-                                                    height: 10
-                                                    kind: "close"
-                                                    tint: splitChipCloseMouse.containsMouse
-                                                        ? root.textColor : Theme.inkTertiary
-                                                }
-
-                                                MouseArea {
-                                                    id: splitChipCloseMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    onClicked:
-                                                        root.splitCloseTab(splitChip.index)
-                                                }
-                                            }
-
-                                            ToolTip {
-                                                text: splitChip.modelData
-                                                    ? String(splitChip.modelData.title) : ""
-                                            }
-
-                                            MouseArea {
-                                                id: chipMouse
-                                                anchors.left: parent.left
-                                                anchors.right: splitChipClose.left
-                                                anchors.top: parent.top
-                                                anchors.bottom: parent.bottom
-                                                hoverEnabled: true
-                                                acceptedButtons: Qt.LeftButton
-                                                    | Qt.MiddleButton
-                                                onClicked: function (mouse) {
-                                                    if (mouse.button === Qt.MiddleButton)
-                                                        root.splitCloseTab(splitChip.index)
-                                                    else
-                                                        root.splitSelectTab(splitChip.index)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            WheelHandler {
-                                acceptedDevices: PointerDevice.Mouse
-                                    | PointerDevice.TouchPad
-                                onWheel: function (event) {
-                                    const step = event.pixelDelta.x !== 0
-                                        ? event.pixelDelta.x
-                                        : (event.angleDelta.x !== 0
-                                            ? event.angleDelta.x : event.angleDelta.y)
-                                    splitTabFlick.contentX = Math.max(0,
-                                        Math.min(splitTabFlick.contentWidth - splitTabFlick.width,
-                                                 splitTabFlick.contentX - step))
-                                }
-                            }
-
-                            Item {
-                                id: splitTabPlus
-                                anchors.right: parent.right
-                                anchors.rightMargin: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 22
-                                height: 22
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Theme.radiusFull
-                                    color: splitPlusMouse.containsMouse
-                                        ? Theme.hover : "transparent"
-                                    border.width: splitTabPlus.activeFocus ? 1 : 0
-                                    border.color: Theme.accent
-                                }
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    width: 12
-                                    height: 12
-                                    kind: "plus"
-                                    tint: splitPlusMouse.containsMouse
-                                        ? root.textColor : Theme.inkSecondary
-                                }
-
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("在此窗格新建标签页")
-                                Accessible.onPressAction: root.splitAddTab()
-
-                                activeFocusOnTab: true
-                                Keys.onReturnPressed: root.splitAddTab()
-                                Keys.onSpacePressed: root.splitAddTab()
-
-                                MouseArea {
-                                    id: splitPlusMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: root.splitAddTab()
-                                }
-                            }
-
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                color: root.hairline
-                            }
-                        }
-
-                        Rectangle {
-                            id: splitPathBar
-                            anchors.top: splitStrip.bottom
-                            width: parent.width
-                            height: Theme.shellNav
-                            color: Theme.toolbar
-                            /// Same rule as the primary bar: the pane's field
-                            /// completion list hangs over the pane's list.
-                            z: 20
-
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                color: root.hairline
-                            }
-
-                            Item {
-                                id: splitClose
-                                anchors.right: parent.right
-                                anchors.rightMargin: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 28
-                                height: 28
-
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("关闭分屏")
-                                Accessible.onPressAction: root.closeSplitView()
-                                activeFocusOnTab: true
-                                Keys.onReturnPressed: root.closeSplitView()
-                                Keys.onSpacePressed: root.closeSplitView()
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Theme.radiusFull
-                                    color: splitCloseMouse.containsMouse ? Theme.hover
-                                        : "transparent"
-                                    border.width: splitClose.activeFocus ? 2 : 0
-                                    border.color: Theme.accent
-                                }
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    width: 12
-                                    height: 12
-                                    kind: "close"
-                                    tint: splitCloseMouse.containsMouse
-                                        ? root.textColor : root.mutedColor
-                                }
-
-                                ToolTip { text: qsTr("关闭分屏") }
-
-                                MouseArea {
-                                    id: splitCloseMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    acceptedButtons: Qt.LeftButton
-                                    onClicked: root.closeSplitView()
-                                }
-                            }
-
-                            /// The pane's own locator: a breadcrumb trail, the
-                            /// `⌄` sibling menus, the address editor and the
-                            /// segment drop targets, all against the pane's
-                            /// path instead of the primary tab's (§11.4).
-                            Locator {
-                                id: splitLocatorItem
-                                anchors.left: parent.left
-                                anchors.leftMargin: 8
-                                anchors.right: splitClose.left
-                                anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                height: Theme.controlLg
-                                compactTrail: root.narrowWindow
-                                mode: root.splitPathEditing ? "address" : "breadcrumb"
-                                paneFocused: root.splitFocused
-                                names: root.splitTab !== null
-                                    ? root.splitTab.listing.breadcrumbNames : []
-                                paths: root.splitTab !== null
-                                    ? root.splitTab.listing.breadcrumbPaths : []
-                                addressPath: root.splitTab !== null
-                                    ? root.splitTab.listing.path : ""
+                            ShellSplitPane {
+                                anchors.fill: parent
                                 dark: root.dark
+                                dpr: root.dpr
+                                accent: root.accent
+                                chromeColor: root.chromeColor
                                 textColor: root.textColor
                                 mutedColor: root.mutedColor
-                                accent: root.accent
-                                expandedPath: (menu.shown && root.contextKind === "breadcrumb"
+                                hairline: root.hairline
+                                narrowWindow: root.narrowWindow
+                                splitFocused: root.splitFocused
+                                splitPathEditing: root.splitPathEditing
+                                splitActiveIndex: root.splitActiveIndex
+                                splitTabs: root.splitTabs
+                                splitTab: root.splitTab
+                                shortcutMap: root.shortcutMap
+                                enterArchivePath: root.enterArchivePath
+                                tabLabelFn: root.tabLabelOf
+                                expandedCrumbPath: (menu.shown && root.contextKind === "breadcrumb"
                                     && root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
-
-                                onCrumbActivated: function (path) {
-                                    root.navigateSplit(path)
+                                onTabSelected: function (index) { root.splitSelectTab(index) }
+                                onTabClosed: function (index) { root.splitCloseTab(index) }
+                                onTabAdded: root.splitAddTab()
+                                onCloseSplitRequested: root.closeSplitView()
+                                onNavigateRequested: function (path) { root.navigateSplit(path) }
+                                onUpRequested: root.goUpSplit()
+                                onCreateFolderRequested: root.promptCreateIn(
+                                    root.splitTab !== null ? root.splitTab.listing.path : "", true)
+                                onRenameRequested: function (path, name) { root.promptRename(path, name) }
+                                onRowContextRequested: function (path, isDir, x, y) {
+                                    root.showSplitRowMenu(path, isDir, x, y)
                                 }
-                                onAncestorsRequested: function (x, y, names, paths) {
-                                    root.openBreadcrumbMenu(x, y, names, paths, true)
+                                onEmptyContextRequested: function (x, y) {
+                                    root.showSplitEmptyMenu(x, y)
                                 }
-                                onChildrenRequested: function (x, y, path) {
-                                    root.openCrumbChildrenMenu(x, y, path, true)
+                                onSelectionChangedRequested: {
+                                    if (!root.inspectorVisible && !root.inspectorAutoOpens)
+                                        return
+                                    const list = splitPaneLoader.item ? splitPaneLoader.item.list : null
+                                    if (list === null)
+                                        return
+                                    const paths = list.selectedPathList()
+                                    if (!root.inspectorVisible) {
+                                        if (paths.length === 0)
+                                            return
+                                        root.inspectorVisible = true
+                                    }
+                                    root.syncInspector(paths, list.selectionModel(paths))
                                 }
-                                onFilesDropped: function (paths, path) {
-                                    root.dropFilesOnPath(paths, path)
+                                onRemoteDeleteRequested: function (paths) { root.requestRemoteDelete(paths) }
+                                onTrashRequested: function (paths) { root.requestTrash(paths) }
+                                onPermanentDeleteRequested: function (paths) { root.requestPermanentDelete(paths) }
+                                onRemoteOpenRequested: function (path) { root.acceptRemotePreview(path) }
+                                onOpenTerminalRequested: function (path) { root.openSystemTerminal(path) }
+                                onTerminalJumpRequested: {
+                                    if (root.terminalActive)
+                                        root.jumpTerminalToFolder()
                                 }
-                                onContextMenuRequested: function (x, y) {
-                                    root.openBreadcrumbBarMenu(x, y, true)
-                                }
+                                onFocusRequested: root.splitFocused = true
                                 onAddressRequested: {
                                     root.splitFocused = true
                                     root.splitPathEditing = true
@@ -6387,87 +6106,19 @@ Window {
                                     root.navigateSplit(path)
                                 }
                                 onAddressCanceled: root.splitPathEditing = false
-                            }
-
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: Theme.ruleWidth(Screen.devicePixelRatio)
-                                color: root.hairline
-                            }
-                        }
-
-                        FileList {
-                            id: splitListItem
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: splitPathBar.bottom
-                            anchors.bottom: parent.bottom
-                            visible: root.splitTab !== null
-                            dpr: root.dpr
-                            tab: root.splitTab
-                            shortcutMap: root.shortcutMap
-                            enterArchive: root.enterArchivePath
-
-                            onNavigateRequested: function (path) {
-                                root.navigateSplit(path)
-                            }
-                            onUpRequested: root.goUpSplit()
-                            onRenameRequested: function (path, name) {
-                                root.promptRename(path, name)
-                            }
-                            onRenameSubmitted: function (path, text) {
-                                Workspace.renameEntry(path, text)
-                            }
-                            onCreateFolderRequested: root.promptCreateIn(
-                                root.splitTab !== null ? root.splitTab.listing.path : "", true)
-                            onContextRequested: function (path, isDir, x, y) {
-                                root.showSplitRowMenu(path, isDir, x, y)
-                            }
-                            onEmptyContextRequested: function (x, y) {
-                                root.showSplitEmptyMenu(x, y)
-                            }
-                            onSelectionChanged: {
-                                if (!root.inspectorVisible && !root.inspectorAutoOpens)
-                                    return
-                                const paths = splitListItem.selectedPathList()
-                                if (!root.inspectorVisible) {
-                                    if (paths.length === 0)
-                                        return
-                                    root.inspectorVisible = true
+                                onBreadcrumbAncestorsRequested: function (x, y, names, paths) {
+                                    root.openBreadcrumbMenu(x, y, names, paths, true)
                                 }
-                                root.syncInspector(paths, splitListItem.selectionModel(paths))
+                                onBreadcrumbChildrenRequested: function (x, y, path) {
+                                    root.openCrumbChildrenMenu(x, y, path, true)
+                                }
+                                onBreadcrumbContextMenuRequested: function (x, y) {
+                                    root.openBreadcrumbBarMenu(x, y, true)
+                                }
+                                onFilesDropped: function (paths, targetPath) {
+                                    root.dropFilesOnPath(paths, targetPath)
+                                }
                             }
-                            onRemoteDeleteRequested: function (paths) {
-                                root.requestRemoteDelete(paths)
-                            }
-                            onTrashRequested: function (paths) {
-                                root.requestTrash(paths)
-                            }
-                            onPermanentDeleteRequested: function (paths) {
-                                root.requestPermanentDelete(paths)
-                            }
-                            onRemoteOpenRequested: function (path) {
-                                root.acceptRemotePreview(path)
-                            }
-                            onOpenTerminalRequested: function (path) {
-                                root.openSystemTerminal(path)
-                            }
-                            onTerminalJumpRequested: {
-                                if (root.terminalActive)
-                                    root.jumpTerminalToFolder()
-                            }
-
-                            // Focus follows the pointer; the pane itself carries
-                            // the accessible name.
-                            // a11y:decorative
-                            TapHandler {
-                                acceptedButtons: Qt.LeftButton
-                                onTapped: root.splitFocused = true
-                            }
-                        }
-                    }
                         }
                     }
 
@@ -6544,216 +6195,17 @@ Window {
                         }
                     }
 
-                    Rectangle {
+                    ShellSplitQuickBar {
                         id: splitQuickBar
                         visible: root.splitActive && splitDivider.height >= 260
-                        z: 25
-                        width: 30
-                        height: splitQuickCol.implicitHeight + 10
                         x: Math.round(splitDivider.x + (splitDivider.width - width) / 2)
                         y: Math.round(splitDivider.y + (splitDivider.height - height) / 2)
-                        radius: Theme.radiusMd
-                        color: Theme.field
-                        border.width: 1
-                        border.color: root.hairline
-                        Accessible.ignored: true
-
-                        Column {
-                            id: splitQuickCol
-                            anchors.centerIn: parent
-                            spacing: 4
-
-                            Rectangle {
-                                id: quickCopyBtn
-                                width: 24
-                                height: 24
-                                radius: Theme.radiusSm
-                                color: quickCopyMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
-                                border.width: activeFocus ? 2 : 0
-                                border.color: Theme.primary
-                                opacity: root.splitTransferActive ? 1 : 0.45
-                                activeFocusOnTab: splitQuickBar.visible && root.splitTransferActive
-                                Keys.onReturnPressed: if (root.splitTransferActive) root.transferToOtherPane("copy")
-                                Keys.onSpacePressed: if (root.splitTransferActive) root.transferToOtherPane("copy")
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("复制到对侧窗格 (F5)")
-                                Accessible.onPressAction: if (root.splitTransferActive) root.transferToOtherPane("copy")
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: root.splitFocused ? "arrowLeft" : "arrowRight"
-                                    width: 13
-                                    height: 13
-                                    tint: Theme.ink
-                                }
-
-                                MouseArea {
-                                    id: quickCopyMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: root.splitTransferActive
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: root.transferToOtherPane("copy")
-                                }
-
-                                ToolTip { text: qsTr("复制到对侧窗格 (F5)") }
-                            }
-
-                            Rectangle {
-                                id: quickMoveBtn
-                                width: 24
-                                height: 24
-                                radius: Theme.radiusSm
-                                color: quickMoveMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
-                                border.width: activeFocus ? 2 : 0
-                                border.color: Theme.primary
-                                opacity: root.splitTransferActive ? 1 : 0.45
-                                activeFocusOnTab: splitQuickBar.visible && root.splitTransferActive
-                                Keys.onReturnPressed: if (root.splitTransferActive) root.transferToOtherPane("cut")
-                                Keys.onSpacePressed: if (root.splitTransferActive) root.transferToOtherPane("cut")
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("移动到对侧窗格 (Ctrl+F5)")
-                                Accessible.onPressAction: if (root.splitTransferActive) root.transferToOtherPane("cut")
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: "cut"
-                                    width: 13
-                                    height: 13
-                                    tint: Theme.ink
-                                }
-
-                                MouseArea {
-                                    id: quickMoveMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: root.splitTransferActive
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: root.transferToOtherPane("cut")
-                                }
-
-                                ToolTip { text: qsTr("移动到对侧窗格 (Ctrl+F5)") }
-                            }
-
-                            Rectangle {
-                                id: quickSwapBtn
-                                width: 24
-                                height: 24
-                                radius: Theme.radiusSm
-                                color: quickSwapMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
-                                border.width: activeFocus ? 2 : 0
-                                border.color: Theme.primary
-                                activeFocusOnTab: splitQuickBar.visible
-                                Keys.onReturnPressed: root.swapSplitPanes()
-                                Keys.onSpacePressed: root.swapSplitPanes()
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("交换左右窗格目录")
-                                Accessible.onPressAction: root.swapSplitPanes()
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: "refresh"
-                                    width: 13
-                                    height: 13
-                                    tint: Theme.ink
-                                }
-
-                                MouseArea {
-                                    id: quickSwapMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: root.swapSplitPanes()
-                                }
-
-                                ToolTip { text: qsTr("交换左右窗格目录") }
-                            }
-
-                            Rectangle {
-                                id: quickSyncBtn
-                                width: 24
-                                height: 24
-                                radius: Theme.radiusSm
-                                color: ExplorerPrefs.syncBrowsing
-                                    ? Theme.accentSoftStrong
-                                    : (quickSyncMouse.containsMouse || activeFocus ? Theme.hover : "transparent")
-                                border.width: activeFocus ? 2 : (ExplorerPrefs.syncBrowsing ? 1 : 0)
-                                border.color: activeFocus ? Theme.primary : Theme.accent
-                                activeFocusOnTab: splitQuickBar.visible
-                                Keys.onReturnPressed: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-                                Keys.onSpacePressed: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-                                Accessible.role: Accessible.Button
-                                Accessible.name: ExplorerPrefs.syncBrowsing
-                                    ? qsTr("关闭同步浏览") : qsTr("开启同步浏览")
-                                Accessible.onPressAction: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: "link"
-                                    width: 13
-                                    height: 13
-                                    tint: ExplorerPrefs.syncBrowsing ? Theme.accent : Theme.ink
-                                }
-
-                                MouseArea {
-                                    id: quickSyncMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-                                }
-
-                                ToolTip {
-                                    text: ExplorerPrefs.syncBrowsing
-                                        ? qsTr("同步浏览：已开启") : qsTr("同步浏览：已关闭")
-                                }
-                            }
-
-                            Rectangle {
-                                id: quickCompareBtn
-                                width: 24
-                                height: 24
-                                radius: Theme.radiusSm
-                                color: CompareBridge.active
-                                    ? Theme.accentSoftStrong
-                                    : (quickCompareMouse.containsMouse || activeFocus ? Theme.hover : "transparent")
-                                border.width: activeFocus ? 2 : (CompareBridge.active ? 1 : 0)
-                                border.color: activeFocus ? Theme.primary : Theme.accent
-                                activeFocusOnTab: splitQuickBar.visible
-                                Keys.onReturnPressed: root.toggleCompareDirectories()
-                                Keys.onSpacePressed: root.toggleCompareDirectories()
-                                Accessible.role: Accessible.Button
-                                Accessible.name: CompareBridge.active
-                                    ? qsTr("关闭目录对比") : qsTr("对比左右目录")
-                                Accessible.onPressAction: root.toggleCompareDirectories()
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    kind: "check"
-                                    width: 13
-                                    height: 13
-                                    tint: CompareBridge.active ? Theme.accent : Theme.ink
-                                }
-
-                                MouseArea {
-                                    id: quickCompareMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.ignored: true
-                                    onClicked: root.toggleCompareDirectories()
-                                }
-
-                                ToolTip {
-                                    text: CompareBridge.active
-                                        ? qsTr("关闭目录对比") : qsTr("对比左右目录")
-                                }
-                            }
-                        }
+                        hairline: root.hairline
+                        transferActive: root.splitTransferActive
+                        splitFocused: root.splitFocused
+                        onTransferRequested: function (mode) { root.transferToOtherPane(mode) }
+                        onSwapRequested: root.swapSplitPanes()
+                        onCompareRequested: root.toggleCompareDirectories()
                     }
 
                     // §11.4: the active pane is marked by its path bar's

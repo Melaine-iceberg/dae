@@ -12631,4 +12631,70 @@
         <translation>격자 보기</translation>
     </message>
 </context>
+<context>
+    <name>ShellSplitPane</name>
+    <message>
+        <location filename="../ShellWindow.qml" line="4398"/>
+        <source>关闭分屏</source>
+        <translation>분할 보기 닫기</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml" line="788"/>
+        <source>关闭标签页</source>
+        <translation>탭 닫기</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>在此窗格新建标签页</source>
+        <translation>이 창에 새 탭</translation>
+    </message>
+</context>
+<context>
+    <name>ShellSplitQuickBar</name>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>交换左右窗格目录</source>
+        <translation>왼쪽 및 오른쪽 창 디렉터리 교환</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭同步浏览</source>
+        <translation>동기화 탐색 사용 안 함</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>关闭目录对比</source>
+        <translation>디렉터리 비교 닫기</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已关闭</source>
+        <translation>동기화 탐색: 끔</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>同步浏览：已开启</source>
+        <translation>동기화 탐색: 켬</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>复制到对侧窗格 (F5)</source>
+        <translation>반대 창에 복사 (F5)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>对比左右目录</source>
+        <translation>디렉터리 비교</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>开启同步浏览</source>
+        <translation>동기화 탐색 사용</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>移动到对侧窗格 (Ctrl+F5)</source>
+        <translation>반대 창으로 이동 (Ctrl+F5)</translation>
+    </message>
+</context>
 </TS>
