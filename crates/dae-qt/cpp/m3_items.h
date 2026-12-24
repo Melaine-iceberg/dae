@@ -36,12 +36,14 @@ namespace dae_qt {
 /// gap, then the flat remaining track and a 4 dp stop dot. Indeterminate: a
 /// fixed wave segment travels the track while the flat track stays behind it.
 /// `wavy: false` or `reduceMotion: true` falls back to the flat M3 indicator.
+/// `animateWave: true` scrolls the determinate sine wave while active.
 class M3ProgressItem : public QQuickItem
 {
     Q_OBJECT
     Q_PROPERTY(qreal value READ value WRITE setValue NOTIFY valueChanged)
     Q_PROPERTY(bool indeterminate READ indeterminate WRITE setIndeterminate NOTIFY indeterminateChanged)
     Q_PROPERTY(bool wavy READ wavy WRITE setWavy NOTIFY wavyChanged)
+    Q_PROPERTY(bool animateWave READ animateWave WRITE setAnimateWave NOTIFY animateWaveChanged)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY reduceMotionChanged)
     Q_PROPERTY(qreal thickness READ thickness WRITE setThickness NOTIFY thicknessChanged)
     Q_PROPERTY(QColor activeColor READ activeColor WRITE setActiveColor NOTIFY activeColorChanged)
@@ -56,6 +58,8 @@ public:
     void setIndeterminate(bool on);
     bool wavy() const { return m_wavy; }
     void setWavy(bool on);
+    bool animateWave() const { return m_animateWave; }
+    void setAnimateWave(bool on);
     bool reduceMotion() const { return m_reduceMotion; }
     void setReduceMotion(bool on);
     qreal thickness() const { return m_thickness; }
@@ -69,6 +73,7 @@ signals:
     void valueChanged();
     void indeterminateChanged();
     void wavyChanged();
+    void animateWaveChanged();
     void reduceMotionChanged();
     void thicknessChanged();
     void activeColorChanged();
@@ -85,6 +90,7 @@ private:
     qreal m_value = 0.0;
     bool m_indeterminate = false;
     bool m_wavy = true;
+    bool m_animateWave = false;
     bool m_reduceMotion = false;
     qreal m_thickness = 4.0;
     QColor m_activeColor = QColor("#6750a4");

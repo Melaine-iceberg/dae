@@ -353,6 +353,7 @@ pub(crate) fn restore_one(
     let payload = validate_id(id)?;
     let metadata = read_metadata(&payload)?;
     let original = metadata.original;
+    progress.begin_entry(&original);
     let parent = original.parent().ok_or_else(missing_entry)?.to_path_buf();
 
     if !parent.try_exists()? {
@@ -418,11 +419,18 @@ pub(super) fn restore(
 
 /// Removes both halves of one validated payload and returns the original path
 /// for the caller's progress report.
-fn purge_payload(id: &str) -> Result<PathBuf, FileSystemError> {
+fn purge_payload(
+    id: &str,
+    progress: Option<&dyn FileOperationProgressReporterTrait>,
+) -> Result<PathBuf, FileSystemError> {
     let payload = validate_id(id)?;
     let original = read_metadata(&payload)
         .map(|metadata| metadata.original)
         .unwrap_or_else(|_| payload.clone());
+
+    if let Some(progress) = progress {
+        progress.begin_entry(&original);
+    }
 
     remove_payload(&payload)?;
 
@@ -439,7 +447,7 @@ fn purge_payload(id: &str) -> Result<PathBuf, FileSystemError> {
 
 /// Permanently deletes one payload and its metadata half.
 pub(crate) fn purge_one(id: &str) -> Result<(), FileSystemError> {
-    purge_payload(id).map(|_| ())
+    purge_payload(id, None).map(|_| ())
 }
 
 /// Purges every id in `ids`, returning how many pairs were removed.
@@ -454,7 +462,7 @@ pub(super) fn purge(
 
     let mut purged = 0u64;
     for id in ids {
-        match purge_payload(id) {
+        match purge_payload(id, Some(progress)) {
             Ok(original) => {
                 purged += 1;
                 progress.advance(&original);
@@ -478,11 +486,13 @@ pub(super) fn empty(
 
     let mut purged = 0u64;
     for entry in &entries {
-        purge_one(&entry.id)?;
-        purged += 1;
         // The scan already decoded the original location; reporting it avoids
         // reading the `$I` file a second time just for progress.
-        progress.advance(&Path::new(&entry.original_parent).join(&entry.name));
+        let display = Path::new(&entry.original_parent).join(&entry.name);
+        progress.begin_entry(&display);
+        purge_one(&entry.id)?;
+        purged += 1;
+        progress.advance(&display);
     }
     Ok(purged)
 }

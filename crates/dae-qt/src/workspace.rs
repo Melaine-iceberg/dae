@@ -200,10 +200,12 @@ mod workspace_impl {
         busy: bool,
         can_undo: bool,
         can_redo: bool,
+        progress_title: String,
         progress_label: String,
-        progress_done: i32,
-        progress_total: i32,
+        progress_done: f64,
+        progress_total: f64,
         progress_kind: String,
+        operation_active: bool,
         conflict_index: i32,
         conflict_total: i32,
         conflict_name: String,
@@ -292,6 +294,7 @@ mod workspace_impl {
         default_manager_error: String,
         default_manager_busy: bool,
         active_operations: i32,
+        non_transfer_operations: i32,
     }
 
     impl Default for Workspace {
@@ -317,10 +320,12 @@ mod workspace_impl {
                 busy: false,
                 can_undo: false,
                 can_redo: false,
+                progress_title: String::new(),
                 progress_label: String::new(),
-                progress_done: 0,
-                progress_total: 0,
+                progress_done: 0.0,
+                progress_total: 0.0,
                 progress_kind: String::new(),
+                operation_active: false,
                 conflict_index: 0,
                 conflict_total: 0,
                 conflict_name: String::new(),
@@ -385,6 +390,7 @@ mod workspace_impl {
                 default_manager_error: String::new(),
                 default_manager_busy: false,
                 active_operations: 0,
+                non_transfer_operations: 0,
             }
         }
     }
@@ -402,10 +408,12 @@ mod workspace_impl {
         qproperty!("busy", Member = busy, Notify = busy_changed);
         qproperty!("canUndo", Member = can_undo, Notify = can_undo_changed);
         qproperty!("canRedo", Member = can_redo, Notify = can_redo_changed);
+        qproperty!("progressTitle", Member = progress_title, Notify = progress_title_changed);
         qproperty!("progressLabel", Member = progress_label, Notify = progress_label_changed);
         qproperty!("progressDone", Member = progress_done, Notify = progress_done_changed);
         qproperty!("progressTotal", Member = progress_total, Notify = progress_total_changed);
         qproperty!("progressKind", Member = progress_kind, Notify = progress_kind_changed);
+        qproperty!("operationActive", Member = operation_active, Notify = operation_active_changed);
         qproperty!("conflictIndex", Member = conflict_index, Notify = conflict_index_changed);
         qproperty!("conflictTotal", Member = conflict_total, Notify = conflict_total_changed);
         qproperty!("conflictName", Member = conflict_name, Notify = conflict_name_changed);
@@ -476,6 +484,8 @@ mod workspace_impl {
         #[qsignal]
         fn can_redo_changed(&mut self);
         #[qsignal]
+        fn progress_title_changed(&mut self);
+        #[qsignal]
         fn progress_label_changed(&mut self);
         #[qsignal]
         fn progress_done_changed(&mut self);
@@ -483,6 +493,8 @@ mod workspace_impl {
         fn progress_total_changed(&mut self);
         #[qsignal]
         fn progress_kind_changed(&mut self);
+        #[qsignal]
+        fn operation_active_changed(&mut self);
         #[qsignal]
         fn conflict_index_changed(&mut self);
         #[qsignal]
@@ -580,10 +592,12 @@ mod workspace_impl {
             set_busy(bool) => busy, busy_changed;
             set_can_undo(bool) => can_undo, can_undo_changed;
             set_can_redo(bool) => can_redo, can_redo_changed;
+            set_progress_title(String) => progress_title, progress_title_changed;
             set_progress_label(String) => progress_label, progress_label_changed;
-            set_progress_done(i32) => progress_done, progress_done_changed;
-            set_progress_total(i32) => progress_total, progress_total_changed;
+            set_progress_done(f64) => progress_done, progress_done_changed;
+            set_progress_total(f64) => progress_total, progress_total_changed;
             set_progress_kind(String) => progress_kind, progress_kind_changed;
+            set_operation_active(bool) => operation_active, operation_active_changed;
             set_conflict_index(i32) => conflict_index, conflict_index_changed;
             set_conflict_total(i32) => conflict_total, conflict_total_changed;
             set_conflict_name(String) => conflict_name, conflict_name_changed;
@@ -695,13 +709,17 @@ mod workspace_impl {
             self.retry_hint = None;
             let active = self.active_operations + 1;
             self.active_operations = active;
+            let non_transfer = self.non_transfer_operations + 1;
+            self.non_transfer_operations = non_transfer;
             self.set_busy(true);
-            self.set_progress_done(0);
-            self.set_progress_total(0);
+            self.set_operation_active(true);
+            self.set_progress_done(0.0);
+            self.set_progress_total(0.0);
             // Unknown until the operation reports: a rename sends no progress at
             // all, and a stale code from the previous command would make the strip
             // read the new one's numbers in the wrong unit.
             self.set_progress_kind(String::new());
+            self.set_progress_title(label.to_owned());
             self.set_progress_label(label.to_owned());
             self.set_last_error(String::new());
         }
@@ -1366,10 +1384,16 @@ mod workspace_impl {
             let active = (self.active_operations - 1).max(0);
             self.active_operations = active;
             self.set_busy(active > 0);
-            self.set_progress_done(0);
-            self.set_progress_total(0);
+            let non_transfer = (self.non_transfer_operations - 1).max(0);
+            self.non_transfer_operations = non_transfer;
+            self.set_operation_active(non_transfer > 0);
+            self.set_progress_done(0.0);
+            self.set_progress_total(0.0);
             self.set_progress_kind(String::new());
-            self.set_progress_label(String::new());
+            if non_transfer == 0 {
+                self.set_progress_title(String::new());
+                self.set_progress_label(String::new());
+            }
         }
 
         fn request_archive_password(&mut self, target: &str, message: &str) {
@@ -1424,15 +1448,26 @@ mod workspace_impl {
                         return;
                     }
 
-                    let label = current_path
-                        .as_deref()
-                        .map(display_name_from_path)
-                        .unwrap_or_else(|| operation_label(operation).to_owned());
-                    self.set_progress_label(label.to_owned());
-                    self.set_progress_kind(operation.code().to_owned());
-                    self.set_progress_done(completed.min(i32::MAX as u64) as i32);
-                    let total = total.unwrap_or(0).min(i32::MAX as u64) as i32;
-                    self.set_progress_total(total);
+                    if let Some(path) = current_path.as_deref() {
+                        let name = display_name_from_path(path);
+                        if self.progress_label != name {
+                            self.set_progress_label(name);
+                        }
+                    } else if self.progress_label.is_empty() {
+                        self.set_progress_label(operation_label(operation).to_owned());
+                    }
+                    let kind = operation.code();
+                    if self.progress_kind != kind {
+                        self.set_progress_kind(kind.to_owned());
+                    }
+                    let done = completed as f64;
+                    if self.progress_done != done {
+                        self.set_progress_done(done);
+                    }
+                    let total = total.unwrap_or(0) as f64;
+                    if self.progress_total != total {
+                        self.set_progress_total(total);
+                    }
 
                     if matches!(phase, dae_core::progress::FileOperationPhase::Preparing) {
                         self.set_busy(true);
@@ -2165,6 +2200,7 @@ mod workspace_impl {
                     "operationId": row.operation_id.clone().unwrap_or_default(),
                     "name": transfer_label(&row.request),
                     "target": row.request.destination,
+                    "cut": row.request.cut,
                     "running": row.running,
                     "paused": row.paused,
                     "done": row.done,

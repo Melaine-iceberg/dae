@@ -732,24 +732,24 @@ pub async fn trash_entries(
             operation_id,
             FileOperationKind::Delete,
         );
-        progress.start(paths.len() as u64);
 
-        // Windows recycles the whole batch as one shell transaction, so every
-        // path is either handed to that transaction or the batch failed. The
-        // undo record is written only for a batch that reached the bin.
+        // Windows recycles the whole batch as one silent shell transaction with
+        // no per-item callback, so stay indeterminate (`total == 0`) while the
+        // shell runs instead of holding a frozen `0 / N` bar. The undo record is
+        // written only for a batch that reached the bin.
         #[cfg(target_os = "windows")]
         {
             let started = std::time::SystemTime::now();
             if let Err(error) = super::trash_view::recycle_bin::move_to_trash(&paths) {
                 // Any path can be the one a program is holding; inspect the
                 // whole batch rather than guessing which item failed.
-                progress.finish();
                 return Err(super::occupancy::annotate_lock_error(&paths, error));
             }
             // Naming the payloads here is what makes a Ctrl+Z later a direct
             // restore instead of a walk over every `$I` file in the bin.
             let ids = super::trash_view::recycle_bin::ids_since(started);
 
+            progress.start(paths.len() as u64);
             let mut records = Vec::with_capacity(paths.len());
             for path in &paths {
                 let entry_path = Path::new(path);
@@ -771,6 +771,7 @@ pub async fn trash_entries(
 
         #[cfg(not(target_os = "windows"))]
         {
+            progress.start(paths.len() as u64);
             let mut records = Vec::with_capacity(paths.len());
             let mut first_error: Option<FileSystemError> = None;
             for path in &paths {

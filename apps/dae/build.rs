@@ -48,6 +48,7 @@ const QML_FILES: &[(&str, &str)] = &[
     ),
     ("../../qml/ConflictSide.qml", "qml/ConflictSide.qml"),
     ("../../qml/TransferQueue.qml", "qml/TransferQueue.qml"),
+    ("../../qml/TaskProgressCard.qml", "qml/TaskProgressCard.qml"),
     ("../../qml/StatusCenter.qml", "qml/StatusCenter.qml"),
     ("../../qml/QuickPreview.qml", "qml/QuickPreview.qml"),
     ("../../qml/GitPanel.qml", "qml/GitPanel.qml"),

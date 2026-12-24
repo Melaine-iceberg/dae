@@ -487,7 +487,9 @@ Window {
     /// its size — a trash purge is still listing the bin — `progressTotal` is 0,
     /// and printing "0/0" would be worse than printing nothing.
     function operationProgressText(): string {
-        const label = root.localizeBackend(Workspace.progressLabel)
+        const titleRaw = Workspace.progressTitle !== ""
+            ? Workspace.progressTitle : Workspace.progressLabel
+        const label = root.localizeBackend(titleRaw)
         const total = Workspace.progressTotal
         if (total <= 0)
             return label
@@ -500,7 +502,7 @@ Window {
         // the percentage, which is right either way.
         const kind = Workspace.progressKind
         if (kind === "delete" || kind === "properties")
-            return done + "/" + total + " · " + label
+            return Math.round(done) + "/" + Math.round(total) + " · " + label
         return Math.round(done * 100 / total) + "% · " + label
     }
 
@@ -735,8 +737,8 @@ Window {
             return "paused"
         if (taskbarHasTransfers)
             return Workspace.transferTotalBytes > 0
-                || (Workspace.busy && Workspace.progressTotal > 0) ? "normal" : "indeterminate"
-        if (!Workspace.busy)
+                || (Workspace.operationActive && Workspace.progressTotal > 0) ? "normal" : "indeterminate"
+        if (!Workspace.operationActive)
             return "none"
         return Workspace.progressTotal > 0 ? "normal" : "indeterminate"
     }
@@ -8264,6 +8266,22 @@ Window {
                         root.actionList.clearSelection()
                 }
             }
+
+            // Material 2026 Wrapped floating task progress card for emptying
+            // Trash, deleting, moving, copying, restoring, archiving, etc.
+            TaskProgressCard {
+                id: taskProgressCard
+                x: Math.max(contentColumn.x + 12,
+                            contentColumn.x + contentColumn.width - width - 16)
+                y: Math.max(8,
+                            body.height - terminalHost.height - height
+                            - ((floatingActionBar.visible
+                                || (root.trashActive && trashView.selectionCount > 0))
+                                ? Theme.floatingBarClearance : 12))
+                z: 26
+                availableWidth: contentColumn.width
+                onOpenQueueRequested: function (qx, qy) { transferQueue.openAbove(qx, qy) }
+            }
         }
 
         Rectangle {
@@ -8301,10 +8319,11 @@ Window {
 
                 /// Held back for a blink, the same rule the listing's loading
                 /// line follows: a rename or a single-file delete finishes
-                /// inside it and must not flash a bar.
+                /// inside it and must not flash a bar. Shown only when the
+                /// floating `TaskProgressCard` is collapsed or not yet shown.
                 property bool armed: false
-                readonly property int total: Workspace.progressTotal
-                readonly property int done: Workspace.progressDone
+                readonly property real total: Workspace.progressTotal
+                readonly property real done: Workspace.progressDone
                 /// No total yet — the operation is still working out how much
                 /// work there is (a trash purge lists the bin first) — so the
                 /// segment sweeps instead of sitting at zero.
@@ -8313,10 +8332,12 @@ Window {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: 3
-                visible: operationLine.armed && Workspace.busy
-                thickness: 3
-                wavy: false
+                height: 6
+                visible: (operationLine.armed || taskProgressCard.userCollapsed)
+                    && Workspace.operationActive && !taskProgressCard.shown
+                thickness: 2.5
+                wavy: true
+                animateWave: operationLine.visible
                 value: operationLine.pending ? 0
                     : Math.max(0, Math.min(1, operationLine.done / operationLine.total))
                 indeterminate: operationLine.pending
@@ -8324,16 +8345,16 @@ Window {
 
                 Timer {
                     repeat: false
-                    interval: 250
-                    running: Workspace.busy
+                    interval: 220
+                    running: Workspace.operationActive && !taskProgressCard.shown
                     onTriggered: operationLine.armed = true
                 }
 
                 Connections {
                     target: Workspace
 
-                    function onBusyChanged() {
-                        if (!Workspace.busy)
+                    function onOperationActiveChanged() {
+                        if (!Workspace.operationActive)
                             operationLine.armed = false
                     }
                 }
@@ -8352,7 +8373,8 @@ Window {
                     // end: the per-surface summaries below return early, which is
                     // why a purge started from the bin used to leave the bin's own
                     // line on the strip while its entries were counted down.
-                    if (Workspace.busy && Workspace.progressLabel !== "")
+                    if (Workspace.operationActive
+                            && (Workspace.progressTitle !== "" || Workspace.progressLabel !== ""))
                         return root.operationProgressText()
                     if (root.overviewActive)
                         return overviewModelInstance.projectBusy
@@ -8394,13 +8416,106 @@ Window {
                     Math.max(0, statusRight.x - x - 12))
             }
 
+            // Restore chip when the user collapsed the floating progress card
+            // during a non-transfer operation (emptying Trash, delete, etc.).
+            Rectangle {
+                id: operationChip
+                anchors.left: statusText.right
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                visible: Workspace.operationActive && taskProgressCard.userCollapsed
+                width: opChipRow.implicitWidth + 16
+                height: Theme.controlSm
+                radius: opChipMouse.pressed ? Theme.radiusButtonPress : height / 2
+                color: opChipMouse.pressed ? Theme.accentSoftStrong
+                    : (opChipMouse.containsMouse ? Theme.secondaryContainer : Theme.surfaceContainer)
+                border.width: operationChip.activeFocus ? 2 : 1
+                border.color: operationChip.activeFocus ? Theme.accent : Theme.outlineVariant
+
+                Behavior on color {
+                    enabled: Theme.motion
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                }
+                Behavior on radius {
+                    enabled: Theme.motion
+                    SpringAnimation {
+                        spring: Theme.springSpatialFast
+                        damping: Theme.dampSpatialFast
+                        epsilon: 0.25
+                    }
+                }
+
+                InkRipple { id: opChipRipple; radius: operationChip.radius }
+
+                activeFocusOnTab: operationChip.visible || operationChip.activeFocus
+                Keys.onReturnPressed: { opChipRipple.pulse(); taskProgressCard.expand() }
+                Keys.onEnterPressed: { opChipRipple.pulse(); taskProgressCard.expand() }
+                Keys.onSpacePressed: { opChipRipple.pulse(); taskProgressCard.expand() }
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("展开任务进度卡片")
+                Accessible.onPressAction: taskProgressCard.expand()
+
+                Row {
+                    id: opChipRow
+                    anchors.centerIn: parent
+                    spacing: 6
+
+                    M3Loader {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: Workspace.progressTotal <= 0
+                        width: 13
+                        height: 13
+                        color: opChipMouse.containsMouse
+                            ? Theme.inkOnSecondaryContainer : Theme.accent
+                        running: operationChip.visible && Workspace.progressTotal <= 0
+                    }
+
+                    M3Progress {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: Workspace.progressTotal > 0
+                        width: 36
+                        height: 8
+                        thickness: 2
+                        wavy: true
+                        animateWave: operationChip.visible && Workspace.progressTotal > 0
+                        value: Workspace.progressTotal > 0
+                            ? Math.max(0, Math.min(1, Workspace.progressDone / Workspace.progressTotal))
+                            : 0
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("任务进度")
+                        color: opChipMouse.containsMouse
+                            ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Theme.weightStrong
+                        textFormat: Text.PlainText
+                    }
+                }
+
+                ToolTip { text: qsTr("展开任务进度") }
+
+                MouseArea {
+                    id: opChipMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function (mouse) { opChipRipple.burst(mouse.x, mouse.y) }
+                    onReleased: opChipRipple.release()
+                    onCanceled: opChipRipple.release()
+                    onClicked: taskProgressCard.expand()
+                }
+            }
+
             /// What is on the clipboard, while something is. The in-app
             /// clipboard outlives the menu that filled it, so the footer is the
             /// only place that says a paste is still possible — and, per
             /// §10.5, the place to clear it.
             Rectangle {
                 id: clipboardChip
-                anchors.left: statusText.right
+                anchors.left: operationChip.visible ? operationChip.right : statusText.right
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: Workspace.clipboardMode !== "" && root.width > 900
@@ -8501,7 +8616,9 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 x: Math.max(clipboardChip.visible
                         ? clipboardChip.x + clipboardChip.width + 12
-                        : statusText.x + statusText.width + 12,
+                        : (operationChip.visible
+                            ? operationChip.x + operationChip.width + 12
+                            : statusText.x + statusText.width + 12),
                     (parent.width - width) / 2)
                 visible: statusTransfer.count > 0
                     && statusTransfer.x + statusTransfer.width < statusRight.x - 8

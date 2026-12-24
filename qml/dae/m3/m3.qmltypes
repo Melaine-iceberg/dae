@@ -14,13 +14,15 @@ Module {
         Property { name: "value"; type: "double"; read: "value"; write: "setValue"; notify: "valueChanged"; index: 0 }
         Property { name: "indeterminate"; type: "bool"; read: "indeterminate"; write: "setIndeterminate"; notify: "indeterminateChanged"; index: 1 }
         Property { name: "wavy"; type: "bool"; read: "wavy"; write: "setWavy"; notify: "wavyChanged"; index: 2 }
-        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 3 }
-        Property { name: "thickness"; type: "double"; read: "thickness"; write: "setThickness"; notify: "thicknessChanged"; index: 4 }
-        Property { name: "activeColor"; type: "QColor"; read: "activeColor"; write: "setActiveColor"; notify: "activeColorChanged"; index: 5 }
-        Property { name: "trackColor"; type: "QColor"; read: "trackColor"; write: "setTrackColor"; notify: "trackColorChanged"; index: 6 }
+        Property { name: "animateWave"; type: "bool"; read: "animateWave"; write: "setAnimateWave"; notify: "animateWaveChanged"; index: 3 }
+        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 4 }
+        Property { name: "thickness"; type: "double"; read: "thickness"; write: "setThickness"; notify: "thicknessChanged"; index: 5 }
+        Property { name: "activeColor"; type: "QColor"; read: "activeColor"; write: "setActiveColor"; notify: "activeColorChanged"; index: 6 }
+        Property { name: "trackColor"; type: "QColor"; read: "trackColor"; write: "setTrackColor"; notify: "trackColorChanged"; index: 7 }
         Signal { name: "valueChanged" }
         Signal { name: "indeterminateChanged" }
         Signal { name: "wavyChanged" }
+        Signal { name: "animateWaveChanged" }
         Signal { name: "reduceMotionChanged" }
         Signal { name: "thicknessChanged" }
         Signal { name: "activeColorChanged" }

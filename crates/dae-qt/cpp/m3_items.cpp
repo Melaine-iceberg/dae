@@ -204,6 +204,7 @@ void M3ProgressItem::setValue(qreal value)
         return;
     m_value = value;
     emit valueChanged();
+    syncAnimation();
     update();
 }
 
@@ -223,6 +224,16 @@ void M3ProgressItem::setWavy(bool on)
         return;
     m_wavy = on;
     emit wavyChanged();
+    syncAnimation();
+    update();
+}
+
+void M3ProgressItem::setAnimateWave(bool on)
+{
+    if (m_animateWave == on)
+        return;
+    m_animateWave = on;
+    emit animateWaveChanged();
     syncAnimation();
     update();
 }
@@ -283,9 +294,10 @@ void M3ProgressItem::componentComplete()
 
 void M3ProgressItem::syncAnimation()
 {
-    // Only the indeterminate wave travels; a determinate bar redraws on value
-    // changes alone, so a steady transfer costs no frames.
-    const bool animate = isVisible() && m_indeterminate && !m_reduceMotion;
+    // Determinate bars stay static by default so steady rows cost no frames.
+    // Callers showing an active long-running task opt in with `animateWave`.
+    const bool animateDeterminate = m_animateWave && m_wavy && m_value > 0.001 && m_value < 0.999;
+    const bool animate = isVisible() && !m_reduceMotion && (m_indeterminate || animateDeterminate);
     if (animate && m_anim.state() != QAbstractAnimation::Running)
         m_anim.start();
     else if (!animate && m_anim.state() == QAbstractAnimation::Running)
@@ -310,16 +322,16 @@ QSGNode *M3ProgressItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     const qreal gap = 4;
     const qreal dotRadius = 2;
 
-    auto waveLine = [&](qreal x0, qreal x1, qreal phase) {
+    auto waveLine = [&](qreal x0, qreal x1, qreal phase, qreal amp) {
         QVector<QPointF> line;
         if (x1 <= x0)
             return line;
         const qreal step = 2;
         for (qreal x = x0; x < x1; x += step) {
-            const qreal y = mid + amplitude * std::sin(2 * M_PI * (x - phase) / wavelength);
+            const qreal y = mid + amp * std::sin(2 * M_PI * (x - phase) / wavelength);
             line << QPointF(x, y);
         }
-        const qreal y = mid + amplitude * std::sin(2 * M_PI * (x1 - phase) / wavelength);
+        const qreal y = mid + amp * std::sin(2 * M_PI * (x1 - phase) / wavelength);
         line << QPointF(x1, y);
         return line;
     };
@@ -340,17 +352,23 @@ QSGNode *M3ProgressItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         const qreal x0 = qMax(qreal(0), start);
         const qreal x1 = qMin(w, start + length);
         const qreal phase = m_reduceMotion ? 0 : m_clock * wavelength * 3;
-        featheredStroke(mesh, waveLine(x0, x1, phase), stroke, m_activeColor);
+        featheredStroke(mesh, waveLine(x0, x1, phase, amplitude), stroke, m_activeColor);
     } else {
-        const qreal usable = qMax(qreal(0), w - (wavy ? 8 : 0));
+        const bool complete = m_value >= 0.999;
+        const qreal usable = qMax(qreal(0), w - (wavy && !complete ? 8 : 0));
         const qreal activeEnd = m_value * usable;
-        const qreal phase = 0;
+        // Ease wave amplitude down near 0% and 100% per M3 Expressive spec.
+        const qreal edgeFade = qMin(qreal(1), qMin(m_value / 0.08, (1.0 - m_value) / 0.06));
+        const qreal detAmp = amplitude * edgeFade;
+        const qreal phase = (m_animateWave && !m_reduceMotion) ? m_clock * wavelength : 0;
         if (wavy) {
-            featheredStroke(mesh, waveLine(0, activeEnd, phase), stroke, m_activeColor);
-            if (m_value < 0.999) {
-                const qreal trackStart = qMin(activeEnd + gap, usable);
-                featheredStroke(mesh, {QPointF(trackStart, mid), QPointF(usable, mid)},
-                                stroke, m_trackColor);
+            featheredStroke(mesh, waveLine(0, activeEnd, phase, detAmp), stroke, m_activeColor);
+            if (!complete) {
+                const qreal trackStart = activeEnd > 0 ? qMin(activeEnd + gap, usable) : 0;
+                if (usable > trackStart) {
+                    featheredStroke(mesh, {QPointF(trackStart, mid), QPointF(usable, mid)},
+                                    stroke, m_trackColor);
+                }
                 featheredDisc(mesh, w - dotRadius - 1, mid, dotRadius, m_activeColor);
             }
         } else {

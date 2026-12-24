@@ -647,7 +647,8 @@ Item {
 
                         width: body.width
                         name: Localize.message(model.name)
-                        target: model.target
+                        target: model.running && model.current !== ""
+                            ? model.current + " · " + model.target : model.target
                         status: {
                             if (model.paused)
                                 return qsTr("已暂停")
@@ -661,9 +662,10 @@ Item {
                                     text += " · " + qsTr("剩余 %1").arg(model.eta)
                                 return text
                             }
-                            return model.speed
+                            return model.speed !== "" ? model.speed : qsTr("准备中")
                         }
                         progress: model.percent / 100
+                        indeterminate: !model.paused && (!model.running || model.total <= 0)
                         cancellable: true
                         pausable: model.running
                         paused: model.paused
@@ -728,6 +730,7 @@ Item {
         property string target: ""
         property string status: ""
         property real progress: 0
+        property bool indeterminate: false
         property bool cancellable: false
         /// The running row only: the core can hold a transfer, so the row
         /// offers Pause (or Resume) as well as Cancel.
@@ -738,7 +741,7 @@ Item {
         signal pauseToggled()
 
         width: parent ? parent.width : 0
-        height: row.target !== "" ? 56 : 42
+        height: row.target !== "" ? 58 : 44
 
         Rectangle {
             anchors.fill: parent
@@ -884,9 +887,13 @@ Item {
 
             M3Progress {
                 width: parent.width
-                height: 10
+                height: 12
+                thickness: 4
+                wavy: !row.paused && (row.indeterminate || row.pausable)
+                animateWave: root.visible && !row.paused && (row.indeterminate || row.pausable)
                 value: Math.max(0, Math.min(1, row.progress))
-                indeterminate: row.pausable && !row.paused && row.progress <= 0
+                indeterminate: row.indeterminate
+                activeColor: row.paused ? Theme.outline : Theme.accent
             }
         }
 
