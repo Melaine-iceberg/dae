@@ -87,10 +87,6 @@
         <translation>Извлечь зашифрованный архив</translation>
     </message>
     <message>
-        <source>为新的 7Z 压缩包设置打开密码。</source>
-        <translation type="vanished">Задайте пароль для открытия нового архива 7Z.</translation>
-    </message>
-    <message>
         <location filename="../ArchivePasswordDialog.qml" line="22"/>
         <source>为新的压缩包设置打开密码（AES-256 加密）。</source>
         <translation>Задайте пароль для открытия нового архива (шифрование AES-256).</translation>
@@ -778,10 +774,6 @@
         <translation>Переключить разделение</translation>
     </message>
     <message>
-        <source>切换预览</source>
-        <translation type="vanished">Переключить предпросмотр</translation>
-    </message>
-    <message>
         <location filename="../CommandPalette.qml" line="269"/>
         <source>切换侧栏</source>
         <translation>Переключить боковую панель</translation>
@@ -1287,10 +1279,6 @@
         <translation>SMB / общий ресурс Windows</translation>
     </message>
     <message>
-        <source>FTP / WebDAV 即将支持</source>
-        <translation type="vanished">FTP / WebDAV скоро появятся</translation>
-    </message>
-    <message>
         <location filename="../ConnectDialog.qml" line="274"/>
         <source>服务器地址</source>
         <translation>Адрес сервера</translation>
@@ -1479,10 +1467,6 @@
         <location filename="../DisplayMenu.qml" line="60"/>
         <source>终端</source>
         <translation>Терминал</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">Предпросмотр</translation>
     </message>
     <message>
         <location filename="../DisplayMenu.qml" line="62"/>
@@ -2067,22 +2051,6 @@
         <location filename="../FileList.qml" line="193"/>
         <source> 创建</source>
         <translation> создано</translation>
-    </message>
-    <message>
-        <source>（回退）</source>
-        <translation type="vanished"> (резервный)</translation>
-    </message>
-    <message>
-        <source>%1 个文件夹</source>
-        <translation type="vanished">%1 папок</translation>
-    </message>
-    <message>
-        <source>%1 个文件</source>
-        <translation type="vanished">%1 файлов</translation>
-    </message>
-    <message>
-        <source>更新于 %1</source>
-        <translation type="vanished">Обновлено %1</translation>
     </message>
     <message>
         <source>名称不能包含 /</source>
@@ -5102,160 +5070,6 @@
     </message>
 </context>
 <context>
-    <name>PathBreadcrumbs</name>
-    <message>
-        <source>显示完整路径</source>
-        <translation type="vanished">Показывать полный путь</translation>
-    </message>
-</context>
-<context>
-    <name>PreviewPanel</name>
-    <message>
-        <source>（空文件）</source>
-        <translation type="vanished">(Пустой файл)</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">Предпросмотр</translation>
-    </message>
-    <message>
-        <source>关闭预览</source>
-        <translation type="vanished">Закрыть предпросмотр</translation>
-    </message>
-    <message>
-        <source>未选择文件</source>
-        <translation type="vanished">Файл не выбран</translation>
-    </message>
-    <message>
-        <source>选中项目查看原位置</source>
-        <translation type="vanished">Выберите элемент, чтобы увидеть, откуда он</translation>
-    </message>
-    <message>
-        <source>单击文件查看详情</source>
-        <translation type="vanished">Нажмите на файл, чтобы увидеть его сведения</translation>
-    </message>
-    <message>
-        <source>类型</source>
-        <translation type="vanished">Тип</translation>
-    </message>
-    <message>
-        <source>文件夹</source>
-        <translation type="vanished">Папка</translation>
-    </message>
-    <message>
-        <source>文件</source>
-        <translation type="vanished">Файл</translation>
-    </message>
-    <message>
-        <source>大小</source>
-        <translation type="vanished">Размер</translation>
-    </message>
-    <message>
-        <source>原位置</source>
-        <translation type="vanished">Исходное расположение</translation>
-    </message>
-    <message>
-        <source>删除时间</source>
-        <translation type="vanished">Удалено</translation>
-    </message>
-    <message>
-        <source> 项</source>
-        <translation type="vanished"> элементов</translation>
-    </message>
-    <message>
-        <source>多选时不展开内容预览</source>
-        <translation type="vanished">Предпросмотр не разворачивается при множественном выборе</translation>
-    </message>
-    <message>
-        <source>无法生成缩略图</source>
-        <translation type="vanished">Не удалось создать миниатюру</translation>
-    </message>
-    <message>
-        <source>正在加载…</source>
-        <translation type="vanished">Загрузка…</translation>
-    </message>
-    <message>
-        <source>仅显示前 64 KB</source>
-        <translation type="vanished">Показаны только первые 64 KB</translation>
-    </message>
-    <message>
-        <source>读取中…</source>
-        <translation type="vanished">Загрузка…</translation>
-    </message>
-    <message>
-        <source>空文件夹</source>
-        <translation type="vanished">Пустая папка</translation>
-    </message>
-    <message>
-        <source>当前构建不支持媒体播放</source>
-        <translation type="vanished">Эта сборка не может воспроизводить медиа</translation>
-    </message>
-    <message>
-        <source>修改时间</source>
-        <translation type="vanished">Изменено</translation>
-    </message>
-    <message>
-        <source>远程项目：可预览文本；缩略图和媒体信息仅支持本地文件。</source>
-        <translation type="vanished">Удалённый элемент: текст можно предпросмотреть; миниатюры и сведения о медиа доступны только для локальных файлов.</translation>
-    </message>
-    <message>
-        <source>打开文件夹</source>
-        <translation type="vanished">Открыть папку</translation>
-    </message>
-    <message>
-        <source>远程文件</source>
-        <translation type="vanished">Удалённый файл</translation>
-    </message>
-    <message>
-        <source>打开</source>
-        <translation type="vanished">Открыть</translation>
-    </message>
-    <message>
-        <source>定位</source>
-        <translation type="vanished">Показать</translation>
-    </message>
-    <message>
-        <source>全部属性</source>
-        <translation type="vanished">Все свойства</translation>
-    </message>
-    <message>
-        <source>创建时间</source>
-        <translation type="vanished">Создано</translation>
-    </message>
-    <message>
-        <source>权限</source>
-        <translation type="vanished">Разрешения</translation>
-    </message>
-    <message>
-        <source>所有者</source>
-        <translation type="vanished">Владелец</translation>
-    </message>
-    <message>
-        <source>正在计算…</source>
-        <translation type="vanished">Вычисление…</translation>
-    </message>
-    <message>
-        <source>重新计算哈希</source>
-        <translation type="vanished">Пересчитать хеш</translation>
-    </message>
-    <message>
-        <source>计算哈希</source>
-        <translation type="vanished">Вычислить хеш</translation>
-    </message>
-    <message>
-        <source>已选择 %1 项</source>
-        <translation type="vanished">выбрано %1</translation>
-    </message>
-    <message>
-        <source>文件合计 %1</source>
-        <translation type="vanished">Всего %1</translation>
-    </message>
-    <message>
-        <source>没有共同标签</source>
-        <translation type="vanished">Нет общих меток</translation>
-    </message>
-</context>
-<context>
     <name>PropertiesDialog</name>
     <message>
         <location filename="../PropertiesDialog.qml" line="83"/>
@@ -5796,25 +5610,6 @@
         <location filename="../PropertiesDialog.qml" line="482"/>
         <source>详细信息</source>
         <translation>Сведения</translation>
-    </message>
-</context>
-<context>
-    <name>SearchBar</name>
-    <message>
-        <source>搜索文件内容</source>
-        <translation type="vanished">Искать в содержимом файлов</translation>
-    </message>
-    <message>
-        <source>搜索名称</source>
-        <translation type="vanished">Поиск по именам</translation>
-    </message>
-    <message>
-        <source>搜索</source>
-        <translation type="vanished">Поиск</translation>
-    </message>
-    <message>
-        <source>清除搜索</source>
-        <translation type="vanished">Очистить поиск</translation>
     </message>
 </context>
 <context>
@@ -9021,21 +8816,9 @@
         <translation>Терминал</translation>
     </message>
     <message>
-        <source>，查看传输队列</source>
-        <translation type="vanished">, открыть очередь передач</translation>
-    </message>
-    <message>
         <location filename="../ShellWindow.qml" line="5835"/>
         <source>发现新版本 v</source>
         <translation>Доступна новая версия v</translation>
-    </message>
-    <message>
-        <source>%1 项传输</source>
-        <translation type="vanished">%1 передача</translation>
-    </message>
-    <message>
-        <source>%1 项传输，%2%</source>
-        <translation type="vanished">%1 передач, %2%</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="3877"/>
@@ -9136,10 +8919,6 @@
         <location filename="../ShellWindow.qml" line="2186"/>
         <source>显示隐藏文件</source>
         <translation>Показывать скрытые файлы</translation>
-    </message>
-    <message>
-        <source>显示预览</source>
-        <translation type="vanished">Показать предпросмотр</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4091"/>
@@ -10314,17 +10093,6 @@
     </message>
 </context>
 <context>
-    <name>TabStrip</name>
-    <message>
-        <source>关闭标签页</source>
-        <translation type="vanished">Закрыть вкладку</translation>
-    </message>
-    <message>
-        <source>新建标签页</source>
-        <translation type="vanished">Новая вкладка</translation>
-    </message>
-</context>
-<context>
     <name>TerminalPanel</name>
     <message>
         <location filename="../TerminalPanel.qml" line="124"/>
@@ -10436,33 +10204,6 @@
         <location filename="../TerminalPanel.qml"/>
         <source>拖放以插入路径</source>
         <translation>Отпустите, чтобы вставить путь</translation>
-    </message>
-</context>
-<context>
-    <name>TitleBar</name>
-    <message>
-        <source>关闭</source>
-        <translation type="vanished">Закрыть</translation>
-    </message>
-    <message>
-        <source>最小化</source>
-        <translation type="vanished">Свернуть</translation>
-    </message>
-    <message>
-        <source>退出全屏</source>
-        <translation type="vanished">Выйти из полноэкранного режима</translation>
-    </message>
-    <message>
-        <source>全屏</source>
-        <translation type="vanished">Полный экран</translation>
-    </message>
-    <message>
-        <source>最大化</source>
-        <translation type="vanished">Развернуть</translation>
-    </message>
-    <message>
-        <source>向下还原</source>
-        <translation type="vanished">Восстановить</translation>
     </message>
 </context>
 <context>

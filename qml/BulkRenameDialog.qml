@@ -1221,65 +1221,27 @@ FocusScope {
 
             Item { width: 1; height: 10 }
 
-            Row {
+            Item {
                 width: parent.width
                 height: Theme.controlLg
-                spacing: 8
 
-                Item {
-                    width: Math.max(0, parent.width - 76 - 96 - 16)
-                    height: 1
-                }
-
-                Rectangle {
-                    width: 76
-                    height: Theme.controlMd
+                Row {
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: cancelMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
+                    spacing: 8
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("取消")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: cancelMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("取消")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "quiet"
+                        label: qsTr("取消")
                         onClicked: root.close()
                     }
-                }
 
-                Rectangle {
-                    width: 96
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: !root.canApply ? Theme.inset
-                        : (applyMouse.containsMouse ? Theme.accentHover : Theme.accent)
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("重命名")
-                        color: root.canApply ? Theme.inkOnAccent : root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: applyMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("重命名")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "primary"
                         enabled: root.canApply
+                        label: qsTr("重命名")
                         onClicked: root.apply()
                     }
                 }

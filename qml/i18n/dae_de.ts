@@ -87,10 +87,6 @@
         <translation>Verschlüsseltes Archiv extrahieren</translation>
     </message>
     <message>
-        <source>为新的 7Z 压缩包设置打开密码。</source>
-        <translation type="vanished">Öffnungspasswort für das neue 7Z-Archiv festlegen.</translation>
-    </message>
-    <message>
         <location filename="../ArchivePasswordDialog.qml" line="22"/>
         <source>为新的压缩包设置打开密码（AES-256 加密）。</source>
         <translation>Öffnungspasswort für das neue Archiv festlegen (AES-256-Verschlüsselung).</translation>
@@ -778,10 +774,6 @@
         <translation>Teilung umschalten</translation>
     </message>
     <message>
-        <source>切换预览</source>
-        <translation type="vanished">Vorschau umschalten</translation>
-    </message>
-    <message>
         <location filename="../CommandPalette.qml" line="269"/>
         <source>切换侧栏</source>
         <translation>Seitenleiste umschalten</translation>
@@ -1287,10 +1279,6 @@
         <translation>SMB / Windows-Freigabe</translation>
     </message>
     <message>
-        <source>FTP / WebDAV 即将支持</source>
-        <translation type="vanished">FTP / WebDAV folgt in Kürze</translation>
-    </message>
-    <message>
         <location filename="../ConnectDialog.qml" line="274"/>
         <source>服务器地址</source>
         <translation>Serveradresse</translation>
@@ -1479,10 +1467,6 @@
         <location filename="../DisplayMenu.qml" line="60"/>
         <source>终端</source>
         <translation>Terminal</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">Vorschau</translation>
     </message>
     <message>
         <location filename="../DisplayMenu.qml" line="62"/>
@@ -2067,22 +2051,6 @@
         <location filename="../FileList.qml" line="193"/>
         <source> 创建</source>
         <translation> erstellt</translation>
-    </message>
-    <message>
-        <source>（回退）</source>
-        <translation type="vanished"> (Fallback)</translation>
-    </message>
-    <message>
-        <source>%1 个文件夹</source>
-        <translation type="vanished">%1 Ordner</translation>
-    </message>
-    <message>
-        <source>%1 个文件</source>
-        <translation type="vanished">%1 Dateien</translation>
-    </message>
-    <message>
-        <source>更新于 %1</source>
-        <translation type="vanished">Aktualisiert am %1</translation>
     </message>
     <message>
         <source>名称不能包含 /</source>
@@ -5102,160 +5070,6 @@
     </message>
 </context>
 <context>
-    <name>PathBreadcrumbs</name>
-    <message>
-        <source>显示完整路径</source>
-        <translation type="vanished">Vollständigen Pfad anzeigen</translation>
-    </message>
-</context>
-<context>
-    <name>PreviewPanel</name>
-    <message>
-        <source>（空文件）</source>
-        <translation type="vanished">(Leere Datei)</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">Vorschau</translation>
-    </message>
-    <message>
-        <source>关闭预览</source>
-        <translation type="vanished">Vorschau schließen</translation>
-    </message>
-    <message>
-        <source>未选择文件</source>
-        <translation type="vanished">Keine Datei ausgewählt</translation>
-    </message>
-    <message>
-        <source>选中项目查看原位置</source>
-        <translation type="vanished">Element auswählen, um seinen Ursprung anzuzeigen</translation>
-    </message>
-    <message>
-        <source>单击文件查看详情</source>
-        <translation type="vanished">Datei anklicken, um Details anzuzeigen</translation>
-    </message>
-    <message>
-        <source>类型</source>
-        <translation type="vanished">Typ</translation>
-    </message>
-    <message>
-        <source>文件夹</source>
-        <translation type="vanished">Ordner</translation>
-    </message>
-    <message>
-        <source>文件</source>
-        <translation type="vanished">Datei</translation>
-    </message>
-    <message>
-        <source>大小</source>
-        <translation type="vanished">Größe</translation>
-    </message>
-    <message>
-        <source>原位置</source>
-        <translation type="vanished">Ursprünglicher Ort</translation>
-    </message>
-    <message>
-        <source>删除时间</source>
-        <translation type="vanished">Gelöscht</translation>
-    </message>
-    <message>
-        <source> 项</source>
-        <translation type="vanished"> Elemente</translation>
-    </message>
-    <message>
-        <source>多选时不展开内容预览</source>
-        <translation type="vanished">Bei Mehrfachauswahl wird die Vorschau nicht aufgeklappt</translation>
-    </message>
-    <message>
-        <source>无法生成缩略图</source>
-        <translation type="vanished">Vorschaubild konnte nicht erzeugt werden</translation>
-    </message>
-    <message>
-        <source>正在加载…</source>
-        <translation type="vanished">Wird geladen…</translation>
-    </message>
-    <message>
-        <source>仅显示前 64 KB</source>
-        <translation type="vanished">Nur die ersten 64 KB werden angezeigt</translation>
-    </message>
-    <message>
-        <source>读取中…</source>
-        <translation type="vanished">Wird geladen…</translation>
-    </message>
-    <message>
-        <source>空文件夹</source>
-        <translation type="vanished">Leerer Ordner</translation>
-    </message>
-    <message>
-        <source>当前构建不支持媒体播放</source>
-        <translation type="vanished">Diese Version kann keine Medien abspielen</translation>
-    </message>
-    <message>
-        <source>修改时间</source>
-        <translation type="vanished">Geändert</translation>
-    </message>
-    <message>
-        <source>远程项目：可预览文本；缩略图和媒体信息仅支持本地文件。</source>
-        <translation type="vanished">Remote-Element: Text kann in der Vorschau angezeigt werden; Vorschaubilder und Mediendetails sind nur für lokale Dateien verfügbar.</translation>
-    </message>
-    <message>
-        <source>打开文件夹</source>
-        <translation type="vanished">Ordner öffnen</translation>
-    </message>
-    <message>
-        <source>远程文件</source>
-        <translation type="vanished">Remote-Datei</translation>
-    </message>
-    <message>
-        <source>打开</source>
-        <translation type="vanished">Öffnen</translation>
-    </message>
-    <message>
-        <source>定位</source>
-        <translation type="vanished">Anzeigen</translation>
-    </message>
-    <message>
-        <source>全部属性</source>
-        <translation type="vanished">Alle Eigenschaften</translation>
-    </message>
-    <message>
-        <source>创建时间</source>
-        <translation type="vanished">Erstellt</translation>
-    </message>
-    <message>
-        <source>权限</source>
-        <translation type="vanished">Berechtigungen</translation>
-    </message>
-    <message>
-        <source>所有者</source>
-        <translation type="vanished">Eigentümer</translation>
-    </message>
-    <message>
-        <source>正在计算…</source>
-        <translation type="vanished">Wird berechnet…</translation>
-    </message>
-    <message>
-        <source>重新计算哈希</source>
-        <translation type="vanished">Hash neu berechnen</translation>
-    </message>
-    <message>
-        <source>计算哈希</source>
-        <translation type="vanished">Hash berechnen</translation>
-    </message>
-    <message>
-        <source>已选择 %1 项</source>
-        <translation type="vanished">%1 ausgewählt</translation>
-    </message>
-    <message>
-        <source>文件合计 %1</source>
-        <translation type="vanished">Insgesamt %1</translation>
-    </message>
-    <message>
-        <source>没有共同标签</source>
-        <translation type="vanished">Keine gemeinsamen Tags</translation>
-    </message>
-</context>
-<context>
     <name>PropertiesDialog</name>
     <message>
         <location filename="../PropertiesDialog.qml" line="83"/>
@@ -5796,25 +5610,6 @@
         <location filename="../PropertiesDialog.qml" line="482"/>
         <source>详细信息</source>
         <translation>Details</translation>
-    </message>
-</context>
-<context>
-    <name>SearchBar</name>
-    <message>
-        <source>搜索文件内容</source>
-        <translation type="vanished">Dateiinhalte suchen</translation>
-    </message>
-    <message>
-        <source>搜索名称</source>
-        <translation type="vanished">Namen suchen</translation>
-    </message>
-    <message>
-        <source>搜索</source>
-        <translation type="vanished">Suchen</translation>
-    </message>
-    <message>
-        <source>清除搜索</source>
-        <translation type="vanished">Suche löschen</translation>
     </message>
 </context>
 <context>
@@ -9021,21 +8816,9 @@
         <translation>Terminal</translation>
     </message>
     <message>
-        <source>，查看传输队列</source>
-        <translation type="vanished">, Übertragungswarteschlange anzeigen</translation>
-    </message>
-    <message>
         <location filename="../ShellWindow.qml" line="5835"/>
         <source>发现新版本 v</source>
         <translation>Neue Version v</translation>
-    </message>
-    <message>
-        <source>%1 项传输</source>
-        <translation type="vanished">%1 Übertragung</translation>
-    </message>
-    <message>
-        <source>%1 项传输，%2%</source>
-        <translation type="vanished">%1 Übertragungen, %2%</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="3877"/>
@@ -9136,10 +8919,6 @@
         <location filename="../ShellWindow.qml" line="2186"/>
         <source>显示隐藏文件</source>
         <translation>Versteckte Dateien anzeigen</translation>
-    </message>
-    <message>
-        <source>显示预览</source>
-        <translation type="vanished">Vorschau anzeigen</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4091"/>
@@ -10314,17 +10093,6 @@
     </message>
 </context>
 <context>
-    <name>TabStrip</name>
-    <message>
-        <source>关闭标签页</source>
-        <translation type="vanished">Tab schließen</translation>
-    </message>
-    <message>
-        <source>新建标签页</source>
-        <translation type="vanished">Neuer Tab</translation>
-    </message>
-</context>
-<context>
     <name>TerminalPanel</name>
     <message>
         <location filename="../TerminalPanel.qml" line="124"/>
@@ -10436,33 +10204,6 @@
         <location filename="../TerminalPanel.qml"/>
         <source>拖放以插入路径</source>
         <translation>Zum Einfügen des Pfads ablegen</translation>
-    </message>
-</context>
-<context>
-    <name>TitleBar</name>
-    <message>
-        <source>关闭</source>
-        <translation type="vanished">Schließen</translation>
-    </message>
-    <message>
-        <source>最小化</source>
-        <translation type="vanished">Minimieren</translation>
-    </message>
-    <message>
-        <source>退出全屏</source>
-        <translation type="vanished">Vollbildmodus beenden</translation>
-    </message>
-    <message>
-        <source>全屏</source>
-        <translation type="vanished">Vollbild</translation>
-    </message>
-    <message>
-        <source>最大化</source>
-        <translation type="vanished">Maximieren</translation>
-    </message>
-    <message>
-        <source>向下还原</source>
-        <translation type="vanished">Verkleinern</translation>
     </message>
 </context>
 <context>

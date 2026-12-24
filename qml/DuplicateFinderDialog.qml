@@ -699,13 +699,14 @@ FocusScope {
             Item { width: 1; height: 10 }
 
             // ---- Footer Actions -------------------------------------------
-            Row {
+            Item {
                 width: parent.width
                 height: Theme.controlLg
-                spacing: 8
 
                 Text {
-                    width: Math.max(120, parent.width - 330)
+                    anchors.left: parent.left
+                    anchors.right: dupFooterButtons.left
+                    anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.feedbackText !== ""
                         ? root.feedbackText
@@ -719,83 +720,32 @@ FocusScope {
                     elide: Text.ElideRight
                 }
 
-                Rectangle {
-                    width: 72
-                    height: Theme.controlMd
+                Row {
+                    id: dupFooterButtons
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: closeMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
+                    spacing: 8
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("关闭")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: closeMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "quiet"
+                        label: qsTr("关闭")
                         onClicked: root.close()
                     }
-                }
 
-                Rectangle {
-                    width: 112
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: !root.canHardLink ? Theme.inset
-                        : (hlMouse.containsMouse ? Theme.hover : Theme.surface)
-                    border.width: 1
-                    border.color: root.canHardLink ? root.accent : root.hairline
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("替换为硬链接")
-                        color: root.canHardLink ? root.accent : root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: hlMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("替换为硬链接")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "tonal"
                         enabled: root.canHardLink
+                        label: qsTr("替换为硬链接")
                         onClicked: DuplicateBridge.replaceWithHardlinks(root.hardLinkGroupsPayload())
                     }
-                }
 
-                Rectangle {
-                    width: 108
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: root.checkedCount === 0 ? Theme.inset
-                        : (trashMouse.containsMouse ? Theme.danger : Theme.danger)
-                    opacity: root.checkedCount === 0 ? 0.5 : (trashMouse.containsMouse ? 0.88 : 1)
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("移至回收站")
-                        color: root.checkedCount > 0 ? Theme.inkOnAccent : root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: trashMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("移至回收站")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "danger"
                         enabled: root.checkedCount > 0
+                        label: qsTr("移至回收站")
                         onClicked: {
                             const targets = root.selectedPathsArray()
                             if (targets.length > 0)

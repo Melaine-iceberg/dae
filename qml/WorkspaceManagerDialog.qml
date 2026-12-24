@@ -310,85 +310,31 @@ FocusScope {
                                     }
                                 }
 
-                                Rectangle {
-                                    width: Math.max(50, updateBtnLabel.implicitWidth + 16)
-                                    height: 26
-                                    radius: Theme.radiusSm
-                                    color: updateMouse.containsMouse ? Theme.surface : "transparent"
-                                    border.width: 1
-                                    border.color: root.hairline
-
-                                    Text {
-                                        id: updateBtnLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("更新")
-                                        color: root.textColor
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: updateMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("用当前布局更新 %1").arg(wsRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            const payload = root.captureSnapshot ? root.captureSnapshot() : "{}"
-                                            WorkspaceStore.saveWorkspace(wsRow.modelData.id, wsRow.modelData.name, payload)
-                                        }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "outlined"
+                                    label: qsTr("更新")
+                                    Accessible.name: qsTr("用当前布局更新 %1").arg(wsRow.modelData.name)
+                                    onClicked: {
+                                        const payload = root.captureSnapshot ? root.captureSnapshot() : "{}"
+                                        WorkspaceStore.saveWorkspace(wsRow.modelData.id, wsRow.modelData.name, payload)
                                     }
                                 }
 
-                                Rectangle {
-                                    width: Math.max(50, renBtnLabel.implicitWidth + 16)
-                                    height: 26
-                                    radius: Theme.radiusSm
-                                    color: renMouse.containsMouse ? Theme.surface : "transparent"
-                                    border.width: 1
-                                    border.color: root.hairline
-
-                                    Text {
-                                        id: renBtnLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("改名")
-                                        color: root.mutedColor
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: renMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("重命名工作区 %1").arg(wsRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: root.editingId = wsRow.isEditing ? "" : wsRow.modelData.id
-                                    }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "outlined"
+                                    label: qsTr("改名")
+                                    Accessible.name: qsTr("重命名工作区 %1").arg(wsRow.modelData.name)
+                                    onClicked: root.editingId = wsRow.isEditing ? "" : wsRow.modelData.id
                                 }
 
-                                Rectangle {
-                                    width: Math.max(44, delBtnLabel.implicitWidth + 16)
-                                    height: 26
-                                    radius: Theme.radiusSm
-                                    color: delMouse.containsMouse ? Theme.hover : "transparent"
-                                    border.width: 1
-                                    border.color: Theme.danger
-
-                                    Text {
-                                        id: delBtnLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("删除")
-                                        color: Theme.danger
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: delMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("删除工作区 %1").arg(wsRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: WorkspaceStore.deleteWorkspace(wsRow.modelData.id)
-                                    }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "danger"
+                                    label: qsTr("删除")
+                                    Accessible.name: qsTr("删除工作区 %1").arg(wsRow.modelData.name)
+                                    onClicked: WorkspaceStore.deleteWorkspace(wsRow.modelData.id)
                                 }
                             }
                         }
@@ -401,31 +347,13 @@ FocusScope {
                 width: parent.width
                 height: Theme.controlMd
 
-                Rectangle {
+                M3Button {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 78
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: closeBtnMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("关闭")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: closeBtnMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.close()
-                    }
+                    size: "md"
+                    variant: "quiet"
+                    label: qsTr("关闭")
+                    onClicked: root.close()
                 }
             }
         }

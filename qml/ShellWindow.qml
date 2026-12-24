@@ -6822,177 +6822,75 @@ Window {
                             spacing: 6
                             Accessible.ignored: true
 
-                            Rectangle {
-                                width: diffOnlyLabel.implicitWidth + 18
-                                height: 26
-                                radius: Theme.radiusFull
-                                color: CompareBridge.diffOnly
-                                    ? Theme.accentSoftStrong
-                                    : (diffOnlyMouse.containsMouse ? Theme.hover : Theme.field)
-                                border.width: 1
-                                border.color: CompareBridge.diffOnly ? Theme.accent : root.hairline
-                                Accessible.ignored: true
+                            M3Chip {
+                                anchors.verticalCenter: parent.verticalCenter
+                                pill: true
+                                label: qsTr("只看差异")
+                                active: CompareBridge.diffOnly
+                                tip: qsTr("只看差异")
+                                onClicked: CompareBridge.setDiffOnly(!CompareBridge.diffOnly)
+                            }
 
-                                Text {
-                                    id: diffOnlyLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("只看差异")
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeMicro
-                                    font.weight: CompareBridge.diffOnly ? Font.DemiBold : Font.Normal
-                                    color: CompareBridge.diffOnly ? Theme.accent : Theme.inkSecondary
-                                    Accessible.ignored: true
-                                }
-
-                                MouseArea {
-                                    id: diffOnlyMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("只看差异")
-                                    onClicked: CompareBridge.setDiffOnly(!CompareBridge.diffOnly)
+                            M3Chip {
+                                anchors.verticalCenter: parent.verticalCenter
+                                pill: true
+                                label: qsTr("SHA-256 校验")
+                                active: CompareBridge.checkHashes
+                                tip: qsTr("切换 SHA-256 内容哈希校验")
+                                onClicked: {
+                                    CompareBridge.setCheckHashes(!CompareBridge.checkHashes)
+                                    root.refreshCompareIfActive(true)
                                 }
                             }
 
-                            Rectangle {
-                                width: hashCheckLabel.implicitWidth + 18
-                                height: 26
-                                radius: Theme.radiusFull
-                                color: CompareBridge.checkHashes
-                                    ? Theme.accentSoft
-                                    : (hashCheckMouse.containsMouse ? Theme.hover : Theme.field)
-                                border.width: 1
-                                border.color: CompareBridge.checkHashes ? Theme.accent : root.hairline
-                                Accessible.ignored: true
-
-                                Text {
-                                    id: hashCheckLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("SHA-256 校验")
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeMicro
-                                    color: CompareBridge.checkHashes ? Theme.accent : Theme.inkSecondary
-                                    Accessible.ignored: true
-                                }
-
-                                MouseArea {
-                                    id: hashCheckMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("切换 SHA-256 内容哈希校验")
-                                    onClicked: {
-                                        CompareBridge.setCheckHashes(!CompareBridge.checkHashes)
-                                        root.refreshCompareIfActive(true)
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                width: syncLRLabel.implicitWidth + 18
-                                height: 26
-                                radius: Theme.radiusFull
+                            M3Button {
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: "sm"
+                                variant: "outlined"
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                opacity: enabled ? 1 : 0.45
-                                color: syncLRMouse.containsMouse ? Theme.hover : Theme.field
-                                border.width: 1
-                                border.color: root.hairline
-                                Accessible.ignored: true
-
-                                Text {
-                                    id: syncLRLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("左 → 右")
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeMicro
-                                    color: Theme.ink
-                                    Accessible.ignored: true
-                                }
-
-                                MouseArea {
-                                    id: syncLRMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("同步左栏差异到右栏")
-                                    onClicked: CompareBridge.requestSyncPlan("leftToRight")
-                                }
+                                label: qsTr("左 → 右")
+                                tip: qsTr("同步左栏差异到右栏")
+                                Accessible.name: qsTr("同步左栏差异到右栏")
+                                onClicked: CompareBridge.requestSyncPlan("leftToRight")
                             }
 
-                            Rectangle {
-                                width: syncRLLabel.implicitWidth + 18
-                                height: 26
-                                radius: Theme.radiusFull
+                            M3Button {
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: "sm"
+                                variant: "outlined"
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                opacity: enabled ? 1 : 0.45
-                                color: syncRLMouse.containsMouse ? Theme.hover : Theme.field
-                                border.width: 1
-                                border.color: root.hairline
-                                Accessible.ignored: true
-
-                                Text {
-                                    id: syncRLLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("右 → 左")
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeMicro
-                                    color: Theme.ink
-                                    Accessible.ignored: true
-                                }
-
-                                MouseArea {
-                                    id: syncRLMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("同步右栏差异到左栏")
-                                    onClicked: CompareBridge.requestSyncPlan("rightToLeft")
-                                }
+                                label: qsTr("右 → 左")
+                                tip: qsTr("同步右栏差异到左栏")
+                                Accessible.name: qsTr("同步右栏差异到左栏")
+                                onClicked: CompareBridge.requestSyncPlan("rightToLeft")
                             }
 
-                            Rectangle {
-                                width: syncBiLabel.implicitWidth + 18
-                                height: 26
-                                radius: Theme.radiusFull
+                            M3Button {
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: "sm"
+                                variant: "tonal"
                                 enabled: !CompareBridge.busy && CompareBridge.totalDiffs > 0
-                                opacity: enabled ? 1 : 0.45
-                                color: syncBiMouse.containsMouse ? Theme.hover : Theme.accentSoft
-                                border.width: 1
-                                border.color: Theme.accent
-                                Accessible.ignored: true
-
-                                Text {
-                                    id: syncBiLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("双向同步")
-                                    font.family: Theme.uiFamily
-                                    font.pixelSize: Theme.typeMicro
-                                    font.weight: Font.DemiBold
-                                    color: Theme.accent
-                                    Accessible.ignored: true
-                                }
-
-                                MouseArea {
-                                    id: syncBiMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("双向同步较新与缺失文件")
-                                    onClicked: CompareBridge.requestSyncPlan("bidirectional")
-                                }
+                                label: qsTr("双向同步")
+                                tip: qsTr("双向同步较新与缺失文件")
+                                Accessible.name: qsTr("双向同步较新与缺失文件")
+                                onClicked: CompareBridge.requestSyncPlan("bidirectional")
                             }
 
                             Rectangle {
+                                id: closeCompareBtn
+                                anchors.verticalCenter: parent.verticalCenter
                                 width: 26
                                 height: 26
                                 radius: Theme.radiusFull
-                                color: closeCompareMouse.containsMouse ? Theme.hover : "transparent"
-                                Accessible.ignored: true
+                                color: closeCompareMouse.containsMouse || activeFocus ? Theme.hover : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: Theme.primary
+                                activeFocusOnTab: compareBanner.visible
+                                Keys.onReturnPressed: CompareBridge.clear()
+                                Keys.onSpacePressed: CompareBridge.clear()
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("关闭目录对比")
+                                Accessible.onPressAction: CompareBridge.clear()
 
                                 Glyph {
                                     anchors.centerIn: parent
@@ -7002,23 +6900,64 @@ Window {
                                     tint: Theme.inkSecondary
                                 }
 
+                                ToolTip { text: qsTr("关闭目录对比") }
+
                                 MouseArea {
                                     id: closeCompareMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("关闭目录对比")
+                                    Accessible.ignored: true
                                     onClicked: CompareBridge.clear()
                                 }
                             }
                         }
                     }
 
+                    // Mirrors the right split pane's header height while
+                    // comparing directories so row 0 on both sides lines up.
+                    Rectangle {
+                        id: leftCompareHeader
+                        visible: root.splitActive && CompareBridge.active
+                            && root.folderActive && !root.contentSearchActive
+                        anchors.left: parent.left
+                        anchors.right: splitDivider.left
+                        anchors.top: compareBanner.bottom
+                        height: visible ? 32 + Theme.shellNav : 0
+                        color: Theme.chrome
+                        z: 18
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 16
+                            height: Theme.shellNav
+                            verticalAlignment: Text.AlignVCenter
+                            text: root.activeTab !== null && root.activeTab.listing !== null
+                                ? root.activeTab.listing.path : ""
+                            color: Theme.inkSecondary
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.typeCaption
+                            elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Theme.ruleWidth(Screen.devicePixelRatio)
+                            color: root.hairline
+                        }
+                    }
+
                     FileList {
                         id: fileList
                         anchors.left: parent.left
-                        anchors.top: compareBanner.visible ? compareBanner.bottom : parent.top
+                        anchors.top: leftCompareHeader.visible ? leftCompareHeader.bottom
+                            : (compareBanner.visible ? compareBanner.bottom : parent.top)
                         anchors.bottom: parent.bottom
                         anchors.right: root.splitActive ? splitDivider.left : parent.right
                         visible: root.folderActive && !root.contentSearchActive
@@ -7364,10 +7303,18 @@ Window {
                             anchors.top: splitStrip.bottom
                             width: parent.width
                             height: Theme.shellNav
-                            color: root.chromeColor
+                            color: Theme.toolbar
                             /// Same rule as the primary bar: the pane's field
                             /// completion list hangs over the pane's list.
                             z: 20
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                                color: root.hairline
+                            }
 
                             Item {
                                 id: splitClose
@@ -7408,6 +7355,7 @@ Window {
                                     id: splitCloseMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
                                     acceptedButtons: Qt.LeftButton
                                     onClicked: root.closeSplitView()
                                 }

@@ -87,10 +87,6 @@
         <translation>암호화된 압축 파일 압축 해제</translation>
     </message>
     <message>
-        <source>为新的 7Z 压缩包设置打开密码。</source>
-        <translation type="vanished">새 7Z 압축 파일의 열기 암호를 설정합니다.</translation>
-    </message>
-    <message>
         <location filename="../ArchivePasswordDialog.qml" line="22"/>
         <source>为新的压缩包设置打开密码（AES-256 加密）。</source>
         <translation>새 압축 파일의 열기 암호를 설정합니다(AES-256 암호화).</translation>
@@ -778,10 +774,6 @@
         <translation>분할 전환</translation>
     </message>
     <message>
-        <source>切换预览</source>
-        <translation type="vanished">미리 보기 전환</translation>
-    </message>
-    <message>
         <location filename="../CommandPalette.qml" line="269"/>
         <source>切换侧栏</source>
         <translation>사이드바 전환</translation>
@@ -1287,10 +1279,6 @@
         <translation>SMB / Windows 공유</translation>
     </message>
     <message>
-        <source>FTP / WebDAV 即将支持</source>
-        <translation type="vanished">FTP / WebDAV 곧 지원 예정</translation>
-    </message>
-    <message>
         <location filename="../ConnectDialog.qml" line="274"/>
         <source>服务器地址</source>
         <translation>서버 주소</translation>
@@ -1479,10 +1467,6 @@
         <location filename="../DisplayMenu.qml" line="60"/>
         <source>终端</source>
         <translation>터미널</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">미리 보기</translation>
     </message>
     <message>
         <location filename="../DisplayMenu.qml" line="62"/>
@@ -2067,22 +2051,6 @@
         <location filename="../FileList.qml" line="193"/>
         <source> 创建</source>
         <translation> 생성</translation>
-    </message>
-    <message>
-        <source>（回退）</source>
-        <translation type="vanished"> (대체)</translation>
-    </message>
-    <message>
-        <source>%1 个文件夹</source>
-        <translation type="vanished">%1개 폴더</translation>
-    </message>
-    <message>
-        <source>%1 个文件</source>
-        <translation type="vanished">%1개 파일</translation>
-    </message>
-    <message>
-        <source>更新于 %1</source>
-        <translation type="vanished">%1 업데이트됨</translation>
     </message>
     <message>
         <source>名称不能包含 /</source>
@@ -5102,160 +5070,6 @@
     </message>
 </context>
 <context>
-    <name>PathBreadcrumbs</name>
-    <message>
-        <source>显示完整路径</source>
-        <translation type="vanished">전체 경로 표시</translation>
-    </message>
-</context>
-<context>
-    <name>PreviewPanel</name>
-    <message>
-        <source>（空文件）</source>
-        <translation type="vanished">(빈 파일)</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">미리 보기</translation>
-    </message>
-    <message>
-        <source>关闭预览</source>
-        <translation type="vanished">미리 보기 닫기</translation>
-    </message>
-    <message>
-        <source>未选择文件</source>
-        <translation type="vanished">선택한 파일 없음</translation>
-    </message>
-    <message>
-        <source>选中项目查看原位置</source>
-        <translation type="vanished">항목을 선택하여 원래 위치 보기</translation>
-    </message>
-    <message>
-        <source>单击文件查看详情</source>
-        <translation type="vanished">파일을 클릭하여 세부 정보 보기</translation>
-    </message>
-    <message>
-        <source>类型</source>
-        <translation type="vanished">유형</translation>
-    </message>
-    <message>
-        <source>文件夹</source>
-        <translation type="vanished">폴더</translation>
-    </message>
-    <message>
-        <source>文件</source>
-        <translation type="vanished">파일</translation>
-    </message>
-    <message>
-        <source>大小</source>
-        <translation type="vanished">크기</translation>
-    </message>
-    <message>
-        <source>原位置</source>
-        <translation type="vanished">원래 위치</translation>
-    </message>
-    <message>
-        <source>删除时间</source>
-        <translation type="vanished">삭제 시간</translation>
-    </message>
-    <message>
-        <source> 项</source>
-        <translation type="vanished"> 개 항목</translation>
-    </message>
-    <message>
-        <source>多选时不展开内容预览</source>
-        <translation type="vanished">여러 항목을 선택하면 미리 보기가 펼쳐지지 않습니다</translation>
-    </message>
-    <message>
-        <source>无法生成缩略图</source>
-        <translation type="vanished">썸네일을 생성할 수 없습니다</translation>
-    </message>
-    <message>
-        <source>正在加载…</source>
-        <translation type="vanished">불러오는 중…</translation>
-    </message>
-    <message>
-        <source>仅显示前 64 KB</source>
-        <translation type="vanished">처음 64 KB만 표시됩니다</translation>
-    </message>
-    <message>
-        <source>读取中…</source>
-        <translation type="vanished">불러오는 중…</translation>
-    </message>
-    <message>
-        <source>空文件夹</source>
-        <translation type="vanished">빈 폴더</translation>
-    </message>
-    <message>
-        <source>当前构建不支持媒体播放</source>
-        <translation type="vanished">이 빌드는 미디어를 재생할 수 없습니다</translation>
-    </message>
-    <message>
-        <source>修改时间</source>
-        <translation type="vanished">수정 시간</translation>
-    </message>
-    <message>
-        <source>远程项目：可预览文本；缩略图和媒体信息仅支持本地文件。</source>
-        <translation type="vanished">원격 항목: 텍스트는 미리 볼 수 있으며, 썸네일과 미디어 정보는 로컬 파일에서만 사용할 수 있습니다.</translation>
-    </message>
-    <message>
-        <source>打开文件夹</source>
-        <translation type="vanished">폴더 열기</translation>
-    </message>
-    <message>
-        <source>远程文件</source>
-        <translation type="vanished">원격 파일</translation>
-    </message>
-    <message>
-        <source>打开</source>
-        <translation type="vanished">열기</translation>
-    </message>
-    <message>
-        <source>定位</source>
-        <translation type="vanished">위치 표시</translation>
-    </message>
-    <message>
-        <source>全部属性</source>
-        <translation type="vanished">모든 속성</translation>
-    </message>
-    <message>
-        <source>创建时间</source>
-        <translation type="vanished">생성 시간</translation>
-    </message>
-    <message>
-        <source>权限</source>
-        <translation type="vanished">권한</translation>
-    </message>
-    <message>
-        <source>所有者</source>
-        <translation type="vanished">소유자</translation>
-    </message>
-    <message>
-        <source>正在计算…</source>
-        <translation type="vanished">계산 중…</translation>
-    </message>
-    <message>
-        <source>重新计算哈希</source>
-        <translation type="vanished">해시 다시 계산</translation>
-    </message>
-    <message>
-        <source>计算哈希</source>
-        <translation type="vanished">해시 계산</translation>
-    </message>
-    <message>
-        <source>已选择 %1 项</source>
-        <translation type="vanished">%1개 선택됨</translation>
-    </message>
-    <message>
-        <source>文件合计 %1</source>
-        <translation type="vanished">합계 %1</translation>
-    </message>
-    <message>
-        <source>没有共同标签</source>
-        <translation type="vanished">공통 태그 없음</translation>
-    </message>
-</context>
-<context>
     <name>PropertiesDialog</name>
     <message>
         <location filename="../PropertiesDialog.qml" line="83"/>
@@ -5796,25 +5610,6 @@
         <location filename="../PropertiesDialog.qml" line="482"/>
         <source>详细信息</source>
         <translation>세부 정보</translation>
-    </message>
-</context>
-<context>
-    <name>SearchBar</name>
-    <message>
-        <source>搜索文件内容</source>
-        <translation type="vanished">파일 내용 검색</translation>
-    </message>
-    <message>
-        <source>搜索名称</source>
-        <translation type="vanished">이름 검색</translation>
-    </message>
-    <message>
-        <source>搜索</source>
-        <translation type="vanished">검색</translation>
-    </message>
-    <message>
-        <source>清除搜索</source>
-        <translation type="vanished">검색 지우기</translation>
     </message>
 </context>
 <context>
@@ -9021,21 +8816,9 @@
         <translation>터미널</translation>
     </message>
     <message>
-        <source>，查看传输队列</source>
-        <translation type="vanished">, 전송 대기열 보기</translation>
-    </message>
-    <message>
         <location filename="../ShellWindow.qml" line="5835"/>
         <source>发现新版本 v</source>
         <translation>새 버전 v</translation>
-    </message>
-    <message>
-        <source>%1 项传输</source>
-        <translation type="vanished">전송 %1개</translation>
-    </message>
-    <message>
-        <source>%1 项传输，%2%</source>
-        <translation type="vanished">전송 %1개, %2%</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="3877"/>
@@ -9136,10 +8919,6 @@
         <location filename="../ShellWindow.qml" line="2186"/>
         <source>显示隐藏文件</source>
         <translation>숨김 파일 표시</translation>
-    </message>
-    <message>
-        <source>显示预览</source>
-        <translation type="vanished">미리 보기 표시</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4091"/>
@@ -10314,17 +10093,6 @@
     </message>
 </context>
 <context>
-    <name>TabStrip</name>
-    <message>
-        <source>关闭标签页</source>
-        <translation type="vanished">탭 닫기</translation>
-    </message>
-    <message>
-        <source>新建标签页</source>
-        <translation type="vanished">새 탭</translation>
-    </message>
-</context>
-<context>
     <name>TerminalPanel</name>
     <message>
         <location filename="../TerminalPanel.qml" line="124"/>
@@ -10436,33 +10204,6 @@
         <location filename="../TerminalPanel.qml"/>
         <source>拖放以插入路径</source>
         <translation>놓아서 경로 삽입</translation>
-    </message>
-</context>
-<context>
-    <name>TitleBar</name>
-    <message>
-        <source>关闭</source>
-        <translation type="vanished">닫기</translation>
-    </message>
-    <message>
-        <source>最小化</source>
-        <translation type="vanished">최소화</translation>
-    </message>
-    <message>
-        <source>退出全屏</source>
-        <translation type="vanished">전체 화면 종료</translation>
-    </message>
-    <message>
-        <source>全屏</source>
-        <translation type="vanished">전체 화면</translation>
-    </message>
-    <message>
-        <source>最大化</source>
-        <translation type="vanished">최대화</translation>
-    </message>
-    <message>
-        <source>向下还原</source>
-        <translation type="vanished">이전 크기로</translation>
     </message>
 </context>
 <context>

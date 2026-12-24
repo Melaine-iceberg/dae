@@ -87,10 +87,6 @@
         <translation>解壓縮加密壓縮檔</translation>
     </message>
     <message>
-        <source>为新的 7Z 压缩包设置打开密码。</source>
-        <translation type="vanished">為新的 7Z 壓縮檔設定開啟密碼。</translation>
-    </message>
-    <message>
         <location filename="../ArchivePasswordDialog.qml" line="22"/>
         <source>为新的压缩包设置打开密码（AES-256 加密）。</source>
         <translation>為新的壓縮檔設定開啟密碼（AES-256 加密）。</translation>
@@ -778,10 +774,6 @@
         <translation>切換分欄</translation>
     </message>
     <message>
-        <source>切换预览</source>
-        <translation type="vanished">切換預覽</translation>
-    </message>
-    <message>
         <location filename="../CommandPalette.qml" line="269"/>
         <source>切换侧栏</source>
         <translation>切換側邊欄</translation>
@@ -1287,10 +1279,6 @@
         <translation>SMB / Windows 共用</translation>
     </message>
     <message>
-        <source>FTP / WebDAV 即将支持</source>
-        <translation type="vanished">FTP / WebDAV 即將支援</translation>
-    </message>
-    <message>
         <location filename="../ConnectDialog.qml" line="274"/>
         <source>服务器地址</source>
         <translation>伺服器地址</translation>
@@ -1479,10 +1467,6 @@
         <location filename="../DisplayMenu.qml" line="60"/>
         <source>终端</source>
         <translation>終端機</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">預覽</translation>
     </message>
     <message>
         <location filename="../DisplayMenu.qml" line="62"/>
@@ -2067,22 +2051,6 @@
         <location filename="../FileList.qml" line="193"/>
         <source> 创建</source>
         <translation> 建立</translation>
-    </message>
-    <message>
-        <source>（回退）</source>
-        <translation type="vanished">（回退）</translation>
-    </message>
-    <message>
-        <source>%1 个文件夹</source>
-        <translation type="vanished">%1 個資料夾</translation>
-    </message>
-    <message>
-        <source>%1 个文件</source>
-        <translation type="vanished">%1 個檔案</translation>
-    </message>
-    <message>
-        <source>更新于 %1</source>
-        <translation type="vanished">更新於 %1</translation>
     </message>
     <message>
         <source>名称不能包含 /</source>
@@ -5102,160 +5070,6 @@
     </message>
 </context>
 <context>
-    <name>PathBreadcrumbs</name>
-    <message>
-        <source>显示完整路径</source>
-        <translation type="vanished">顯示完整路徑</translation>
-    </message>
-</context>
-<context>
-    <name>PreviewPanel</name>
-    <message>
-        <source>（空文件）</source>
-        <translation type="vanished">（空檔案）</translation>
-    </message>
-    <message>
-        <source>预览</source>
-        <translation type="vanished">預覽</translation>
-    </message>
-    <message>
-        <source>关闭预览</source>
-        <translation type="vanished">關閉預覽</translation>
-    </message>
-    <message>
-        <source>未选择文件</source>
-        <translation type="vanished">未選擇檔案</translation>
-    </message>
-    <message>
-        <source>选中项目查看原位置</source>
-        <translation type="vanished">選取專案檢視原位置</translation>
-    </message>
-    <message>
-        <source>单击文件查看详情</source>
-        <translation type="vanished">按一下檔案檢視詳細資料</translation>
-    </message>
-    <message>
-        <source>类型</source>
-        <translation type="vanished">類型</translation>
-    </message>
-    <message>
-        <source>文件夹</source>
-        <translation type="vanished">資料夾</translation>
-    </message>
-    <message>
-        <source>文件</source>
-        <translation type="vanished">檔案</translation>
-    </message>
-    <message>
-        <source>大小</source>
-        <translation type="vanished">大小</translation>
-    </message>
-    <message>
-        <source>原位置</source>
-        <translation type="vanished">原位置</translation>
-    </message>
-    <message>
-        <source>删除时间</source>
-        <translation type="vanished">刪除時間</translation>
-    </message>
-    <message>
-        <source> 项</source>
-        <translation type="vanished"> 項</translation>
-    </message>
-    <message>
-        <source>多选时不展开内容预览</source>
-        <translation type="vanished">多選時不展開內容預覽</translation>
-    </message>
-    <message>
-        <source>无法生成缩略图</source>
-        <translation type="vanished">無法生成縮圖</translation>
-    </message>
-    <message>
-        <source>正在加载…</source>
-        <translation type="vanished">正在載入…</translation>
-    </message>
-    <message>
-        <source>仅显示前 64 KB</source>
-        <translation type="vanished">僅顯示前 64 KB</translation>
-    </message>
-    <message>
-        <source>读取中…</source>
-        <translation type="vanished">讀取中…</translation>
-    </message>
-    <message>
-        <source>空文件夹</source>
-        <translation type="vanished">空資料夾</translation>
-    </message>
-    <message>
-        <source>当前构建不支持媒体播放</source>
-        <translation type="vanished">當前構建不支援媒體播放</translation>
-    </message>
-    <message>
-        <source>修改时间</source>
-        <translation type="vanished">修改時間</translation>
-    </message>
-    <message>
-        <source>远程项目：可预览文本；缩略图和媒体信息仅支持本地文件。</source>
-        <translation type="vanished">遠端專案：可預覽文字；縮圖和媒體資訊僅支援本地檔案。</translation>
-    </message>
-    <message>
-        <source>打开文件夹</source>
-        <translation type="vanished">開啟資料夾</translation>
-    </message>
-    <message>
-        <source>远程文件</source>
-        <translation type="vanished">遠端檔案</translation>
-    </message>
-    <message>
-        <source>打开</source>
-        <translation type="vanished">開啟</translation>
-    </message>
-    <message>
-        <source>定位</source>
-        <translation type="vanished">定位</translation>
-    </message>
-    <message>
-        <source>全部属性</source>
-        <translation type="vanished">全部屬性</translation>
-    </message>
-    <message>
-        <source>创建时间</source>
-        <translation type="vanished">建立時間</translation>
-    </message>
-    <message>
-        <source>权限</source>
-        <translation type="vanished">權限</translation>
-    </message>
-    <message>
-        <source>所有者</source>
-        <translation type="vanished">擁有者</translation>
-    </message>
-    <message>
-        <source>正在计算…</source>
-        <translation type="vanished">正在計算…</translation>
-    </message>
-    <message>
-        <source>重新计算哈希</source>
-        <translation type="vanished">重新計算雜湊</translation>
-    </message>
-    <message>
-        <source>计算哈希</source>
-        <translation type="vanished">計算雜湊</translation>
-    </message>
-    <message>
-        <source>已选择 %1 项</source>
-        <translation type="vanished">已選取 %1 項</translation>
-    </message>
-    <message>
-        <source>文件合计 %1</source>
-        <translation type="vanished">檔案合計 %1</translation>
-    </message>
-    <message>
-        <source>没有共同标签</source>
-        <translation type="vanished">沒有共同標籤</translation>
-    </message>
-</context>
-<context>
     <name>PropertiesDialog</name>
     <message>
         <location filename="../PropertiesDialog.qml" line="83"/>
@@ -5796,25 +5610,6 @@
         <location filename="../PropertiesDialog.qml" line="482"/>
         <source>详细信息</source>
         <translation>詳細資訊</translation>
-    </message>
-</context>
-<context>
-    <name>SearchBar</name>
-    <message>
-        <source>搜索文件内容</source>
-        <translation type="vanished">搜尋檔案內容</translation>
-    </message>
-    <message>
-        <source>搜索名称</source>
-        <translation type="vanished">搜尋名稱</translation>
-    </message>
-    <message>
-        <source>搜索</source>
-        <translation type="vanished">搜尋</translation>
-    </message>
-    <message>
-        <source>清除搜索</source>
-        <translation type="vanished">清除搜尋</translation>
     </message>
 </context>
 <context>
@@ -9021,21 +8816,9 @@
         <translation>終端機</translation>
     </message>
     <message>
-        <source>，查看传输队列</source>
-        <translation type="vanished">，檢視傳輸佇列</translation>
-    </message>
-    <message>
         <location filename="../ShellWindow.qml" line="5835"/>
         <source>发现新版本 v</source>
         <translation>發現新版本 v</translation>
-    </message>
-    <message>
-        <source>%1 项传输</source>
-        <translation type="vanished">%1 項傳輸</translation>
-    </message>
-    <message>
-        <source>%1 项传输，%2%</source>
-        <translation type="vanished">%1 項傳輸，%2%</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="3877"/>
@@ -9136,10 +8919,6 @@
         <location filename="../ShellWindow.qml" line="2186"/>
         <source>显示隐藏文件</source>
         <translation>顯示隱藏檔案</translation>
-    </message>
-    <message>
-        <source>显示预览</source>
-        <translation type="vanished">顯示預覽</translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4091"/>
@@ -10314,17 +10093,6 @@
     </message>
 </context>
 <context>
-    <name>TabStrip</name>
-    <message>
-        <source>关闭标签页</source>
-        <translation type="vanished">關閉分頁</translation>
-    </message>
-    <message>
-        <source>新建标签页</source>
-        <translation type="vanished">新增分頁</translation>
-    </message>
-</context>
-<context>
     <name>TerminalPanel</name>
     <message>
         <location filename="../TerminalPanel.qml" line="124"/>
@@ -10436,33 +10204,6 @@
         <location filename="../TerminalPanel.qml"/>
         <source>拖放以插入路径</source>
         <translation>拖放以插入路徑</translation>
-    </message>
-</context>
-<context>
-    <name>TitleBar</name>
-    <message>
-        <source>关闭</source>
-        <translation type="vanished">關閉</translation>
-    </message>
-    <message>
-        <source>最小化</source>
-        <translation type="vanished">最小化</translation>
-    </message>
-    <message>
-        <source>退出全屏</source>
-        <translation type="vanished">退出全螢幕</translation>
-    </message>
-    <message>
-        <source>全屏</source>
-        <translation type="vanished">全螢幕</translation>
-    </message>
-    <message>
-        <source>最大化</source>
-        <translation type="vanished">最大化</translation>
-    </message>
-    <message>
-        <source>向下还原</source>
-        <translation type="vanished">向下還原</translation>
     </message>
 </context>
 <context>

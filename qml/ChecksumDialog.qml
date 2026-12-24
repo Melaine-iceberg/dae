@@ -378,119 +378,44 @@ FocusScope {
             Item { width: 1; height: 10 }
 
             // ---- Footer --------------------------------------------------
-            Row {
+            Item {
                 width: parent.width
                 height: Theme.controlLg
-                spacing: 8
 
-                Item {
-                    width: Math.max(0, parent.width - 240)
-                    height: 1
-                }
-
-                Rectangle {
-                    visible: root.mode === "verify" && root.rows.length > 0
-                    width: 96
-                    height: Theme.controlMd
+                Row {
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: copyRepMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
+                    spacing: 8
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("复制报告")
-                        color: root.textColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: copyRepMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("复制报告")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        visible: root.mode === "verify" && root.rows.length > 0
+                        size: "md"
+                        variant: "outlined"
+                        label: qsTr("复制报告")
                         onClicked: root.copyReport()
                     }
-                }
 
-                Rectangle {
-                    visible: root.mode === "generate" && root.lastGeneratedPath !== ""
-                    width: 88
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: verifyGenMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.accent
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("立即校验")
-                        color: root.accent
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: verifyGenMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("立即校验")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        visible: root.mode === "generate" && root.lastGeneratedPath !== ""
+                        size: "md"
+                        variant: "tonal"
+                        label: qsTr("立即校验")
                         onClicked: root.openVerify(root.lastGeneratedPath)
                     }
-                }
 
-                Rectangle {
-                    visible: root.mode === "generate"
-                    width: 96
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: ChecksumBridge.busy ? Theme.inset
-                        : (genMouse.containsMouse ? Theme.accentHover : root.accent)
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: ChecksumBridge.busy ? qsTr("生成中…") : qsTr("生成清单")
-                        color: ChecksumBridge.busy ? root.mutedColor : Theme.inkOnAccent
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: genMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("生成清单")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        visible: root.mode === "generate"
+                        size: "md"
+                        variant: "primary"
                         enabled: !ChecksumBridge.busy
+                        label: ChecksumBridge.busy ? qsTr("生成中…") : qsTr("生成清单")
                         onClicked: root.startGenerate()
                     }
-                }
 
-                Rectangle {
-                    width: 72
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: closeMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("关闭")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: closeMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "quiet"
+                        label: qsTr("关闭")
                         onClicked: root.close()
                     }
                 }

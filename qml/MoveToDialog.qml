@@ -367,63 +367,26 @@ FocusScope {
 
             Item { width: 1; height: 10 }
 
-            Row {
+            Item {
                 width: parent.width
                 height: Theme.controlLg
-                spacing: 8
 
-                Item {
-                    width: Math.max(0, parent.width - 76 - 84 - 16)
-                    height: 1
-                }
-
-                Rectangle {
-                    width: 76
-                    height: Theme.controlMd
+                Row {
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: cancelMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
+                    spacing: 8
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("取消")
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: cancelMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("取消")
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "quiet"
+                        label: qsTr("取消")
                         onClicked: root.close()
                     }
-                }
 
-                Rectangle {
-                    width: 84
-                    height: Theme.controlMd
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusSm
-                    color: moveMouse.containsMouse ? Theme.accentHover : Theme.accent
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.confirmLabel
-                        color: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: moveMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: root.confirmLabel
-                        anchors.fill: parent
-                        hoverEnabled: true
+                    M3Button {
+                        size: "md"
+                        variant: "primary"
+                        label: root.confirmLabel
                         onClicked: root.accept()
                     }
                 }

@@ -592,93 +592,42 @@ FocusScope {
 
                             // Inline actions: Locate / Trash / Permanent Delete
                             Row {
+                                id: spaceRowActions
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 4
 
-                                Rectangle {
-                                    width: 44
-                                    height: 22
-                                    radius: Theme.radiusSm
-                                    color: locMouse.containsMouse ? Theme.surface : "transparent"
-                                    border.width: 1
-                                    border.color: root.hairline
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: qsTr("打开")
-                                        color: root.textColor
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: locMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("打开 %1").arg(itemRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: root.navigateExplorerRequested(
-                                            itemRow.modelData.path,
-                                            itemRow.modelData.isDir
-                                        )
-                                    }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "outlined"
+                                    label: qsTr("打开")
+                                    Accessible.name: qsTr("打开 %1").arg(itemRow.modelData.name)
+                                    onClicked: root.navigateExplorerRequested(
+                                        itemRow.modelData.path,
+                                        itemRow.modelData.isDir
+                                    )
                                 }
 
-                                Rectangle {
-                                    width: 52
-                                    height: 22
-                                    radius: Theme.radiusSm
-                                    color: trashRowMouse.containsMouse ? Theme.hover : "transparent"
-                                    border.width: 1
-                                    border.color: root.hairline
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: qsTr("回收站")
-                                        color: Theme.warning
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: trashRowMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("移至回收站 %1").arg(itemRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: SpaceAnalyzerBridge.removeEntry(itemRow.modelData.path, false)
-                                    }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "outlined"
+                                    label: qsTr("回收站")
+                                    Accessible.name: qsTr("移至回收站 %1").arg(itemRow.modelData.name)
+                                    onClicked: SpaceAnalyzerBridge.removeEntry(itemRow.modelData.path, false)
                                 }
 
-                                Rectangle {
-                                    width: itemRow.confirmingPerm ? 58 : 42
-                                    height: 22
-                                    radius: Theme.radiusSm
-                                    color: itemRow.confirmingPerm ? Theme.danger
-                                        : (permMouse.containsMouse ? Theme.hover : "transparent")
-                                    border.width: 1
-                                    border.color: Theme.danger
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: itemRow.confirmingPerm ? qsTr("确认删除") : qsTr("删除")
-                                        color: itemRow.confirmingPerm ? Theme.inkOnAccent : Theme.danger
-                                        font.pixelSize: Theme.typeMicro
-                                    }
-
-                                    MouseArea {
-                                        id: permMouse
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: itemRow.confirmingPerm
-                                            ? qsTr("确认彻底删除 %1").arg(itemRow.modelData.name)
-                                            : qsTr("彻底删除 %1").arg(itemRow.modelData.name)
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            if (itemRow.confirmingPerm) {
-                                                root.confirmingDeletePath = ""
-                                                SpaceAnalyzerBridge.removeEntry(itemRow.modelData.path, true)
-                                            } else {
-                                                root.confirmingDeletePath = itemRow.modelData.path
-                                            }
+                                M3Button {
+                                    size: "sm"
+                                    variant: "danger"
+                                    label: itemRow.confirmingPerm ? qsTr("确认删除") : qsTr("删除")
+                                    Accessible.name: itemRow.confirmingPerm
+                                        ? qsTr("确认彻底删除 %1").arg(itemRow.modelData.name)
+                                        : qsTr("彻底删除 %1").arg(itemRow.modelData.name)
+                                    onClicked: {
+                                        if (itemRow.confirmingPerm) {
+                                            root.confirmingDeletePath = ""
+                                            SpaceAnalyzerBridge.removeEntry(itemRow.modelData.path, true)
+                                        } else {
+                                            root.confirmingDeletePath = itemRow.modelData.path
                                         }
                                     }
                                 }
@@ -690,7 +639,7 @@ FocusScope {
                             Accessible.role: Accessible.Button
                             Accessible.name: itemRow.modelData.name
                             anchors.fill: parent
-                            anchors.rightMargin: 164
+                            anchors.rightMargin: spaceRowActions.width + 16
                             hoverEnabled: true
                             onClicked: {
                                 root.selectedPath = itemRow.modelData.path
@@ -715,31 +664,13 @@ FocusScope {
                 width: parent.width
                 height: Theme.controlMd
 
-                Rectangle {
+                M3Button {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 78
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: closeFooterMouse.containsMouse ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: root.hairline
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("关闭")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: closeFooterMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("关闭")
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.close()
-                    }
+                    size: "md"
+                    variant: "quiet"
+                    label: qsTr("关闭")
+                    onClicked: root.close()
                 }
             }
         }
