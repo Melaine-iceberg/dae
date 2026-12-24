@@ -4352,7 +4352,7 @@ Item {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.model !== null
-                        ? qsTr("%1 项").arg(root.model.loaded)
+                        ? qsTr("%n 项", "", root.model.loaded)
                         : ""
                     color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro

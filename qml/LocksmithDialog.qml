@@ -288,16 +288,16 @@ Dialog {
                 .arg(String(root.holders[0].name))
         }
         return root.operationMode
-            ? qsTr("以下 %1 个进程正在使用目标项目：").arg(root.holders.length)
-            : qsTr("发现 %1 个正在占用这些项目的进程：").arg(root.holders.length)
+            ? qsTr("以下 %n 个进程正在使用目标项目：", "", root.holders.length)
+            : qsTr("发现 %n 个正在占用这些项目的进程：", "", root.holders.length)
     }
 
     readonly property string scanHint: {
         if (root.loading || root.scanned <= 0)
             return ""
-        let text = qsTr("已检查 %1 个文件").arg(root.scanned)
+        let text = qsTr("已检查 %n 个文件", "", root.scanned)
         if (root.truncated)
-            text += qsTr("；目录过大，仅检查了前 %1 个文件").arg(root.scanned)
+            text += qsTr("；目录过大，仅检查了前 %n 个文件", "", root.scanned)
         return text
     }
 

@@ -961,10 +961,12 @@
         <source>搜索文件…</source>
         <translation>Dateien suchen…</translation>
     </message>
-    <message>
-        <location filename="../CommandPalette.qml" line="1012"/>
-        <source>%1 个结果</source>
-        <translation>%1 Ergebnisse</translation>
+    <message numerus="yes">
+        <source>%n 个结果</source>
+        <translation>
+            <numerusform>%n Ergebnis</numerusform>
+            <numerusform>%n Ergebnisse</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../CommandPalette.qml" line="1002"/>
@@ -1356,10 +1358,12 @@
         <source>没有匹配内容</source>
         <translation>Keine Inhaltsübereinstimmungen</translation>
     </message>
-    <message>
-        <location filename="../ContentResults.qml" line="121"/>
-        <source>%1 行</source>
-        <translation>Zeile %1</translation>
+    <message numerus="yes">
+        <source>%n 行</source>
+        <translation>
+            <numerusform>Zeile %n</numerusform>
+            <numerusform>Zeile %n</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ContentResults.qml" line="171"/>
@@ -1735,10 +1739,12 @@
         <source>已将选中的重复文件移入回收站（支持撤销）</source>
         <translation>Ausgewählte Duplikate in den Papierkorb verschoben (rückgängig machbar)</translation>
     </message>
-    <message>
-        <location filename="../DuplicateFinderDialog.qml"/>
-        <source>阶段 1/3：按大小分组扫描中（已扫描 %1 个文件）…</source>
-        <translation>Stufe 1/3: Dateien werden nach Größe gruppiert (%1 gescannt)…</translation>
+    <message numerus="yes">
+        <source>阶段 1/3：按大小分组扫描中（已扫描 %n 个文件）…</source>
+        <translation>
+            <numerusform>Schritt 1/3: Nach Größe gruppieren (%n Datei gescannt)…</numerusform>
+            <numerusform>Schritt 1/3: Nach Größe gruppieren (%n Dateien gescannt)…</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../DuplicateFinderDialog.qml"/>
@@ -2171,10 +2177,12 @@
         <source>展开文件夹 %1</source>
         <translation>Ordner %1 ausklappen</translation>
     </message>
-    <message>
-        <location filename="../FileList.qml" line="3896"/>
-        <source>%1 项</source>
-        <translation>%1 Elemente</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <source>Alt+左右方向键调整列宽</source>
@@ -2684,14 +2692,12 @@
         <source>项数</source>
         <translation>Elemente</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml" line="461"/>
-        <location filename="../Inspector.qml" line="563"/>
-        <location filename="../Inspector.qml" line="639"/>
-        <location filename="../Inspector.qml" line="640"/>
-        <location filename="../Inspector.qml" line="993"/>
-        <source>%1 项</source>
-        <translation>%1 Elemente</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml" line="468"/>
@@ -2768,10 +2774,12 @@
         <source>删除时间</source>
         <translation>Gelöscht</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml" line="648"/>
-        <source>已选 %1 项</source>
-        <translation>%1 ausgewählt</translation>
+    <message numerus="yes">
+        <source>已选 %n 项</source>
+        <translation>
+            <numerusform>%n Element ausgewählt</numerusform>
+            <numerusform>%n Elemente ausgewählt</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml" line="692"/>
@@ -2909,15 +2917,19 @@
         <source>空压缩包</source>
         <translation>Leeres Archiv</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml"/>
-        <source>%1 个文件夹</source>
-        <translation>%1 Ordner</translation>
+    <message numerus="yes">
+        <source>%n 个文件夹</source>
+        <translation>
+            <numerusform>%n Ordner</numerusform>
+            <numerusform>%n Ordner</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml"/>
-        <source>%1 个文件</source>
-        <translation>%1 Dateien</translation>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>%n Datei</numerusform>
+            <numerusform>%n Dateien</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml"/>
@@ -4996,11 +5008,12 @@
         <source>视频</source>
         <translation>Videos</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="347"/>
-        <location filename="../OverviewView.qml" line="594"/>
-        <source>%1 项</source>
-        <translation>%1 Elemente</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="353"/>
@@ -5012,10 +5025,12 @@
         <source>未跟踪</source>
         <translation>Nicht verfolgt</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="358"/>
-        <source>%1 项变更</source>
-        <translation>%1 Änderungen</translation>
+    <message numerus="yes">
+        <source>%n 项变更</source>
+        <translation>
+            <numerusform>%n Änderung</numerusform>
+            <numerusform>%n Änderungen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="364"/>
@@ -5027,10 +5042,12 @@
         <source>昨天</source>
         <translation>Gestern</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="369"/>
-        <source>%1 天前</source>
-        <translation>vor %1 Tagen</translation>
+    <message numerus="yes">
+        <source>%n 天前</source>
+        <translation>
+            <numerusform>vor %n Tag</numerusform>
+            <numerusform>vor %n Tagen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="413"/>
@@ -5614,10 +5631,12 @@
 </context>
 <context>
     <name>SearchFilterBar</name>
-    <message>
-        <location filename="../SearchFilterBar.qml" line="325"/>
-        <source>%1 项匹配</source>
-        <translation>%1 Treffer</translation>
+    <message numerus="yes">
+        <source>%n 项匹配</source>
+        <translation>
+            <numerusform>%n Treffer</numerusform>
+            <numerusform>%n Treffer</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../SearchFilterBar.qml" line="65"/>
@@ -7944,10 +7963,12 @@
         <source>暂存篮</source>
         <translation>Ablage</translation>
     </message>
-    <message>
-        <location filename="../ShelfPanel.qml"/>
-        <source>暂存篮，已收录 %1 项</source>
-        <translation>Ablage, %1 Element(e) gesammelt</translation>
+    <message numerus="yes">
+        <source>暂存篮，已收录 %n 项</source>
+        <translation>
+            <numerusform>Ablage, %n Element</numerusform>
+            <numerusform>Ablage, %n Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShelfPanel.qml"/>
@@ -7969,10 +7990,12 @@
         <source>暂存项 %1</source>
         <translation>Ablageelement %1</translation>
     </message>
-    <message>
-        <location filename="../ShelfPanel.qml"/>
-        <source>从暂存篮拖出 %1 项</source>
-        <translation>%1 Element(e) aus der Ablage ziehen</translation>
+    <message numerus="yes">
+        <source>从暂存篮拖出 %n 项</source>
+        <translation>
+            <numerusform>%n Element aus der Ablage ziehen</numerusform>
+            <numerusform>%n Elemente aus der Ablage ziehen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShelfPanel.qml"/>
@@ -8021,21 +8044,26 @@
         <source>%1 项 · %2</source>
         <translation>%1 Elemente · %2</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="279"/>
-        <location filename="../ShellWindow.qml" line="282"/>
-        <source>%1 项</source>
-        <translation>%1 Elemente</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="285"/>
-        <source>%1 项结果</source>
-        <translation>%1 Ergebnisse</translation>
+    <message numerus="yes">
+        <source>%n 项结果</source>
+        <translation>
+            <numerusform>%n Ergebnis</numerusform>
+            <numerusform>%n Ergebnisse</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="289"/>
-        <source>%1 项变更</source>
-        <translation>%1 Änderungen</translation>
+    <message numerus="yes">
+        <source>%n 项变更</source>
+        <translation>
+            <numerusform>%n Änderung</numerusform>
+            <numerusform>%n Änderungen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="292"/>
@@ -8876,24 +8904,24 @@
         <source>大小</source>
         <translation>Größe</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="2092"/>
-        <location filename="../ShellWindow.qml" line="2939"/>
-        <location filename="../ShellWindow.qml" line="3216"/>
-        <location filename="../ShellWindow.qml" line="4286"/>
-        <source>已将 %1 项移到回收站</source>
-        <translation>%1 Elemente in den Papierkorb verschoben</translation>
+    <message numerus="yes">
+        <source>已将 %n 项移到回收站</source>
+        <translation>
+            <numerusform>%n Element in den Papierkorb verschoben</numerusform>
+            <numerusform>%n Elemente in den Papierkorb verschoben</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="286"/>
         <source>已截断</source>
         <translation>Gekürzt</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="4752"/>
-        <location filename="../ShellWindow.qml" line="4770"/>
-        <source>已选 %1 项</source>
-        <translation>%1 ausgewählt</translation>
+    <message numerus="yes">
+        <source>已选 %n 项</source>
+        <translation>
+            <numerusform>%n Element ausgewählt</numerusform>
+            <numerusform>%n Elemente ausgewählt</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="2197"/>
@@ -9228,10 +9256,12 @@
         <source>剪贴板</source>
         <translation>Zwischenablage</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="4868"/>
-        <source>状态中心，%1 项失败</source>
-        <translation>Statuscenter, %1 fehlgeschlagen</translation>
+    <message numerus="yes">
+        <source>状态中心，%n 项失败</source>
+        <translation>
+            <numerusform>Statuscenter, %n Fehler</numerusform>
+            <numerusform>Statuscenter, %n Fehler</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4869"/>
@@ -9298,20 +9328,26 @@
         <source>无法读取设置</source>
         <translation>Einstellungen konnten nicht gelesen werden</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>%1 个文件</source>
-        <translation>%1 Dateien</translation>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>%n Datei</numerusform>
+            <numerusform>%n Dateien</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>%1 个文件夹</source>
-        <translation>%1 Ordner</translation>
+    <message numerus="yes">
+        <source>%n 个文件夹</source>
+        <translation>
+            <numerusform>%n Ordner</numerusform>
+            <numerusform>%n Ordner</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>剪贴板 %1 项，点击清空</source>
-        <translation>%1 Elemente in der Zwischenablage, zum Leeren klicken</translation>
+    <message numerus="yes">
+        <source>剪贴板 %n 项，点击清空</source>
+        <translation>
+            <numerusform>Zwischenablage: %n Element, klicken zum Leeren</numerusform>
+            <numerusform>Zwischenablage: %n Elemente, klicken zum Leeren</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml"/>
@@ -9468,10 +9504,12 @@
         <source>移到回收站？</source>
         <translation>In den Papierkorb verschieben?</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>确定要将选中的 %1 个项目移到回收站吗？</source>
-        <translation>Ausgewählte %1 Element(e) in den Papierkorb verschieben?</translation>
+    <message numerus="yes">
+        <source>确定要将选中的 %n 个项目移到回收站吗？</source>
+        <translation>
+            <numerusform>Das ausgewählte %n Element in den Papierkorb verschieben?</numerusform>
+            <numerusform>Die ausgewählten %n Elemente in den Papierkorb verschieben?</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml"/>
@@ -9723,10 +9761,12 @@
         <source>当前目录在此同步方向上没有需要复制的差异</source>
         <translation>Für diese Synchronisierungsrichtung müssen keine abweichenden Einträge kopiert werden</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>已提交 %1 个同步复制任务</source>
-        <translation>%1 Synchronisierungskopieraufgabe(n) eingereiht</translation>
+    <message numerus="yes">
+        <source>已提交 %n 个同步复制任务</source>
+        <translation>
+            <numerusform>%n Synchronisierungs-Kopierauftrag eingereiht</numerusform>
+            <numerusform>%n Synchronisierungs-Kopieraufträge eingereiht</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="347"/>
@@ -9870,11 +9910,12 @@
         <source>展开</source>
         <translation>Ausklappen</translation>
     </message>
-    <message>
-        <location filename="../Sidebar.qml" line="189"/>
-        <location filename="../Sidebar.qml" line="1379"/>
-        <source>%1 项</source>
-        <translation>%1 Elemente</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Sidebar.qml" line="58"/>
@@ -9886,10 +9927,12 @@
         <source>废纸篓</source>
         <translation>Papierkorb</translation>
     </message>
-    <message>
-        <location filename="../Sidebar.qml" line="192"/>
-        <source>已隐藏 %1 项</source>
-        <translation>%1 ausgeblendet</translation>
+    <message numerus="yes">
+        <source>已隐藏 %n 项</source>
+        <translation>
+            <numerusform>%n ausgeblendetes Element</numerusform>
+            <numerusform>%n ausgeblendete Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Sidebar.qml" line="413"/>
@@ -10195,10 +10238,12 @@
         <source>隐藏终端</source>
         <translation>Terminal ausblenden</translation>
     </message>
-    <message>
-        <location filename="../TerminalPanel.qml"/>
-        <source>拖放以插入 %1 个路径</source>
-        <translation>Zum Einfügen von %1 Pfaden ablegen</translation>
+    <message numerus="yes">
+        <source>拖放以插入 %n 个路径</source>
+        <translation>
+            <numerusform>Ablegen, um %n Pfad einzufügen</numerusform>
+            <numerusform>Ablegen, um %n Pfade einzufügen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TerminalPanel.qml"/>
@@ -10312,10 +10357,12 @@
         <source>%1 项传输</source>
         <translation>%1 Übertragung</translation>
     </message>
-    <message>
-        <location filename="../TransferChip.qml"/>
-        <source>%1 个传输</source>
-        <translation>%1 Übertragungen</translation>
+    <message numerus="yes">
+        <source>%n 个传输</source>
+        <translation>
+            <numerusform>%n Übertragung</numerusform>
+            <numerusform>%n Übertragungen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TransferChip.qml"/>
@@ -10330,6 +10377,20 @@
     <message>
         <source>查看传输队列</source>
         <translation>Übertragungswarteschlange anzeigen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个传输准备中，查看传输队列</source>
+        <translation>
+            <numerusform>%n Übertragung wird vorbereitet, Warteschlange anzeigen</numerusform>
+            <numerusform>%n Übertragungen werden vorbereitet, Warteschlange anzeigen</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个传输 · 已暂停</source>
+        <translation>
+            <numerusform>%n Übertragung · Pausiert</numerusform>
+            <numerusform>%n Übertragungen · Pausiert</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -10359,10 +10420,12 @@
         <source>第 %1 / %2 个冲突</source>
         <translation>Konflikt %1 von %2</translation>
     </message>
-    <message>
-        <location filename="../TransferConflictDialog.qml" line="128"/>
-        <source>回答后还有 %1 个传输等待确认</source>
-        <translation>%1 weitere Übertragung(en) warten auf Ihre Antwort</translation>
+    <message numerus="yes">
+        <source>回答后还有 %n 个传输等待确认</source>
+        <translation>
+            <numerusform>Danach wartet noch %n Übertragung</numerusform>
+            <numerusform>Danach warten noch %n Übertragungen</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TransferConflictDialog.qml" line="126"/>
@@ -10756,15 +10819,19 @@
         <source>%1 个占用进程</source>
         <translation>Verwendende Prozesse: %1</translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>已检查 %1 个文件</source>
-        <translation>Geprüfte Dateien: %1</translation>
+    <message numerus="yes">
+        <source>已检查 %n 个文件</source>
+        <translation>
+            <numerusform>%n Datei geprüft</numerusform>
+            <numerusform>%n Dateien geprüft</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>；目录过大，仅检查了前 %1 个文件</source>
-        <translation>; der Ordner ist groß – nur die ersten %1 Dateien wurden geprüft</translation>
+    <message numerus="yes">
+        <source>；目录过大，仅检查了前 %n 个文件</source>
+        <translation>
+            <numerusform>; Ordner ist groß, nur die erste %n Datei wurde geprüft</numerusform>
+            <numerusform>; Ordner ist groß, nur die ersten %n Dateien wurden geprüft</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../LocksmithDialog.qml"/>
@@ -10886,15 +10953,19 @@
         <source>“%1”正在使用此项目，关闭或结束该进程后即可继续。</source>
         <translation>„%1“ verwendet dieses Element. Schließen oder beenden Sie den Prozess, um fortzufahren.</translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>以下 %1 个进程正在使用目标项目：</source>
-        <translation>%1 Prozesse verwenden die Zielelemente:</translation>
+    <message numerus="yes">
+        <source>以下 %n 个进程正在使用目标项目：</source>
+        <translation>
+            <numerusform>Folgender %n Prozess verwendet die Zielelemente:</numerusform>
+            <numerusform>Folgende %n Prozesse verwenden die Zielelemente:</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>发现 %1 个正在占用这些项目的进程：</source>
-        <translation>%1 Prozesse verwenden diese Elemente:</translation>
+    <message numerus="yes">
+        <source>发现 %n 个正在占用这些项目的进程：</source>
+        <translation>
+            <numerusform>%n Prozess belegt diese Elemente:</numerusform>
+            <numerusform>%n Prozesse belegen diese Elemente:</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../LocksmithDialog.qml"/>
@@ -11047,10 +11118,12 @@
         <source>正在统计目录树容量并计算树状图…</source>
         <translation>Verzeichnisbaumgrößen werden gescannt und Baumkarte wird aufgebaut…</translation>
     </message>
-    <message>
-        <location filename="../SpaceAnalyzerDialog.qml"/>
-        <source>其他 %1 项</source>
-        <translation>%1 weitere Elemente</translation>
+    <message numerus="yes">
+        <source>其他 %n 项</source>
+        <translation>
+            <numerusform>%n weiteres Element</numerusform>
+            <numerusform>%n weitere Elemente</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../SpaceAnalyzerDialog.qml"/>
@@ -11165,20 +11238,24 @@
         <source>重命名工作区</source>
         <translation>Arbeitsbereich umbenennen</translation>
     </message>
-    <message>
-        <location filename="../WorkspaceManagerDialog.qml"/>
-        <source>%1 个标签页</source>
-        <translation>%1 Tabs</translation>
+    <message numerus="yes">
+        <source>%n 个标签页</source>
+        <translation>
+            <numerusform>%n Tab</numerusform>
+            <numerusform>%n Tabs</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../WorkspaceManagerDialog.qml"/>
         <source> · 双栏</source>
         <translation> · Geteilt</translation>
     </message>
-    <message>
-        <location filename="../WorkspaceManagerDialog.qml"/>
-        <source> · %1 个锁定根</source>
-        <translation> · %1 gesperrt</translation>
+    <message numerus="yes">
+        <source> · %n 个锁定根</source>
+        <translation>
+            <numerusform> · %n gesperrter Stamm</numerusform>
+            <numerusform> · %n gesperrte Stämme</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../WorkspaceManagerDialog.qml"/>
@@ -11264,9 +11341,12 @@
         <source>压缩</source>
         <translation>Komprimieren</translation>
     </message>
-    <message>
-        <source>取消选择（已选 %1 项）</source>
-        <translation>Auswahl aufheben (%1 ausgewählt)</translation>
+    <message numerus="yes">
+        <source>取消选择（已选 %n 项）</source>
+        <translation>
+            <numerusform>Auswahl aufheben (%n Element ausgewählt)</numerusform>
+            <numerusform>Auswahl aufheben (%n Elemente ausgewählt)</numerusform>
+        </translation>
     </message>
     <message>
         <source>复制</source>
@@ -11363,6 +11443,87 @@
     <message>
         <source>数值</source>
         <translation>Wert</translation>
+    </message>
+</context>
+<context>
+    <name>TaskProgressCard</name>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n Element</numerusform>
+            <numerusform>%n Elemente</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>查看其余 %n 个任务</source>
+        <translation>
+            <numerusform>%n weitere Aufgabe anzeigen</numerusform>
+            <numerusform>%n weitere Aufgaben anzeigen</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>还有 %n 个任务 · 查看队列</source>
+        <translation>
+            <numerusform>%n weitere Aufgabe · Warteschlange</numerusform>
+            <numerusform>%n weitere Aufgaben · Warteschlange</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>SettingsRow</name>
+    <message>
+        <source>恢复%1的默认值</source>
+        <translation>Standard für %1 wiederherstellen</translation>
+    </message>
+    <message>
+        <source>恢复默认</source>
+        <translation>Standard wiederherstellen</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsLogsPage</name>
+    <message>
+        <source>崩溃转储</source>
+        <translation>Absturzabbilder</translation>
+    </message>
+    <message>
+        <source>打开崩溃转储目录</source>
+        <translation>Absturzabbild-Ordner öffnen</translation>
+    </message>
+    <message>
+        <source>打开日志目录</source>
+        <translation>Protokollverzeichnis öffnen</translation>
+    </message>
+    <message>
+        <source>日志</source>
+        <translation>Protokolle</translation>
+    </message>
+    <message>
+        <source>日志目录</source>
+        <translation>Protokollverzeichnis</translation>
+    </message>
+    <message>
+        <source>诊断文件</source>
+        <translation>Diagnosedateien</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsShortcutsPage</name>
+    <message>
+        <source>全部恢复默认</source>
+        <translation>Alle zurücksetzen</translation>
+    </message>
+    <message>
+        <source>快捷键</source>
+        <translation>Kurzbefehle</translation>
+    </message>
+    <message>
+        <source>恢复默认快捷键</source>
+        <translation>Kurzbefehle auf Standard zurücksetzen</translation>
+    </message>
+    <message>
+        <source>设置快捷键：%1</source>
+        <translation>Kurzbefehl festlegen: %1</translation>
     </message>
 </context>
 </TS>

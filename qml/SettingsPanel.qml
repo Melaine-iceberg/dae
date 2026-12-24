@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Shapes
-import QtQml.Models
 import Qt.labs.synchronizer
 import dae 1.0
 import "Localize.js" as Localize
@@ -724,394 +723,12 @@ FocusScope {
     // being recorded that handler is disabled and the capture layer cancels
     // instead of closing the whole panel.
 
-    /// Material 2026 Wrapped segmented group. A section is no longer one
-    /// plate with hairlines between its rows: every visible child sits on its
-    /// own tonal segment, neighbours 2 dp apart, the group's outer corners
-    /// generous (`radiusSegOuter`) and the joins tight (`radiusSegInner`) —
-    /// the segmented list M3's 2026 list update recommends for settings.
-    ///
-    /// The tiles are painted here, behind the content column, so rows and
-    /// blocks stay plain items and a hidden child (a Linux-only row) simply
-    /// drops out of the run, re-rounding its neighbours. A child whose
-    /// `segmentJoin` is true shares the previous child's tile — a label row
-    /// and the chip flow under it read as one segment.
-    component SettingsCard: Item {
-        id: card
-
-        default property alias content: cardColumn.data
-
-        width: parent ? parent.width : 0
-        height: cardColumn.implicitHeight
-
-        // The children are typed `Item`; the two optional segment hints are
-        // declared by SettingsRow and SettingsBlock only.
-        // qmllint disable missing-property
-        readonly property var segments: {
-            const out = []
-            const kids = cardColumn.children
-            for (let index = 0; index < kids.length; index += 1) {
-                const kid = kids[index]
-                if (!kid.visible || kid.height <= 0)
-                    continue
-                if (kid.segmentJoin === true && out.length > 0) {
-                    const previous = out[out.length - 1]
-                    previous.h = kid.y + kid.height - previous.y
-                    continue
-                }
-                out.push({
-                    y: kid.y,
-                    h: kid.height,
-                    row: kid.isSettingsRow === true ? kid : null
-                })
-            }
-            return out
-        }
-        // qmllint enable missing-property
-
-        Repeater {
-            model: card.segments
-
-            delegate: Rectangle {
-                id: tile
-
-                required property var modelData
-                required property int index
-
-                readonly property real topCorner: tile.index === 0
-                    ? Theme.radiusSegOuter : Theme.radiusSegInner
-                readonly property real bottomCorner: tile.index === card.segments.length - 1
-                    ? Theme.radiusSegOuter : Theme.radiusSegInner
-                // qmllint disable missing-property
-                readonly property bool hovered: tile.modelData.row !== null
-                    && tile.modelData.row.hovered === true
-                // qmllint enable missing-property
-
-                y: tile.modelData.y
-                width: card.width
-                height: tile.modelData.h
-                topLeftRadius: tile.topCorner
-                topRightRadius: tile.topCorner
-                bottomLeftRadius: tile.bottomCorner
-                bottomRightRadius: tile.bottomCorner
-                color: Theme.raised
-
-                /// The M3 hover state layer, on the segment rather than a
-                /// smaller plate inside it: the whole row is the target.
-                Rectangle {
-                    anchors.fill: parent
-                    topLeftRadius: tile.topCorner
-                    topRightRadius: tile.topCorner
-                    bottomLeftRadius: tile.bottomCorner
-                    bottomRightRadius: tile.bottomCorner
-                    color: Theme.hover
-                    opacity: tile.hovered ? 1 : 0
-
-                    Behavior on opacity {
-                        enabled: Theme.motion
-                        NumberAnimation {
-                            duration: Theme.motionFast
-                            easing.type: Theme.motionEaseEffects
-                        }
-                    }
-                }
-            }
-        }
-
-        Column {
-            id: cardColumn
-            x: 16
-            width: card.width - 32
-            spacing: 2
-        }
-    }
-
-    /// A free-form segment for content that is not a key/value row: a chip
-    /// flow, a status block, a pair of buttons. It only adds the segment's
-    /// vertical padding; `segmentJoin` folds it into the row above.
-    component SettingsBlock: Column {
-        property bool segmentJoin: false
-
-        width: parent ? parent.width : 0
-        topPadding: segmentJoin ? 0 : 16
-        bottomPadding: 16
-        spacing: 12
-    }
-
-    /// The page's hero: a tonal shape badge carrying the destination's mark
-    /// beside a headline. The badge springs in each time the page is shown,
-    /// the one piece of expressive motion a settings page can afford.
-    component PageHeader: Item {
-        id: header
-
-        property string title: ""
-        property string glyph: ""
-        default property alias trailing: trailingHost.data
-
-        width: parent ? parent.width : 0
-        height: 84
-
-        onVisibleChanged: {
-            if (header.visible && Theme.motion)
-                badgeEntrance.restart()
-        }
-
-        Rectangle {
-            id: badge
-
-            x: 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: 48
-            height: 48
-            radius: Theme.radiusControl
-            color: Theme.primaryContainer
-
-            Glyph {
-                anchors.centerIn: parent
-                width: 24
-                height: 24
-                kind: header.glyph
-                tint: Theme.inkOnPrimaryContainer
-            }
-
-            SequentialAnimation {
-                id: badgeEntrance
-
-                ParallelAnimation {
-                    PropertyAction { target: badge; property: "scale"; value: 0.92 }
-                    PropertyAction { target: badge; property: "opacity"; value: 0.6 }
-                }
-                ParallelAnimation {
-                    NumberAnimation {
-                        target: badge
-                        property: "scale"
-                        to: 1
-                        duration: Theme.motionFast
-                        easing.type: Theme.motionEaseEffects
-                    }
-                    NumberAnimation {
-                        target: badge
-                        property: "opacity"
-                        to: 1
-                        duration: Theme.motionFast
-                        easing.type: Theme.motionEaseEffects
-                    }
-                }
-            }
-        }
-
-        Text {
-            anchors.left: badge.right
-            anchors.leftMargin: 16
-            anchors.right: trailingHost.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            text: header.title
-            color: root.textColor
-            font.pixelSize: Theme.typeHeadlineSmall
-            font.weight: Font.Medium
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            Accessible.role: Accessible.Heading
-            Accessible.name: header.title
-        }
-
-        Item {
-            id: trailingHost
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: childrenRect.width
-            height: childrenRect.height
-        }
-    }
-
-    /// A section label above a segmented group: primary-tinted, inset to the
-    /// segment's content edge, and the only space between two groups.
-    component SectionHeader: Item {
-        property alias text: sectionLabel.text
-
-        width: parent ? parent.width : 0
-        height: 44
-
-        Text {
-            id: sectionLabel
-            x: 16
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 10
-            color: Theme.readableInk(Theme.inset, Theme.accent)
-            font.pixelSize: Theme.typeRow
-            font.weight: Theme.weightEmphasis
-            textFormat: Text.PlainText
-            Accessible.role: Accessible.Heading
-            Accessible.name: text
-        }
-    }
-
-    /// §11.7: settings is a page, and every key-value row carries the control
-    /// on the right and a per-row default beside it.
-    component SettingsRow: Item {
-        id: setting
-
-        property string label
-        property string description
-        property bool showReset: true
-        default property alias control: controlHost.data
-        signal reset()
-
-        /// Read by SettingsCard: a row's segment carries the hover layer.
-        readonly property bool isSettingsRow: true
-        readonly property bool segmentJoin: false
-        readonly property bool hovered: rowHover.hovered
-
-        width: parent ? parent.width : 0
-        /// Each row is its own segment now, so it gets the breathing room a
-        /// divider used to fake: 52 dp for a single line, 64 with a note.
-        /// Still well short of the 56–88 dp touch rows; this is a desktop.
-        height: Math.max(setting.description !== "" ? 64 : 52,
-                         controlHost.height + 20)
-
-        HoverHandler {
-            id: rowHover
-        }
-
-        Column {
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(80, controlHost.x - 16)
-            spacing: 2
-
-            Text {
-                width: parent.width
-                text: setting.label
-                color: root.textColor
-                font.pixelSize: Theme.typeBody
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-            }
-
-            Text {
-                visible: setting.description !== ""
-                width: parent.width
-                text: setting.description
-                color: Theme.inkOnSurfaceVariant
-                font.pixelSize: Theme.typeCaption
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-            }
-        }
-
-        Item {
-            id: controlHost
-            anchors.right: setting.showReset ? resetButton.left : parent.right
-            anchors.rightMargin: setting.showReset ? 8 : 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: childrenRect.width
-            height: childrenRect.height
-        }
-
-        /// §6.2: keyboard focus anywhere inside the row shows the reset, not
-        /// only focus on the mark itself. `activeFocus` does not climb to an
-        /// ancestor, so the row asks its own subtree; the reads inside the walk
-        /// are what make the binding below re-evaluate when focus moves.
-        function subtreeFocused(item: var): bool {
-            if (item === null || item === undefined)
-                return false
-            if (item.activeFocus === true)
-                return true
-            const kids = item.children
-            if (kids === undefined)
-                return false
-            for (let index = 0; index < kids.length; index += 1) {
-                if (setting.subtreeFocused(kids[index]))
-                    return true
-            }
-            return false
-        }
-
-        readonly property bool rowFocused: setting.subtreeFocused(setting)
-
-        /// The reset is a hint, not a column of its own: a 28 dp undo mark
-        /// that fades in on hover or focus. Fourteen "恢复默认" labels stacked
-        /// at the right edge turned the page into a wall of grey text and
-        /// pushed every control 80 dp away from the edge it belonged to.
-        Rectangle {
-            id: resetButton
-            visible: setting.showReset
-            anchors.right: parent.right
-            anchors.rightMargin: 4
-            anchors.verticalCenter: parent.verticalCenter
-            width: 28
-            height: 28
-            radius: Theme.radiusFull
-            color: resetMouse.containsMouse ? Theme.hover : "transparent"
-            opacity: rowHover.hovered || resetMouse.containsMouse
-                || resetButton.activeFocus || setting.rowFocused ? 1 : 0
-            Behavior on opacity {
-                enabled: Theme.motion
-                NumberAnimation {
-                    duration: Theme.motionFast
-                    easing.type: Easing.OutCubic
-                }
-            }
-
-            activeFocusOnTab: true
-            Keys.onReturnPressed: setting.reset()
-            Keys.onSpacePressed: setting.reset()
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: -2
-                radius: Theme.radiusFull
-                color: "transparent"
-                border.width: 2
-                border.color: Theme.accent
-                visible: resetButton.activeFocus
-            }
-
-            Glyph {
-                anchors.centerIn: parent
-                width: 14
-                height: 14
-                kind: "undo"
-                tint: resetMouse.containsMouse ? root.textColor : root.mutedColor
-            }
-
-            ToolTip {
-                text: qsTr("恢复默认")
-            }
-
-            MouseArea {
-                id: resetMouse
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("恢复%1的默认值").arg(setting.label)
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: setting.reset()
-            }
-        }
-
-        /// §6.2: the reset's second entrance. Hover and focus show the mark;
-        /// a right click anywhere on the row opens the same action, so the
-        /// secondary operation is never reachable by hover alone.
-        MouseArea {
-            id: rowContextMouse
-            anchors.fill: parent
-            z: -1
-            acceptedButtons: Qt.RightButton
-            /// The row's own control and the reset button carry the keyboard
-            /// path; this surface is the pointer's way to the same action.
-            Accessible.ignored: true
-            onPressed: function (mouse) {
-                mouse.accepted = true
-                if (!setting.showReset)
-                    return
-                rowMenu.resetTarget = setting
-                const point = rowContextMouse.mapToItem(rowMenu, mouse.x, mouse.y)
-                rowMenu.openAt(point.x, point.y, [
-                    { id: "reset", label: qsTr("恢复默认值"), glyph: "undo" }
-                ])
-            }
-        }
+    function openRowResetMenu(rowItem: var, sourceItem: var, localX: real, localY: real): void {
+        rowMenu.resetTarget = rowItem
+        const point = sourceItem.mapToItem(rowMenu, localX, localY)
+        rowMenu.openAt(point.x, point.y, [
+            { id: "reset", label: qsTr("恢复默认值"), glyph: "undo" }
+        ])
     }
 
     Timer {
@@ -1486,7 +1103,7 @@ FocusScope {
             /// the frame matches the widest page plus its 24 dp side margins;
             /// a wider frame would leave the page and its scrollbar adrift
             /// from each other at 1920 dp.
-            readonly property int maxWidth: 880 + 48
+            readonly property int maxWidth: Theme.readingMaxWidth + 48
 
             x: sidebar.width + Math.max(0, Math.round(
                 (parent.width - sidebar.width - content.width) / 2))
@@ -1510,20 +1127,21 @@ FocusScope {
 
                     x: 24
                     y: 20
-                    width: Math.min(880, Math.max(320, content.width - 48))
+                    width: Math.min(Theme.readingMaxWidth, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    PageHeader {
+                    SettingsPageHeader {
                         title: qsTr("常规与工具栏")
                         glyph: "gear"
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("浏览与交互")
                     }
 
                     SettingsCard {
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("项目打开方式")
                         onReset: ExplorerPrefs.setBool("singleClickOpen", false)
 
@@ -1543,6 +1161,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("直接键入行为")
                         onReset: ExplorerPrefs.setString("typingAction", "jump")
 
@@ -1562,6 +1181,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("时间显示")
                         onReset: ExplorerPrefs.setString("timestampFormat", "relative")
 
@@ -1581,6 +1201,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("大小单位")
                         onReset: ExplorerPrefs.setString("sizeUnits", "binary")
 
@@ -1600,6 +1221,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("新建标签页")
                         onReset: ExplorerPrefs.setString("newTabTarget", "current")
 
@@ -1624,6 +1246,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         visible: Qt.platform.os === "windows"
                         label: qsTr("属性对话框")
                         onReset: ExplorerPrefs.setBool("nativeProperties", false)
@@ -1644,6 +1267,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("启动时恢复标签页")
                         onReset: ExplorerPrefs.setBool("restoreSession", true)
 
@@ -1664,7 +1288,7 @@ FocusScope {
                     }
 
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("复制与移动")
                         visible: Qt.platform.os === "linux"
                     }
@@ -1673,6 +1297,7 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         visible: Qt.platform.os === "linux"
                         label: qsTr("保留完整元数据")
                         onReset: Workspace.applyPreserveCopyMetadata(true)
@@ -1693,7 +1318,7 @@ FocusScope {
                     }
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("图形渲染")
                         visible: Qt.platform.os === "linux"
                     }
@@ -1702,6 +1327,7 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         visible: Qt.platform.os === "linux"
                         label: qsTr("Vulkan 渲染后端")
                         onReset: ExplorerPrefs.setBool("vulkanRhi", false)
@@ -1723,7 +1349,7 @@ FocusScope {
                     }
 
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("文件列表")
                         visible: Qt.platform.os === "linux"
                     }
@@ -1732,6 +1358,7 @@ FocusScope {
                         visible: Qt.platform.os === "linux"
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             visible: Qt.platform.os === "linux"
                             label: qsTr("懒加载元数据")
                             onReset: ExplorerPrefs.setBool("lazyMetadata", false)
@@ -1753,12 +1380,13 @@ FocusScope {
                     }
 
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("删除与安全确认")
                     }
 
                     SettingsCard {
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("移到回收站前确认")
                         onReset: ExplorerPrefs.setBool("confirmTrash", false)
 
@@ -1778,6 +1406,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("永久删除前确认")
                         onReset: ExplorerPrefs.setBool("confirmDelete", true)
 
@@ -1798,7 +1427,7 @@ FocusScope {
                     }
 
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("工具栏按钮")
                     }
 
@@ -1830,6 +1459,7 @@ FocusScope {
                         }
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("工具栏默认布局")
                             showReset: false
 
@@ -1849,7 +1479,7 @@ FocusScope {
                     }
 
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("默认文件管理器")
                     }
 
@@ -1984,16 +1614,16 @@ FocusScope {
                     /// A settings page keeps a readable measure instead of
                     /// stretching rows to a 1200 dp window: the label and its
                     /// control stay one glance apart.
-                    width: Math.min(880, Math.max(320, content.width - 48))
+                    width: Math.min(Theme.readingMaxWidth, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    PageHeader {
+                    SettingsPageHeader {
                         title: qsTr("外观与字体")
                         glyph: "eye"
                     }
 
                     // ── 颜色 ────────────────────────────────────────────────
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("颜色")
                     }
 
@@ -2432,6 +2062,7 @@ FocusScope {
 
                         // ── 遵循设备强调色 ──────────────────────────────
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("遵循设备强调色")
                             onReset: Appearance.chooseAccent("brand")
 
@@ -2447,6 +2078,7 @@ FocusScope {
 
                         // ── 界面语言 ────────────────────────────────────
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("界面语言")
                             onReset: Appearance.chooseLanguage("system")
                         }
@@ -2474,12 +2106,13 @@ FocusScope {
 
 
                     // ── 网格与密度 ──────────────────────────────────────────
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("网格与密度")
                     }
 
                     SettingsCard {
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("界面密度")
                         onReset: ExplorerPrefs.setString("density", "comfortable")
 
@@ -2504,6 +2137,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("缩略图形状")
                         onReset: ExplorerPrefs.setString("gridThumb", "portrait")
 
@@ -2529,12 +2163,13 @@ FocusScope {
 
 
                     // ── 界面 ────────────────────────────────────────────────
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("界面")
                     }
 
                     SettingsCard {
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("动效方案")
                         onReset: ExplorerPrefs.setString("motionScheme", "expressive")
 
@@ -2558,6 +2193,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("减少动效")
                         onReset: ExplorerPrefs.setBool("reduceMotion", false)
 
@@ -2569,6 +2205,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("窗口材质")
                         visible: root.showMaterialChoices
                         onReset: Appearance.chooseWindowMaterial("none")
@@ -2604,6 +2241,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("背景效果")
                         onReset: Appearance.chooseBlur(false)
 
@@ -2614,6 +2252,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("浮层毛玻璃")
                         onReset: Appearance.chooseFrostedGlass(true)
 
@@ -2624,6 +2263,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("启动")
                         onReset: Appearance.chooseShellFirst(true)
 
@@ -2634,6 +2274,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("主页小部件")
                         onReset: ExplorerPrefs.setString("hiddenHomeSections", "")
                     }
@@ -2668,12 +2309,13 @@ FocusScope {
 
 
                     // ── 背景 ───────────────────────────────────────────────
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("背景")
                     }
 
                     SettingsCard {
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("背景图")
                         onReset: ExplorerPrefs.setString("backgroundImage", "")
                     }
@@ -2725,6 +2367,7 @@ FocusScope {
                     }
 
                     SettingsRow {
+                        onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                         label: qsTr("遮罩")
                         onReset: ExplorerPrefs.setNumber("backgroundDim", 70)
 
@@ -2752,7 +2395,7 @@ FocusScope {
 
 
                     // ── 字体 ───────────────────────────────────────────────
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("字体")
                     }
 
@@ -2854,296 +2497,23 @@ FocusScope {
             }
 
             // ------------------------------------------------------- shortcuts
-            Item {
+            SettingsShortcutsPage {
                 id: shortcutsPage
                 anchors.fill: parent
                 visible: root.page === "shortcuts"
-
-                PageHeader {
-                    id: shortcutsHeader
-                    x: 24
-                    y: 20
-                    width: Math.min(880, Math.max(320, content.width - 48))
-                    title: qsTr("快捷键")
-                    glyph: "list"
-
-                    SecondaryButton {
-                        size: "md"
-                        label: qsTr("全部恢复默认")
-                        onClicked: {
-                            root.shortcutError = ""
-                            Workspace.resetShortcuts()
-                        }
-                    }
+                rows: root.shortcutRows
+                shortcutMap: root.shortcutMap
+                errorText: root.shortcutError
+                bindingForFn: root.bindingFor
+                bindingTextFn: root.bindingText
+                onCaptureRequested: function (id, label) { root.beginCapture(id, label) }
+                onResetAllRequested: {
+                    root.shortcutError = ""
+                    Workspace.resetShortcuts()
                 }
-
-                Rectangle {
-                    id: shortcutErrorBanner
-                    x: 24
-                    y: shortcutsHeader.y + shortcutsHeader.height
-                    width: Math.min(880, Math.max(320, content.width - 48))
-                    height: shortcutErrorLabel.implicitHeight + 16
-                    visible: root.shortcutError !== ""
-                    radius: Theme.radiusMd
-                    color: Theme.errorContainer
-
-                    Text {
-                        id: shortcutErrorLabel
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.shortcutError
-                        color: Theme.inkOnErrorContainer
-                        font.pixelSize: Theme.typeCaption
-                        wrapMode: Text.WordWrap
-                    }
-                }
-
-                ListView {
-                    id: shortcutList
-                    x: 24
-                    y: root.shortcutError !== ""
-                        ? shortcutErrorBanner.y + shortcutErrorBanner.height + 8
-                        : shortcutsHeader.y + shortcutsHeader.height
-                    width: Math.min(880, Math.max(320, content.width - 48))
-                    height: Math.max(0, content.height - y - 16)
-                    spacing: 2
-                    clip: true
-                    reuseItems: true
-                    cacheBuffer: 320
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: root.shortcutRows
-
-                    delegate: DelegateChooser {
-                        id: shortcutChooser
-                        role: "header"
-
-                        DelegateChoice {
-                            roleValue: true
-
-                            Item {
-                                id: headerRow
-
-                                required property var modelData
-                                width: shortcutList.width
-                                height: 42
-
-                                Text {
-                                    x: 16
-                                    anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 8
-                                    text: headerRow.modelData.title
-                                    color: Theme.readableInk(Theme.inset, Theme.accent)
-                                    font.pixelSize: Theme.typeRow
-                                    font.weight: Theme.weightEmphasis
-                                    textFormat: Text.PlainText
-                                    Accessible.role: Accessible.Heading
-                                    Accessible.name: text
-                                }
-                            }
-                        }
-
-                        DelegateChoice {
-                            roleValue: false
-
-                            Item {
-                                id: shortcutRow
-
-                                required property var modelData
-                                readonly property bool isFirst: shortcutRow.modelData.first === true
-                                readonly property bool isLast: shortcutRow.modelData.last === true
-                                readonly property real topCorner: isFirst
-                                    ? Theme.radiusSegOuter : Theme.radiusSegInner
-                                readonly property real bottomCorner: isLast
-                                    ? Theme.radiusSegOuter : Theme.radiusSegInner
-                                readonly property string binding:
-                                    root.bindingFor(shortcutRow.modelData.id)
-
-                                width: shortcutList.width
-                                height: 50
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    topLeftRadius: shortcutRow.topCorner
-                                    topRightRadius: shortcutRow.topCorner
-                                    bottomLeftRadius: shortcutRow.bottomCorner
-                                    bottomRightRadius: shortcutRow.bottomCorner
-                                    color: Theme.raised
-
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        topLeftRadius: parent.topLeftRadius
-                                        topRightRadius: parent.topRightRadius
-                                        bottomLeftRadius: parent.bottomLeftRadius
-                                        bottomRightRadius: parent.bottomRightRadius
-                                        color: Theme.hover
-                                        opacity: rowMouse.containsMouse
-                                            || keyMouse.containsMouse ? 1 : 0
-                                        Accessible.ignored: true
-
-                                        Behavior on opacity {
-                                            enabled: Theme.motion
-                                            NumberAnimation {
-                                                duration: Theme.motionFast
-                                                easing.type: Theme.motionEaseEffects
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        x: 16
-                                        width: Math.max(80, bindingKey.x - 28)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: shortcutRow.modelData.label
-                                        color: root.textColor
-                                        font.pixelSize: Theme.typeBody
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Rectangle {
-                                        id: bindingKey
-                                        anchors.right: resetKey.left
-                                        anchors.rightMargin: 8
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: Math.min(180, Math.max(58, bindingLabel.implicitWidth + 24))
-                                        height: Theme.controlMd
-                                        radius: height / 2
-                                        color: keyMouse.containsMouse || bindingKey.activeFocus
-                                            ? Theme.secondaryContainer
-                                            : Theme.surfaceContainer
-                                        border.width: bindingKey.activeFocus ? 2
-                                            : (keyMouse.containsMouse ? 1 : 0)
-                                        border.color: root.accent
-                                        activeFocusOnTab: true
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
-                                        Accessible.onPressAction: root.beginCapture(shortcutRow.modelData.id,
-                                            shortcutRow.modelData.label)
-                                        Keys.onReturnPressed: root.beginCapture(shortcutRow.modelData.id,
-                                            shortcutRow.modelData.label)
-                                        Keys.onSpacePressed: root.beginCapture(shortcutRow.modelData.id,
-                                            shortcutRow.modelData.label)
-
-                                        Behavior on color {
-                                            enabled: Theme.motion
-                                            ColorAnimation {
-                                                duration: Theme.motionFast
-                                                easing.type: Theme.motionEaseEffects
-                                            }
-                                        }
-
-                                        Text {
-                                            id: bindingLabel
-                                            anchors.centerIn: parent
-                                            width: parent.width - 14
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: root.bindingText(shortcutRow.binding)
-                                            color: shortcutRow.binding
-                                                ? (keyMouse.containsMouse
-                                                   ? Theme.inkOnSecondaryContainer : root.textColor)
-                                                : Theme.inkOnSurfaceVariant
-                                            font.pixelSize: Theme.typeCaption
-                                            font.weight: shortcutRow.binding
-                                                ? Theme.weightStrong : Font.Normal
-                                            font.family: Theme.monoFamily
-                                            textFormat: Text.PlainText
-                                            elide: Text.ElideRight
-                                        }
-
-                                        MouseArea {
-                                            id: keyMouse
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: qsTr("设置快捷键：%1").arg(shortcutRow.modelData.label)
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.beginCapture(shortcutRow.modelData.id,
-                                                shortcutRow.modelData.label)
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        id: resetKey
-                                        anchors.right: parent.right
-                                        anchors.rightMargin: 12
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 28
-                                        height: 28
-                                        radius: 14
-                                        color: shortcutResetMouse.containsMouse || resetKey.activeFocus
-                                            ? Theme.hover : "transparent"
-                                        border.width: resetKey.activeFocus ? 2 : 0
-                                        border.color: root.accent
-                                        activeFocusOnTab: true
-
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("恢复默认快捷键")
-                                        Accessible.description: shortcutRow.modelData.label
-                                        Accessible.onPressAction: {
-                                            root.shortcutError = ""
-                                            Workspace.resetShortcut(shortcutRow.modelData.id)
-                                        }
-                                        Keys.onReturnPressed: {
-                                            root.shortcutError = ""
-                                            Workspace.resetShortcut(shortcutRow.modelData.id)
-                                        }
-                                        Keys.onSpacePressed: {
-                                            root.shortcutError = ""
-                                            Workspace.resetShortcut(shortcutRow.modelData.id)
-                                        }
-
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            width: 14
-                                            height: 14
-                                            kind: "undo"
-                                            tint: shortcutResetMouse.containsMouse
-                                                ? root.textColor : Theme.inkOnSurfaceVariant
-                                        }
-
-                                        ToolTip {
-                                            text: qsTr("恢复默认快捷键")
-                                        }
-
-                                        MouseArea {
-                                            id: shortcutResetMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                root.shortcutError = ""
-                                                Workspace.resetShortcut(shortcutRow.modelData.id)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: rowMouse
-                                    /// The row repeats the key pill's action on the empty space beside it,
-                                    /// so the pill stays the one control the row announces.
-                                    Accessible.ignored: true
-                                    z: -1
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.beginCapture(shortcutRow.modelData.id,
-                                        shortcutRow.modelData.label)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ScrollBar {
-                    target: shortcutList
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    y: shortcutList.y
-                    height: shortcutList.height
+                onResetOneRequested: function (id) {
+                    root.shortcutError = ""
+                    Workspace.resetShortcut(id)
                 }
             }
 
@@ -3162,15 +2532,15 @@ FocusScope {
                     id: actionsColumn
                     x: 24
                     y: 20
-                    width: Math.min(880, Math.max(320, content.width - 48))
+                    width: Math.min(Theme.readingMaxWidth, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    PageHeader {
+                    SettingsPageHeader {
                         title: qsTr("外部动作")
                         glyph: "external"
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         visible: root.actionDefinitions.length > 0
                         text: qsTr("已配置动作")
                     }
@@ -3351,7 +2721,7 @@ FocusScope {
                         }
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("新增动作")
                     }
 
@@ -3589,20 +2959,21 @@ FocusScope {
                     id: terminalColumn
                     x: 24
                     y: 20
-                    width: Math.min(880, Math.max(320, content.width - 48))
+                    width: Math.min(Theme.readingMaxWidth, Math.max(320, content.width - 48))
                     spacing: 0
 
-                    PageHeader {
+                    SettingsPageHeader {
                         title: qsTr("终端")
                         glyph: "terminal"
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("排版")
                     }
 
                     SettingsCard {
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("字号")
                             showReset: false
 
@@ -3674,6 +3045,7 @@ FocusScope {
                         }
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("行高")
                             showReset: false
 
@@ -3698,6 +3070,7 @@ FocusScope {
                         }
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("字体")
                             showReset: false
 
@@ -3712,12 +3085,13 @@ FocusScope {
                         }
                     }
 
-                    SectionHeader {
+                    SettingsSectionHeader {
                         text: qsTr("Shell 与交互")
                     }
 
                     SettingsCard {
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("Shell")
                             showReset: false
                         }
@@ -3753,6 +3127,7 @@ FocusScope {
                         }
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             visible: Qt.platform.os === "windows"
                             label: qsTr("Shell 集成")
                             showReset: false
@@ -3765,6 +3140,7 @@ FocusScope {
                         }
 
                         SettingsRow {
+                            onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
                             label: qsTr("选中即复制")
                             onReset: ExplorerPrefs.setBool("copyOnSelect", false)
 
@@ -3865,7 +3241,7 @@ FocusScope {
 
                 readonly property int measure: Math.min(880, Math.max(320, content.width - 48))
 
-                PageHeader {
+                SettingsPageHeader {
                     id: tagsHeader
                     x: 24
                     y: 20
@@ -4224,106 +3600,10 @@ FocusScope {
             }
 
             // ------------------------------------------------------------ logs
-            Flickable {
+            SettingsLogsPage {
                 id: logsPage
                 anchors.fill: parent
                 visible: root.page === "logs"
-                contentWidth: width
-                contentHeight: logsColumn.implicitHeight + 48
-                clip: true
-                flickableDirection: Flickable.VerticalFlick
-                boundsBehavior: Flickable.StopAtBounds
-
-                Column {
-                    id: logsColumn
-                    x: 24
-                    y: 20
-                    width: Math.min(880, Math.max(320, content.width - 48))
-                    spacing: 0
-
-                    PageHeader {
-                        title: qsTr("日志")
-                        glyph: "text"
-                    }
-
-                    SectionHeader {
-                        text: qsTr("诊断文件")
-                    }
-
-                    SettingsCard {
-                        SettingsBlock {
-                            spacing: 10
-
-                            Text {
-                                text: qsTr("日志目录")
-                                color: root.textColor
-                                font.pixelSize: Theme.typeBody
-                                font.weight: Theme.weightStrong
-                            }
-
-                            Rectangle {
-                                width: parent.width
-                                height: Theme.controlLg + 4
-                                radius: Theme.radiusMd
-                                color: Theme.surfaceContainer
-
-                                Text {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: Workspace.logDirectory
-                                    color: root.textColor
-                                    font.pixelSize: Theme.typeRow
-                                    font.family: Theme.monoFamily
-                                    elide: Text.ElideMiddle
-                                }
-                            }
-
-                            PrimaryButton {
-                                glyph: "external"
-                                label: qsTr("打开日志目录")
-                                onClicked: Workspace.openLogDirectory()
-                            }
-                        }
-
-                        SettingsBlock {
-                            spacing: 10
-
-                            Text {
-                                text: qsTr("崩溃转储")
-                                color: root.textColor
-                                font.pixelSize: Theme.typeBody
-                                font.weight: Theme.weightStrong
-                            }
-
-                            Rectangle {
-                                width: parent.width
-                                height: Theme.controlLg + 4
-                                radius: Theme.radiusMd
-                                color: Theme.surfaceContainer
-
-                                Text {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: Workspace.crashDumpDirectory
-                                    color: root.textColor
-                                    font.pixelSize: Theme.typeRow
-                                    font.family: Theme.monoFamily
-                                    elide: Text.ElideMiddle
-                                }
-                            }
-
-                            SecondaryButton {
-                                glyph: "external"
-                                label: qsTr("打开崩溃转储目录")
-                                onClicked: Workspace.openCrashDumpDirectory()
-                            }
-                        }
-                    }
-                }
             }
 
             ScrollBar {

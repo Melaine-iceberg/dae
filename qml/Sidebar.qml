@@ -290,10 +290,10 @@ Item {
     function detailLabel(value: string): string {
         const count = /^(\d+) items?$/.exec(value)
         if (count)
-            return qsTr("%1 项").arg(count[1])
+            return qsTr("%n 项", "", Number(count[1]))
         const hidden = /^(\d+) hidden$/.exec(value)
         if (hidden)
-            return qsTr("已隐藏 %1 项").arg(hidden[1])
+            return qsTr("已隐藏 %n 项", "", Number(hidden[1]))
         return value
     }
 
@@ -1801,7 +1801,7 @@ Item {
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.trashCount > 0
-                text: qsTr("%1 项").arg(root.trashCount)
+                text: qsTr("%n 项", "", root.trashCount)
                 color: root.trashActive ? Theme.selectionInk : Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
                 font.features: { "tnum": 1 }

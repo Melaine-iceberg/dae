@@ -103,7 +103,7 @@ FocusScope {
                 width: parent.width
                 visible: Workspace.conflictWaiting > 0
                 height: visible ? implicitHeight : 0
-                text: qsTr("回答后还有 %1 个传输等待确认").arg(Workspace.conflictWaiting)
+                text: qsTr("回答后还有 %n 个传输等待确认", "", Workspace.conflictWaiting)
                 color: root.mutedColor
                 font.pixelSize: Theme.typeCaption
                 wrapMode: Text.WordWrap

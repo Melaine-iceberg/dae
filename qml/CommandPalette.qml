@@ -1266,7 +1266,7 @@ Item {
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.searchingFiles ? qsTr("搜索文件…")
-                    : qsTr("%1 个结果").arg(root.resultCount)
+                    : qsTr("%n 个结果", "", root.resultCount)
                 color: Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
             }

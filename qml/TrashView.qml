@@ -29,7 +29,8 @@ Item {
     /// the location column steps out and the name takes its room.
     readonly property bool compactColumns: width < 560
     /// Caps the Name + metadata column span in fullscreen / ultrawide windows
-    /// to match `FileList`'s readable measure; row plates still span `width`.
+    /// to match `FileList`'s readable measure; `ListRow` caps row plates to
+    /// the same track so left-aligned tables share one consistent policy.
     readonly property int tableMaxWidth: Theme.listNameMaxWidth + 42
         + (root.compactColumns ? 0 : 190) + 76 + 150 + 56
     readonly property color contentColor: Theme.content
@@ -265,6 +266,9 @@ Item {
                         Accessible.checkable: true
                         Accessible.checked: root.allSelected
                         anchors.fill: parent
+                        anchors.margins: -5
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (root.allSelected)
                                 root.clearSelection()

@@ -144,6 +144,13 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/LocksmithDialog.qml", "qml/LocksmithDialog.qml"),
     ("../../qml/OpenWithDialog.qml", "qml/OpenWithDialog.qml"),
     ("../../qml/SettingsPanel.qml", "qml/SettingsPanel.qml"),
+    ("../../qml/SettingsCard.qml", "qml/SettingsCard.qml"),
+    ("../../qml/SettingsBlock.qml", "qml/SettingsBlock.qml"),
+    ("../../qml/SettingsPageHeader.qml", "qml/SettingsPageHeader.qml"),
+    ("../../qml/SettingsSectionHeader.qml", "qml/SettingsSectionHeader.qml"),
+    ("../../qml/SettingsRow.qml", "qml/SettingsRow.qml"),
+    ("../../qml/SettingsLogsPage.qml", "qml/SettingsLogsPage.qml"),
+    ("../../qml/SettingsShortcutsPage.qml", "qml/SettingsShortcutsPage.qml"),
     ("../../qml/ConnectDialog.qml", "qml/ConnectDialog.qml"),
     (
         "../../qml/CloudAccountDialog.qml",

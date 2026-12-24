@@ -543,9 +543,9 @@ Item {
             return qsTr("空压缩包")
         const parts = []
         if (folders > 0)
-            parts.push(qsTr("%1 个文件夹").arg(folders))
+            parts.push(qsTr("%n 个文件夹", "", folders))
         if (files > 0)
-            parts.push(qsTr("%1 个文件").arg(files))
+            parts.push(qsTr("%n 个文件", "", files))
         if (controller.archiveTotalText !== "")
             parts.push(controller.archiveTotalText)
         return parts.join(" · ")
@@ -826,7 +826,7 @@ Item {
                         width: content.width
                         key: qsTr("项数")
                         value: root.directoryLoading
-                            ? qsTr("读取中…") : qsTr("%1 项").arg(root.directoryItems)
+                            ? qsTr("读取中…") : qsTr("%n 项", "", root.directoryItems)
                     }
                 }
 
@@ -937,7 +937,7 @@ Item {
                     MetaRow {
                         width: content.width
                         key: qsTr("项数")
-                        value: qsTr("%1 项").arg(root.trashCount)
+                        value: qsTr("%n 项", "", root.trashCount)
                     }
                 }
 
@@ -1013,8 +1013,8 @@ Item {
                 Text {
                     width: parent.width
                     text: root.multiSize !== ""
-                        ? qsTr("%1 项").arg(root.paths.length) + " · " + root.multiSize
-                        : qsTr("%1 项").arg(root.paths.length)
+                        ? qsTr("%n 项", "", root.paths.length) + " · " + root.multiSize
+                        : qsTr("%n 项", "", root.paths.length)
                     color: root.textColor
                     font.family: Theme.uiFamily
                     font.pixelSize: Theme.typeHeading
@@ -1022,7 +1022,7 @@ Item {
                     font.features: { "tnum": 1 }
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: qsTr("已选 %1 项").arg(root.paths.length)
+                    Accessible.name: qsTr("已选 %n 项", "", root.paths.length)
                 }
 
                 Text {
@@ -2084,7 +2084,7 @@ Item {
                                 ? qsTr("读取中…")
                                 : (controller.childCount === 0
                                     ? qsTr("空文件夹")
-                                    : qsTr("%1 项").arg(controller.childCount))
+                                    : qsTr("%n 项", "", controller.childCount))
                             color: root.faintColor
                             font.pixelSize: Theme.typeCaption
                             font.features: { "tnum": 1 }

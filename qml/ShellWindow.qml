@@ -383,13 +383,13 @@ Window {
             return qsTr("%1 项 · %2").arg(match[1]).arg(match[2])
         match = /^(?:Items: )?(\d+)$/.exec(text)
         if (match)
-            return qsTr("%1 项").arg(match[1])
+            return qsTr("%n 项", "", Number(match[1]))
         match = /^(\d+) items?$/.exec(text)
         if (match)
-            return qsTr("%1 项").arg(match[1])
+            return qsTr("%n 项", "", Number(match[1]))
         match = /^Results: (\d+)( · Truncated)?$/.exec(text)
         if (match)
-            return qsTr("%1 项结果").arg(match[1])
+            return qsTr("%n 项结果", "", Number(match[1]))
                 + (match[2] ? " · " + qsTr("已截断") : "")
         match = /^Files: (\d+) · Matches: (\d+)( · Truncated)?$/.exec(text)
         if (match)
@@ -397,7 +397,7 @@ Window {
                 + (match[3] ? " · " + qsTr("已截断") : "")
         match = /^(\d+) changes?$/.exec(text)
         if (match)
-            return qsTr("%1 项变更").arg(match[1])
+            return qsTr("%n 项变更", "", Number(match[1]))
         match = /^(Copy|Move) (\d+) items? → (.+)$/.exec(text)
         if (match)
             return qsTr("%1 %2 项 → %3")
@@ -517,11 +517,11 @@ Window {
             return listing.loaded + qsTr(" 项 · 读取中…")
         if (!/^\d+ items?$/.test(listing.status))
             return root.localizeBackend(listing.status)
-        let text = qsTr("%1 项").arg(listing.loaded)
+        let text = qsTr("%n 项", "", listing.loaded)
         if (listing.folders > 0)
-            text += " · " + qsTr("%1 个文件夹").arg(listing.folders)
+            text += " · " + qsTr("%n 个文件夹", "", listing.folders)
         if (listing.files > 0)
-            text += " · " + qsTr("%1 个文件").arg(listing.files)
+            text += " · " + qsTr("%n 个文件", "", listing.files)
         return text
     }
     readonly property string sourceLabel: config === null ? ""
@@ -1979,13 +1979,13 @@ Window {
             root.confirmMode = "trash"
             root.confirmTrashIds = paths
             confirmDialog.open(qsTr("移到回收站？"),
-                               qsTr("确定要将选中的 %1 个项目移到回收站吗？").arg(paths.length),
+                               qsTr("确定要将选中的 %n 个项目移到回收站吗？", "", paths.length),
                                qsTr("移到回收站"), false)
             return
         }
         Workspace.trashEntries(paths)
         root.announceUndoable(paths.length > 1
-            ? qsTr("已将 %1 项移到回收站").arg(paths.length)
+            ? qsTr("已将 %n 项移到回收站", "", paths.length)
             : qsTr("已移到回收站"))
     }
 
@@ -2029,7 +2029,7 @@ Window {
         } else if (mode === "trash") {
             Workspace.trashEntries(ids)
             root.announceUndoable(ids.length > 1
-                ? qsTr("已将 %1 项移到回收站").arg(ids.length)
+                ? qsTr("已将 %n 项移到回收站", "", ids.length)
                 : qsTr("已移到回收站"))
         }
         root.modalClosed()
@@ -7012,7 +7012,7 @@ Window {
                         }
                         onTrashed: function (count) {
                             root.announceUndoable(count > 1
-                                ? qsTr("已将 %1 项移到回收站").arg(count)
+                                ? qsTr("已将 %n 项移到回收站", "", count)
                                 : qsTr("已移到回收站"))
                         }
                         onRemoteOpenRequested: function (path) {
@@ -8348,7 +8348,7 @@ Window {
                             ? root.localizeBackend(trashModel.status)
                             : qsTr("读取回收站…")
                         if (trashView.selectionCount > 0)
-                            return bin + " · " + qsTr("已选 %1 项").arg(trashView.selectionCount)
+                            return bin + " · " + qsTr("已选 %n 项", "", trashView.selectionCount)
                         return bin
                     }
                     if (root.settingsActive)
@@ -8509,8 +8509,7 @@ Window {
                 Keys.onSpacePressed: { clipboardRipple.pulse(); root.clearClipboard() }
 
                 Accessible.role: Accessible.Button
-                Accessible.name: qsTr("剪贴板 %1 项，点击清空").arg(
-                    clipboardCount)
+                Accessible.name: qsTr("剪贴板 %n 项，点击清空", "", clipboardCount)
                 Accessible.onPressAction: root.clearClipboard()
 
                 /// QStringList exposes `.length` to QML; qmllint's type model
@@ -8605,7 +8604,7 @@ Window {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: Workspace.failureCount > 0
-                        ? qsTr("状态中心，%1 项失败").arg(Workspace.failureCount)
+                        ? qsTr("状态中心，%n 项失败", "", Workspace.failureCount)
                         : qsTr("状态中心")
                     Accessible.onPressAction: historyChip.openPanel()
 
@@ -9546,7 +9545,7 @@ Window {
                 Workspace.transferEntries(copyToRight, CompareBridge.rightRoot, false)
             if (copyToLeft.length > 0 && CompareBridge.leftRoot !== "")
                 Workspace.transferEntries(copyToLeft, CompareBridge.leftRoot, false)
-            toast.show(qsTr("已提交 %1 个同步复制任务").arg(copyToRight.length + copyToLeft.length), false)
+            toast.show(qsTr("已提交 %n 个同步复制任务", "", copyToRight.length + copyToLeft.length), false)
         }
     }
 

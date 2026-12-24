@@ -1030,7 +1030,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: terminalDrop.droppedPaths.length > 1
-                    ? qsTr("拖放以插入 %1 个路径").arg(terminalDrop.droppedPaths.length)
+                    ? qsTr("拖放以插入 %n 个路径", "", terminalDrop.droppedPaths.length)
                     : qsTr("拖放以插入路径")
                 color: Theme.ink
                 font.pixelSize: Theme.typeBody

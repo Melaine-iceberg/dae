@@ -349,7 +349,7 @@ Item {
                         Text {
                             id: countLabel
                             anchors.centerIn: parent
-                            text: qsTr("%1 项").arg(root.totalTaskCount)
+                            text: qsTr("%n 项", "", root.totalTaskCount)
                             color: Theme.inkOnSecondaryContainer
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
@@ -507,7 +507,7 @@ Item {
 
                 activeFocusOnTab: overflowPill.visible || overflowPill.activeFocus
                 Accessible.role: Accessible.Button
-                Accessible.name: qsTr("查看其余 %1 个任务").arg(root.hiddenTaskCount)
+                Accessible.name: qsTr("查看其余 %n 个任务", "", root.hiddenTaskCount)
                 Accessible.onPressAction: {
                     const point = overflowPill.mapToItem(null, 0, 0)
                     root.openQueueRequested(point.x, point.y)
@@ -529,7 +529,7 @@ Item {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("还有 %1 个任务 · 查看队列").arg(root.hiddenTaskCount)
+                        text: qsTr("还有 %n 个任务 · 查看队列", "", root.hiddenTaskCount)
                         color: overflowMouse.containsMouse
                             ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
                         font.family: Theme.uiFamily

@@ -961,10 +961,11 @@
         <source>搜索文件…</source>
         <translation>파일 검색…</translation>
     </message>
-    <message>
-        <location filename="../CommandPalette.qml" line="1012"/>
-        <source>%1 个结果</source>
-        <translation>결과 %1개</translation>
+    <message numerus="yes">
+        <source>%n 个结果</source>
+        <translation>
+            <numerusform>결과 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../CommandPalette.qml" line="1002"/>
@@ -1356,10 +1357,11 @@
         <source>没有匹配内容</source>
         <translation>일치하는 내용 없음</translation>
     </message>
-    <message>
-        <location filename="../ContentResults.qml" line="121"/>
-        <source>%1 行</source>
-        <translation>%1행</translation>
+    <message numerus="yes">
+        <source>%n 行</source>
+        <translation>
+            <numerusform>%n행</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ContentResults.qml" line="171"/>
@@ -1735,10 +1737,11 @@
         <source>已将选中的重复文件移入回收站（支持撤销）</source>
         <translation>선택한 중복 항목을 휴지통으로 이동했습니다 (되돌릴 수 있음)</translation>
     </message>
-    <message>
-        <location filename="../DuplicateFinderDialog.qml"/>
-        <source>阶段 1/3：按大小分组扫描中（已扫描 %1 个文件）…</source>
-        <translation>1/3단계: 크기별로 파일 그룹화 중(%1개 검사됨)…</translation>
+    <message numerus="yes">
+        <source>阶段 1/3：按大小分组扫描中（已扫描 %n 个文件）…</source>
+        <translation>
+            <numerusform>단계 1/3: 크기별 그룹화 중(파일 %n개 검색)…</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../DuplicateFinderDialog.qml"/>
@@ -2171,10 +2174,11 @@
         <source>展开文件夹 %1</source>
         <translation>폴더 %1 펼치기</translation>
     </message>
-    <message>
-        <location filename="../FileList.qml" line="3896"/>
-        <source>%1 项</source>
-        <translation>%1개 항목</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
     </message>
     <message>
         <source>Alt+左右方向键调整列宽</source>
@@ -2684,14 +2688,11 @@
         <source>项数</source>
         <translation>항목</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml" line="461"/>
-        <location filename="../Inspector.qml" line="563"/>
-        <location filename="../Inspector.qml" line="639"/>
-        <location filename="../Inspector.qml" line="640"/>
-        <location filename="../Inspector.qml" line="993"/>
-        <source>%1 项</source>
-        <translation>%1개 항목</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml" line="468"/>
@@ -2768,10 +2769,11 @@
         <source>删除时间</source>
         <translation>삭제 시간</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml" line="648"/>
-        <source>已选 %1 项</source>
-        <translation>%1개 선택됨</translation>
+    <message numerus="yes">
+        <source>已选 %n 项</source>
+        <translation>
+            <numerusform>%n개 선택됨</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml" line="692"/>
@@ -2909,15 +2911,17 @@
         <source>空压缩包</source>
         <translation>빈 압축 파일</translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml"/>
-        <source>%1 个文件夹</source>
-        <translation>%1개 폴더</translation>
+    <message numerus="yes">
+        <source>%n 个文件夹</source>
+        <translation>
+            <numerusform>폴더 %n개</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../Inspector.qml"/>
-        <source>%1 个文件</source>
-        <translation>%1개 파일</translation>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>파일 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Inspector.qml"/>
@@ -4996,11 +5000,11 @@
         <source>视频</source>
         <translation>비디오</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="347"/>
-        <location filename="../OverviewView.qml" line="594"/>
-        <source>%1 项</source>
-        <translation>%1개 항목</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="353"/>
@@ -5012,10 +5016,11 @@
         <source>未跟踪</source>
         <translation>추적되지 않음</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="358"/>
-        <source>%1 项变更</source>
-        <translation>%1개 변경 사항</translation>
+    <message numerus="yes">
+        <source>%n 项变更</source>
+        <translation>
+            <numerusform>변경 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="364"/>
@@ -5027,10 +5032,11 @@
         <source>昨天</source>
         <translation>어제</translation>
     </message>
-    <message>
-        <location filename="../OverviewView.qml" line="369"/>
-        <source>%1 天前</source>
-        <translation>%1일 전</translation>
+    <message numerus="yes">
+        <source>%n 天前</source>
+        <translation>
+            <numerusform>%n일 전</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../OverviewView.qml" line="413"/>
@@ -5614,10 +5620,11 @@
 </context>
 <context>
     <name>SearchFilterBar</name>
-    <message>
-        <location filename="../SearchFilterBar.qml" line="325"/>
-        <source>%1 项匹配</source>
-        <translation>%1개 일치</translation>
+    <message numerus="yes">
+        <source>%n 项匹配</source>
+        <translation>
+            <numerusform>%n개 일치</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../SearchFilterBar.qml" line="65"/>
@@ -7944,10 +7951,11 @@
         <source>暂存篮</source>
         <translation>보관함</translation>
     </message>
-    <message>
-        <location filename="../ShelfPanel.qml"/>
-        <source>暂存篮，已收录 %1 项</source>
-        <translation>보관함, %1개 항목 수집됨</translation>
+    <message numerus="yes">
+        <source>暂存篮，已收录 %n 项</source>
+        <translation>
+            <numerusform>보관함 (%n개 항목)</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShelfPanel.qml"/>
@@ -7969,10 +7977,11 @@
         <source>暂存项 %1</source>
         <translation>보관함 항목 %1</translation>
     </message>
-    <message>
-        <location filename="../ShelfPanel.qml"/>
-        <source>从暂存篮拖出 %1 项</source>
-        <translation>보관함에서 %1개 항목 끌어내기</translation>
+    <message numerus="yes">
+        <source>从暂存篮拖出 %n 项</source>
+        <translation>
+            <numerusform>보관함에서 %n개 항목 끌기</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShelfPanel.qml"/>
@@ -8021,21 +8030,23 @@
         <source>%1 项 · %2</source>
         <translation>%1개 항목 · %2</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="279"/>
-        <location filename="../ShellWindow.qml" line="282"/>
-        <source>%1 项</source>
-        <translation>%1개 항목</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="285"/>
-        <source>%1 项结果</source>
-        <translation>결과 %1개</translation>
+    <message numerus="yes">
+        <source>%n 项结果</source>
+        <translation>
+            <numerusform>결과 %n개</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="289"/>
-        <source>%1 项变更</source>
-        <translation>%1개 변경 사항</translation>
+    <message numerus="yes">
+        <source>%n 项变更</source>
+        <translation>
+            <numerusform>변경 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="292"/>
@@ -8876,24 +8887,22 @@
         <source>大小</source>
         <translation>크기</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="2092"/>
-        <location filename="../ShellWindow.qml" line="2939"/>
-        <location filename="../ShellWindow.qml" line="3216"/>
-        <location filename="../ShellWindow.qml" line="4286"/>
-        <source>已将 %1 项移到回收站</source>
-        <translation>%1개 항목을 휴지통으로 이동했습니다</translation>
+    <message numerus="yes">
+        <source>已将 %n 项移到回收站</source>
+        <translation>
+            <numerusform>%n개 항목을 휴지통으로 이동했습니다</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="286"/>
         <source>已截断</source>
         <translation>잘림</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="4752"/>
-        <location filename="../ShellWindow.qml" line="4770"/>
-        <source>已选 %1 项</source>
-        <translation>%1개 선택됨</translation>
+    <message numerus="yes">
+        <source>已选 %n 项</source>
+        <translation>
+            <numerusform>%n개 선택됨</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="2197"/>
@@ -9228,10 +9237,11 @@
         <source>剪贴板</source>
         <translation>클립보드</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml" line="4868"/>
-        <source>状态中心，%1 项失败</source>
-        <translation>상태 센터, %1개 실패</translation>
+    <message numerus="yes">
+        <source>状态中心，%n 项失败</source>
+        <translation>
+            <numerusform>상태 센터, %n개 실패</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="4869"/>
@@ -9298,20 +9308,23 @@
         <source>无法读取设置</source>
         <translation>설정을 읽을 수 없습니다</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>%1 个文件</source>
-        <translation>%1개 파일</translation>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>파일 %n개</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>%1 个文件夹</source>
-        <translation>%1개 폴더</translation>
+    <message numerus="yes">
+        <source>%n 个文件夹</source>
+        <translation>
+            <numerusform>폴더 %n개</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>剪贴板 %1 项，点击清空</source>
-        <translation>클립보드에 %1개 항목 있음, 클릭하여 지우기</translation>
+    <message numerus="yes">
+        <source>剪贴板 %n 项，点击清空</source>
+        <translation>
+            <numerusform>클립보드에 %n개 항목, 클릭하여 비우기</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml"/>
@@ -9468,10 +9481,11 @@
         <source>移到回收站？</source>
         <translation>휴지통으로 이동하시겠습니까?</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>确定要将选中的 %1 个项目移到回收站吗？</source>
-        <translation>선택한 %1개 항목을 휴지통으로 이동하시겠습니까?</translation>
+    <message numerus="yes">
+        <source>确定要将选中的 %n 个项目移到回收站吗？</source>
+        <translation>
+            <numerusform>선택한 %n개 항목을 휴지통으로 이동하시겠습니까?</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml"/>
@@ -9723,10 +9737,11 @@
         <source>当前目录在此同步方向上没有需要复制的差异</source>
         <translation>이 동기화 방향에서 복사할 차이 항목이 없습니다</translation>
     </message>
-    <message>
-        <location filename="../ShellWindow.qml"/>
-        <source>已提交 %1 个同步复制任务</source>
-        <translation>동기화 복사 작업 %1개 대기열에 추가됨</translation>
+    <message numerus="yes">
+        <source>已提交 %n 个同步复制任务</source>
+        <translation>
+            <numerusform>동기화 복사 작업 %n개를 제출했습니다</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../ShellWindow.qml" line="347"/>
@@ -9870,11 +9885,11 @@
         <source>展开</source>
         <translation>펼치기</translation>
     </message>
-    <message>
-        <location filename="../Sidebar.qml" line="189"/>
-        <location filename="../Sidebar.qml" line="1379"/>
-        <source>%1 项</source>
-        <translation>%1개 항목</translation>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Sidebar.qml" line="58"/>
@@ -9886,10 +9901,11 @@
         <source>废纸篓</source>
         <translation>휴지통</translation>
     </message>
-    <message>
-        <location filename="../Sidebar.qml" line="192"/>
-        <source>已隐藏 %1 项</source>
-        <translation>%1개 숨김</translation>
+    <message numerus="yes">
+        <source>已隐藏 %n 项</source>
+        <translation>
+            <numerusform>%n개 숨김</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../Sidebar.qml" line="413"/>
@@ -10195,10 +10211,11 @@
         <source>隐藏终端</source>
         <translation>터미널 숨기기</translation>
     </message>
-    <message>
-        <location filename="../TerminalPanel.qml"/>
-        <source>拖放以插入 %1 个路径</source>
-        <translation>놓아서 %1개 경로 삽입</translation>
+    <message numerus="yes">
+        <source>拖放以插入 %n 个路径</source>
+        <translation>
+            <numerusform>놓아서 경로 %n개 삽입</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TerminalPanel.qml"/>
@@ -10312,10 +10329,11 @@
         <source>%1 项传输</source>
         <translation>전송 %1개</translation>
     </message>
-    <message>
-        <location filename="../TransferChip.qml"/>
-        <source>%1 个传输</source>
-        <translation>전송 %1개</translation>
+    <message numerus="yes">
+        <source>%n 个传输</source>
+        <translation>
+            <numerusform>전송 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TransferChip.qml"/>
@@ -10330,6 +10348,18 @@
     <message>
         <source>查看传输队列</source>
         <translation>전송 대기열 보기</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个传输准备中，查看传输队列</source>
+        <translation>
+            <numerusform>전송 %n개 준비 중, 대기열 보기</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个传输 · 已暂停</source>
+        <translation>
+            <numerusform>전송 %n개 · 일시 중지</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -10359,10 +10389,11 @@
         <source>第 %1 / %2 个冲突</source>
         <translation>충돌 %1 / %2</translation>
     </message>
-    <message>
-        <location filename="../TransferConflictDialog.qml" line="128"/>
-        <source>回答后还有 %1 个传输等待确认</source>
-        <translation>추가 전송 %1개가 응답을 기다리고 있습니다</translation>
+    <message numerus="yes">
+        <source>回答后还有 %n 个传输等待确认</source>
+        <translation>
+            <numerusform>응답 후 전송 %n개가 확인 대기 중입니다</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../TransferConflictDialog.qml" line="126"/>
@@ -10756,15 +10787,17 @@
         <source>%1 个占用进程</source>
         <translation>사용 중인 프로세스: %1</translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>已检查 %1 个文件</source>
-        <translation>확인한 파일: %1</translation>
+    <message numerus="yes">
+        <source>已检查 %n 个文件</source>
+        <translation>
+            <numerusform>파일 %n개 확인됨</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>；目录过大，仅检查了前 %1 个文件</source>
-        <translation>; 폴더가 커서 처음 %1개 파일만 확인했습니다</translation>
+    <message numerus="yes">
+        <source>；目录过大，仅检查了前 %n 个文件</source>
+        <translation>
+            <numerusform>; 폴더가 너무 커서 처음 %n개 파일만 확인했습니다</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../LocksmithDialog.qml"/>
@@ -10886,15 +10919,17 @@
         <source>“%1”正在使用此项目，关闭或结束该进程后即可继续。</source>
         <translation>"%1"이(가) 이 항목을 사용 중입니다. 계속하려면 프로세스를 닫거나 종료하세요.</translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>以下 %1 个进程正在使用目标项目：</source>
-        <translation>대상 항목을 사용 중인 프로세스 %1개:</translation>
+    <message numerus="yes">
+        <source>以下 %n 个进程正在使用目标项目：</source>
+        <translation>
+            <numerusform>다음 %n개 프로세스가 대상 항목을 사용 중입니다:</numerusform>
+        </translation>
     </message>
-    <message>
-        <location filename="../LocksmithDialog.qml"/>
-        <source>发现 %1 个正在占用这些项目的进程：</source>
-        <translation>이 항목을 사용 중인 프로세스 %1개를 찾았습니다:</translation>
+    <message numerus="yes">
+        <source>发现 %n 个正在占用这些项目的进程：</source>
+        <translation>
+            <numerusform>이 항목을 점유 중인 프로세스 %n개를 찾았습니다:</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../LocksmithDialog.qml"/>
@@ -11047,10 +11082,11 @@
         <source>正在统计目录树容量并计算树状图…</source>
         <translation>디렉터리 트리 크기를 검사하고 트리맵을 만드는 중…</translation>
     </message>
-    <message>
-        <location filename="../SpaceAnalyzerDialog.qml"/>
-        <source>其他 %1 项</source>
-        <translation>기타 %1개 항목</translation>
+    <message numerus="yes">
+        <source>其他 %n 项</source>
+        <translation>
+            <numerusform>기타 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../SpaceAnalyzerDialog.qml"/>
@@ -11165,20 +11201,22 @@
         <source>重命名工作区</source>
         <translation>작업 공간 이름 바꾸기</translation>
     </message>
-    <message>
-        <location filename="../WorkspaceManagerDialog.qml"/>
-        <source>%1 个标签页</source>
-        <translation>탭 %1개</translation>
+    <message numerus="yes">
+        <source>%n 个标签页</source>
+        <translation>
+            <numerusform>탭 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../WorkspaceManagerDialog.qml"/>
         <source> · 双栏</source>
         <translation> · 분할</translation>
     </message>
-    <message>
-        <location filename="../WorkspaceManagerDialog.qml"/>
-        <source> · %1 个锁定根</source>
-        <translation> · 잠긴 루트 %1개</translation>
+    <message numerus="yes">
+        <source> · %n 个锁定根</source>
+        <translation>
+            <numerusform> · 잠긴 루트 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <location filename="../WorkspaceManagerDialog.qml"/>
@@ -11264,9 +11302,11 @@
         <source>压缩</source>
         <translation>압축</translation>
     </message>
-    <message>
-        <source>取消选择（已选 %1 项）</source>
-        <translation>선택 해제 (%1개 선택됨)</translation>
+    <message numerus="yes">
+        <source>取消选择（已选 %n 项）</source>
+        <translation>
+            <numerusform>선택 해제 (%n개 선택됨)</numerusform>
+        </translation>
     </message>
     <message>
         <source>复制</source>
@@ -11363,6 +11403,84 @@
     <message>
         <source>数值</source>
         <translation>값</translation>
+    </message>
+</context>
+<context>
+    <name>TaskProgressCard</name>
+    <message numerus="yes">
+        <source>%n 项</source>
+        <translation>
+            <numerusform>%n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>查看其余 %n 个任务</source>
+        <translation>
+            <numerusform>나머지 작업 %n개 보기</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>还有 %n 个任务 · 查看队列</source>
+        <translation>
+            <numerusform>작업 %n개 더 있음 · 대기열 보기</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>SettingsRow</name>
+    <message>
+        <source>恢复%1的默认值</source>
+        <translation>%1 기본값 복원</translation>
+    </message>
+    <message>
+        <source>恢复默认</source>
+        <translation>기본값 복원</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsLogsPage</name>
+    <message>
+        <source>崩溃转储</source>
+        <translation>크래시 덤프</translation>
+    </message>
+    <message>
+        <source>打开崩溃转储目录</source>
+        <translation>크래시 덤프 폴더 열기</translation>
+    </message>
+    <message>
+        <source>打开日志目录</source>
+        <translation>로그 디렉터리 열기</translation>
+    </message>
+    <message>
+        <source>日志</source>
+        <translation>로그</translation>
+    </message>
+    <message>
+        <source>日志目录</source>
+        <translation>로그 디렉터리</translation>
+    </message>
+    <message>
+        <source>诊断文件</source>
+        <translation>진단 파일</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsShortcutsPage</name>
+    <message>
+        <source>全部恢复默认</source>
+        <translation>모두 초기화</translation>
+    </message>
+    <message>
+        <source>快捷键</source>
+        <translation>단축키</translation>
+    </message>
+    <message>
+        <source>恢复默认快捷键</source>
+        <translation>단축키를 기본값으로 초기화</translation>
+    </message>
+    <message>
+        <source>设置快捷键：%1</source>
+        <translation>단축키 설정: %1</translation>
     </message>
 </context>
 </TS>

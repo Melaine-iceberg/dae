@@ -274,10 +274,10 @@ FocusScope {
                                     width: parent.width
                                     readonly property int tabsCount: (wsRow.modelData.tabCount || 0)
                                         + (wsRow.modelData.splitTabCount || 0)
-                                    text: qsTr("%1 个标签页").arg(tabsCount)
+                                    text: qsTr("%n 个标签页", "", tabsCount)
                                         + (wsRow.modelData.splitEnabled ? qsTr(" · 双栏") : "")
                                         + (wsRow.modelData.lockedCount > 0
-                                            ? qsTr(" · %1 个锁定根").arg(wsRow.modelData.lockedCount) : "")
+                                            ? qsTr(" · %n 个锁定根", "", wsRow.modelData.lockedCount) : "")
                                     color: root.mutedColor
                                     font.pixelSize: Theme.typeMicro
                                 }

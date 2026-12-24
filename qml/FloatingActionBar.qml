@@ -170,7 +170,7 @@ Item {
 
                 activeFocusOnTab: bar.shown || activeFocus
                 Accessible.role: Accessible.Button
-                Accessible.name: qsTr("取消选择（已选 %1 项）").arg(bar.count)
+                Accessible.name: qsTr("取消选择（已选 %n 项）", "", bar.count)
                 Accessible.onPressAction: bar.clearRequested()
                 Keys.onReturnPressed: { clearRipple.pulse(); bar.clearRequested() }
                 Keys.onSpacePressed: { clearRipple.pulse(); bar.clearRequested() }

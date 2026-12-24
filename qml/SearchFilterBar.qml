@@ -325,7 +325,7 @@ Item {
                 if (root.query.length === 0 && root.typeId === "all")
                     return root.contentMode ? qsTr("输入以搜索文件内容")
                                            : qsTr("输入以筛选名称")
-                return qsTr("%1 项匹配").arg(root.matchCount)
+                return qsTr("%n 项匹配", "", root.matchCount)
             }
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro

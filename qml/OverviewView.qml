@@ -27,9 +27,10 @@ Item {
     readonly property color contentColor: Theme.content
 
     readonly property int sideMargin: 24
-    /// The list keeps the file list's readable measure: home is a column of
-    /// names, and a name column stretched past 880 stops being scannable.
-    readonly property int contentMax: 880
+    /// The list keeps the single-column readable measure shared with settings:
+    /// home is a column of names, and stretching past `Theme.readingMaxWidth`
+    /// stops being scannable.
+    readonly property int contentMax: Theme.readingMaxWidth
     readonly property int contentWidth: Math.max(320,
         Math.min(width - sideMargin * 2, contentMax))
     readonly property int sectionGap: 26
@@ -121,7 +122,7 @@ Item {
     function detailLabel(value: string): string {
         const count = /^(\d+) items?$/.exec(value)
         if (count)
-            return qsTr("%1 项").arg(count[1])
+            return qsTr("%n 项", "", Number(count[1]))
         return value
     }
 
@@ -132,7 +133,7 @@ Item {
             return qsTr("未跟踪")
         const count = /^(\d+) changes?$/.exec(value)
         if (count)
-            return qsTr("%1 项变更").arg(count[1])
+            return qsTr("%n 项变更", "", Number(count[1]))
         return value
     }
 
@@ -143,7 +144,7 @@ Item {
             return qsTr("昨天")
         const days = /^(\d+) days ago$/.exec(value)
         if (days)
-            return qsTr("%1 天前").arg(days[1])
+            return qsTr("%n 天前", "", Number(days[1]))
         return value
     }
 

@@ -221,7 +221,7 @@ Item {
 
                     /// A hit is read as "file, line, text".
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: matchRow.fileName + " · " + qsTr("%1 行").arg(matchRow.lineNumber)
+                    Accessible.name: matchRow.fileName + " · " + qsTr("%n 行", "", matchRow.lineNumber)
                     Accessible.description: matchRow.lineText
                     Accessible.selectable: true
                     Accessible.selected: matchRow.selected

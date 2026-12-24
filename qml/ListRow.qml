@@ -118,11 +118,15 @@ Item {
     Rectangle {
         id: stateMask
 
-        anchors.fill: parent
+        anchors.left: parent.left
         anchors.leftMargin: 6
-        anchors.rightMargin: 6
+        anchors.top: parent.top
         anchors.topMargin: 1
+        anchors.bottom: parent.bottom
         anchors.bottomMargin: 1
+        width: Math.max(0, (row.maxContentWidth > 0
+            ? Math.min(parent.width, row.maxContentWidth)
+            : parent.width) - 12)
         radius: Theme.radiusSm
         color: row.flash
             ? (row.isSelected

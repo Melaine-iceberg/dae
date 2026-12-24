@@ -453,7 +453,7 @@ FocusScope {
                             Text {
                                 width: parent.width
                                 text: tile.modelData.isAggregate
-                                    ? qsTr("其他 %1 项").arg(tile.modelData.aggregateCount)
+                                    ? qsTr("其他 %n 项", "", tile.modelData.aggregateCount)
                                     : tile.modelData.name
                                 color: root.tileTextColor(tile.modelData.isAggregate)
                                 font.pixelSize: tile.width > 120 ? Theme.typeCaption : Theme.typeMicro

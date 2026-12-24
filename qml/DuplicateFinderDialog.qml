@@ -261,7 +261,7 @@ FocusScope {
 
     function phaseLabel(): string {
         if (DuplicateBridge.phase === "walking")
-            return qsTr("阶段 1/3：按大小分组扫描中（已扫描 %1 个文件）…").arg(DuplicateBridge.progressDone)
+            return qsTr("阶段 1/3：按大小分组扫描中（已扫描 %n 个文件）…", "", DuplicateBridge.progressDone)
         if (DuplicateBridge.phase === "fingerprint")
             return qsTr("阶段 2/3：计算首尾 64 KiB 快速指纹（%1 / %2）…")
                 .arg(DuplicateBridge.progressDone).arg(DuplicateBridge.progressTotal)

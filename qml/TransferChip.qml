@@ -82,7 +82,7 @@ Item {
                 + (Workspace.transferSpeed !== ""
                     ? qsTr("，%1").arg(Workspace.transferSpeed) : "")
                 + qsTr("，查看传输队列")
-            : qsTr("%1 个传输准备中，查看传输队列").arg(chip.count)
+            : qsTr("%n 个传输准备中，查看传输队列", "", chip.count)
         Accessible.onPressAction: chip.openPanel()
 
         activeFocusOnTab: chip.visible || capsule.activeFocus
@@ -107,8 +107,8 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: chip.allPaused
-                    ? qsTr("%1 个传输 · 已暂停").arg(chip.count)
-                    : qsTr("%1 个传输").arg(chip.count)
+                    ? qsTr("%n 个传输 · 已暂停", "", chip.count)
+                    : qsTr("%n 个传输", "", chip.count)
                 color: transferMouse.containsMouse
                     ? Theme.inkOnSecondaryContainer : Theme.inkSecondary
                 font.pixelSize: Theme.typeMicro

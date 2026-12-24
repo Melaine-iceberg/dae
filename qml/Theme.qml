@@ -589,11 +589,15 @@ QtObject {
     readonly property int floatingBarHeight: 44
     readonly property int floatingBarClearance: 68
 
-    /// Maximum readable width of the primary Name column in detail tables,
-    /// matching Explorer-style desktop proportions so metadata stays grouped
-    /// beside filenames and row plates stop at the column track instead of
-    /// stretching to the window edge.
+    /// Maximum readable width of the primary Name column in left-aligned
+    /// data tables (`FileList`, `TrashView`), matching Explorer-style desktop
+    /// proportions so metadata stays grouped beside filenames and row plates
+    /// stop at the column track instead of stretching to the window edge.
     readonly property int listNameMaxWidth: 360
+
+    /// Maximum readable width of centred single-column pages (`OverviewView`,
+    /// `SettingsPanel`), matching M3 Desktop's readable-measure guidance.
+    readonly property int readingMaxWidth: 880
 
     /// The width of a structural rule: one device pixel.
     function ruleWidth(dpr: real): real {

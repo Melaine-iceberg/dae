@@ -123,7 +123,7 @@ Item {
             anchors.fill: parent
             Accessible.role: Accessible.Button
             Accessible.name: shelf.itemCount > 0
-                ? qsTr("暂存篮，已收录 %1 项").arg(shelf.itemCount)
+                ? qsTr("暂存篮，已收录 %n 项", "", shelf.itemCount)
                 : qsTr("暂存篮")
             Accessible.onPressAction: ShelfStore.togglePanel()
 
@@ -334,7 +334,7 @@ Item {
                     if (paths.length > 0) {
                         Workspace.startDragOut(
                             paths, "any", String(Theme.accent), paths.length,
-                            qsTr("从暂存篮拖出 %1 项").arg(paths.length),
+                            qsTr("从暂存篮拖出 %n 项", "", paths.length),
                             String(Theme.ink), String(Theme.canvas))
                     }
                 }
