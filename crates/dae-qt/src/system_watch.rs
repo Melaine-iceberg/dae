@@ -199,11 +199,19 @@ fn start_accent_signal() {
 
 #[cfg(target_os = "linux")]
 fn accent_signal_loop(thread: Arc<QThreadHandle<Workspace>>) {
-    listen_for_accent_changes(|accent| {
-        thread.invoke_mut(move |workspace| {
-            workspace.apply_system_accent(accent);
-        });
-    });
+    let theme_thread = Arc::clone(&thread);
+    listen_for_appearance_changes(
+        |accent| {
+            thread.invoke_mut(move |workspace| {
+                workspace.apply_system_accent(accent);
+            });
+        },
+        |dark| {
+            theme_thread.invoke_mut(move |workspace| {
+                workspace.apply_system_theme(dark);
+            });
+        },
+    );
 }
 
 /// Blocks on the portal's signal stream and reports every accent change.
@@ -212,8 +220,16 @@ fn accent_signal_loop(thread: Arc<QThreadHandle<Workspace>>) {
 /// and decoding — can be exercised without a `Workspace`. `on_accent` receives
 /// `None` when the portal stops publishing a colour; the Qt side keeps its
 /// current reading in that case.
+#[cfg(all(target_os = "linux", test))]
+fn listen_for_accent_changes(on_accent: impl FnMut(Option<String>)) {
+    listen_for_appearance_changes(on_accent, |_| {});
+}
+
 #[cfg(target_os = "linux")]
-fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
+fn listen_for_appearance_changes(
+    mut on_accent: impl FnMut(Option<String>),
+    mut on_theme: impl FnMut(Option<bool>),
+) {
     use futures_util::StreamExt;
     use std::num::NonZeroUsize;
     use zbus::message::Type;
@@ -222,6 +238,7 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
     use crate::platform::portal;
 
     let mut current: Option<String> = None;
+    let mut current_dark: Option<bool> = None;
     let mut warned = false;
 
     loop {
@@ -272,6 +289,13 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
             current = Some(accent.clone());
             on_accent(Some(accent));
         }
+        if let Some(dark) =
+            portal::read_color_scheme(&connection).and_then(portal::decode_color_scheme)
+            && current_dark != Some(dark)
+        {
+            current_dark = Some(dark);
+            on_theme(Some(dark));
+        }
 
         while let Some(message) = zbus::block_on(signals.next()) {
             let Ok(message) = message else {
@@ -284,15 +308,28 @@ fn listen_for_accent_changes(mut on_accent: impl FnMut(Option<String>)) {
             else {
                 continue;
             };
-            if namespace != portal::NAMESPACE || key != portal::KEY {
+            if namespace != portal::NAMESPACE {
                 continue;
             }
-            let accent = portal::decode(value);
-            if accent == current {
-                continue;
+            match key.as_str() {
+                portal::KEY => {
+                    let accent = portal::decode(value);
+                    if accent == current {
+                        continue;
+                    }
+                    current = accent.clone();
+                    on_accent(accent);
+                }
+                portal::COLOR_SCHEME_KEY => {
+                    let dark = portal::decode_color_scheme(value);
+                    if dark == current_dark {
+                        continue;
+                    }
+                    current_dark = dark;
+                    on_theme(dark);
+                }
+                _ => continue,
             }
-            current = accent.clone();
-            on_accent(accent);
         }
 
         // The bus or the portal went away; redial rather than go silent.

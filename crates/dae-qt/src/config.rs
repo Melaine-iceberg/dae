@@ -247,10 +247,14 @@ impl QmlElement for AppConfig {
     const IS_SINGLETON: bool = false;
 }
 
-/// The OS light/dark preference as Qt reports it. Exposed to the rest of the
-/// crate so `Workspace` starts on the same reading the native watcher will
-/// later keep current.
+/// The OS light/dark preference. On Linux, prefer the freedesktop settings
+/// portal so desktops without `QT_QPA_PLATFORMTHEME` still report dark mode,
+/// falling back to Qt's `QStyleHints::colorScheme()`.
 pub fn system_dark() -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(dark) = crate::platform::color_scheme_dark() {
+        return dark;
+    }
     ffi::system_dark()
 }
 

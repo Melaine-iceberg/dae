@@ -535,6 +535,15 @@ fn platform_accent() -> Option<String> {
     portal::decode(portal::read(&connection)?)
 }
 
+/// Reads `org.freedesktop.appearance color-scheme` from the freedesktop
+/// settings portal so desktops without `QT_QPA_PLATFORMTHEME` (where Qt's
+/// `QStyleHints::colorScheme()` stays `Unknown`) still follow the OS theme.
+#[cfg(target_os = "linux")]
+pub(crate) fn color_scheme_dark() -> Option<bool> {
+    let connection = portal::session()?;
+    portal::decode_color_scheme(portal::read_color_scheme(&connection)?)
+}
+
 /// The freedesktop settings portal, shared by the one-shot read at startup and
 /// the `SettingChanged` subscription that keeps it current.
 ///
@@ -554,6 +563,7 @@ pub(crate) mod portal {
     pub(crate) const INTERFACE: &str = "org.freedesktop.portal.Settings";
     pub(crate) const NAMESPACE: &str = "org.freedesktop.appearance";
     pub(crate) const KEY: &str = "accent-color";
+    pub(crate) const COLOR_SCHEME_KEY: &str = "color-scheme";
 
     /// The process-wide session-bus connection.
     ///
@@ -585,15 +595,38 @@ pub(crate) mod portal {
     /// The watcher shares its long-lived connection with the initial read, so
     /// starting the subscription costs no extra bus handshake.
     pub(crate) fn read(connection: &Connection) -> Option<OwnedVariant> {
+        read_key(connection, KEY)
+    }
+
+    pub(crate) fn read_color_scheme(connection: &Connection) -> Option<OwnedVariant> {
+        read_key(connection, COLOR_SCHEME_KEY)
+    }
+
+    fn read_key(connection: &Connection, key: &str) -> Option<OwnedVariant> {
         let reply = zbus::block_on(connection.call_method(
             Some(DESTINATION),
             OBJECT_PATH,
             Some(INTERFACE),
             "Read",
-            &(NAMESPACE, KEY),
+            &(NAMESPACE, key),
         ))
         .ok()?;
         reply.body().deserialize().ok()
+    }
+
+    /// Decodes a `color-scheme` `Read` reply or `SettingChanged` payload.
+    /// Per the XDG settings spec: `1` is prefer-dark, `2` is prefer-light,
+    /// and `0` means no preference (`None`, keeping the current/fallback reading).
+    pub(crate) fn decode_color_scheme(raw: OwnedVariant) -> Option<bool> {
+        let value: Variant<'static> = match Variant::from(raw) {
+            Variant::Variant(inner) => *inner,
+            value => value,
+        };
+        match value {
+            Variant::U32(1) => Some(true),
+            Variant::U32(2) => Some(false),
+            _ => None,
+        }
     }
 
     /// Decodes a `Read` reply or the value carried by `SettingChanged`.
@@ -737,5 +770,18 @@ mod tests {
         assert_eq!(rgb_to_hex(gnome_blue).as_deref(), Some("#3584e4"));
         assert_eq!(rgb_to_hex([0.0, 0.5, 1.0]).as_deref(), Some("#0080ff"));
         assert_eq!(rgb_to_hex([1.1, 0.0, 0.0]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_portal_color_scheme_decodes_xdg_values() {
+        use zbus::{OwnedVariant, Variant};
+
+        let to_owned = |value: Variant<'_>| OwnedVariant::try_from(value).expect("owned variant");
+        assert_eq!(portal::decode_color_scheme(to_owned(Variant::from(1u32))), Some(true));
+        assert_eq!(portal::decode_color_scheme(to_owned(Variant::from(2u32))), Some(false));
+        assert_eq!(portal::decode_color_scheme(to_owned(Variant::from(0u32))), None);
+        let wrapped = Variant::Variant(Box::new(Variant::from(1u32)));
+        assert_eq!(portal::decode_color_scheme(to_owned(wrapped)), Some(true));
     }
 }
