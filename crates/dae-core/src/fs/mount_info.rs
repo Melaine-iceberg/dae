@@ -152,13 +152,15 @@ pub fn parse_mountinfo(bytes: &[u8]) -> Vec<MountEntry> {
     bytes
         .split(|byte| *byte == b'\n')
         .filter_map(|line| {
-            let fields: Vec<&[u8]> = line
-                .split(|byte| byte.is_ascii_whitespace())
-                .filter(|field| !field.is_empty())
-                .collect();
-            // Six fixed fields, any number of optional fields, then `-`.
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            // Split on single spaces without dropping empty fields: the kernel
+            // emits `- <fstype>  <super_options>` when a mount source is empty
+            // (seen on tmpfs/proc inside namespaces).
+            let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+            // Six fixed fields, any number of optional fields, `-`, fstype,
+            // source, and super_options.
             let separator = fields.iter().position(|field| *field == b"-")?;
-            if separator < 6 || fields.len() < separator + 3 {
+            if separator < 6 || fields.len() < separator + 4 {
                 return None;
             }
             Some(MountEntry {
@@ -979,6 +981,20 @@ mod tests {
             mount.file_system, "tmpfs",
             "topmost mount shadows the lower one"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mountinfo_handles_empty_source_and_skips_truncated_rows() {
+        let rows = "\
+542 39 0:160 / / ro,relatime - tmpfs  rw,uid=1000\n\
+543 39 0:161 / /short rw - ext4 /dev/sda1\n";
+        let mounts = parse_mountinfo(rows.as_bytes());
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].mount_point, Path::new("/"));
+        assert_eq!(mounts[0].file_system, "tmpfs");
+        assert_eq!(mounts[0].source, "");
+        assert_eq!(mounts[0].super_options, "rw,uid=1000");
     }
 
     #[test]
