@@ -371,6 +371,7 @@ mod tests {
     fn coverage_prefix_is_separator_aware() {
         // `is_under` is the coverage test; pin its platform case rule with the
         // spellings a USN sweep (native, `C:\`) and a user-typed root mix.
+        #[cfg(windows)]
         assert!(store::is_under("C:\\Users", "c:\\"));
         assert!(!store::is_under("C:\\Users", "C:\\Users2"));
         assert!(store::is_under("/home/user", "/home"));

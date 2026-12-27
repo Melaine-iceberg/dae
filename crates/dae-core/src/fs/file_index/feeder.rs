@@ -1130,6 +1130,7 @@ mod tests {
         assert_eq!(parent_of("/home/ada"), "/home");
         assert_eq!(parent_of("/home/ada/notes.txt"), "/home/ada");
         // The separator belongs to a volume-root parent only.
+        #[cfg(windows)]
         assert_eq!(parent_of("C:\\Users"), "C:\\");
         assert_eq!(parent_of("/home"), "/");
         // A trailing separator is folded away before the split: the path

@@ -1472,7 +1472,11 @@ mod tests {
         let mut file = entry(&["proj", "readme.md"], false);
         file.name = "Readme.md".to_owned();
         store.upsert(&[file]).expect("re-upsert");
-        assert_eq!(store.query("readme", &[root()], 100).len(), 1);
+        assert_eq!(
+            store.query("readme", &[root()], 100).len(),
+            usize::from(folds_case())
+        );
+        assert_eq!(store.query("Readme", &[root()], 100).len(), 1);
     }
 
     #[test]
