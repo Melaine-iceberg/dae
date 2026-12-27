@@ -66,6 +66,12 @@ fn persist(document: &SessionDocument) {
     let Some(path) = document_path() else {
         return;
     };
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        log::warn!(target: "dae::session", "could not create {}: {error}", parent.display());
+        return;
+    }
     let Ok(contents) = serde_json::to_vec_pretty(document) else {
         return;
     };

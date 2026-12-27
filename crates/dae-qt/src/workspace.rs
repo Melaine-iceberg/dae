@@ -4973,6 +4973,12 @@ fn persist_operations(records: &[OperationRecord]) {
     let Some(path) = operations_path() else {
         return;
     };
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        log::warn!(target: "dae::workspace", "could not create {}: {error}", parent.display());
+        return;
+    }
     let start = records.len().saturating_sub(OPERATION_PERSISTED_LIMIT);
     let Ok(contents) = serde_json::to_vec_pretty(&records[start..]) else {
         return;
