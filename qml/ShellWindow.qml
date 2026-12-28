@@ -2160,7 +2160,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        displayMenu.openBelow(point.x + anchor.width - 292, point.y + anchor.height + 4)
+        displayMenu.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
     }
 
     function openFiltersMenu(): void {
@@ -2168,7 +2168,7 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        filterMenu.openBelow(point.x + anchor.width - 252, point.y + anchor.height + 4)
+        filterMenu.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
     }
 
     function openMoreMenu(): void {
@@ -2176,7 +2176,8 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        moreMenu.openAt(point.x + anchor.width - 226, point.y + anchor.height + 4, root.moreMenuItems())
+        moreMenu.openAtRect(point.x, point.y, anchor.width, anchor.height, 4, true,
+                            root.moreMenuItems())
     }
 
     /// The search field lives in the locator now, so the shell reaches it

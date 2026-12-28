@@ -1393,6 +1393,12 @@ struct WaylandBlurSurface
     // and rebound only after that destroy, because creating a second
     // effect on a still-attached surface is background_effect_exists.
     bool stale = false;
+    // Cached geometry of the last committed blur region so duplicate resize /
+    // margin adjustment signals do not spam `set_blur_region` before map.
+    int last_width = -1;
+    int last_height = -1;
+    int last_margin = -1;
+    int last_radius = -1;
 };
 
 inline QHash<quintptr, WaylandBlurSurface>& wayland_blur_surfaces()
@@ -1445,17 +1451,30 @@ inline void update_popup_input_region(QQuickWindow* window, int margin,
     const int plate_width = width - margin * 2;
     const int plate_height = height - margin * 2;
     if (margin <= 0 || plate_width <= 0 || plate_height <= 0) {
-        window->setMask(QRegion());
+        if (window->property("_daeInputMaskKey").isValid()) {
+            window->setProperty("_daeInputMaskKey", QVariant());
+            window->setMask(QRegion());
+        }
         return;
     }
     const int radius = qBound(0, window->property("popupBlurRadius").toInt(),
                               qMin(plate_width, plate_height) / 2);
+    const quint64 mask_key = (quint64(width & 0xffff) << 32)
+        | (quint64(height & 0xffff) << 16)
+        | (quint64(margin & 0xff) << 8)
+        | quint64(radius & 0xff);
+    const QVariant stored_key = window->property("_daeInputMaskKey");
+    if (stored_key.isValid() && stored_key.toULongLong() == mask_key)
+        return;
+    window->setProperty("_daeInputMaskKey", mask_key);
     window->setMask(rounded_plate_region(
         QRect(margin, margin, plate_width, plate_height), radius));
 }
 
 inline void update_blur_region(QQuickWindow* window)
 {
+    if (window->property("_daeApplyingPopupMargins").toBool())
+        return;
     auto& surfaces = wayland_blur_surfaces();
     auto it = surfaces.find(reinterpret_cast<quintptr>(window));
     if (it == surfaces.end() || !it->effect)
@@ -1477,8 +1496,21 @@ inline void update_blur_region(QQuickWindow* window)
                                                                              surface);
         it->surface = surface;
         it->stale = false;
+        it->last_width = -1;
+        it->last_height = -1;
+        it->last_margin = -1;
+        it->last_radius = -1;
         if (!it->effect)
             return;
+    }
+
+    const int w = window->width();
+    const int h = window->height();
+    const int margin = qMax(0, window->property("popupShadowMargin").toInt());
+    const int radius = window->property("popupBlurRadius").toInt();
+    if (it->last_width == w && it->last_height == h
+        && it->last_margin == margin && it->last_radius == radius) {
+        return;
     }
 
     wl_region* region = wl_compositor_create_region(effect.compositor);
@@ -1489,24 +1521,26 @@ inline void update_blur_region(QQuickWindow* window)
     // only needs a fresh region at the new size. Popup windows that paint a
     // shadow inset the visible glass plate by `popupShadowMargin`, so blur
     // must stay inside the plate instead of blurring the transparent margin.
-    const int margin = qMax(0, window->property("popupShadowMargin").toInt());
-    const int blur_width = window->width() - margin * 2;
-    const int blur_height = window->height() - margin * 2;
+    const int blur_width = w - margin * 2;
+    const int blur_height = h - margin * 2;
     if (blur_width <= 0 || blur_height <= 0) {
-        wl_region_add(region, 0, 0, qMax(1, window->width()), qMax(1, window->height()));
+        wl_region_add(region, 0, 0, qMax(1, w), qMax(1, h));
     } else {
         // The plate is a rounded rectangle, so a rectangular blur region lets
         // the blur show through the corner cut-outs outside the plate. Build
         // the region as the plate's rounded shape: one horizontal span per
         // row through each corner arc, matching the QML plate radius.
         const QRegion plate = rounded_plate_region(
-            QRect(margin, margin, blur_width, blur_height),
-            window->property("popupBlurRadius").toInt());
+            QRect(margin, margin, blur_width, blur_height), radius);
         for (const QRect& rect : plate)
             wl_region_add(region, rect.x(), rect.y(), rect.width(), rect.height());
     }
     ext_background_effect_surface_v1_set_blur_region(it->effect, region);
     wl_region_destroy(region);
+    it->last_width = w;
+    it->last_height = h;
+    it->last_margin = margin;
+    it->last_radius = radius;
 }
 
 inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
@@ -1530,6 +1564,10 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
             it->effect = nullptr;
             it->surface = nullptr;
             it->stale = false;
+            it->last_width = -1;
+            it->last_height = -1;
+            it->last_margin = -1;
+            it->last_radius = -1;
         }
         return true;
     }
@@ -1574,8 +1612,13 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
                                      return;
                                  auto& surfaces = wayland_blur_surfaces();
                                  auto it = surfaces.find(key);
-                                 if (it != surfaces.end())
+                                 if (it != surfaces.end()) {
                                      it->stale = true;
+                                     it->last_width = -1;
+                                     it->last_height = -1;
+                                     it->last_margin = -1;
+                                     it->last_radius = -1;
+                                 }
                              });
             QObject::connect(window, &QWindow::widthChanged, window,
                              [window](int) { update_blur_region(window); });
@@ -1585,6 +1628,10 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
             it->effect = proxy;
             it->surface = surface;
             it->stale = false;
+            it->last_width = -1;
+            it->last_height = -1;
+            it->last_margin = -1;
+            it->last_radius = -1;
         }
     }
 
@@ -2425,14 +2472,22 @@ inline bool dae_qt_popup_uses_native_popup()
     return QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
 }
 
-/// Hands menu placement to Qt Wayland's `xdg_popup` positioner instead of
+/// Hands popup placement to Qt Wayland's `xdg_popup` positioner instead of
 /// guessing screen coordinates in QML.
 ///
-/// `kind` is 0 for a menu below the pointer, 1 for a menu above it, and 2 for
-/// a submenu anchored to its row. `anchor_*` is a rectangle in the parent
-/// window's surface coordinates. `shadow_margin` is the transparent inset
-/// QML draws around the visible panel, so the positioner sizes the plate, not
-/// the shadow.
+/// `kind`:
+///   - 0: pointer menu below-right (slide_x | slide_y | flip_x | flip_y)
+///   - 1: menu above-right         (slide_x | slide_y | flip_x | flip_y)
+///   - 2: submenu beside its row   (slide_x | slide_y | flip_x | flip_y)
+///   - 3: dropdown below, right-aligned to anchor rect (slide_x | slide_y | flip_x | flip_y)
+///   - 4: tooltip centered above anchor rect (slide_x | slide_y | flip_x | flip_y)
+///   - 5: modal centered in host rect        (slide_x | slide_y)
+///   - 6: modal top-anchored, centered horizontally (slide_x | slide_y)
+///   - 7: tooltip centered below anchor rect (slide_x | slide_y | flip_x | flip_y)
+///
+/// `anchor_*` is a rectangle in the parent window's surface coordinates.
+/// `shadow_margin` is the transparent inset QML draws around the visible panel,
+/// so the positioner sizes and aligns the plate, not the shadow.
 inline bool dae_qt_set_wayland_popup_placement(
     const QString& token,
     int kind,
@@ -2458,35 +2513,84 @@ inline bool dae_qt_set_wayland_popup_placement(
     if (!wayland)
         return false;
 
-    const auto type = kind == 2
-        ? QNativeInterface::Private::QWaylandWindow::SubMenu
-        : QNativeInterface::Private::QWaylandWindow::Menu;
-    wayland->setExtendedWindowType(type);
+    // `xdg_positioner::constraint_adjustment` bitmask:
+    // slide_x = 1, slide_y = 2, flip_x = 4, flip_y = 8.
+    constexpr uint kSlideXY = 1u | 2u;
+    constexpr uint kSlideFlipAll = 1u | 2u | 4u | 8u;
 
-    // The Menu defaults open below and to the right of the anchor; SubMenu
-    // defaults open beside its row. Menus explicitly anchored above a point
-    // invert the vertical anchor and gravity while keeping the Menu's
-    // slide_x / flip_y / slide_y constraints.
-    if (kind == 1) {
-        window->setProperty(
-            "_q_waylandPopupAnchor", QVariant::fromValue(Qt::TopEdge | Qt::LeftEdge));
-        window->setProperty(
-            "_q_waylandPopupGravity", QVariant::fromValue(Qt::TopEdge | Qt::RightEdge));
-    } else {
-        window->setProperty("_q_waylandPopupAnchor", QVariant());
-        window->setProperty("_q_waylandPopupGravity", QVariant());
+    auto type = QNativeInterface::Private::QWaylandWindow::Menu;
+    QVariant anchor_prop;
+    QVariant gravity_prop;
+    uint constraint_adjustment = kSlideFlipAll;
+
+    switch (kind) {
+    case 1:
+        // Anchor above the point, expanding up and right.
+        type = QNativeInterface::Private::QWaylandWindow::Menu;
+        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge | Qt::LeftEdge));
+        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge | Qt::RightEdge));
+        break;
+    case 2:
+        // Submenu opens beside its row and may flip both horizontally and vertically.
+        type = QNativeInterface::Private::QWaylandWindow::SubMenu;
+        break;
+    case 3:
+        // Toolbar dropdown below its button with right edges flush.
+        type = QNativeInterface::Private::QWaylandWindow::Menu;
+        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge | Qt::RightEdge));
+        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge | Qt::LeftEdge));
+        break;
+    case 4:
+        // Tooltip centered above the target control; flips below near the top edge.
+        type = QNativeInterface::Private::QWaylandWindow::ToolTip;
+        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge));
+        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge));
+        break;
+    case 7:
+        // Tooltip centered below the target control (avoids covering the tab bar).
+        type = QNativeInterface::Private::QWaylandWindow::ToolTip;
+        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
+        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
+        break;
+    case 5:
+        // Centered modal popup inside the host window rect.
+        type = QNativeInterface::Private::QWaylandWindow::Default;
+        anchor_prop = QVariant::fromValue(Qt::Edges());
+        gravity_prop = QVariant::fromValue(Qt::Edges());
+        constraint_adjustment = kSlideXY;
+        break;
+    case 6:
+        // Top-anchored, horizontally centered modal popup (e.g. CommandPalette).
+        type = QNativeInterface::Private::QWaylandWindow::Default;
+        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
+        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
+        constraint_adjustment = kSlideXY;
+        break;
+    default:
+        // Pointer context menu below-right; includes flip_x so right-edge
+        // menus flip left instead of sliding directly over the pointer.
+        type = QNativeInterface::Private::QWaylandWindow::Menu;
+        break;
     }
+
+    wayland->setExtendedWindowType(type);
+    window->setProperty("_q_waylandPopupAnchor", anchor_prop);
+    window->setProperty("_q_waylandPopupGravity", gravity_prop);
+    window->setProperty("_q_waylandPopupConstraintAdjustment", constraint_adjustment);
 
     const QVariant storedMargin = window->property("_daeWaylandShadowMargin");
     if (!storedMargin.isValid() || storedMargin.toInt() != margin) {
         const bool hadMargin = storedMargin.isValid();
         window->setProperty("_daeWaylandShadowMargin", margin);
         if (margin > 0 || hadMargin) {
+            window->setProperty("_daeApplyingPopupMargins", true);
             wayland->setCustomMargins(QMargins(margin, margin, margin, margin));
             // setCustomMargins expands the geometry by the new margins; put
             // the full surface back at the size QML binds the window to.
             if (full_width > 0 && full_height > 0)
                 window->resize(qRound(full_width), qRound(full_height));
+            window->setProperty("_daeApplyingPopupMargins", false);
+            update_blur_region(window);
         }
     }
 

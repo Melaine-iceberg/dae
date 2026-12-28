@@ -130,12 +130,45 @@ FocusScope {
     /// measurement writes into two hidden `Text`s, and a binding that reads
     /// their implicit widths while writing their text is a loop — Qt reports
     /// it and then drops the binding, leaving the panel at a stale width.
+    /// Pure height calculation matching each delegate's height formula so
+    /// hosts know the exact popup height before `Repeater` builds delegates.
+    function heightFor(entries: var, compactMode: bool): real {
+        const rows = entries || []
+        const sepH = compactMode ? 9 : Theme.space100
+        let total = 0
+        for (let index = 0; index < rows.length; index += 1) {
+            const entry = rows[index]
+            if (entry === undefined || entry === null)
+                continue
+            if (entry.kind === "separator")
+                total += sepH
+            else if (entry.kind === "header")
+                total += 28
+            else
+                total += root.rowHeight
+        }
+        return total
+    }
+
     property real naturalWidth: 240
-    onItemsChanged: root.recomputeWidth()
-    Component.onCompleted: root.recomputeWidth()
+    property real naturalHeight: 0
+    onItemsChanged: {
+        root.recomputeWidth()
+        root.recomputeHeight()
+    }
+    onCompactChanged: root.recomputeHeight()
+    onRowHeightChanged: root.recomputeHeight()
+    Component.onCompleted: {
+        root.recomputeWidth()
+        root.recomputeHeight()
+    }
 
     function recomputeWidth(): void {
         root.naturalWidth = root.widthFor(root.items)
+    }
+
+    function recomputeHeight(): void {
+        root.naturalHeight = root.heightFor(root.items, root.compact)
     }
 
     /// A menu with twenty rows is taller than a window, and that is the normal

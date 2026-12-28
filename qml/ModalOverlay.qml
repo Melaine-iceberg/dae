@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import dae 1.0
 import "DialogFocus.js" as DialogFocus
 
 // Hosts a centered (or custom vertical offset) modal panel inside an owned
@@ -36,6 +37,7 @@ FocusScope {
     signal keyPressed(var event)
 
     property real modalOpacity: 1
+    property bool waylandPlaced: false
     property var hostBounds: ({
         "gx": 0,
         "gy": 0,
@@ -59,6 +61,29 @@ FocusScope {
 
     function updateBounds(): void {
         frame.hostBounds = modalWindow.anchorBounds(0, 0)
+        if (modalWindow.useNativePopup && frame.active && frame.waylandPlaced)
+            frame.updatePlacement()
+    }
+
+    function updatePlacement(): void {
+        if (!modalWindow.useNativePopup || frame.hostWindow === null)
+            return
+        const hostW = Math.max(1, frame.hostWindow.width)
+        const hostH = Math.max(1, frame.hostWindow.height)
+        const fullW = Math.max(80, Math.round(frame.panelWidth))
+        const fullH = Math.max(48, Math.round(frame.panelHeight))
+        const topAnchored = frame.topRatio >= 0
+        Shell.setPopupPlacement(
+            modalWindow.token,
+            topAnchored ? 6 : 5,
+            0,
+            topAnchored ? Math.max(0, hostH * frame.topRatio) : 0,
+            hostW,
+            topAnchored ? 1 : hostH,
+            fullW,
+            fullH,
+            0)
+        frame.waylandPlaced = true
     }
 
     function activateModal(): void {
@@ -69,6 +94,9 @@ FocusScope {
         if (!DialogFocus.isInside(modalScope, modalWindow.activeFocusItem))
             modalScope.forceActiveFocus()
     }
+
+    onPanelWidthChanged: if (modalWindow.useNativePopup && frame.active) Qt.callLater(frame.updatePlacement)
+    onPanelHeightChanged: if (modalWindow.useNativePopup && frame.active) Qt.callLater(frame.updatePlacement)
 
     onActiveChanged: {
         if (active) {
@@ -82,8 +110,11 @@ FocusScope {
             }
             modalWindow.ensureAttached()
             modalWindow.syncBackdrop()
+            if (modalWindow.useNativePopup)
+                frame.updatePlacement()
             Qt.callLater(frame.activateModal)
         } else {
+            frame.waylandPlaced = false
             fadeInAnim.stop()
             frame.modalOpacity = 1
         }
@@ -126,6 +157,7 @@ FocusScope {
         grabPopupOnWayland: true
         dismissOnHostInput: false
         visible: frame.active
+            && (!useNativePopup || frame.waylandPlaced)
             && (frame.hostWindow === null || frame.hostWindow.visible)
         opacity: frame.modalOpacity
 
@@ -137,10 +169,10 @@ FocusScope {
         readonly property real hostSpanH: frame.hostWindow !== null
             ? frame.hostWindow.height : height
 
-        x: Math.round(Math.max(frame.hostBounds.sx + 8,
+        x: useNativePopup ? 0 : Math.round(Math.max(frame.hostBounds.sx + 8,
                                Math.min(frame.hostBounds.gx + (hostSpanW - width) / 2,
                                         frame.hostBounds.sx + frame.hostBounds.sw - width - 8)))
-        y: Math.round(Math.max(frame.hostBounds.sy + 8,
+        y: useNativePopup ? 0 : Math.round(Math.max(frame.hostBounds.sy + 8,
                                Math.min(frame.topRatio >= 0
                                             ? frame.hostBounds.gy + hostSpanH * frame.topRatio
                                             : frame.hostBounds.gy + (hostSpanH - height) / 2,

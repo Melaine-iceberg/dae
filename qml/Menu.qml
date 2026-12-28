@@ -46,10 +46,18 @@ Item {
     property bool everOpened: false
 
     property int openEpoch: 0
+    property int submenuEpoch: 0
     property bool popupHadFocus: false
     property real dismissedFromOutsideAt: 0
     property real dismissedFromOutsideX: 0
     property real dismissedFromOutsideY: 0
+    /// Optional button/control anchor rectangle (used by toolbar dropdowns so
+    /// Wayland right-aligns via `xdg_positioner` instead of hardcoded widths).
+    property bool hasAnchorRect: false
+    property real anchorRectWidth: 1
+    property real anchorRectHeight: 1
+    property real anchorGap: 0
+    property bool anchorRightAligned: false
     /// Qt 6.12+ Wayland positions menus through the xdg_popup positioner
     /// (`compositorPositioned`). These fields drive the fallback flip-on-clamp
     /// path for older Qt Wayland builds, where the positioner API is missing.
@@ -65,6 +73,8 @@ Item {
     /// Anchor point in the host window's surface coordinates.
     property real hostX: 0
     property real hostY: 0
+    property real hostW: 1
+    property real hostH: 1
     /// Submenu anchor rectangle in the parent popup's surface coordinates.
     property real submenuAnchorX: 0
     property real submenuAnchorY: 0
@@ -80,7 +90,10 @@ Item {
         "sh": 1080
     })
 
-    onAnchorBoundsChanged: if (shown) Qt.callLater(popupWindow.applyWindowPosition)
+    onAnchorBoundsChanged: {
+        if (shown && !root.nativePopup)
+            Qt.callLater(popupWindow.applyWindowPosition)
+    }
 
     property var submenuBounds: ({
         "sx": 0,
@@ -231,6 +244,8 @@ Item {
         const winPt = root.mapToItem(null, root.openX, root.openY)
         root.hostX = winPt.x
         root.hostY = winPt.y
+        root.hostW = root.hasAnchorRect ? Math.max(1, root.anchorRectWidth) : 1
+        root.hostH = root.hasAnchorRect ? Math.max(1, root.anchorRectHeight) : 1
         const raw = Shell.popupAnchorBounds(root.hostToken(), winPt.x, winPt.y)
         try {
             root.anchorBounds = JSON.parse(raw)
@@ -280,6 +295,7 @@ Item {
         root.submenuFlipY = false
         root.compositorPositioned = false
         root.submenuFocused = false
+        root.submenuEpoch += 1
         root.submenuIndex = -1
         root.submenuOpen = false
         root.submenuActions = []
@@ -291,6 +307,7 @@ Item {
             popupContentLoader.item.resetScroll()
             // qmllint enable missing-property
         }
+        popupWindow.lastPlacementKey = ""
         popupWindow.ensureAttached()
         popupWindow.syncNativeBackdrop()
         popupWindow.applyWindowPosition()
@@ -301,8 +318,13 @@ Item {
     function activateAndFocus(expectedEpoch: int): void {
         if (!root.shown || expectedEpoch !== root.openEpoch)
             return
-        popupWindow.raise()
-        popupWindow.requestActivate()
+        // On Wayland, `xdg_popup.grab` already routes keyboard input to the
+        // popup; `raise()`/`requestActivate()` only sends a redundant
+        // `xdg_activation_v1` token roundtrip for a non-toplevel surface.
+        if (!root.nativePopup) {
+            popupWindow.raise()
+            popupWindow.requestActivate()
+        }
         root.focusRows()
     }
 
@@ -322,6 +344,28 @@ Item {
     function openAt(x: real, y: real, items: var, quickItems: var, compact: bool): void {
         if (root.shouldSuppressToggleReopen(x, y))
             return
+        root.hasAnchorRect = false
+        root.anchorRightAligned = false
+        root.anchorGap = 0
+        root.actions = items || []
+        root.quickActions = quickItems || []
+        root.compact = compact === true
+        root.openX = x
+        root.openY = y
+        root.above = false
+        root.show()
+    }
+
+    function openAtRect(x: real, y: real, w: real, h: real, gap: real,
+                        rightAlign: bool, items: var, quickItems: var,
+                        compact: bool): void {
+        if (root.shouldSuppressToggleReopen(x, y))
+            return
+        root.hasAnchorRect = true
+        root.anchorRectWidth = Math.max(1, w)
+        root.anchorRectHeight = Math.max(1, h)
+        root.anchorGap = Math.max(0, gap)
+        root.anchorRightAligned = rightAlign === true
         root.actions = items || []
         root.quickActions = quickItems || []
         root.compact = compact === true
@@ -334,6 +378,9 @@ Item {
     function openAbove(x: real, y: real): void {
         if (root.shouldSuppressToggleReopen(x, y))
             return
+        root.hasAnchorRect = false
+        root.anchorRightAligned = false
+        root.anchorGap = 0
         root.quickActions = []
         root.openX = x
         root.openY = y
@@ -344,6 +391,25 @@ Item {
     function openBelow(x: real, y: real): void {
         if (root.shouldSuppressToggleReopen(x, y))
             return
+        root.hasAnchorRect = false
+        root.anchorRightAligned = false
+        root.anchorGap = 0
+        root.quickActions = []
+        root.openX = x
+        root.openY = y
+        root.above = false
+        root.show()
+    }
+
+    function openBelowRect(x: real, y: real, w: real, h: real, gap: real,
+                           rightAlign: bool): void {
+        if (root.shouldSuppressToggleReopen(x, y))
+            return
+        root.hasAnchorRect = true
+        root.anchorRectWidth = Math.max(1, w)
+        root.anchorRectHeight = Math.max(1, h)
+        root.anchorGap = Math.max(0, gap)
+        root.anchorRightAligned = rightAlign === true
         root.quickActions = []
         root.openX = x
         root.openY = y
@@ -468,7 +534,11 @@ Item {
             bounds = JSON.parse(raw)
         } catch (err) {}
         // qmllint disable missing-property
-        const submenuWidth = popupContentLoader.item.widthFor(root.normalized(entry.submenu))
+        const nextNormalized = root.normalized(entry.submenu)
+        const submenuWidth = popupContentLoader.item.widthFor(nextNormalized)
+        const submenuHeight = Math.min(
+            popupContentLoader.item.heightFor(nextNormalized, root.compact) + 8,
+            Math.max(80, bounds.sh - 16))
         // qmllint enable missing-property
         const parentLeft = popupWindow.x + popupWindow.shadowMargin
         const parentRight = parentLeft + popupWindow.panelWidth
@@ -483,6 +553,20 @@ Item {
         root.submenuFlipXTried = false
         root.submenuFlipYTried = false
         root.submenuFlipY = false
+        const wasOpen = root.submenuOpen && submenuWindow.visible
+        const prevRow = root.submenuIndex
+        const margin = submenuWindow.shadowMargin
+        const nextFullW = Math.max(80, Math.round(Math.min(Math.max(80, bounds.sw - 16), submenuWidth))) + margin * 2
+        const nextFullH = Math.max(32, Math.round(submenuHeight)) + margin * 2
+        root.submenuEpoch += 1
+        // When switching rows on Wayland with both anchor and size changing,
+        // unmap BEFORE updating `submenuActions` so QML's width/height bindings
+        // cannot emit a premature `reposition(oldAnchor, newSize)` before
+        // `applyWindowPosition()` runs.
+        if (root.nativePopup && wasOpen && prevRow !== index
+                && (submenuWindow.width !== nextFullW || submenuWindow.height !== nextFullH)) {
+            root.submenuOpen = false
+        }
         root.submenuBounds = bounds
         root.submenuIndex = index
         root.submenuActions = entry.submenu
@@ -490,10 +574,13 @@ Item {
         root.submenuRowGlobalY = bounds.gy
         submenuWindow.ensureAttached()
         submenuWindow.syncNativeBackdrop()
+        submenuWindow.lastPlacementKey = ""
         // Configure the positioner before the popup surface is mapped; Qt
         // reads the extended window type when creating the xdg_popup.
         submenuWindow.applyWindowPosition()
-        if (Theme.motion) {
+        // On Wayland the compositor decides whether the submenu flips left, so
+        // guessing `flip = false` slides flipped submenus from the wrong side.
+        if (Theme.motion && !root.nativePopup) {
             submenuSlideSpring.from = flip ? 8 : -8
             submenuSlideSpring.restart()
         } else {
@@ -571,6 +658,7 @@ Item {
         property bool nativeBlur: false
         property int chromeMode: 0
         property int outsideDismissButton: 1
+        property string lastPlacementKey: ""
         /// QML-composited glass (chrome mode 1) owns its own shadow; native
         /// chrome modes (Windows DWM) already draw one. The margin also keeps
         /// the Wayland blur region inside the visible plate.
@@ -592,26 +680,35 @@ Item {
         readonly property real desiredWindowX: {
             const margin = shadowMargin
             if (root.nativePopup) {
+                const base = root.hasAnchorRect && root.anchorRightAligned
+                    ? root.anchorBounds.gx + root.hostW - panelWidth
+                    : root.anchorBounds.gx
                 const panelLeft = root.flipX
                     ? root.anchorBounds.gx - panelWidth
-                    : root.anchorBounds.gx
+                    : base
                 return Math.round(panelLeft - margin)
             }
+            const targetLeft = root.hasAnchorRect && root.anchorRightAligned
+                ? root.anchorBounds.gx + root.hostW - panelWidth
+                : root.anchorBounds.gx
             const panelLeft = Math.max(
                 root.anchorBounds.sx + 8,
-                Math.min(root.anchorBounds.gx,
+                Math.min(targetLeft,
                          root.anchorBounds.sx + root.anchorBounds.sw - panelWidth - 8))
             return Math.round(panelLeft - margin)
         }
         readonly property real desiredWindowY: {
             const margin = shadowMargin
             const gy = root.anchorBounds.gy
+            const anchorBottom = root.hasAnchorRect
+                ? gy + root.hostH + root.anchorGap
+                : gy
             if (root.nativePopup) {
                 let panelTop
                 if (!root.above)
-                    panelTop = root.flipY ? gy - panelHeight : gy
+                    panelTop = root.flipY ? gy - root.anchorGap - panelHeight : anchorBottom
                 else
-                    panelTop = root.flipY ? gy : gy - panelHeight - 6
+                    panelTop = root.flipY ? anchorBottom : gy - panelHeight - 6
                 return Math.round(panelTop - margin)
             }
             const sy = root.anchorBounds.sy
@@ -620,11 +717,11 @@ Item {
                 ? Math.max(sy + 8,
                            Math.min(gy - panelHeight - 6,
                                     sy + sh - panelHeight - 8))
-                : (gy + panelHeight > sy + sh - 8
-                   && gy - panelHeight > sy + 8
-                    ? gy - panelHeight
+                : (anchorBottom + panelHeight > sy + sh - 8
+                   && gy - root.anchorGap - panelHeight > sy + 8
+                    ? gy - root.anchorGap - panelHeight
                     : Math.max(sy + 8,
-                               Math.min(gy, sy + sh - panelHeight - 8)))
+                               Math.min(anchorBottom, sy + sh - panelHeight - 8)))
             return Math.round(panelTop - margin)
         }
 
@@ -672,22 +769,39 @@ Item {
         function applyWindowPosition(): void {
             if (root.nativePopup) {
                 const margin = popupWindow.shadowMargin
-                // The Menu anchor is the rect's bottom-left, so lift the 1 px
-                // anchor rect by one pixel to land on the pointer. `above`
-                // menus invert the vertical anchor and keep the old 6 px gap.
-                const anchorY = root.above
-                    ? Math.max(0, root.hostY - 6)
-                    : Math.max(0, root.hostY - 1)
+                const kind = root.hasAnchorRect
+                    ? (root.anchorRightAligned ? 3 : 0)
+                    : (root.above ? 1 : 0)
+                // Button dropdowns expand the anchor rect by `gap` on both
+                // vertical sides so `flip_y` preserves the same spacing.
+                // Pointer menus lift the 1 px anchor rect by one pixel to land
+                // on the pointer; `above` menus keep the 6 px clearance.
+                const anchorY = root.hasAnchorRect
+                    ? Math.max(0, root.hostY - root.anchorGap)
+                    : (root.above ? Math.max(0, root.hostY - 6)
+                                  : Math.max(0, root.hostY - 1))
+                const anchorW = root.hasAnchorRect ? Math.max(1, root.hostW) : 1
+                const anchorH = root.hasAnchorRect
+                    ? Math.max(1, root.hostH + root.anchorGap * 2)
+                    : 1
+                const fullW = popupWindow.panelWidth + margin * 2
+                const fullH = popupWindow.panelHeight + margin * 2
+                const key = kind + ":" + Math.round(root.hostX) + ":" + Math.round(anchorY)
+                    + ":" + Math.round(anchorW) + ":" + Math.round(anchorH)
+                    + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + margin
+                if (popupWindow.lastPlacementKey === key)
+                    return
                 if (Shell.setPopupPlacement(
                         popupWindow.token,
-                        root.above ? 1 : 0,
+                        kind,
                         root.hostX,
                         anchorY,
-                        1,
-                        1,
-                        popupWindow.panelWidth + margin * 2,
-                        popupWindow.panelHeight + margin * 2,
+                        anchorW,
+                        anchorH,
+                        fullW,
+                        fullH,
                         margin)) {
+                    popupWindow.lastPlacementKey = key
                     root.compositorPositioned = true
                     return
                 }
@@ -758,15 +872,25 @@ Item {
                 ensureAttached()
                 syncNativeBackdrop()
             } else {
+                lastPlacementKey = ""
                 if (root.nativePopup && root.shown)
                     root.shown = false
                 if (!root.shown) {
-                    root.actions = []
-                    root.quickActions = []
-                    root.submenuIndex = -1
-                    root.submenuOpen = false
-                    root.submenuFocused = false
-                    root.submenuActions = []
+                    // Defer clearing models until after `setVisible(false)`
+                    // destroys the `xdg_popup`; clearing synchronously shrinks
+                    // the window while the popup is still alive and emits a
+                    // storm of `xdg_popup.reposition` requests.
+                    const expectedEpoch = root.openEpoch
+                    Qt.callLater(function () {
+                        if (root.shown || root.openEpoch !== expectedEpoch)
+                            return
+                        root.actions = []
+                        root.quickActions = []
+                        root.submenuIndex = -1
+                        root.submenuOpen = false
+                        root.submenuFocused = false
+                        root.submenuActions = []
+                    })
                 }
             }
         }
@@ -810,7 +934,7 @@ Item {
                     Math.max(list.naturalWidth, root.quickWidth,
                              footerLoader.implicitWidth))
                 readonly property real desiredHeight: Math.min(
-                    list.contentHeight + panel.topPadding + panel.bottomPadding
+                    list.naturalHeight + panel.topPadding + panel.bottomPadding
                         + menuContent.footerHeight + menuContent.headerHeight,
                     Math.min(560, Math.max(120, root.anchorBounds.sh - 16)))
 
@@ -848,6 +972,9 @@ Item {
                 }
                 function widthFor(items: var): real {
                     return list.widthFor(items)
+                }
+                function heightFor(items: var, compactMode: bool): real {
+                    return list.heightFor(items, compactMode)
                 }
 
                 /// → hands keyboard navigation into an open submenu while keeping
@@ -1203,6 +1330,7 @@ Item {
         property bool nativeBlur: false
         property int chromeMode: 0
         property int outsideDismissButton: 1
+        property string lastPlacementKey: ""
         readonly property int shadowMargin: chromeMode === 1 ? Theme.shadowMargin : 0
         readonly property int popupShadowMargin: shadowMargin
         readonly property int popupBlurRadius: chromeMode === 1 ? Theme.radiusLg : 0
@@ -1279,6 +1407,15 @@ Item {
         function applyWindowPosition(): void {
             if (root.nativePopup) {
                 const margin = submenuWindow.shadowMargin
+                const fullW = submenuWindow.panelWidth + margin * 2
+                const fullH = submenuWindow.panelHeight + margin * 2
+                const key = "2:" + Math.round(root.submenuAnchorX)
+                    + ":" + Math.round(root.submenuAnchorY)
+                    + ":" + Math.round(root.submenuAnchorWidth)
+                    + ":" + Math.round(root.submenuAnchorHeight)
+                    + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + margin
+                if (submenuWindow.lastPlacementKey === key)
+                    return
                 if (Shell.setPopupPlacement(
                         submenuWindow.token,
                         2,
@@ -1286,9 +1423,10 @@ Item {
                         root.submenuAnchorY,
                         root.submenuAnchorWidth,
                         root.submenuAnchorHeight,
-                        submenuWindow.panelWidth + margin * 2,
-                        submenuWindow.panelHeight + margin * 2,
+                        fullW,
+                        fullH,
                         margin)) {
+                    submenuWindow.lastPlacementKey = key
                     root.compositorPositioned = true
                     return
                 }
@@ -1352,10 +1490,17 @@ Item {
                 ensureAttached()
                 syncNativeBackdrop()
             } else {
+                lastPlacementKey = ""
                 if (root.nativePopup && root.submenuOpen)
                     root.submenuOpen = false
-                if (!root.submenuOpen)
-                    root.submenuActions = []
+                if (!root.submenuOpen) {
+                    const expectedSubEpoch = root.submenuEpoch
+                    Qt.callLater(function () {
+                        if (root.submenuOpen || root.submenuEpoch !== expectedSubEpoch)
+                            return
+                        root.submenuActions = []
+                    })
+                }
             }
         }
 
@@ -1389,7 +1534,7 @@ Item {
                     Math.max(80, root.submenuBounds.sw - 16),
                     submenuList.naturalWidth)
                 readonly property real desiredHeight: Math.min(
-                    submenuList.contentHeight + 8,
+                    submenuList.naturalHeight + 8,
                     Math.max(80, root.submenuBounds.sh - 16))
 
                 function takeFocus(): void {

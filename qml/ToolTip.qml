@@ -121,20 +121,37 @@ Item {
                 if (host === null)
                     return
                 const winPt = anchor.mapToItem(null, 0, 0)
-                const bounds = tipWindow.anchorBounds(winPt.x, winPt.y)
                 const gap = 6
-                let gx = bounds.gx + (anchor.width - plate.tipWidth) / 2
-                let gy = bounds.gy - plate.tipHeight - gap
-                if (gy < bounds.sy + 8)
-                    gy = bounds.gy + anchor.height + gap
-                gx = Math.max(bounds.sx + 8,
-                              Math.min(gx, bounds.sx + bounds.sw - plate.tipWidth - 8))
-                gy = Math.max(bounds.sy + 8,
-                              Math.min(gy, bounds.sy + bounds.sh - plate.tipHeight - 8))
-                plate.tipX = Math.round(gx)
-                plate.tipY = Math.round(gy)
                 tipWindow.ensureAttached()
                 tipWindow.syncBackdrop()
+                if (tipWindow.useNativePopup) {
+                    // The compositor only sees screen edges, not the client's
+                    // tab bar; place tooltips below controls near the top edge
+                    // so they never cover tabs or window buttons.
+                    const preferBelow = (winPt.y - gap - plate.tipHeight) < Theme.shellTitle
+                    Shell.setPopupPlacement(
+                        tipWindow.token,
+                        preferBelow ? 7 : 4,
+                        winPt.x,
+                        Math.max(0, winPt.y - gap),
+                        Math.max(1, anchor.width),
+                        Math.max(1, anchor.height + gap * 2),
+                        Math.max(32, Math.round(plate.tipWidth)),
+                        plate.tipHeight,
+                        0)
+                } else {
+                    const bounds = tipWindow.anchorBounds(winPt.x, winPt.y)
+                    let gx = bounds.gx + (anchor.width - plate.tipWidth) / 2
+                    let gy = bounds.gy - plate.tipHeight - gap
+                    if (gy < bounds.sy + 8)
+                        gy = bounds.gy + anchor.height + gap
+                    gx = Math.max(bounds.sx + 8,
+                                  Math.min(gx, bounds.sx + bounds.sw - plate.tipWidth - 8))
+                    gy = Math.max(bounds.sy + 8,
+                                  Math.min(gy, bounds.sy + bounds.sh - plate.tipHeight - 8))
+                    plate.tipX = Math.round(gx)
+                    plate.tipY = Math.round(gy)
+                }
                 root.shown = true
             }
 
@@ -152,8 +169,8 @@ Item {
 
                 visible: root.shown
                     && (tipWindow.hostWindow === null || tipWindow.hostWindow.visible)
-                x: Math.round(plate.tipX)
-                y: Math.round(plate.tipY)
+                x: tipWindow.useNativePopup ? 0 : Math.round(plate.tipX)
+                y: tipWindow.useNativePopup ? 0 : Math.round(plate.tipY)
                 width: Math.max(32, Math.round(plate.tipWidth))
                 height: plate.tipHeight
 
