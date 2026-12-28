@@ -129,9 +129,12 @@ Item {
                     // tab bar; place tooltips below controls near the top edge
                     // so they never cover tabs or window buttons.
                     const preferBelow = (winPt.y - gap - plate.tipHeight) < Theme.shellTitle
-                    Shell.setPopupPlacement(
-                        tipWindow.token,
-                        preferBelow ? 7 : 4,
+                    const edge = preferBelow ? tipWindow.edgeBottom : tipWindow.edgeTop
+                    tipWindow.placeAnchor(
+                        tipWindow.roleToolTip,
+                        edge,
+                        edge,
+                        tipWindow.constraintSlideFlipAll,
                         winPt.x,
                         Math.max(0, winPt.y - gap),
                         Math.max(1, anchor.width),

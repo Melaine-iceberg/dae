@@ -131,6 +131,25 @@ Item {
     /// Kept for the shell's call site. The plate is anchored to the bottom of
     /// the window rather than to the chip: at 326 px it would otherwise jump
     /// sideways every time the progress digits changed width.
+    function updatePlacement(): void {
+        if (!queueWindow.useNativePopup || root.hostWindow === null)
+            return
+        const hostW = Math.max(1, root.hostWindow.width)
+        const hostH = Math.max(1, root.hostWindow.height)
+        queueWindow.placeAnchor(
+            queueWindow.roleDefault,
+            queueWindow.edgeBottom,
+            queueWindow.edgeTop,
+            queueWindow.constraintSlideXY,
+            0,
+            0,
+            hostW,
+            Math.max(1, hostH - 32),
+            queueWindow.width,
+            queueWindow.height,
+            0)
+    }
+
     function openAbove(x: real, y: real): void {
         root.openEpoch += 1
         root.hadFocus = false
@@ -139,6 +158,8 @@ Item {
         root.hostBounds = queueWindow.anchorBounds(0, 0)
         queueWindow.ensureAttached()
         queueWindow.syncBackdrop()
+        if (queueWindow.useNativePopup)
+            root.updatePlacement()
         root.visible = true
         Qt.callLater(root.activateQueue, root.openEpoch)
     }
@@ -157,6 +178,32 @@ Item {
         if (queueWindow.active || (speedWindow.visible && speedWindow.active))
             return
         root.close()
+    }
+
+    function toggleSpeedMenu(): void {
+        if (root.speedMenuOpen) {
+            root.speedMenuOpen = false
+            return
+        }
+        speedWindow.speedBounds = speedWindow.anchorBounds(
+            queueWindow.width - speedWindow.width - 8, 0)
+        speedWindow.ensureAttached()
+        speedWindow.syncBackdrop()
+        if (speedWindow.useNativePopup) {
+            speedWindow.placeAnchor(
+                speedWindow.roleMenu,
+                speedWindow.edgeTop | speedWindow.edgeRight,
+                speedWindow.edgeTop | speedWindow.edgeLeft,
+                speedWindow.constraintSlideFlipAll,
+                0,
+                -6,
+                Math.max(1, queueWindow.width - 8),
+                1,
+                speedWindow.width,
+                speedWindow.height,
+                0)
+        }
+        root.speedMenuOpen = true
     }
 
     function close(): void {
@@ -191,7 +238,9 @@ Item {
         grabPopupOnWayland: true
 
         visible: root.everOpened
-            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+            && (useNativePopup
+                ? (root.visible && queueWindow.waylandPlaced)
+                : (root.visible || root.windowOpacity > 0.001))
         opacity: root.windowOpacity
 
         readonly property real hostSpanW: root.hostWindow !== null
@@ -201,12 +250,14 @@ Item {
 
         width: 326
         height: Math.max(88, Math.min(320, Math.round(body.height + header.height + 8)))
-        x: Math.round(Math.max(root.hostBounds.sx + 8,
+        x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
-        y: Math.round(Math.max(root.hostBounds.sy + 8,
+        y: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sy + 8,
                                Math.min(root.hostBounds.gy + hostSpanH - height - 32,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
+
+        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
 
         onActiveChanged: {
             if (active)
@@ -280,7 +331,7 @@ Item {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("传输限速")
-                    Accessible.onPressAction: root.speedMenuOpen = !root.speedMenuOpen
+                    Accessible.onPressAction: root.toggleSpeedMenu()
 
                     Rectangle {
                         id: speedPlate
@@ -326,7 +377,7 @@ Item {
                         onPressed: function (mouse) { speedRipple.burst(mouse.x, mouse.y) }
                         onReleased: speedRipple.release()
                         onCanceled: speedRipple.release()
-                        onClicked: root.speedMenuOpen = !root.speedMenuOpen
+                        onClicked: root.toggleSpeedMenu()
                     }
                 }
 
@@ -452,20 +503,30 @@ Item {
             })
 
             visible: root.visible && root.speedMenuOpen
+                && (!useNativePopup || waylandPlaced)
             width: 224
             height: Math.max(36, Math.round(speedColumn.height + 8))
-            x: Math.round(Math.max(speedBounds.sx + 8,
+            x: useNativePopup ? 0 : Math.round(Math.max(speedBounds.sx + 8,
                                    Math.min(speedBounds.gx,
                                             speedBounds.sx + speedBounds.sw - width - 8)))
-            y: Math.round(Math.max(speedBounds.sy + 8,
+            y: useNativePopup ? 0 : Math.round(Math.max(speedBounds.sy + 8,
                                    Math.min(speedBounds.gy - height - 6,
                                             speedBounds.sy + speedBounds.sh - height - 8)))
 
-            onVisibleChanged: {
-                if (visible) {
-                    speedBounds = speedWindow.anchorBounds(queueWindow.width - width - 8, 0)
-                    speedWindow.ensureAttached()
-                    speedWindow.syncBackdrop()
+            onHeightChanged: {
+                if (useNativePopup && root.visible && root.speedMenuOpen && waylandPlaced) {
+                    speedWindow.placeAnchor(
+                        speedWindow.roleMenu,
+                        speedWindow.edgeTop | speedWindow.edgeRight,
+                        speedWindow.edgeTop | speedWindow.edgeLeft,
+                        speedWindow.constraintSlideFlipAll,
+                        0,
+                        -6,
+                        Math.max(1, queueWindow.width - 8),
+                        1,
+                        speedWindow.width,
+                        speedWindow.height,
+                        0)
                 }
             }
 

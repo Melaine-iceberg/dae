@@ -38,6 +38,15 @@ FocusScope {
     /// opens or closes them here, which is why arrowing down a list behaves
     /// like moving the pointer down it.
     signal moved(int index)
+    /// Emitted when pointer hover changes rows, carrying the pointer position
+    /// in the host window's surface coordinates so hosts can apply submenu
+    /// hover-intent / safe-triangle protection.
+    signal pointerMoved(int index, real sceneX, real sceneY)
+    /// Emitted when the pointer moves inside the currently highlighted row.
+    signal pointerTracked(real sceneX, real sceneY)
+    /// Optional callback `(nextIndex, sceneX, sceneY) -> bool` returning true
+    /// when a submenu safe triangle should temporarily hold the current row.
+    property var hoverGuard: null
     /// Escape with no submenu open, or with one: the host knows which.
     signal escapeRequested()
     /// Emitted when Up from the first row or Down from the last row hits a
@@ -628,18 +637,25 @@ FocusScope {
                         // stationary pointer — because the keyboard scrolled
                         // the list — must not steal the highlight back from
                         // the row the reader is steering with the arrow keys.
-                        onPositionChanged: {
+                        onPositionChanged: function (mouse) {
                             if (root.scrollGuard)
                                 return
+                            const pt = hover.mapToItem(null, mouse.x, mouse.y)
                             // A move inside the row already highlighted is not a
-                            // new row. The host re-anchors and measures the
-                            // submenu on every `moved`, so re-announcing the
-                            // same row makes hover cost scale with pointer speed.
-                            if (root.currentIndex === entry.index)
+                            // new row; still report the coordinate so the host's
+                            // submenu safe triangle tracks the latest point.
+                            if (root.currentIndex === entry.index) {
+                                root.pointerTracked(pt.x, pt.y)
                                 return
+                            }
+                            if (typeof root.hoverGuard === "function"
+                                    && root.hoverGuard(entry.index, pt.x, pt.y)) {
+                                root.pointerTracked(pt.x, pt.y)
+                                return
+                            }
                             root.hoverIndex = entry.index
                             root.currentIndex = entry.index
-                            root.moved(entry.index)
+                            root.pointerMoved(entry.index, pt.x, pt.y)
                         }
 
                         onPressed: function (mouse) {

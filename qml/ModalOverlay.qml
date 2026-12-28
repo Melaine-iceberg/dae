@@ -37,7 +37,6 @@ FocusScope {
     signal keyPressed(var event)
 
     property real modalOpacity: 1
-    property bool waylandPlaced: false
     property var hostBounds: ({
         "gx": 0,
         "gy": 0,
@@ -61,7 +60,7 @@ FocusScope {
 
     function updateBounds(): void {
         frame.hostBounds = modalWindow.anchorBounds(0, 0)
-        if (modalWindow.useNativePopup && frame.active && frame.waylandPlaced)
+        if (modalWindow.useNativePopup && frame.active && modalWindow.waylandPlaced)
             frame.updatePlacement()
     }
 
@@ -73,9 +72,12 @@ FocusScope {
         const fullW = Math.max(80, Math.round(frame.panelWidth))
         const fullH = Math.max(48, Math.round(frame.panelHeight))
         const topAnchored = frame.topRatio >= 0
-        Shell.setPopupPlacement(
-            modalWindow.token,
-            topAnchored ? 6 : 5,
+        const edge = topAnchored ? modalWindow.edgeBottom : modalWindow.edgeNone
+        modalWindow.placeAnchor(
+            modalWindow.roleDefault,
+            edge,
+            edge,
+            modalWindow.constraintSlideXY,
             0,
             topAnchored ? Math.max(0, hostH * frame.topRatio) : 0,
             hostW,
@@ -83,7 +85,6 @@ FocusScope {
             fullW,
             fullH,
             0)
-        frame.waylandPlaced = true
     }
 
     function activateModal(): void {
@@ -114,7 +115,7 @@ FocusScope {
                 frame.updatePlacement()
             Qt.callLater(frame.activateModal)
         } else {
-            frame.waylandPlaced = false
+            modalWindow.resetPlacement()
             fadeInAnim.stop()
             frame.modalOpacity = 1
         }
@@ -157,7 +158,7 @@ FocusScope {
         grabPopupOnWayland: true
         dismissOnHostInput: false
         visible: frame.active
-            && (!useNativePopup || frame.waylandPlaced)
+            && (!useNativePopup || modalWindow.waylandPlaced)
             && (frame.hostWindow === null || frame.hostWindow.visible)
         opacity: frame.modalOpacity
 

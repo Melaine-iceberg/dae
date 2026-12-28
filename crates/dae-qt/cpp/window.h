@@ -2472,25 +2472,25 @@ inline bool dae_qt_popup_uses_native_popup()
     return QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
 }
 
-/// Hands popup placement to Qt Wayland's `xdg_popup` positioner instead of
-/// guessing screen coordinates in QML.
+/// Hands popup placement to Qt Wayland's `xdg_popup` positioner using an
+/// explicit `OwnedWindowAnchor`-style specification instead of guessing screen
+/// coordinates in QML or maintaining a magic `kind` enum.
 ///
-/// `kind`:
-///   - 0: pointer menu below-right (slide_x | slide_y | flip_x | flip_y)
-///   - 1: menu above-right         (slide_x | slide_y | flip_x | flip_y)
-///   - 2: submenu beside its row   (slide_x | slide_y | flip_x | flip_y)
-///   - 3: dropdown below, right-aligned to anchor rect (slide_x | slide_y | flip_x | flip_y)
-///   - 4: tooltip centered above anchor rect (slide_x | slide_y | flip_x | flip_y)
-///   - 5: modal centered in host rect        (slide_x | slide_y)
-///   - 6: modal top-anchored, centered horizontally (slide_x | slide_y)
-///   - 7: tooltip centered below anchor rect (slide_x | slide_y | flip_x | flip_y)
-///
-/// `anchor_*` is a rectangle in the parent window's surface coordinates.
-/// `shadow_margin` is the transparent inset QML draws around the visible panel,
-/// so the positioner sizes and aligns the plate, not the shadow.
-inline bool dae_qt_set_wayland_popup_placement(
+/// - `window_role`: matches `QWaylandWindow::WindowType`
+///   (`0 = Default, 1 = ToolTip, 2 = ComboBox, 3 = Menu, 4 = SubMenu`).
+/// - `anchor_edges` / `gravity_edges`: `Qt::Edges` bitmask
+///   (`0 = none/center, 1 = Top, 2 = Left, 4 = Right, 8 = Bottom`).
+/// - `constraints`: `xdg_positioner::constraint_adjustment` bitmask
+///   (`1 = slide_x, 2 = slide_y, 4 = flip_x, 8 = flip_y`).
+/// - `anchor_*`: rectangle in the parent window's surface coordinates.
+/// - `shadow_margin`: transparent inset QML draws around the visible plate so
+///   the positioner aligns and sizes the plate, not the shadow.
+inline bool dae_qt_set_wayland_popup_anchor(
     const QString& token,
-    int kind,
+    int window_role,
+    int anchor_edges,
+    int gravity_edges,
+    int constraints,
     double anchor_x,
     double anchor_y,
     double anchor_width,
@@ -2513,69 +2513,27 @@ inline bool dae_qt_set_wayland_popup_placement(
     if (!wayland)
         return false;
 
-    // `xdg_positioner::constraint_adjustment` bitmask:
-    // slide_x = 1, slide_y = 2, flip_x = 4, flip_y = 8.
-    constexpr uint kSlideXY = 1u | 2u;
-    constexpr uint kSlideFlipAll = 1u | 2u | 4u | 8u;
-
-    auto type = QNativeInterface::Private::QWaylandWindow::Menu;
-    QVariant anchor_prop;
-    QVariant gravity_prop;
-    uint constraint_adjustment = kSlideFlipAll;
-
-    switch (kind) {
-    case 1:
-        // Anchor above the point, expanding up and right.
-        type = QNativeInterface::Private::QWaylandWindow::Menu;
-        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge | Qt::LeftEdge));
-        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge | Qt::RightEdge));
-        break;
-    case 2:
-        // Submenu opens beside its row and may flip both horizontally and vertically.
-        type = QNativeInterface::Private::QWaylandWindow::SubMenu;
-        break;
-    case 3:
-        // Toolbar dropdown below its button with right edges flush.
-        type = QNativeInterface::Private::QWaylandWindow::Menu;
-        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge | Qt::RightEdge));
-        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge | Qt::LeftEdge));
-        break;
-    case 4:
-        // Tooltip centered above the target control; flips below near the top edge.
-        type = QNativeInterface::Private::QWaylandWindow::ToolTip;
-        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge));
-        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::TopEdge));
-        break;
-    case 7:
-        // Tooltip centered below the target control (avoids covering the tab bar).
-        type = QNativeInterface::Private::QWaylandWindow::ToolTip;
-        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
-        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
-        break;
-    case 5:
-        // Centered modal popup inside the host window rect.
-        type = QNativeInterface::Private::QWaylandWindow::Default;
-        anchor_prop = QVariant::fromValue(Qt::Edges());
-        gravity_prop = QVariant::fromValue(Qt::Edges());
-        constraint_adjustment = kSlideXY;
-        break;
-    case 6:
-        // Top-anchored, horizontally centered modal popup (e.g. CommandPalette).
-        type = QNativeInterface::Private::QWaylandWindow::Default;
-        anchor_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
-        gravity_prop = QVariant::fromValue(Qt::Edges(Qt::BottomEdge));
-        constraint_adjustment = kSlideXY;
-        break;
-    default:
-        // Pointer context menu below-right; includes flip_x so right-edge
-        // menus flip left instead of sliding directly over the pointer.
-        type = QNativeInterface::Private::QWaylandWindow::Menu;
-        break;
+    using WaylandType = QNativeInterface::Private::QWaylandWindow::WindowType;
+    WaylandType type = WaylandType::Default;
+    switch (window_role) {
+    case 1: type = WaylandType::ToolTip; break;
+    case 2: type = WaylandType::ComboBox; break;
+    case 3: type = WaylandType::Menu; break;
+    case 4: type = WaylandType::SubMenu; break;
+    default: type = WaylandType::Default; break;
     }
 
+    constexpr uint kValidEdges =
+        uint(Qt::TopEdge | Qt::LeftEdge | Qt::RightEdge | Qt::BottomEdge);
+    constexpr uint kValidConstraints = 1u | 2u | 4u | 8u;
+
+    const auto anchor = static_cast<Qt::Edges>(uint(anchor_edges) & kValidEdges);
+    const auto gravity = static_cast<Qt::Edges>(uint(gravity_edges) & kValidEdges);
+    const uint constraint_adjustment = uint(constraints) & kValidConstraints;
+
     wayland->setExtendedWindowType(type);
-    window->setProperty("_q_waylandPopupAnchor", anchor_prop);
-    window->setProperty("_q_waylandPopupGravity", gravity_prop);
+    window->setProperty("_q_waylandPopupAnchor", QVariant::fromValue(anchor));
+    window->setProperty("_q_waylandPopupGravity", QVariant::fromValue(gravity));
     window->setProperty("_q_waylandPopupConstraintAdjustment", constraint_adjustment);
 
     const QVariant storedMargin = window->property("_daeWaylandShadowMargin");
@@ -2599,7 +2557,10 @@ inline bool dae_qt_set_wayland_popup_placement(
               qRound(anchor_width), qRound(anchor_height)));
     return true;
 #else
-    Q_UNUSED(kind)
+    Q_UNUSED(window_role)
+    Q_UNUSED(anchor_edges)
+    Q_UNUSED(gravity_edges)
+    Q_UNUSED(constraints)
     Q_UNUSED(anchor_x)
     Q_UNUSED(anchor_y)
     Q_UNUSED(anchor_width)
@@ -2608,7 +2569,10 @@ inline bool dae_qt_set_wayland_popup_placement(
 #endif
 #else
     Q_UNUSED(token)
-    Q_UNUSED(kind)
+    Q_UNUSED(window_role)
+    Q_UNUSED(anchor_edges)
+    Q_UNUSED(gravity_edges)
+    Q_UNUSED(constraints)
     Q_UNUSED(anchor_x)
     Q_UNUSED(anchor_y)
     Q_UNUSED(anchor_width)
@@ -2742,9 +2706,12 @@ inline bool dae_qt_attach_popup_rs(rust::Str token, rust::Str owner_token)
     return dae_qt_attach_overlay_rs(token, owner_token, true);
 }
 
-inline bool dae_qt_set_popup_placement_rs(
+inline bool dae_qt_set_popup_anchor_rs(
     rust::Str token,
-    int kind,
+    int window_role,
+    int anchor_edges,
+    int gravity_edges,
+    int constraints,
     double anchor_x,
     double anchor_y,
     double anchor_width,
@@ -2753,9 +2720,12 @@ inline bool dae_qt_set_popup_placement_rs(
     double full_height,
     int shadow_margin)
 {
-    return dae_qt_set_wayland_popup_placement(
+    return dae_qt_set_wayland_popup_anchor(
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
-        kind,
+        window_role,
+        anchor_edges,
+        gravity_edges,
+        constraints,
         anchor_x,
         anchor_y,
         anchor_width,

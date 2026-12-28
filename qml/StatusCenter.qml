@@ -64,6 +64,25 @@ Item {
         }
     }
 
+    function updatePlacement(): void {
+        if (!statusWindow.useNativePopup || root.hostWindow === null)
+            return
+        const hostW = Math.max(1, root.hostWindow.width)
+        const hostH = Math.max(1, root.hostWindow.height)
+        statusWindow.placeAnchor(
+            statusWindow.roleDefault,
+            statusWindow.edgeBottom,
+            statusWindow.edgeTop,
+            statusWindow.constraintSlideXY,
+            0,
+            0,
+            hostW,
+            Math.max(1, hostH - 32),
+            statusWindow.width,
+            statusWindow.height,
+            0)
+    }
+
     function openAbove(x: real, y: real): void {
         root.openEpoch += 1
         root.hadFocus = false
@@ -72,6 +91,8 @@ Item {
         root.hostBounds = statusWindow.anchorBounds(0, 0)
         statusWindow.ensureAttached()
         statusWindow.syncBackdrop()
+        if (statusWindow.useNativePopup)
+            root.updatePlacement()
         root.visible = true
         // Opening the panel is what clears the badge; the rows stay until the
         // user clears them.
@@ -139,7 +160,9 @@ Item {
         grabPopupOnWayland: true
 
         visible: root.everOpened
-            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+            && (useNativePopup
+                ? (root.visible && statusWindow.waylandPlaced)
+                : (root.visible || root.windowOpacity > 0.001))
         opacity: root.windowOpacity
 
         readonly property real hostSpanW: root.hostWindow !== null
@@ -150,12 +173,14 @@ Item {
         width: 380
         height: Math.max(120, Math.min(420,
             Math.round(headerRow.height + Math.max(96, list.contentHeight) + 20)))
-        x: Math.round(Math.max(root.hostBounds.sx + 8,
+        x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
-        y: Math.round(Math.max(root.hostBounds.sy + 8,
+        y: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sy + 8,
                                Math.min(root.hostBounds.gy + hostSpanH - height - 32,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
+
+        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
 
         onActiveChanged: {
             if (active)

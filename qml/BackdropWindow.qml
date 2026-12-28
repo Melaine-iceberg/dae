@@ -27,6 +27,23 @@ Window {
     property bool nativeBlur: false
     property int chromeMode: 0
     property int outsideDismissButton: 1
+    property bool waylandPlaced: false
+    property string lastAnchorKey: ""
+
+    /// `QWaylandWindow::WindowType` values and `Qt::Edges` /
+    /// `xdg_positioner::constraint_adjustment` bitmasks shared by every popup
+    /// surface (mirrors Chromium's `OwnedWindowAnchor`).
+    readonly property int roleDefault: 0
+    readonly property int roleToolTip: 1
+    readonly property int roleMenu: 3
+    readonly property int roleSubMenu: 4
+    readonly property int edgeNone: 0
+    readonly property int edgeTop: 1
+    readonly property int edgeLeft: 2
+    readonly property int edgeRight: 4
+    readonly property int edgeBottom: 8
+    readonly property int constraintSlideXY: 3
+    readonly property int constraintSlideFlipAll: 15
 
     readonly property bool useNativePopup: Shell.popupUsesNativePopup()
     readonly property string hostToken: win.hostWindow !== null
@@ -113,10 +130,40 @@ Window {
         }
     }
 
+    function placeAnchor(windowRole: int, anchorEdges: int, gravityEdges: int,
+                         constraints: int, anchorX: real, anchorY: real,
+                         anchorW: real, anchorH: real, fullW: real, fullH: real,
+                         shadowMargin: int): bool {
+        if (!win.useNativePopup)
+            return false
+        const key = windowRole + ":" + anchorEdges + ":" + gravityEdges + ":" + constraints
+            + ":" + Math.round(anchorX) + ":" + Math.round(anchorY)
+            + ":" + Math.round(anchorW) + ":" + Math.round(anchorH)
+            + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + shadowMargin
+        if (win.lastAnchorKey === key && win.waylandPlaced)
+            return true
+        if (Shell.setPopupAnchor(win.token, windowRole, anchorEdges, gravityEdges,
+                                 constraints, anchorX, anchorY, anchorW, anchorH,
+                                 fullW, fullH, shadowMargin)) {
+            win.lastAnchorKey = key
+            win.waylandPlaced = true
+            return true
+        }
+        return false
+    }
+
+    function resetPlacement(): void {
+        win.lastAnchorKey = ""
+        win.waylandPlaced = false
+    }
+
     onVisibleChanged: {
         if (visible) {
             win.ensureAttached()
             win.syncBackdrop()
+        } else {
+            win.lastAnchorKey = ""
+            win.waylandPlaced = false
         }
     }
     onHostWindowChanged: {

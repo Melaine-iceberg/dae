@@ -70,6 +70,20 @@ Item {
     property bool submenuFlipY: false
     property real submenuRowHeight: Theme.densityRow(Theme.rowDefault)
     property bool compositorPositioned: false
+    property bool submenuLastFlip: false
+    /// Submenu hover-intent & safe-triangle state (Chromium `MenuController`).
+    property int pendingSubmenuIndex: -1
+    property real safeOriginX: 0
+    property real safeOriginY: 0
+    property bool hasSafeOrigin: false
+    property real lastPointerX: 0
+    property real lastPointerY: 0
+    property bool hasLastPointer: false
+    property bool holdingSubmenuTriangle: false
+    /// Focus target captured before the menu opens so Escape / outside click
+    /// returns keyboard focus to the invoking control.
+    property Item returnFocusItem: null
+    property bool restoreFocusOnClose: true
     /// Anchor point in the host window's surface coordinates.
     property real hostX: 0
     property real hostY: 0
@@ -281,10 +295,141 @@ Item {
         root.quickWidth = root.widthForQuick(root.quickActions)
     }
 
+    Timer {
+        id: submenuIntentTimer
+        interval: 280
+        repeat: false
+        onTriggered: {
+            root.holdingSubmenuTriangle = false
+            const idx = root.pendingSubmenuIndex
+            root.pendingSubmenuIndex = -1
+            if (!root.shown || idx < 0 || popupContentLoader.item === null)
+                return
+            // qmllint disable missing-property
+            popupContentLoader.item.setCurrentRow(idx)
+            // qmllint enable missing-property
+            root.quickIndex = -1
+            root.quickHoverIndex = -1
+            root.submenuFor(idx)
+        }
+    }
+
+    Timer {
+        id: submenuOpenTimer
+        interval: 90
+        repeat: false
+        onTriggered: {
+            const idx = root.pendingSubmenuIndex
+            root.pendingSubmenuIndex = -1
+            if (!root.shown || idx < 0)
+                return
+            root.submenuFor(idx)
+        }
+    }
+
+    function cancelSubmenuTimers(): void {
+        submenuIntentTimer.stop()
+        submenuOpenTimer.stop()
+        root.pendingSubmenuIndex = -1
+        root.holdingSubmenuTriangle = false
+    }
+
+    function pointInTriangle(px: real, py: real,
+                             ax: real, ay: real,
+                             bx: real, by: real,
+                             cx: real, cy: real): bool {
+        const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by)
+        const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy)
+        const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay)
+        const hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0)
+        const hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0)
+        return !(hasNeg && hasPos)
+    }
+
+    function isInsideSubmenuSafeTriangle(sceneX: real, sceneY: real): bool {
+        if (!root.submenuOpen || !submenuWindow.visible || !root.hasSafeOrigin)
+            return false
+        const onLeft = root.nativePopup
+            ? submenuWindow.x < popupWindow.x
+            : root.submenuLastFlip
+        const movingToward = root.hasLastPointer
+            ? (onLeft ? sceneX < root.lastPointerX : sceneX > root.lastPointerX)
+            : (onLeft ? sceneX < root.safeOriginX : sceneX > root.safeOriginX)
+        if (!movingToward && !root.holdingSubmenuTriangle)
+            return false
+        const targetX = onLeft
+            ? popupWindow.shadowMargin + 4
+            : popupWindow.shadowMargin + popupWindow.panelWidth - 4
+        // `QWaylandWindow::setGeometryFromApplyConfigure` adds the parent's
+        // window position to the compositor-configured popup offset, so
+        // subtract `popupWindow.y` to stay in `popupWindow` surface space.
+        const subLocalTop = root.nativePopup
+            ? (submenuWindow.y - popupWindow.y + submenuWindow.shadowMargin)
+            : root.submenuAnchorY
+        const subTop = subLocalTop - 8
+        const subBottom = subLocalTop + submenuWindow.panelHeight + 8
+        return root.pointInTriangle(
+            sceneX, sceneY,
+            root.safeOriginX, root.safeOriginY,
+            targetX, subTop,
+            targetX, subBottom)
+    }
+
+    function shouldDeferRowHover(nextIndex: int, sceneX: real, sceneY: real): bool {
+        if (!root.submenuOpen || root.submenuIndex < 0 || nextIndex === root.submenuIndex)
+            return false
+        if (root.isInsideSubmenuSafeTriangle(sceneX, sceneY)) {
+            root.holdingSubmenuTriangle = true
+            root.pendingSubmenuIndex = nextIndex
+            submenuOpenTimer.stop()
+            submenuIntentTimer.restart()
+            return true
+        }
+        return false
+    }
+
+    function handlePointerTracked(sceneX: real, sceneY: real): void {
+        root.lastPointerX = sceneX
+        root.lastPointerY = sceneY
+        root.hasLastPointer = true
+        if (!root.holdingSubmenuTriangle) {
+            root.safeOriginX = sceneX
+            root.safeOriginY = sceneY
+            root.hasSafeOrigin = true
+        }
+    }
+
+    function handlePointerMoved(index: int, sceneX: real, sceneY: real): void {
+        root.lastPointerX = sceneX
+        root.lastPointerY = sceneY
+        root.hasLastPointer = true
+        root.safeOriginX = sceneX
+        root.safeOriginY = sceneY
+        root.hasSafeOrigin = true
+        root.cancelSubmenuTimers()
+        root.quickIndex = -1
+        root.quickHoverIndex = -1
+        const entry = root.actions[index]
+        const hasSubmenu = entry !== undefined && entry !== null
+            && entry.submenu !== undefined && entry.submenu !== null
+        if (hasSubmenu && !root.submenuOpen) {
+            root.pendingSubmenuIndex = index
+            submenuOpenTimer.restart()
+        } else {
+            root.submenuFor(index)
+        }
+    }
+
     function show(): void {
+        root.cancelSubmenuTimers()
         root.openEpoch += 1
         root.popupHadFocus = false
         root.dismissedFromOutsideAt = 0
+        root.hasSafeOrigin = false
+        root.hasLastPointer = false
+        root.returnFocusItem = root.hostWindow !== null
+            ? root.hostWindow.activeFocusItem : null
+        root.restoreFocusOnClose = true
         root.everOpened = true
         root.flipX = false
         root.flipY = false
@@ -418,6 +563,7 @@ Item {
     }
 
     function close(): void {
+        root.cancelSubmenuTimers()
         root.shown = false
         root.submenuOpen = false
         root.submenuFocused = false
@@ -454,6 +600,7 @@ Item {
     }
 
     function closeSubmenu(): void {
+        root.cancelSubmenuTimers()
         const wasFocused = root.submenuFocused
         root.submenuIndex = -1
         root.submenuOpen = false
@@ -547,6 +694,7 @@ Item {
         // flip in the configure handler if it clamps the submenu.
         const flip = !root.nativePopup
             && parentRight + submenuWidth > bounds.sx + bounds.sw - 8
+        root.submenuLastFlip = flip
         root.submenuX = flip ? parentLeft - submenuWidth + 4 : parentRight - 4
         root.submenuY = bounds.gy - 5
         root.submenuRowHeight = row.height
@@ -620,6 +768,7 @@ Item {
         if (source.id !== undefined && source.id !== null) {
             const id = source.id
             root.dismissedFromOutsideAt = 0
+            root.restoreFocusOnClose = false
             root.close()
             root.actionTriggered(id)
             return
@@ -634,6 +783,7 @@ Item {
         if (entry.id !== undefined && entry.id !== null) {
             const id = entry.id
             root.dismissedFromOutsideAt = 0
+            root.restoreFocusOnClose = false
             root.close()
             root.actionTriggered(id)
         }
@@ -645,6 +795,7 @@ Item {
             return
         const id = entry.id
         root.dismissedFromOutsideAt = 0
+        root.restoreFocusOnClose = false
         root.close()
         root.actionTriggered(id)
     }
@@ -769,9 +920,17 @@ Item {
         function applyWindowPosition(): void {
             if (root.nativePopup) {
                 const margin = popupWindow.shadowMargin
-                const kind = root.hasAnchorRect
-                    ? (root.anchorRightAligned ? 3 : 0)
-                    : (root.above ? 1 : 0)
+                // QWaylandWindow::WindowType::Menu = 3, Qt::Edges bitmask
+                // (Top=1, Left=2, Right=4, Bottom=8), constraint_adjustment
+                // (slide_x|slide_y|flip_x|flip_y = 15).
+                const windowRole = 3
+                const anchorEdges = root.hasAnchorRect
+                    ? (root.anchorRightAligned ? 12 : 10)
+                    : (root.above ? 3 : 10)
+                const gravityEdges = root.hasAnchorRect
+                    ? (root.anchorRightAligned ? 10 : 12)
+                    : (root.above ? 5 : 12)
+                const constraints = 15
                 // Button dropdowns expand the anchor rect by `gap` on both
                 // vertical sides so `flip_y` preserves the same spacing.
                 // Pointer menus lift the 1 px anchor rect by one pixel to land
@@ -786,14 +945,18 @@ Item {
                     : 1
                 const fullW = popupWindow.panelWidth + margin * 2
                 const fullH = popupWindow.panelHeight + margin * 2
-                const key = kind + ":" + Math.round(root.hostX) + ":" + Math.round(anchorY)
+                const key = windowRole + ":" + anchorEdges + ":" + gravityEdges
+                    + ":" + constraints + ":" + Math.round(root.hostX) + ":" + Math.round(anchorY)
                     + ":" + Math.round(anchorW) + ":" + Math.round(anchorH)
                     + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + margin
                 if (popupWindow.lastPlacementKey === key)
                     return
-                if (Shell.setPopupPlacement(
+                if (Shell.setPopupAnchor(
                         popupWindow.token,
-                        kind,
+                        windowRole,
+                        anchorEdges,
+                        gravityEdges,
+                        constraints,
                         root.hostX,
                         anchorY,
                         anchorW,
@@ -873,14 +1036,17 @@ Item {
                 syncNativeBackdrop()
             } else {
                 lastPlacementKey = ""
+                root.cancelSubmenuTimers()
                 if (root.nativePopup && root.shown)
                     root.shown = false
                 if (!root.shown) {
+                    const restoreItem = root.restoreFocusOnClose ? root.returnFocusItem : null
+                    root.returnFocusItem = null
+                    const expectedEpoch = root.openEpoch
                     // Defer clearing models until after `setVisible(false)`
                     // destroys the `xdg_popup`; clearing synchronously shrinks
                     // the window while the popup is still alive and emits a
                     // storm of `xdg_popup.reposition` requests.
-                    const expectedEpoch = root.openEpoch
                     Qt.callLater(function () {
                         if (root.shown || root.openEpoch !== expectedEpoch)
                             return
@@ -890,6 +1056,8 @@ Item {
                         root.submenuOpen = false
                         root.submenuFocused = false
                         root.submenuActions = []
+                        if (restoreItem !== null && restoreItem.visible && restoreItem.enabled)
+                            restoreItem.forceActiveFocus()
                     })
                 }
             }
@@ -975,6 +1143,10 @@ Item {
                 }
                 function heightFor(items: var, compactMode: bool): real {
                     return list.heightFor(items, compactMode)
+                }
+                function setCurrentRow(idx: int): void {
+                    list.hoverIndex = idx
+                    list.currentIndex = idx
                 }
 
                 /// → hands keyboard navigation into an open submenu while keeping
@@ -1288,12 +1460,20 @@ Item {
                         anchors.bottomMargin: panel.bottomPadding + menuContent.footerHeight
                         maxHeight: height
                         items: root.entries
+                        hoverGuard: root.shouldDeferRowHover
 
                         onTriggered: function (index) { root.triggerIndex(index) }
                         onMoved: function (index) {
+                            root.cancelSubmenuTimers()
                             root.quickIndex = -1
                             root.quickHoverIndex = -1
                             root.submenuFor(index)
+                        }
+                        onPointerMoved: function (index, sceneX, sceneY) {
+                            root.handlePointerMoved(index, sceneX, sceneY)
+                        }
+                        onPointerTracked: function (sceneX, sceneY) {
+                            root.handlePointerTracked(sceneX, sceneY)
                         }
                         onBoundaryReached: function (direction) {
                             list.currentIndex = -1
@@ -1409,16 +1589,21 @@ Item {
                 const margin = submenuWindow.shadowMargin
                 const fullW = submenuWindow.panelWidth + margin * 2
                 const fullH = submenuWindow.panelHeight + margin * 2
-                const key = "2:" + Math.round(root.submenuAnchorX)
+                // SubMenu = 4, anchor = Top|Right (5), gravity = Bottom|Right (12),
+                // constraints = slide_x|slide_y|flip_x|flip_y (15).
+                const key = "4:5:12:15:" + Math.round(root.submenuAnchorX)
                     + ":" + Math.round(root.submenuAnchorY)
                     + ":" + Math.round(root.submenuAnchorWidth)
                     + ":" + Math.round(root.submenuAnchorHeight)
                     + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + margin
                 if (submenuWindow.lastPlacementKey === key)
                     return
-                if (Shell.setPopupPlacement(
+                if (Shell.setPopupAnchor(
                         submenuWindow.token,
-                        2,
+                        4,
+                        5,
+                        12,
+                        15,
                         root.submenuAnchorX,
                         root.submenuAnchorY,
                         root.submenuAnchorWidth,
@@ -1586,6 +1771,13 @@ Item {
                         : Theme.raised
                     border.width: submenuWindow.chromeMode === 2 ? 0 : 1
                     border.color: submenuWindow.chromeMode === 2 ? "transparent" : Theme.overlayLine
+
+                    HoverHandler {
+                        onHoveredChanged: {
+                            if (hovered)
+                                root.cancelSubmenuTimers()
+                        }
+                    }
 
                     MenuList {
                         id: submenuList

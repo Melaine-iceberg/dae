@@ -99,6 +99,23 @@ Item {
         return parts.join(" ")
     }
 
+    function updatePlacement(): void {
+        if (!gitWindow.useNativePopup || root.hostWindow === null)
+            return
+        gitWindow.placeAnchor(
+            gitWindow.roleDefault,
+            gitWindow.edgeTop | gitWindow.edgeLeft,
+            gitWindow.edgeTop | gitWindow.edgeRight,
+            gitWindow.constraintSlideFlipAll,
+            root.openX,
+            Math.max(0, root.openY - 6),
+            1,
+            1,
+            gitWindow.width,
+            gitWindow.height,
+            0)
+    }
+
     function openAbove(x: real, y: real): void {
         root.openEpoch += 1
         root.hadFocus = false
@@ -113,6 +130,8 @@ Item {
         root.hostBounds = gitWindow.anchorBounds(root.openX, root.openY)
         gitWindow.ensureAttached()
         gitWindow.syncBackdrop()
+        if (gitWindow.useNativePopup)
+            root.updatePlacement()
         root.visible = true
         Qt.callLater(root.activateGit, root.openEpoch)
         if (root.repo !== null)
@@ -249,18 +268,22 @@ Item {
         grabPopupOnWayland: true
 
         visible: root.everOpened
-            && (useNativePopup ? root.visible : (root.visible || root.windowOpacity > 0.001))
+            && (useNativePopup
+                ? (root.visible && gitWindow.waylandPlaced)
+                : (root.visible || root.windowOpacity > 0.001))
         opacity: root.windowOpacity
 
         width: 300
         height: Math.max(80, Math.min(Math.max(200, root.hostBounds.sh - 16),
                                      Math.round(content.implicitHeight + 12)))
-        x: Math.round(Math.max(root.hostBounds.sx + 8,
+        x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
-        y: Math.round(Math.max(root.hostBounds.sy + 8,
+        y: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sy + 8,
                                Math.min(root.hostBounds.gy - height - 6,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
+
+        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
 
         onActiveChanged: {
             if (active)

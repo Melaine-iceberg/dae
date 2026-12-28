@@ -75,10 +75,13 @@ pub mod ffi {
         fn dae_qt_attach_popup_rs(token: &str, owner_token: &str) -> bool;
 
         #[namespace = "dae_qt"]
-        #[rust_name = "set_popup_placement"]
-        fn dae_qt_set_popup_placement_rs(
+        #[rust_name = "set_popup_anchor"]
+        fn dae_qt_set_popup_anchor_rs(
             token: &str,
-            kind: i32,
+            window_role: i32,
+            anchor_edges: i32,
+            gravity_edges: i32,
+            constraints: i32,
             anchor_x: f64,
             anchor_y: f64,
             anchor_width: f64,
@@ -185,10 +188,13 @@ mod shell_impl {
         }
 
         #[qslot]
-        fn set_popup_placement(
+        fn set_popup_anchor(
             &self,
             token: String,
-            kind: i32,
+            window_role: i32,
+            anchor_edges: i32,
+            gravity_edges: i32,
+            constraints: i32,
             anchor_x: f64,
             anchor_y: f64,
             anchor_width: f64,
@@ -197,9 +203,12 @@ mod shell_impl {
             full_height: f64,
             shadow_margin: i32,
         ) -> bool {
-            ffi::set_popup_placement(
+            ffi::set_popup_anchor(
                 &token,
-                kind,
+                window_role,
+                anchor_edges,
+                gravity_edges,
+                constraints,
                 anchor_x,
                 anchor_y,
                 anchor_width,
