@@ -1251,6 +1251,46 @@
         <source>仅选中文件夹</source>
         <translation>Nur Ordner auswählen</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>修改时间戳 (Touch)…</source>
+        <translation>Zeitstempel bearbeiten…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>关闭 (Esc)</source>
+        <translation>Schließen (Esc)</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>关闭命令面板</source>
+        <translation>Befehlspalette schließen</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>分割大文件…</source>
+        <translation>Datei teilen…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>创建链接 (Symlink / Hardlink)…</source>
+        <translation>Verknüpfung erstellen (Symlink / Hardlink)…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>对比选中文件 (Diff)</source>
+        <translation>Ausgewählte Dateien vergleichen</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>批量图片处理…</source>
+        <translation>Bild-Stapelverarbeitung…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>高级压缩选项…</source>
+        <translation>Erweiterte Komprimierung…</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -4713,6 +4753,161 @@
         <source>所选还原目标不是文件夹</source>
         <translation>Das gewählte Wiederherstellungsziel ist kein Ordner</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>以管理员身份复制中…</source>
+        <translation>Kopieren als Administrator…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>以管理员身份移动中…</source>
+        <translation>Verschieben als Administrator…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>传输已取消</source>
+        <translation>Übertragung abgebrochen</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>单文件 .zst 仅支持压缩单个文件；压缩文件夹或多选项目请使用 .tar.zst。</source>
+        <translation>.zst komprimiert nur eine Datei; nutzen Sie .tar.zst.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>图片处理失败。</source>
+        <translation>Bildverarbeitung fehlgeschlagen.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>图片旋转失败。</source>
+        <translation>Drehen fehlgeschlagen.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已分割为 %1 个分卷</source>
+        <translation>In %1 Teile geteilt</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已合并为 %1</source>
+        <translation>Zusammengefügt als %1</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已处理 %1 张图片</source>
+        <translation>%1 Bild(er) verarbeitet</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已处理 %1 张图片（%2 张失败）</source>
+        <translation>%1 verarbeitet (%2 fehlgeschlagen)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已旋转 %1 张图片</source>
+        <translation>%1 Bild(er) gedreht</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已旋转 %1 张图片（%2 张失败）</source>
+        <translation>%1 gedreht (%2 fehlgeschlagen)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已更新 %1 项</source>
+        <translation>%1 Element(e) aktualisiert</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已更新 %1 项（%2 项失败）</source>
+        <translation>%1 aktualisiert (%2 fehlgeschlagen)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已清除 %1 张图片的隐私元数据</source>
+        <translation>Metadaten von %1 Bild(ern) entfernt</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已清除 %1 张图片的隐私元数据（%2 张失败）</source>
+        <translation>%1 entfernt (%2 fehlgeschlagen)</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>拷贝后 SHA-256 校验失败，目标文件可能已损坏。</source>
+        <translation>SHA-256-Prüfung nach Kopie fehlgeschlagen.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在分割文件…</source>
+        <translation>Datei wird geteilt…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在创建链接…</source>
+        <translation>Link wird erstellt…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在合并分卷…</source>
+        <translation>Teile werden zusammengefügt…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在处理图片…</source>
+        <translation>Bilder werden verarbeitet…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在旋转图片…</source>
+        <translation>Bilder werden gedreht…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在更新时间戳…</source>
+        <translation>Zeitstempel werden aktualisiert…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在更新链接目标…</source>
+        <translation>Linkziel wird aktualisiert…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在比较哈希…</source>
+        <translation>Prüfsummenvergleich…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在清除隐私元数据…</source>
+        <translation>Metadaten werden entfernt…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>正在计算大小…</source>
+        <translation>Größe wird berechnet…</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>此文档受密码保护，无法预览</source>
+        <translation>Dieses Dokument ist passwortgeschützt</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>清除隐私元数据失败。</source>
+        <translation>Entfernen fehlgeschlagen.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>目录联接 (Junction) 仅在 Windows 上受支持。</source>
+        <translation>Junctions werden nur unter Windows unterstützt.</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>硬链接不支持指向文件夹。</source>
+        <translation>Harte Links unterstützen keine Ordner.</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -5717,6 +5912,56 @@
         <location filename="../PropertiesDialog.qml" line="482"/>
         <source>详细信息</source>
         <translation>Details</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>　组：</source>
+        <translation>　组：</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>修改创建、修改或访问时间</source>
+        <translation>Zeitstempel bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>修改时间 (YYYY-MM-DD HH:MM:SS)</source>
+        <translation>Geändert (YYYY-MM-DD HH:MM:SS)</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>创建时间 (YYYY-MM-DD HH:MM:SS)</source>
+        <translation>Erstellt (YYYY-MM-DD HH:MM:SS)</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>取消编辑时间</source>
+        <translation>Bearbeitung abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>符号链接目标</source>
+        <translation>Symlink-Ziel</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>编辑时间戳</source>
+        <translation>Zeitstempel ändern</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>设为当前时间</source>
+        <translation>Auf jetzt setzen</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>访问时间 (YYYY-MM-DD HH:MM:SS)</source>
+        <translation>Zugegriffen (YYYY-MM-DD HH:MM:SS)</translation>
+    </message>
+    <message>
+        <location filename="../PropertiesDialog.qml"/>
+        <source>链接目标（可编辑）</source>
+        <translation>Linkziel (bearbeitbar)</translation>
     </message>
 </context>
 <context>
@@ -8065,6 +8310,31 @@
         <source>仅选中文件夹</source>
         <translation>Nur Ordner auswählen</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>Backspace 清除绑定</source>
+        <translation>Rücktaste zum Löschen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>Esc 取消</source>
+        <translation>Esc zum Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>对比两个文件 (Diff)</source>
+        <translation>Zwei Dateien vergleichen (Diff)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>无匹配结果</source>
+        <translation>Keine Treffer</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>清除搜索</source>
+        <translation>Suche leeren</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -10030,6 +10300,91 @@
         <source>编辑连接…</source>
         <translation>Verbindung bearbeiten…</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>TAR.BZ2 压缩包</source>
+        <translation>TAR.BZ2-Archiv</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>TAR.XZ 压缩包</source>
+        <translation>TAR.XZ-Archiv</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>TAR.ZST 压缩包</source>
+        <translation>TAR.ZST-Archiv</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>修改时间戳 (Touch)…</source>
+        <translation>Zeitstempel bearbeiten…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>分割大文件…</source>
+        <translation>Datei teilen…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>创建链接…</source>
+        <translation>Verknüpfung erstellen…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>合并分卷文件…</source>
+        <translation>Teildateien zusammenfügen…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>图片工具</source>
+        <translation>Bildwerkzeuge</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>对比文件 (Diff)</source>
+        <translation>对比文件 (Diff)</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>批量缩图与格式转换…</source>
+        <translation>Skalieren &amp; Konvertieren…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>旋转 180°</source>
+        <translation>Um 180° drehen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>清除 EXIF 隐私信息</source>
+        <translation>EXIF entfernen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>请先选择本地图片文件</source>
+        <translation>Zuerst lokale Bilder wählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>请选中两个文件或在目录对比中双击差异文件</source>
+        <translation>Zwei Dateien wählen oder Differenz doppelklicken</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>逆时针旋转 90°</source>
+        <translation>90° links drehen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>顺时针旋转 90°</source>
+        <translation>90° rechts drehen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>高级压缩选项…</source>
+        <translation>Erweiterte Komprimierung…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -10695,6 +11050,26 @@
         <source>“%1”已存在</source>
         <translation>„%1“ existiert bereits</translation>
     </message>
+    <message>
+        <location filename="../TransferConflictDialog.qml"/>
+        <source>仅当文件大小或类型不同时替换目标</source>
+        <translation>Nur bei unterschiedlicher Größe ersetzen</translation>
+    </message>
+    <message>
+        <location filename="../TransferConflictDialog.qml"/>
+        <source>仅当源文件修改时间更新时替换目标</source>
+        <translation>Nur ersetzen, wenn Quelle neuer ist</translation>
+    </message>
+    <message>
+        <location filename="../TransferConflictDialog.qml"/>
+        <source>大小不同时替换</source>
+        <translation>Bei anderer Größe</translation>
+    </message>
+    <message>
+        <location filename="../TransferConflictDialog.qml"/>
+        <source>源较新时替换</source>
+        <translation>Wenn neuer</translation>
+    </message>
 </context>
 <context>
     <name>TransferQueue</name>
@@ -10784,6 +11159,61 @@
     <message>
         <source>降低限速</source>
         <translation>Limit senken</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>关闭 (Esc)</source>
+        <translation>Schließen (Esc)</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>切换队列并发模式（并发 / 同盘串行 / 顺序排队）</source>
+        <translation>Warteschlangenmodus umschalten</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>同盘串行</source>
+        <translation>Gleiches Laufwerk</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>并发</source>
+        <translation>Parallel</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>拷贝完成后执行 SHA-256 哈希核验</source>
+        <translation>SHA-256 nach Kopie prüfen</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>暂停</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>校验</source>
+        <translation>Prüfen</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>继续</source>
+        <translation>Fortsetzen</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>设置传输限速</source>
+        <translation>Geschwindigkeitslimit setzen</translation>
+    </message>
+    <message>
+        <location filename="../TransferQueue.qml"/>
+        <source>顺序</source>
+        <translation>Seriell</translation>
     </message>
 </context>
 <context>
@@ -12063,6 +12493,31 @@
         <source>默认文件管理器</source>
         <translation>Standard-Dateimanager</translation>
     </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>传输队列模式</source>
+        <translation>Warteschlangenmodus</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>同盘串行</source>
+        <translation>Gleiches Laufwerk</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>并发</source>
+        <translation>Parallel</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>拷贝后校验 (SHA-256)</source>
+        <translation>Nach Kopie prüfen (SHA-256)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>顺序排队</source>
+        <translation>Serielle Warteschlange</translation>
+    </message>
 </context>
 <context>
     <name>SettingsAppearancePage</name>
@@ -13013,6 +13468,629 @@
         <location filename="../ShellWindow.qml"/>
         <source>移动到对侧窗格 (Ctrl+F5)</source>
         <translation>In den anderen Bereich verschieben (Ctrl+F5)</translation>
+    </message>
+</context>
+<context>
+    <name>DiffViewerDialog</name>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>上一处</source>
+        <translation>Vorherige</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>下一处</source>
+        <translation>Nächste</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>两个文件内容完全一致</source>
+        <translation>Beide Dateien sind identisch</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>交换左右</source>
+        <translation>Seiten tauschen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>仅看变更</source>
+        <translation>Nur Änderungen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>双图并排对比</source>
+        <translation>Bilder nebeneinander vergleichen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>只显示存在差异的行</source>
+        <translation>Nur geänderte Zeilen anzeigen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>右侧 SHA-256: </source>
+        <translation>Rechts SHA-256: </translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>存在差异</source>
+        <translation>Dateien unterscheiden sich</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>左侧 SHA-256: </source>
+        <translation>Links SHA-256: </translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>并排</source>
+        <translation>Nebeneinander</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>拖动以对比左右图片</source>
+        <translation>Ziehen zum Vergleichen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>拖动分割线重叠对比</source>
+        <translation>Trennlinie ziehen</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>文件对比</source>
+        <translation>Dateivergleich</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>新增 %1 · 删除 %2 · 修改 %3</source>
+        <translation>Hinzugefügt %1 · Entfernt %2 · Geändert %3</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>正在分析文件内容…</source>
+        <translation>Dateiinhalt wird analysiert…</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>正在对比…</source>
+        <translation>Vergleich läuft…</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>滑块对比</source>
+        <translation>Schieberegler</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>首个差异字节偏移：0x%1</source>
+        <translation>Erstes abweichendes Byte: 0x%1</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>（文件过大，仅对比前 2 MiB）</source>
+        <translation>(Datei zu groß; erste 2 MiB verglichen)</translation>
+    </message>
+    <message>
+        <location filename="../DiffViewerDialog.qml"/>
+        <source>（空文件）</source>
+        <translation>(Leere Datei)</translation>
+    </message>
+</context>
+<context>
+    <name>TouchDialog</name>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改文件创建时间</source>
+        <translation>Erstellungszeit ändern</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改时间</source>
+        <translation>Geändert</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改时间戳</source>
+        <translation>Zeitstempel bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改时间戳 (Touch)</source>
+        <translation>Zeitstempel (Touch)</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改最后修改时间</source>
+        <translation>Änderungszeit ändern</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>修改最后访问时间</source>
+        <translation>Zugriffszeit ändern</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>全部同步修改时间</source>
+        <translation>Alle auf Geändert setzen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>创建时间</source>
+        <translation>Erstellt</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>已选择 %1 项</source>
+        <translation>%1 Element(e) ausgewählt</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>应用</source>
+        <translation>Übernehmen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>时间格式无效，请使用 YYYY-MM-DD HH:MM:SS</source>
+        <translation>Ungültiges Format: YYYY-MM-DD HH:MM:SS</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>设为当前时间</source>
+        <translation>Auf jetzt setzen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>访问时间</source>
+        <translation>Zugegriffen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>请至少勾选一项要修改的时间</source>
+        <translation>Mindestens einen Zeitstempel wählen</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>递归应用到所有子项</source>
+        <translation>Rekursiv anwenden</translation>
+    </message>
+    <message>
+        <location filename="../TouchDialog.qml"/>
+        <source>递归应用到所有子项（跳过符号链接）</source>
+        <translation>Rekursiv anwenden (Symlinks überspringen)</translation>
+    </message>
+</context>
+<context>
+    <name>CreateLinkDialog</name>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>Windows 文件夹联接点</source>
+        <translation>Windows-Verzeichnisverbindung</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>仅支持同分区文件</source>
+        <translation>Nur Dateien auf demselben Volume</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>创建</source>
+        <translation>Erstellen</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>创建链接</source>
+        <translation>Verknüpfung erstellen</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>可跨分区指向文件或文件夹</source>
+        <translation>Für Dateien oder Ordner über Volumes</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>新链接路径</source>
+        <translation>Neuer Verknüpfungspfad</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>目录联接 (Junction)</source>
+        <translation>Junction</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>目标路径</source>
+        <translation>Zielpfad</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>硬链接 (Hardlink)</source>
+        <translation>Harter Link</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>符号链接 (Symlink)</source>
+        <translation>Symbolischer Link</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>要创建的链接完整路径</source>
+        <translation>Vollständiger Pfad des Links</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>要链接到的现有文件或文件夹</source>
+        <translation>Vorhandene Datei oder Ordner</translation>
+    </message>
+    <message>
+        <location filename="../CreateLinkDialog.qml"/>
+        <source>请填写目标路径和链接路径</source>
+        <translation>Ziel- und Linkpfad eingeben</translation>
+    </message>
+</context>
+<context>
+    <name>ImageToolsDialog</name>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>JPEG 质量：%1%</source>
+        <translation>JPEG-Qualität: %1%</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>不缩放</source>
+        <translation>Nicht skalieren</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>保持原格式</source>
+        <translation>Format beibehalten</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>像素值 (px)</source>
+        <translation>Pixel (px)</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>关闭</source>
+        <translation>Schließen</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>处理中…</source>
+        <translation>Verarbeitung…</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>尺寸调整</source>
+        <translation>Größe ändern</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>已选择 %1 张图片</source>
+        <translation>%1 Bild(er) ausgewählt</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>开始处理</source>
+        <translation>Starten</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>批量图片处理</source>
+        <translation>Bild-Stapelverarbeitung</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>批量缩图与格式转换</source>
+        <translation>Skalieren &amp; Konvertieren</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>按宽度</source>
+        <translation>Nach Breite</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>按百分比</source>
+        <translation>Prozent</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>按高度</source>
+        <translation>Nach Höhe</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>比例 (%)</source>
+        <translation>Skalierung (%)</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>清除 EXIF / GPS / 注释隐私信息</source>
+        <translation>EXIF / GPS / Kommentare entfernen</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>清除 EXIF 隐私信息</source>
+        <translation>EXIF entfernen</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>目标尺寸</source>
+        <translation>Zielgröße</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>直接覆盖原文件（否则另存副本）</source>
+        <translation>Originale überschreiben</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>覆盖原文件</source>
+        <translation>Überschreiben</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>输出格式</source>
+        <translation>Ausgabeformat</translation>
+    </message>
+    <message>
+        <location filename="../ImageToolsDialog.qml"/>
+        <source>限制最长边</source>
+        <translation>Längste Kante</translation>
+    </message>
+</context>
+<context>
+    <name>SplitCombineDialog</name>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>关闭</source>
+        <translation>Schließen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>分割大文件</source>
+        <translation>Datei teilen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>分卷大小</source>
+        <translation>Teilgröße</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>合并分卷文件</source>
+        <translation>Teildateien zusammenfügen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>同时生成 .sha256 校验清单</source>
+        <translation>.sha256-Prüfliste erstellen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>开始分割</source>
+        <translation>Teilen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>开始合并</source>
+        <translation>Zusammenfügen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>检测到 %1 个分卷，总计 %2 字节</source>
+        <translation>%1 Teil(e) gefunden, %2 Bytes gesamt</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>每卷大小 (MiB)</source>
+        <translation>Teilgröße (MiB)</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>生成 .sha256 校验清单</source>
+        <translation>.sha256 erstellen</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>自定义</source>
+        <translation>Benutzerdefiniert</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>自定义 MiB 大小</source>
+        <translation>Eigene MiB-Größe</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>自定义分卷大小</source>
+        <translation>Eigene Teilgröße</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>警告：缺少分卷编号 %1</source>
+        <translation>Warnung: fehlende(r) Teil(e) %1</translation>
+    </message>
+    <message>
+        <location filename="../SplitCombineDialog.qml"/>
+        <source>输出文件路径</source>
+        <translation>Ausgabepfad</translation>
+    </message>
+</context>
+<context>
+    <name>CompressDialog</name>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>不分卷</source>
+        <translation>Nicht teilen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>不压缩，速度最快</source>
+        <translation>Ohne Komprimierung</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>两次输入的密码不一致</source>
+        <translation>Passwörter stimmen nicht überein</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>仅存储</source>
+        <translation>Speichern</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>分卷大小</source>
+        <translation>Teilgröße</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>单文件 Zstandard 压缩</source>
+        <translation>Einzeldatei-Zstandard</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>压缩包名称</source>
+        <translation>Archivname</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>压缩包名称（可选）</source>
+        <translation>Archivname (optional)</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>压缩包密码</source>
+        <translation>Archivpasswort</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>压缩等级</source>
+        <translation>Komprimierungsstufe</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>密码（可选）</source>
+        <translation>Passwort (optional)</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>已选择 %1 项</source>
+        <translation>%1 Element(e) ausgewählt</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>平衡速度与体积</source>
+        <translation>Ausgewogen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>开始压缩</source>
+        <translation>Komprimieren</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>快速</source>
+        <translation>Schnell</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>最高压缩率，较慢</source>
+        <translation>Höchste Kompression</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>极限</source>
+        <translation>Maximal</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>标准</source>
+        <translation>Normal</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>格式</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>每卷大小 (MiB)</source>
+        <translation>Teilgröße (MiB)</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>留空则自动命名</source>
+        <translation>Leer für automatischen Namen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>确认压缩包密码</source>
+        <translation>Passwort bestätigen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>确认密码</source>
+        <translation>Bestätigen</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>自定义</source>
+        <translation>Benutzerdefiniert</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>自定义分卷</source>
+        <translation>Eigene Teilung</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>自定义分卷大小</source>
+        <translation>Eigene Teilgröße</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>较低压缩率，更快</source>
+        <translation>Schneller, größer</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>高级压缩</source>
+        <translation>Erweiterte Komprimierung</translation>
+    </message>
+    <message>
+        <location filename="../CompressDialog.qml"/>
+        <source>高级压缩选项</source>
+        <translation>Erweiterte Komprimierungsoptionen</translation>
     </message>
 </context>
 </TS>

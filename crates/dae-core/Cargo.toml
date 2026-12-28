@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 async-trait = "0.1"
 base64 = "0.23.1"
+bzip2 = "0.6"
 # `fs::preview` classifies a file by its bytes and decodes the legacy encodings
 # (GBK, Shift-JIS, CP1252) a `.txt` or a source file can arrive in.
 chardetng = "1"
@@ -26,12 +27,13 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
-# The icon backends: macOS re-encodes AppKit's TIFF as PNG, Windows encodes the
-# shell's DIB. Thumbnail decoding stays in the shells' renderers. Both are
-# target-specific, so Linux does not pull the crate in at all.
+# Unified image codec dependency for icon backends, thumbnails, diff
+# dimensions, and quick image tools (rotate, resize, convert, strip EXIF).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
 # `fs::media_meta`: image EXIF for the preview pane's metadata block.
 kamadak-exif = "0.6"
 keyring = "4.1.6"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 log = "0.4"
 md-5 = "0.11.0"
 # `fs::discovery` browses `_smb._tcp` / `_sftp-ssh._tcp` / `_webdav._tcp` for
@@ -92,6 +94,7 @@ tokio = { version = "1.53.1", features = [
 trash = "5"
 url = "2"
 zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
+zstd = "0.13"
 # `fs::file_index` persists the filename index (Everything-style name search)
 # in one SQLite state file; `bundled` keeps the build free of a system lib.
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -180,16 +183,7 @@ windows = { version = "0.101.0", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The only two users are `fs::windows_image` and `fs::icons::macos`; neither
-# module exists on Linux.
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
-# The local PNG thumbnail path decodes eight-bit PNGs in process; the Linux
-# provider uses it instead of Qt's libpng reader (same pixels, faster on the
-# measured corpus).
-image = { version = "0.25", default-features = false, features = ["png"] }
 # The direct trash listing parses the spec's local `DeletionDate`; `trash`
 # already links chrono for the same conversion.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

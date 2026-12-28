@@ -17,8 +17,14 @@ Rectangle {
     property string name: ""
     /// The glyph set's category name (`folder`, `file`, `link`, `other`).
     property string category: "file"
+    /// Full path so image conflicts can show a thumbnail comparison.
+    property string path: ""
     /// The two caption lines, already formatted by the command surface.
     property string detail: ""
+
+    readonly property bool isImage: root.path !== "" && (
+        root.category === "image"
+        || /\.(png|jpe?g|webp|gif|bmp|svg|ico|tiff?|avif|heic|jxl)$/i.test(root.path))
 
     height: column.implicitHeight + 20
     radius: Theme.radiusMd
@@ -43,6 +49,28 @@ Rectangle {
             color: Theme.inkSecondary
             font.pixelSize: Theme.typeMicro
             elide: Text.ElideRight
+        }
+
+        Rectangle {
+            width: parent.width
+            height: 96
+            visible: root.isImage
+            radius: Theme.radiusSm
+            color: root.dark ? Theme.surfaceContainer : Theme.field
+            border.width: 1
+            border.color: Theme.hairline
+            clip: true
+
+            Image {
+                anchors.fill: parent
+                anchors.margins: 4
+                source: root.isImage
+                    ? "image://thumbnail/" + encodeURIComponent(root.path) + "?size=160"
+                    : ""
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                Accessible.ignored: true
+            }
         }
 
         Row {

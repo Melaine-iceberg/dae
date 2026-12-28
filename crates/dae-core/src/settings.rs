@@ -346,6 +346,11 @@ pub struct TransferSettings {
     /// timestamps on local copies and cross-device moves. Off keeps the basic
     /// mode copy but skips the extra metadata syscalls for faster small files.
     pub preserve_metadata: bool,
+    /// Compute SHA-256 of source and destination after copying to guard
+    /// against silent corruption on USB sticks or NAS shares.
+    pub verify_after_copy: bool,
+    /// Scheduler concurrency mode: `"parallel"`, `"same_drive_serial"`, or `"serial"`.
+    pub queue_mode: String,
 }
 
 impl Default for TransferSettings {
@@ -353,6 +358,8 @@ impl Default for TransferSettings {
         Self {
             speed_limit_kib: 0,
             preserve_metadata: true,
+            verify_after_copy: false,
+            queue_mode: "parallel".to_owned(),
         }
     }
 }
@@ -516,7 +523,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
     } else {
         ("Alt+Left", "Alt+Right")
     };
-    let entries: [(&str, &str); 68] = [
+    let entries: [(&str, &str); 69] = [
         // Global (App.tsx)
         ("app.commandBar", "Mod+K"),
         ("app.pathJump", "Mod+L"),
@@ -599,6 +606,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         ("explorer.terminalJumpFolder", ""),
         ("explorer.analyzeSpace", ""),
         ("explorer.compareDirectories", ""),
+        ("explorer.compareFiles", ""),
         ("explorer.toggleSyncBrowsing", ""),
         ("explorer.toggleTreeInList", ""),
         ("explorer.toggleTabLock", ""),
@@ -713,6 +721,10 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.actions = normalize_actions(settings.actions);
     settings.templates = normalize_templates(settings.templates);
     settings.explorer = normalize_explorer(settings.explorer);
+    if !["parallel", "same_drive_serial", "serial"].contains(&settings.transfer.queue_mode.as_str())
+    {
+        settings.transfer.queue_mode = "parallel".to_owned();
+    }
     if !["system", "light", "dark"].contains(&settings.theme.as_str()) {
         settings.theme = "system".to_string();
     }
@@ -1004,6 +1016,7 @@ mod tests {
             "explorer.terminalJumpFolder",
             "explorer.analyzeSpace",
             "explorer.compareDirectories",
+            "explorer.compareFiles",
             "explorer.toggleSyncBrowsing",
             "explorer.toggleTreeInList",
             "explorer.toggleTabLock",

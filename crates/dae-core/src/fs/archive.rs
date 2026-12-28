@@ -58,6 +58,14 @@ pub enum ArchiveFormat {
     Tar,
     #[serde(rename = "tar.gz")]
     TarGz,
+    #[serde(rename = "tar.zst")]
+    TarZst,
+    #[serde(rename = "zst")]
+    Zst,
+    #[serde(rename = "tar.xz")]
+    TarXz,
+    #[serde(rename = "tar.bz2")]
+    TarBz2,
     #[serde(rename = "7z")]
     SevenZip,
     /// Read-only: extracted through an external tool (`unrar`, `7z` or
@@ -68,6 +76,37 @@ pub enum ArchiveFormat {
     Iso,
 }
 
+/// Compression level preset shared across all writable archive formats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionLevel {
+    Store,
+    Fast,
+    #[default]
+    Normal,
+    Maximum,
+}
+
+impl CompressionLevel {
+    pub fn from_str_lossy(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "store" | "none" | "0" => Self::Store,
+            "fast" | "1" => Self::Fast,
+            "maximum" | "max" | "ultra" | "9" => Self::Maximum,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// Extra archive creation options (level, split volumes, custom filename).
+#[derive(Debug, Clone, Default)]
+pub struct CompressOptions {
+    pub password: Option<String>,
+    pub level: CompressionLevel,
+    pub split_volume_bytes: Option<u64>,
+    pub archive_name: Option<String>,
+}
+
 impl ArchiveFormat {
     /// The file extension (without leading dot) archives of this format use.
     fn extension(self) -> &'static str {
@@ -75,6 +114,10 @@ impl ArchiveFormat {
             ArchiveFormat::Zip => "zip",
             ArchiveFormat::Tar => "tar",
             ArchiveFormat::TarGz => "tar.gz",
+            ArchiveFormat::TarZst => "tar.zst",
+            ArchiveFormat::Zst => "zst",
+            ArchiveFormat::TarXz => "tar.xz",
+            ArchiveFormat::TarBz2 => "tar.bz2",
             ArchiveFormat::SevenZip => "7z",
             ArchiveFormat::Rar => "rar",
             ArchiveFormat::Iso => "iso",
@@ -88,7 +131,7 @@ impl ArchiveFormat {
     }
 
     /// Detects the format of an existing file from its name (case-insensitive),
-    /// covering common aliases such as `.tgz`.
+    /// covering common aliases such as `.tgz`, `.tzst`, `.txz`, `.tbz2`.
     fn from_file_name(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?.to_lowercase();
 
@@ -96,6 +139,14 @@ impl ArchiveFormat {
             Some(ArchiveFormat::Zip)
         } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
             Some(ArchiveFormat::TarGz)
+        } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+            Some(ArchiveFormat::TarZst)
+        } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+            Some(ArchiveFormat::TarXz)
+        } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
+            Some(ArchiveFormat::TarBz2)
+        } else if name.ends_with(".zst") {
+            Some(ArchiveFormat::Zst)
         } else if name.ends_with(".tar") {
             Some(ArchiveFormat::Tar)
         } else if name.ends_with(".7z") {
@@ -119,6 +170,30 @@ pub async fn compress_entries(
     operation_id: String,
     host: std::sync::Arc<dyn crate::host::Host>,
 ) -> Result<String, FileSystemError> {
+    compress_entries_with_options(
+        sources,
+        destination_dir,
+        format,
+        CompressOptions {
+            password,
+            ..Default::default()
+        },
+        operation_id,
+        host,
+    )
+    .await
+}
+
+/// Compresses entries with explicit compression level, optional split volumes,
+/// password, and archive filename.
+pub async fn compress_entries_with_options(
+    sources: Vec<String>,
+    destination_dir: String,
+    format: ArchiveFormat,
+    options: CompressOptions,
+    operation_id: String,
+    host: std::sync::Arc<dyn crate::host::Host>,
+) -> Result<String, FileSystemError> {
     if sources.is_empty() {
         return Err(FileSystemError::InvalidInput(
             "Choose at least one entry before compressing".into(),
@@ -133,13 +208,7 @@ pub async fn compress_entries(
             operation_id,
             FileOperationKind::Compress,
         );
-        compress_sync(
-            sources,
-            &destination_dir,
-            format,
-            password.as_deref(),
-            &progress,
-        )
+        compress_sync_with_options(sources, &destination_dir, format, &options, &progress)
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
@@ -172,11 +241,31 @@ pub async fn extract_archive(
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn compress_sync(
     sources: Vec<String>,
     destination_dir: &str,
     format: ArchiveFormat,
     password: Option<&str>,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<String, FileSystemError> {
+    compress_sync_with_options(
+        sources,
+        destination_dir,
+        format,
+        &CompressOptions {
+            password: password.map(str::to_owned),
+            ..Default::default()
+        },
+        progress,
+    )
+}
+
+pub(super) fn compress_sync_with_options(
+    sources: Vec<String>,
+    destination_dir: &str,
+    format: ArchiveFormat,
+    options: &CompressOptions,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<String, FileSystemError> {
     if vfs::scheme_of(destination_dir)? != Scheme::Local {
@@ -185,7 +274,7 @@ pub(super) fn compress_sync(
         ));
     }
 
-    let password = password.filter(|value| !value.is_empty());
+    let password = options.password.as_deref().filter(|value| !value.is_empty());
     if password.is_some() && !format_supports_password(format) {
         return Err(FileSystemError::InvalidInput(
             "fs.archive_password_unsupported".into(),
@@ -200,15 +289,50 @@ pub(super) fn compress_sync(
         })
         .collect::<Result<Vec<_>, FileSystemError>>()?;
 
-    let archive_stem = if resolved.len() == 1 {
-        archive_stem_of(&resolved[0].0)
-    } else {
-        "Archive".to_owned()
-    };
+    if format == ArchiveFormat::Zst {
+        if resolved.len() != 1 {
+            return Err(FileSystemError::InvalidInput(
+                "fs.archive_zst_single_file_only".into(),
+            ));
+        }
+        let stat = resolved[0].1.stat(&resolved[0].0)?;
+        if stat.kind != EntryKind::File {
+            return Err(FileSystemError::InvalidInput(
+                "fs.archive_zst_single_file_only".into(),
+            ));
+        }
+    }
+
+    let archive_stem = options
+        .archive_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let ext_dot = format!(".{}", format.extension());
+            if s.len() > ext_dot.len()
+                && s[s.len() - ext_dot.len()..].eq_ignore_ascii_case(&ext_dot)
+            {
+                s[..s.len() - ext_dot.len()].to_owned()
+            } else {
+                s.to_owned()
+            }
+        })
+        .unwrap_or_else(|| {
+            if resolved.len() == 1 {
+                if format == ArchiveFormat::Zst {
+                    display_name_from_path(&resolved[0].0)
+                } else {
+                    archive_stem_of(&resolved[0].0)
+                }
+            } else {
+                "Archive".to_owned()
+            }
+        });
 
     let archive_path = unique_archive_path(destination_dir, &archive_stem, format.extension())?;
     let archive_probe = [path_to_string(&archive_path)];
-    let mut sink = ArchiveSink::create(format, &archive_path, password)
+    let mut sink = ArchiveSink::create(format, &archive_path, password, options.level)
         .map_err(|error| super::occupancy::annotate_lock_error(&archive_probe, error))?;
 
     // Sizing pass so the progress bar knows the uncompressed byte total.
@@ -226,6 +350,27 @@ pub(super) fn compress_sync(
 
     sink.finish()
         .map_err(|error| super::occupancy::annotate_lock_error(&archive_probe, error))?;
+
+    // Split volumes when requested and the created archive exceeds the threshold.
+    if let Some(vol_bytes) = options.split_volume_bytes.filter(|&b| b >= 64 * 1024)
+        && std::fs::metadata(&archive_path).is_ok_and(|m| m.len() > vol_bytes)
+    {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let parts = super::split_combine::split_file(
+            &archive_path,
+            Path::new(destination_dir),
+            vol_bytes,
+            false,
+            |_, _| {},
+            &cancel,
+        )?;
+        let _ = std::fs::remove_file(&archive_path);
+        if let Some(first_part) = parts.into_iter().next() {
+            progress.finish();
+            return Ok(first_part);
+        }
+    }
+
     progress.finish();
 
     Ok(path_to_string(&archive_path))
@@ -248,7 +393,30 @@ pub(super) fn extract_sync(
         return Err(FileSystemError::NotFound(archive_path.to_owned()));
     }
 
-    let format = ArchiveFormat::from_file_name(&archive).ok_or_else(|| {
+    // Transparent split-volume archive extraction: when handed `foo.zip.001`
+    // (or any recognized archive format followed by `.001`), reassemble into a
+    // temporary file with the base extension and extract normally.
+    let mut _temp_combined: Option<tempfile::NamedTempFile> = None;
+    let effective_archive = if let Some((_parent, base_name, idx, _width)) =
+        super::split_combine::split_base_and_index(&archive)
+        && idx == 1
+        && ArchiveFormat::from_file_name(Path::new(&base_name)).is_some()
+    {
+        let suffix = format!(".{base_name}");
+        let temp = tempfile::Builder::new()
+            .suffix(&suffix)
+            .tempfile()
+            .map_err(FileSystemError::from)?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        super::split_combine::combine_files(&archive, Some(temp.path()), |_, _| {}, &cancel)?;
+        let path_copy = temp.path().to_path_buf();
+        _temp_combined = Some(temp);
+        path_copy
+    } else {
+        archive.clone()
+    };
+
+    let format = ArchiveFormat::from_file_name(&effective_archive).ok_or_else(|| {
         FileSystemError::InvalidInput(format!(
             "Unsupported archive format: {}",
             display_name_from_path(archive_path)
@@ -279,7 +447,7 @@ pub(super) fn extract_sync(
         };
         progress.start(0);
         let probe = [path_to_string(&destination_root), archive_path.to_owned()];
-        extract_external(&archive, format, &destination_root, password)
+        extract_external(&effective_archive, format, &destination_root, password)
             .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
         progress.finish();
         return Ok(path_to_string(&destination_root));
@@ -287,7 +455,10 @@ pub(super) fn extract_sync(
 
     // Encrypted zips fail late (mid-read) without a password, so probe the
     // flags up front and ask for one before touching the destination.
-    if password.is_none() && format == ArchiveFormat::Zip && zip_has_encrypted_entries(&archive)? {
+    if password.is_none()
+        && format == ArchiveFormat::Zip
+        && zip_has_encrypted_entries(&effective_archive)?
+    {
         return Err(FileSystemError::WrongPassword(
             "fs.archive_wrong_password".into(),
         ));
@@ -298,14 +469,14 @@ pub(super) fn extract_sync(
     // `foo/foo`. Anything else keeps the "one new folder named after the
     // archive" rule.
     let single_root = if destination_dir.is_none() {
-        top_level_root(&archive, format, password)?
+        top_level_root(&effective_archive, format, password)?
     } else {
         None
     };
 
     // Sizing pass first: it also rejects unsafe entry names before any part of
     // the destination is created, so a malicious archive leaves nothing behind.
-    let total = measure_uncompressed_size(&archive, format, password)?;
+    let total = measure_uncompressed_size(&effective_archive, format, password)?;
     progress.start(total);
 
     let destination_root = match destination_dir {
@@ -320,25 +491,41 @@ pub(super) fn extract_sync(
             std::fs::create_dir_all(&path)?;
             path
         }
-        None => match single_root {
-            Some(_) => archive
+        None => match format {
+            ArchiveFormat::Zst => archive
                 .parent()
                 .map(Path::to_path_buf)
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| PathBuf::from(".")),
-            None => unique_destination_dir(&archive, &extraction_stem_of(&archive))?,
+            _ => match single_root {
+                Some(_) => archive
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| PathBuf::from(".")),
+                None => unique_destination_dir(&archive, &extraction_stem_of(&archive))?,
+            },
         },
     };
 
     let probe = [path_to_string(&destination_root), archive_path.to_owned()];
     let extracted = match format {
-        ArchiveFormat::Zip => extract_zip(&archive, &destination_root, password, progress),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            extract_tar(&archive, &destination_root, format, progress)
+        ArchiveFormat::Zip => extract_zip(&effective_archive, &destination_root, password, progress),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => {
+            extract_tar(&effective_archive, &destination_root, format, progress)
+        }
+        ArchiveFormat::Zst => {
+            let written = extract_zst(&effective_archive, &archive, &destination_root, progress)?;
+            progress.start(written);
+            Ok(())
         }
         ArchiveFormat::SevenZip => {
             let sevenz_password = password.map(Password::new).unwrap_or_else(Password::empty);
-            extract_sevenzip(&archive, &destination_root, &sevenz_password, progress)
+            extract_sevenzip(&effective_archive, &destination_root, &sevenz_password, progress)
         }
         ArchiveFormat::Rar | ArchiveFormat::Iso => {
             return Err(FileSystemError::Unsupported(
@@ -366,16 +553,22 @@ enum ArchiveSink {
     Tar {
         builder: tar::Builder<TarBackend>,
     },
+    Zst {
+        encoder: zstd::stream::write::Encoder<'static, std::fs::File>,
+    },
     SevenZip {
         writer: ArchiveWriter<std::fs::File>,
     },
 }
 
-/// Destination of a tar builder; gzip needs an explicit finish to write the
-/// stream trailer, which plain `flush` cannot express through `dyn Write`.
+/// Destination of a tar builder; compressed streams need an explicit finish to
+/// write their trailer, which plain `flush` cannot express through `dyn Write`.
 enum TarBackend {
     Plain(std::fs::File),
     Gz(GzEncoder<std::fs::File>),
+    Zst(zstd::stream::write::Encoder<'static, std::fs::File>),
+    Xz(lzma_rust2::XzWriter<std::fs::File>),
+    Bz2(bzip2::write::BzEncoder<std::fs::File>),
 }
 
 impl Write for TarBackend {
@@ -383,6 +576,9 @@ impl Write for TarBackend {
         match self {
             TarBackend::Plain(file) => file.write(buffer),
             TarBackend::Gz(encoder) => encoder.write(buffer),
+            TarBackend::Zst(encoder) => encoder.write(buffer),
+            TarBackend::Xz(encoder) => encoder.write(buffer),
+            TarBackend::Bz2(encoder) => encoder.write(buffer),
         }
     }
 
@@ -390,6 +586,9 @@ impl Write for TarBackend {
         match self {
             TarBackend::Plain(file) => file.flush(),
             TarBackend::Gz(encoder) => encoder.flush(),
+            TarBackend::Zst(encoder) => encoder.flush(),
+            TarBackend::Xz(encoder) => encoder.flush(),
+            TarBackend::Bz2(encoder) => encoder.flush(),
         }
     }
 }
@@ -399,15 +598,31 @@ impl ArchiveSink {
         format: ArchiveFormat,
         path: &Path,
         password: Option<&str>,
+        level: CompressionLevel,
     ) -> Result<Self, FileSystemError> {
         match format {
             ArchiveFormat::Zip => {
                 let file = std::fs::File::create(path)?;
+                let options = match level {
+                    CompressionLevel::Store => SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Stored)
+                        .large_file(true),
+                    CompressionLevel::Fast => SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Deflated)
+                        .compression_level(Some(1))
+                        .large_file(true),
+                    CompressionLevel::Normal => SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Deflated)
+                        .compression_level(Some(6))
+                        .large_file(true),
+                    CompressionLevel::Maximum => SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Deflated)
+                        .compression_level(Some(9))
+                        .large_file(true),
+                };
                 Ok(ArchiveSink::Zip {
                     writer: Box::new(ZipWriter::new(file)),
-                    options: SimpleFileOptions::default()
-                        .compression_method(CompressionMethod::Deflated)
-                        .large_file(true),
+                    options,
                     password: password.map(str::to_owned),
                 })
             }
@@ -419,20 +634,84 @@ impl ArchiveSink {
             }
             ArchiveFormat::TarGz => {
                 let file = std::fs::File::create(path)?;
-                let encoder = GzEncoder::new(file, Compression::default());
+                let comp = match level {
+                    CompressionLevel::Store => Compression::none(),
+                    CompressionLevel::Fast => Compression::fast(),
+                    CompressionLevel::Normal => Compression::default(),
+                    CompressionLevel::Maximum => Compression::best(),
+                };
+                let encoder = GzEncoder::new(file, comp);
                 Ok(ArchiveSink::Tar {
                     builder: tar::Builder::new(TarBackend::Gz(encoder)),
                 })
             }
+            ArchiveFormat::TarZst => {
+                let file = std::fs::File::create(path)?;
+                let zstd_level = match level {
+                    CompressionLevel::Store | CompressionLevel::Fast => 1,
+                    CompressionLevel::Normal => 3,
+                    CompressionLevel::Maximum => 15,
+                };
+                let encoder = zstd::stream::write::Encoder::new(file, zstd_level)?;
+                Ok(ArchiveSink::Tar {
+                    builder: tar::Builder::new(TarBackend::Zst(encoder)),
+                })
+            }
+            ArchiveFormat::Zst => {
+                let file = std::fs::File::create(path)?;
+                let zstd_level = match level {
+                    CompressionLevel::Store | CompressionLevel::Fast => 1,
+                    CompressionLevel::Normal => 3,
+                    CompressionLevel::Maximum => 15,
+                };
+                let encoder = zstd::stream::write::Encoder::new(file, zstd_level)?;
+                Ok(ArchiveSink::Zst { encoder })
+            }
+            ArchiveFormat::TarXz => {
+                let file = std::fs::File::create(path)?;
+                let preset = match level {
+                    CompressionLevel::Store => 0,
+                    CompressionLevel::Fast => 1,
+                    CompressionLevel::Normal => 6,
+                    CompressionLevel::Maximum => 9,
+                };
+                let encoder = lzma_rust2::XzWriter::new(
+                    file,
+                    lzma_rust2::XzOptions::with_preset(preset),
+                )?;
+                Ok(ArchiveSink::Tar {
+                    builder: tar::Builder::new(TarBackend::Xz(encoder)),
+                })
+            }
+            ArchiveFormat::TarBz2 => {
+                let file = std::fs::File::create(path)?;
+                let comp = match level {
+                    CompressionLevel::Store | CompressionLevel::Fast => bzip2::Compression::fast(),
+                    CompressionLevel::Normal => bzip2::Compression::default(),
+                    CompressionLevel::Maximum => bzip2::Compression::best(),
+                };
+                let encoder = bzip2::write::BzEncoder::new(file, comp);
+                Ok(ArchiveSink::Tar {
+                    builder: tar::Builder::new(TarBackend::Bz2(encoder)),
+                })
+            }
             ArchiveFormat::SevenZip => {
                 let mut writer = ArchiveWriter::create(path).map_err(sevenz_error)?;
+                let sz_level = match level {
+                    CompressionLevel::Store => 0,
+                    CompressionLevel::Fast => 1,
+                    CompressionLevel::Normal => 5,
+                    CompressionLevel::Maximum => 9,
+                };
                 if let Some(password) = password {
                     // AES-256 first, then LZMA2: data is compressed and then
                     // encrypted, and the header is encrypted as well.
                     writer.set_content_methods(vec![
                         AesEncoderOptions::new(Password::new(password)).into(),
-                        Lzma2Options::default().into(),
+                        Lzma2Options::from_level(sz_level).into(),
                     ]);
+                } else {
+                    writer.set_content_methods(vec![Lzma2Options::from_level(sz_level).into()]);
                 }
                 Ok(ArchiveSink::SevenZip { writer })
             }
@@ -462,6 +741,9 @@ impl ArchiveSink {
                     .append_data(&mut header, arc_name, std::io::empty())
                     .map_err(FileSystemError::from)
             }
+            ArchiveSink::Zst { .. } => Err(FileSystemError::InvalidInput(
+                "fs.archive_zst_single_file_only".into(),
+            )),
             ArchiveSink::SevenZip { writer } => writer
                 .push_archive_entry(
                     ArchiveEntry::new_directory(arc_name),
@@ -503,6 +785,10 @@ impl ArchiveSink {
                     .append_data(&mut header, arc_name, reader)
                     .map_err(FileSystemError::from)
             }
+            ArchiveSink::Zst { encoder } => {
+                copy_chunked(reader, encoder)?;
+                Ok(())
+            }
             ArchiveSink::SevenZip { writer } => {
                 let mut entry = ArchiveEntry::new_file(arc_name);
                 entry.size = size;
@@ -527,7 +813,23 @@ impl ArchiveSink {
                         let mut file = encoder.finish()?;
                         file.flush()?;
                     }
+                    TarBackend::Zst(encoder) => {
+                        let mut file = encoder.finish()?;
+                        file.flush()?;
+                    }
+                    TarBackend::Xz(encoder) => {
+                        let mut file = encoder.finish()?;
+                        file.flush()?;
+                    }
+                    TarBackend::Bz2(encoder) => {
+                        let mut file = encoder.finish()?;
+                        file.flush()?;
+                    }
                 }
+            }
+            ArchiveSink::Zst { encoder } => {
+                let mut file = encoder.finish()?;
+                file.flush()?;
             }
             ArchiveSink::SevenZip { writer } => {
                 let mut file = writer.finish()?;
@@ -635,9 +937,13 @@ pub(super) fn extraction_stem_of(path: &Path) -> String {
         return archive_stem_of(&path_to_string(path));
     };
 
-    for suffix in [".tar.gz", ".tgz", ".tar", ".zip", ".7z"] {
+    for suffix in [
+        ".tar.gz", ".tgz", ".tar.zst", ".tzst", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz",
+        ".zst", ".tar", ".zip", ".7z",
+    ] {
         let stem_length = name.len().saturating_sub(suffix.len());
         if name.len() > suffix.len()
+            && name.is_char_boundary(stem_length)
             && name[stem_length..].eq_ignore_ascii_case(suffix)
             && !name[..stem_length].is_empty()
         {
@@ -816,7 +1122,11 @@ fn measure_uncompressed_size(
             }
             Ok(total)
         }
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => {
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => {
             let reader = open_tar_reader(archive_path, format)?;
             let mut archive = tar::Archive::new(reader);
 
@@ -833,6 +1143,7 @@ fn measure_uncompressed_size(
             }
             Ok(total)
         }
+        ArchiveFormat::Zst => Ok(0),
         ArchiveFormat::SevenZip => {
             let sevenz_password = password.map(Password::new).unwrap_or_else(Password::empty);
             let reader =
@@ -892,7 +1203,11 @@ fn top_level_root(
                 collect(&entry.name().map_err(zip_error)?)?;
             }
         }
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => {
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => {
             let reader = open_tar_reader(archive_path, format)?;
             let mut archive = tar::Archive::new(reader);
             for entry in archive.entries().map_err(FileSystemError::from)? {
@@ -900,6 +1215,7 @@ fn top_level_root(
                 collect(&entry.path()?.to_string_lossy())?;
             }
         }
+        ArchiveFormat::Zst => return Ok(None),
         ArchiveFormat::SevenZip => {
             let sevenz_password = password.map(Password::new).unwrap_or_else(Password::empty);
             let reader =
@@ -1022,7 +1338,34 @@ fn open_tar_reader(
     let file = std::fs::File::open(archive_path)?;
     match format {
         ArchiveFormat::TarGz => Ok(Box::new(GzDecoder::new(file))),
+        ArchiveFormat::TarZst => Ok(Box::new(zstd::stream::read::Decoder::new(file)?)),
+        ArchiveFormat::TarXz => Ok(Box::new(lzma_rust2::XzReader::new(file, true))),
+        ArchiveFormat::TarBz2 => Ok(Box::new(bzip2::read::BzDecoder::new(file))),
         _ => Ok(Box::new(file)),
+    }
+}
+
+fn extract_zst(
+    archive_path: &Path,
+    display_archive: &Path,
+    root: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<u64, FileSystemError> {
+    let out_name = extraction_stem_of(display_archive);
+    let destination = sanitized_entry_path(root, &out_name)?;
+    let file = std::fs::File::open(archive_path)?;
+    let mut decoder = zstd::stream::read::Decoder::new(file)?;
+    let output = std::fs::File::create(&destination)?;
+    let mut writer = CountingWriter::new(output, progress, &out_name);
+    let mut buffer = vec![0_u8; STREAM_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        let read = decoder.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(total);
+        }
+        writer.write_all(&buffer[..read])?;
+        total += read as u64;
     }
 }
 
@@ -1182,6 +1525,9 @@ mod tests {
             ArchiveFormat::Zip,
             ArchiveFormat::Tar,
             ArchiveFormat::TarGz,
+            ArchiveFormat::TarZst,
+            ArchiveFormat::TarXz,
+            ArchiveFormat::TarBz2,
             ArchiveFormat::SevenZip,
         ] {
             let compress_progress = TestProgress::new();
@@ -1454,5 +1800,68 @@ mod tests {
         assert_eq!(extraction_stem_of(Path::new("报告.zip")), "报告");
         assert_eq!(extraction_stem_of(Path::new("bundle.7z")), "bundle");
         assert_eq!(extraction_stem_of(Path::new("archive.tar")), "archive");
+        assert_eq!(extraction_stem_of(Path::new("backup.tar.zst")), "backup");
+        assert_eq!(extraction_stem_of(Path::new("backup.tzst")), "backup");
+        assert_eq!(extraction_stem_of(Path::new("backup.tar.xz")), "backup");
+        assert_eq!(extraction_stem_of(Path::new("backup.tar.bz2")), "backup");
+        assert_eq!(extraction_stem_of(Path::new("data.bin.zst")), "data.bin");
+    }
+
+    #[test]
+    fn compresses_and_extracts_single_zst_and_split_volumes() {
+        let root = std::env::temp_dir().join(format!("dae-zst-split-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let output = root.join("output");
+        fs::create_dir_all(&output).unwrap();
+        let file = root.join("big.bin");
+        let payload: Vec<u8> = (0..180_000).map(|i| ((i * 7) % 253) as u8).collect();
+        fs::write(&file, &payload).unwrap();
+
+        // Single-file .zst round-trip
+        let zst_path = compress_sync(
+            vec![file.to_string_lossy().into_owned()],
+            &output.to_string_lossy(),
+            ArchiveFormat::Zst,
+            None,
+            &TestProgress::new(),
+        )
+        .unwrap();
+        assert!(zst_path.ends_with(".zst"));
+        let extract_dir = root.join("zst_out");
+        extract_sync(
+            &zst_path,
+            Some(&extract_dir.to_string_lossy()),
+            None,
+            &TestProgress::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(extract_dir.join("big.bin")).unwrap(), payload);
+
+        // Split-volume uncompressed zip + transparent .001 extract
+        let first_part = compress_sync_with_options(
+            vec![file.to_string_lossy().into_owned()],
+            &output.to_string_lossy(),
+            ArchiveFormat::Zip,
+            &CompressOptions {
+                password: None,
+                level: CompressionLevel::Store,
+                split_volume_bytes: Some(70_000),
+                archive_name: Some("vol_archive".to_owned()),
+            },
+            &TestProgress::new(),
+        )
+        .unwrap();
+        assert!(first_part.ends_with(".zip.001"));
+        let vol_out = root.join("vol_out");
+        extract_sync(
+            &first_part,
+            Some(&vol_out.to_string_lossy()),
+            None,
+            &TestProgress::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(vol_out.join("big.bin")).unwrap(), payload);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

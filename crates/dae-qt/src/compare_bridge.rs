@@ -230,6 +230,39 @@ impl CompareBridge {
         self.sync_plan_ready(direction, plan.copy_to_right, plan.copy_to_left);
     }
 
+    /// Returns JSON `{"leftPath":..,"rightPath":..,"status":..}` if `path`
+    /// belongs to a differing non-directory pair in the active comparison.
+    #[qslot]
+    fn counterpart_pair_json(&self, path: String) -> String {
+        let Some(res) = &self.last_result else {
+            return String::new();
+        };
+        let key = dae_core::fs::compare::normalize_status_key(&path);
+        for row in &res.rows {
+            if row.is_dir {
+                continue;
+            }
+            let (Some(lp), Some(rp)) = (&row.left_path, &row.right_path) else {
+                continue;
+            };
+            let status = row.left_status.as_deref().unwrap_or("");
+            if !matches!(status, "diffHash" | "newer" | "older") {
+                continue;
+            }
+            let lk = dae_core::fs::compare::normalize_status_key(lp);
+            let rk = dae_core::fs::compare::normalize_status_key(rp);
+            if lk == key || rk == key {
+                return serde_json::json!({
+                    "leftPath": lp,
+                    "rightPath": rp,
+                    "status": status,
+                })
+                .to_string();
+            }
+        }
+        String::new()
+    }
+
     #[qslot]
     fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);

@@ -40,6 +40,11 @@ FocusScope {
     property bool draftArchive: false
     property bool draftSystem: false
     property bool recursive: false
+    property string draftSymlinkTarget: ""
+    property string draftCreatedText: ""
+    property string draftModifiedText: ""
+    property string draftAccessedText: ""
+    property bool editingTimestamps: false
     /// The ACL editor's draft: one object per entry, re-synced from the
     /// controller's `aclEntriesJson` whenever a snapshot lands. Booleans and
     /// presets rather than bindings, for the same reason as the mode draft.
@@ -117,7 +122,25 @@ FocusScope {
         && (root.draftInheritance !== controller.aclInheritance
             || root.aclFingerprint(root.aclDraft)
                !== root.aclFingerprint(root.controllerAclEntries))
+    readonly property bool symlinkDirty: controller.isSymlink && !controller.remote
+        && root.draftSymlinkTarget.trim() !== ""
+        && root.draftSymlinkTarget.trim() !== controller.targetText
+    readonly property bool timestampsDirty: root.editingTimestamps && !controller.remote && (
+        (Qt.platform.os !== "linux" && root.draftCreatedText.trim() !== ""
+            && root.parseLocalTime(root.draftCreatedText) >= 0
+            && (controller.createdMs < 0
+                || Math.abs(root.parseLocalTime(root.draftCreatedText) - controller.createdMs) >= 1000))
+        || (root.draftModifiedText.trim() !== ""
+            && root.parseLocalTime(root.draftModifiedText) >= 0
+            && (controller.modifiedMs < 0
+                || Math.abs(root.parseLocalTime(root.draftModifiedText) - controller.modifiedMs) >= 1000))
+        || (root.draftAccessedText.trim() !== ""
+            && root.parseLocalTime(root.draftAccessedText) >= 0
+            && (controller.accessedMs < 0
+                || Math.abs(root.parseLocalTime(root.draftAccessedText) - controller.accessedMs) >= 1000))
+    )
     readonly property bool dirty: root.attributesDirty || root.aclDirty
+        || root.symlinkDirty || root.timestampsDirty
     readonly property bool canSave: !controller.saving && !controller.loading
                                      && controller.error === ""
                                      && !controller.fsReadOnly && !controller.fsInSnapshot
@@ -143,6 +166,8 @@ FocusScope {
         root.path = path
         root.tab = "general"
         root.recursive = false
+        root.editingTimestamps = false
+        root.draftSymlinkTarget = ""
         root.copiedAlgorithm = ""
         root.expectedHash = ""
         expectedInput.text = ""
@@ -342,6 +367,31 @@ FocusScope {
         }
     }
 
+    function pad2(n: int): string { return n < 10 ? "0" + n : String(n) }
+
+    function formatLocalTime(ms: real): string {
+        if (!(ms >= 0))
+            return ""
+        const d = new Date(ms)
+        return d.getFullYear() + "-" + root.pad2(d.getMonth() + 1) + "-" + root.pad2(d.getDate())
+            + " " + root.pad2(d.getHours()) + ":" + root.pad2(d.getMinutes()) + ":" + root.pad2(d.getSeconds())
+    }
+
+    function parseLocalTime(text: string): real {
+        const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(text).trim())
+        if (!m)
+            return -1
+        const d = new Date(
+            parseInt(m[1], 10),
+            parseInt(m[2], 10) - 1,
+            parseInt(m[3], 10),
+            m[4] ? parseInt(m[4], 10) : 0,
+            m[5] ? parseInt(m[5], 10) : 0,
+            m[6] ? parseInt(m[6], 10) : 0
+        )
+        return isNaN(d.getTime()) ? -1 : d.getTime()
+    }
+
     function syncDraftFromController(): void {
         root.draftMode = controller.mode
         root.draftUser = controller.userName
@@ -350,8 +400,16 @@ FocusScope {
         root.draftHidden = controller.hidden
         root.draftArchive = controller.archive
         root.draftSystem = controller.system
+        root.draftSymlinkTarget = controller.targetText
+        root.draftCreatedText = root.formatLocalTime(controller.createdMs)
+        root.draftModifiedText = root.formatLocalTime(controller.modifiedMs)
+        root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
         userField.text = controller.userName
         groupField.text = controller.groupName
+        symlinkField.text = controller.targetText
+        createdInput.text = root.draftCreatedText
+        modifiedInput.text = root.draftModifiedText
+        accessedInput.text = root.draftAccessedText
     }
 
     /// One commit path for OK and Apply. Every dirty page is written; only OK
@@ -365,11 +423,17 @@ FocusScope {
             return
         }
         root.closeAfterSave = closeAfter
-        root.saveAclAfterAttributes = root.attributesDirty && root.aclDirty
-        if (root.attributesDirty) {
-            controller.save(root.draftMode, root.draftUser, root.draftGroup,
-                            root.draftReadOnly, root.draftHidden, root.draftArchive,
-                            root.draftSystem, root.recursive)
+        root.saveAclAfterAttributes = (root.attributesDirty || root.symlinkDirty || root.timestampsDirty) && root.aclDirty
+        if (root.attributesDirty || root.symlinkDirty || root.timestampsDirty) {
+            const cMs = (root.editingTimestamps && Qt.platform.os !== "linux")
+                ? root.parseLocalTime(root.draftCreatedText) : -1
+            const mMs = root.editingTimestamps ? root.parseLocalTime(root.draftModifiedText) : -1
+            const aMs = root.editingTimestamps ? root.parseLocalTime(root.draftAccessedText) : -1
+            controller.saveWithExtras(root.draftMode, root.draftUser, root.draftGroup,
+                                      root.draftReadOnly, root.draftHidden, root.draftArchive,
+                                      root.draftSystem, root.recursive,
+                                      cMs, mMs, aMs,
+                                      root.symlinkDirty ? root.draftSymlinkTarget.trim() : "")
         } else {
             root.saveAcl()
         }
@@ -660,13 +724,103 @@ FocusScope {
 
                         Item { width: 1; height: controller.isDirectory && !controller.remote ? 4 : 0 }
 
-                        InfoRow { label: qsTr("创建时间"); value: controller.createdText; numeric: true }
-                        InfoRow { label: qsTr("修改时间"); value: controller.modifiedText; numeric: true }
-                        InfoRow { label: qsTr("访问时间"); value: controller.accessedText; numeric: true }
+                        InfoRow { label: qsTr("创建时间"); value: controller.createdText; numeric: true; visible: !root.editingTimestamps }
+                        InfoRow { label: qsTr("修改时间"); value: controller.modifiedText; numeric: true; visible: !root.editingTimestamps }
+                        InfoRow { label: qsTr("访问时间"); value: controller.accessedText; numeric: true; visible: !root.editingTimestamps }
+
+                        Row {
+                            width: parent.width
+                            height: !controller.remote ? 28 : 0
+                            visible: height > 0
+                            spacing: 8
+
+                            M3Chip {
+                                pill: true
+                                label: root.editingTimestamps ? qsTr("取消编辑时间") : qsTr("编辑时间戳")
+                                active: root.editingTimestamps
+                                tip: qsTr("修改创建、修改或访问时间")
+                                onClicked: {
+                                    root.editingTimestamps = !root.editingTimestamps
+                                    if (root.editingTimestamps) {
+                                        root.draftCreatedText = root.formatLocalTime(controller.createdMs)
+                                        root.draftModifiedText = root.formatLocalTime(controller.modifiedMs)
+                                        root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
+                                        createdInput.text = root.draftCreatedText
+                                        modifiedInput.text = root.draftModifiedText
+                                        accessedInput.text = root.draftAccessedText
+                                    }
+                                }
+                            }
+
+                            M3Button {
+                                visible: root.editingTimestamps
+                                size: "sm"
+                                variant: "tonal"
+                                label: qsTr("设为当前时间")
+                                onClicked: {
+                                    const nowText = root.formatLocalTime(Date.now())
+                                    root.draftModifiedText = nowText
+                                    root.draftAccessedText = nowText
+                                    modifiedInput.text = nowText
+                                    accessedInput.text = nowText
+                                    if (Qt.platform.os !== "linux") {
+                                        root.draftCreatedText = nowText
+                                        createdInput.text = nowText
+                                    }
+                                }
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            visible: root.editingTimestamps && !controller.remote
+                            spacing: 6
+                            topPadding: 4
+                            bottomPadding: 6
+
+                            M3TextField {
+                                id: createdInput
+                                width: parent.width
+                                visible: Qt.platform.os !== "linux"
+                                label: qsTr("创建时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("创建时间")
+                                onTextChanged: root.draftCreatedText = text
+                            }
+
+                            M3TextField {
+                                id: modifiedInput
+                                width: parent.width
+                                label: qsTr("修改时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("修改时间")
+                                onTextChanged: root.draftModifiedText = text
+                            }
+
+                            M3TextField {
+                                id: accessedInput
+                                width: parent.width
+                                label: qsTr("访问时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("访问时间")
+                                onTextChanged: root.draftAccessedText = text
+                            }
+                        }
+
                         InfoRow {
                             label: qsTr("链接目标")
                             value: controller.targetText
-                            visible: controller.isSymlink && controller.targetText !== ""
+                            visible: controller.isSymlink && controller.remote && controller.targetText !== ""
+                        }
+
+                        M3TextField {
+                            id: symlinkField
+                            width: parent.width
+                            visible: controller.isSymlink && !controller.remote
+                            label: qsTr("链接目标（可编辑）")
+                            mono: true
+                            accessibleName: qsTr("符号链接目标")
+                            onTextChanged: root.draftSymlinkTarget = text
                         }
 
                         // Win32 keeps the DOS attribute checkboxes on General.
@@ -1062,13 +1216,103 @@ FocusScope {
                                 && controller.sizeScanAllocatedText !== ""
                             value: controller.sizeScanAllocatedText
                         }
-                        InfoRow { label: qsTr("创建时间"); value: controller.createdText; numeric: true }
-                        InfoRow { label: qsTr("修改时间"); value: controller.modifiedText; numeric: true }
-                        InfoRow { label: qsTr("访问时间"); value: controller.accessedText; numeric: true }
+                        InfoRow { label: qsTr("创建时间"); value: controller.createdText; numeric: true; visible: !root.editingTimestamps }
+                        InfoRow { label: qsTr("修改时间"); value: controller.modifiedText; numeric: true; visible: !root.editingTimestamps }
+                        InfoRow { label: qsTr("访问时间"); value: controller.accessedText; numeric: true; visible: !root.editingTimestamps }
+
+                        Row {
+                            width: parent.width
+                            height: !controller.remote ? 28 : 0
+                            visible: height > 0
+                            spacing: 8
+
+                            M3Chip {
+                                pill: true
+                                label: root.editingTimestamps ? qsTr("取消编辑时间") : qsTr("编辑时间戳")
+                                active: root.editingTimestamps
+                                tip: qsTr("修改创建、修改或访问时间")
+                                onClicked: {
+                                    root.editingTimestamps = !root.editingTimestamps
+                                    if (root.editingTimestamps) {
+                                        root.draftCreatedText = root.formatLocalTime(controller.createdMs)
+                                        root.draftModifiedText = root.formatLocalTime(controller.modifiedMs)
+                                        root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
+                                        createdInput.text = root.draftCreatedText
+                                        modifiedInput.text = root.draftModifiedText
+                                        accessedInput.text = root.draftAccessedText
+                                    }
+                                }
+                            }
+
+                            M3Button {
+                                visible: root.editingTimestamps
+                                size: "sm"
+                                variant: "tonal"
+                                label: qsTr("设为当前时间")
+                                onClicked: {
+                                    const nowText = root.formatLocalTime(Date.now())
+                                    root.draftModifiedText = nowText
+                                    root.draftAccessedText = nowText
+                                    modifiedInput.text = nowText
+                                    accessedInput.text = nowText
+                                    if (Qt.platform.os !== "linux") {
+                                        root.draftCreatedText = nowText
+                                        createdInput.text = nowText
+                                    }
+                                }
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            visible: root.editingTimestamps && !controller.remote
+                            spacing: 6
+                            topPadding: 4
+                            bottomPadding: 6
+
+                            M3TextField {
+                                id: createdInput
+                                width: parent.width
+                                visible: Qt.platform.os !== "linux"
+                                label: qsTr("创建时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("创建时间")
+                                onTextChanged: root.draftCreatedText = text
+                            }
+
+                            M3TextField {
+                                id: modifiedInput
+                                width: parent.width
+                                label: qsTr("修改时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("修改时间")
+                                onTextChanged: root.draftModifiedText = text
+                            }
+
+                            M3TextField {
+                                id: accessedInput
+                                width: parent.width
+                                label: qsTr("访问时间 (YYYY-MM-DD HH:MM:SS)")
+                                mono: true
+                                accessibleName: qsTr("访问时间")
+                                onTextChanged: root.draftAccessedText = text
+                            }
+                        }
+
                         InfoRow {
                             label: qsTr("链接目标")
                             value: controller.targetText
-                            visible: controller.isSymlink && controller.targetText !== ""
+                            visible: controller.isSymlink && controller.remote && controller.targetText !== ""
+                        }
+
+                        M3TextField {
+                            id: symlinkField
+                            width: parent.width
+                            visible: controller.isSymlink && !controller.remote
+                            label: qsTr("链接目标（可编辑）")
+                            mono: true
+                            accessibleName: qsTr("符号链接目标")
+                            onTextChanged: root.draftSymlinkTarget = text
                         }
                         InfoRow {
                             label: qsTr("所有者")
@@ -1549,7 +1793,8 @@ FocusScope {
                     visible: controller.isDirectory && controller.editable
                              && (root.tab === "permissions"
                                  || (root.tab === "general"
-                                     && controller.platformKind === "windows"))
+                                     && (controller.platformKind === "windows"
+                                         || root.editingTimestamps)))
                     enabled: visible
                     onToggled: root.recursive = !root.recursive
                 }
@@ -1597,10 +1842,10 @@ FocusScope {
 
             Text {
                 width: parent.width
-                height: root.errorMessage !== "" ? 16 : 0
+                height: (root.errorMessage !== "" || controller.saveNotice !== "") ? 16 : 0
                 visible: height > 0
-                text: root.errorMessage
-                color: root.dangerColor
+                text: root.errorMessage !== "" ? root.errorMessage : Localize.message(controller.saveNotice)
+                color: root.errorMessage !== "" ? root.dangerColor : Theme.success
                 font.pixelSize: Theme.typeMicro
                 elide: Text.ElideRight
             }

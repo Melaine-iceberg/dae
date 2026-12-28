@@ -132,6 +132,36 @@ function line(value) {
     match = /^Wrote (.+)$/.exec(value)
     if (match)
         return qsTr("已写入 %1").arg(match[1])
+    match = /^Rotated (\d+) image\(s\)(?: \((\d+) failed\))?$/.exec(value)
+    if (match) {
+        return match[2]
+            ? qsTr("已旋转 %1 张图片（%2 张失败）").arg(match[1]).arg(match[2])
+            : qsTr("已旋转 %1 张图片").arg(match[1])
+    }
+    match = /^Stripped metadata from (\d+) image\(s\)(?: \((\d+) failed\))?$/.exec(value)
+    if (match) {
+        return match[2]
+            ? qsTr("已清除 %1 张图片的隐私元数据（%2 张失败）").arg(match[1]).arg(match[2])
+            : qsTr("已清除 %1 张图片的隐私元数据").arg(match[1])
+    }
+    match = /^Processed (\d+) image\(s\)(?: \((\d+) failed\))?$/.exec(value)
+    if (match) {
+        return match[2]
+            ? qsTr("已处理 %1 张图片（%2 张失败）").arg(match[1]).arg(match[2])
+            : qsTr("已处理 %1 张图片").arg(match[1])
+    }
+    match = /^Split into (\d+) parts$/.exec(value)
+    if (match)
+        return qsTr("已分割为 %1 个分卷").arg(match[1])
+    match = /^Combined into (.+)$/.exec(value)
+    if (match)
+        return qsTr("已合并为 %1").arg(match[1])
+    match = /^Updated (\d+) item\(s\)(?: \((\d+) failed\))?$/.exec(value)
+    if (match) {
+        return match[2]
+            ? qsTr("已更新 %1 项（%2 项失败）").arg(match[1]).arg(match[2])
+            : qsTr("已更新 %1 项").arg(match[1])
+    }
 
     // Windows access-mask summaries join their parts with " & "; translate
     // the combination only when every part is a known right.
@@ -354,6 +384,21 @@ function line(value) {
     case "Workspace not found": return qsTr("未找到指定工作区。")
     case "Incorrect password. Please try again.": return qsTr("密码不正确，请重新输入。")
     case "This archive is encrypted. Enter the password to browse its contents.": return qsTr("此压缩包已加密，请输入密码以浏览内容。")
+    case "Post-copy checksum verification failed. The destination file may be corrupted.": return qsTr("拷贝后 SHA-256 校验失败，目标文件可能已损坏。")
+    case "Plain .zst compresses a single file. Use .tar.zst for folders or multiple items.": return qsTr("单文件 .zst 仅支持压缩单个文件；压缩文件夹或多选项目请使用 .tar.zst。")
+    case "Hard links cannot point to a folder": return qsTr("硬链接不支持指向文件夹。")
+    case "Directory junctions are only supported on Windows": return qsTr("目录联接 (Junction) 仅在 Windows 上受支持。")
+    case "Creating link…": return qsTr("正在创建链接…")
+    case "Updating link target…": return qsTr("正在更新链接目标…")
+    case "Rotating images…": return qsTr("正在旋转图片…")
+    case "Stripping metadata…": return qsTr("正在清除隐私元数据…")
+    case "Processing images…": return qsTr("正在处理图片…")
+    case "Splitting file…": return qsTr("正在分割文件…")
+    case "Combining split volumes…": return qsTr("正在合并分卷…")
+    case "Updating timestamps…": return qsTr("正在更新时间戳…")
+    case "Failed to rotate images": return qsTr("图片旋转失败。")
+    case "Failed to strip metadata": return qsTr("清除隐私元数据失败。")
+    case "Image conversion failed": return qsTr("图片处理失败。")
     default: return detail(value)
     }
 }

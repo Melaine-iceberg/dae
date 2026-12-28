@@ -48,6 +48,105 @@ pub const MAX_SLOTS: usize = 4;
 /// remote job.
 pub const MAX_SLOTS_PER_GROUP: usize = 1;
 
+/// Scheduler concurrency mode for transfer jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QueueMode {
+    /// Up to `MAX_SLOTS` concurrent jobs (remote hosts still capped per group).
+    #[default]
+    Parallel,
+    /// Jobs touching the same local disk volume or remote host run serially.
+    SameDriveSerial,
+    /// Strictly one transfer job at a time across the whole queue.
+    Serial,
+}
+
+impl QueueMode {
+    pub fn from_str_lossy(value: &str) -> Self {
+        match value.trim() {
+            "serial" => Self::Serial,
+            "same_drive_serial" | "sameDriveSerial" => Self::SameDriveSerial,
+            _ => Self::Parallel,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Parallel => "parallel",
+            Self::SameDriveSerial => "same_drive_serial",
+            Self::Serial => "serial",
+        }
+    }
+}
+
+fn local_drive_group(path: &str) -> Option<String> {
+    if !super::vfs::is_local_path(path) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let normalized = path.replace('/', "\\");
+        let trimmed = normalized
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .unwrap_or_else(|| {
+                normalized
+                    .strip_prefix(r"\\?\")
+                    .unwrap_or(&normalized)
+                    .to_owned()
+            });
+        let bytes = trimmed.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Some(format!("drive:{}:", (bytes[0] as char).to_ascii_lowercase()));
+        }
+        if let Some(rest) = trimmed.strip_prefix(r"\\") {
+            let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+            if let (Some(server), Some(share)) = (parts.next(), parts.next()) {
+                return Some(format!(
+                    "drive://{}/{}",
+                    server.to_ascii_lowercase(),
+                    share.to_ascii_lowercase()
+                ));
+            }
+        }
+        None
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut cur = std::path::Path::new(path);
+        loop {
+            if let Ok(meta) = std::fs::metadata(cur) {
+                return Some(format!("dev:{}", meta.dev()));
+            }
+            match cur.parent() {
+                Some(parent) if parent != cur => cur = parent,
+                _ => return None,
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn local_request_groups(request: &TransferRequest) -> Vec<String> {
+    let mut groups = Vec::new();
+    for path in request
+        .sources
+        .iter()
+        .chain(std::iter::once(&request.destination))
+    {
+        if let Some(group) = local_drive_group(path)
+            && !groups.contains(&group)
+        {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
 /// The normalized `backend://host:port` (or `cloud://provider:email`) groups
 /// a transfer touches. Local and archive paths return `None`.
 fn path_group(path: &str) -> Option<String> {
@@ -170,6 +269,8 @@ struct ActiveJob {
     request: TransferRequest,
     /// Remote groups this job counts against while it holds a slot.
     groups: Vec<String>,
+    /// Local volume/device groups touched by this job (enforced in `SameDriveSerial` mode).
+    local_groups: Vec<String>,
     /// Collisions found before transferring. Empty while the copy runs.
     conflicts: Vec<TransferConflict>,
     /// The conflict the dialog is showing; `conflicts.len()` means every
@@ -186,10 +287,12 @@ struct ActiveJob {
 impl ActiveJob {
     fn new(id: u64, request: TransferRequest) -> Self {
         let groups = request_groups(&request);
+        let local_groups = local_request_groups(&request);
         Self {
             id,
             request,
             groups,
+            local_groups,
             conflicts: Vec::new(),
             index: 0,
             decisions: HashMap::new(),
@@ -254,6 +357,7 @@ struct State {
     queue: Vec<TransferRequest>,
     /// Accepted jobs: checking, awaiting conflict answers, or running.
     jobs: Vec<ActiveJob>,
+    queue_mode: QueueMode,
     next_id: u64,
 }
 
@@ -279,17 +383,35 @@ impl State {
     /// serves each job's prompts independently — so one job checking or
     /// asking never holds up the next unrelated job.
     fn can_accept(&self, request: &TransferRequest) -> bool {
+        if self.queue_mode == QueueMode::Serial {
+            return self.jobs.is_empty();
+        }
         if self.jobs.len() >= MAX_SLOTS {
             return false;
         }
         let groups = request_groups(request);
-        groups.iter().all(|group| {
+        if !groups.iter().all(|group| {
             self.jobs
                 .iter()
                 .filter(|job| job.groups.iter().any(|held| held == group))
                 .count()
                 < MAX_SLOTS_PER_GROUP
-        })
+        }) {
+            return false;
+        }
+        if self.queue_mode == QueueMode::SameDriveSerial {
+            let local_groups = local_request_groups(request);
+            if !local_groups.iter().all(|group| {
+                self.jobs
+                    .iter()
+                    .filter(|job| job.local_groups.iter().any(|held| held == group))
+                    .count()
+                    < MAX_SLOTS_PER_GROUP
+            }) {
+                return false;
+            }
+        }
+        true
     }
 
     fn job(&mut self, job_id: u64) -> Option<&mut ActiveJob> {
@@ -451,6 +573,21 @@ impl JobScheduler {
             state.pump()
         };
         self.deliver(events, spawns);
+    }
+
+    /// Updates the scheduler's concurrency policy and immediately pumps any
+    /// queued jobs allowed under the new mode.
+    pub fn set_queue_mode(self: &Arc<Self>, mode: QueueMode) {
+        let (events, spawns) = {
+            let mut state = self.lock();
+            state.queue_mode = mode;
+            state.pump()
+        };
+        self.deliver(events, spawns);
+    }
+
+    pub fn queue_mode(&self) -> QueueMode {
+        self.lock().queue_mode
     }
 
     /// Answers the conflict the dialog is showing for `job_id`; runs the
@@ -916,6 +1053,33 @@ mod tests {
         assert!(scheduler.queued().is_empty());
         scheduler.clear_queued();
         assert!(scheduler.queued().is_empty());
+    }
+
+    #[test]
+    fn serial_and_same_drive_modes_gate_concurrency() {
+        let mut state = State::default();
+        state.queue_mode = QueueMode::Serial;
+        state.queue.push(request(&["/tmp/a"], "/tmp/dst1", false));
+        state.queue.push(request(&["/tmp/b"], "/tmp/dst2", false));
+
+        let (events, _) = state.pump();
+        assert_eq!(events.len(), 1, "serial mode accepts strictly one job");
+        assert_eq!(state.queue.len(), 1);
+
+        state.remove(1);
+        let (events, _) = state.pump();
+        assert_eq!(events.len(), 1, "next job starts once the slot frees");
+        assert!(state.queue.is_empty());
+
+        // SameDriveSerial groups paths residing on the same local device.
+        let mut sd = State::default();
+        sd.queue_mode = QueueMode::SameDriveSerial;
+        let base = std::env::temp_dir().to_string_lossy().into_owned();
+        sd.queue.push(request(&[&base], &base, false));
+        sd.queue.push(request(&[&base], &base, false));
+        let (events, _) = sd.pump();
+        assert_eq!(events.len(), 1, "same-drive serial blocks overlapping volume");
+        assert_eq!(sd.queue.len(), 1);
     }
 
     /// Callbacks carry the job id they were spawned for; one whose job is

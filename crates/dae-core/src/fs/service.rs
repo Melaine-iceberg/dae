@@ -333,9 +333,14 @@ pub async fn copy_entries(
     host: Arc<dyn Host>,
 ) -> Result<(), FileSystemError> {
     emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Copy);
-    let preserve_metadata = crate::settings::load_settings()
-        .map(|settings| settings.transfer.preserve_metadata)
-        .unwrap_or(true);
+    let (preserve_metadata, verify_after_copy) = crate::settings::load_settings()
+        .map(|settings| {
+            (
+                settings.transfer.preserve_metadata,
+                settings.transfer.verify_after_copy,
+            )
+        })
+        .unwrap_or((true, false));
 
     tokio::task::spawn_blocking(move || {
         // Registered before any byte moves: the shell's pause button can only
@@ -354,8 +359,12 @@ pub async fn copy_entries(
             .map(|item| item.path.clone())
             .chain(std::iter::once(destination.clone()))
             .collect();
-        let (result, journal) =
+        let (mut result, journal) =
             execute_copy_with_metadata(items, &destination, &progress, preserve_metadata);
+
+        if result.is_ok() && verify_after_copy && !journal.is_empty() {
+            result = verify_copied_pairs(&journal, &progress);
+        }
 
         // The journal records every entry that actually landed on disk, so a
         // partially failed copy still gets an undo record for its successes.
@@ -377,6 +386,88 @@ pub async fn copy_entries(
     })
     .await
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+/// Verifies every copied file pair by comparing SHA-256 digests of source and
+/// destination. Supports local and VFS-backed files and honors pause/cancel.
+pub(crate) fn verify_copied_pairs(
+    pairs: &[TransferPair],
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<(), FileSystemError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    fn hash_path(
+        path: &str,
+        progress: &dyn FileOperationProgressReporterTrait,
+    ) -> Result<String, FileSystemError> {
+        if let Some(ctrl) = progress.control() {
+            ctrl.gate()?;
+        }
+        if vfs::is_local_path(path) {
+            return super::hashing::digests(Path::new(path)).map(|d| d.sha256);
+        }
+        let backend = vfs::resolve(path)?;
+        let mut reader = backend.open_read(path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if let Some(ctrl) = progress.control() {
+                ctrl.gate()?;
+            }
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    fn verify_pair(
+        src: &str,
+        dst: &str,
+        progress: &dyn FileOperationProgressReporterTrait,
+    ) -> Result<(), FileSystemError> {
+        if let Some(ctrl) = progress.control() {
+            ctrl.gate()?;
+        }
+        let src_backend = vfs::resolve(src)?;
+        let src_stat = src_backend.stat(src)?;
+        match src_stat.kind {
+            super::types::EntryKind::Directory => {
+                let listing = src_backend.read_dir(src)?;
+                let dst_sep = if dst.contains('\\') && !dst.contains('/') {
+                    '\\'
+                } else {
+                    '/'
+                };
+                let dst_base = dst.trim_end_matches(['/', '\\']);
+                for entry in listing.entries {
+                    let child_dst = format!("{dst_base}{dst_sep}{}", entry.name);
+                    verify_pair(&entry.path, &child_dst, progress)?;
+                }
+                Ok(())
+            }
+            super::types::EntryKind::File => {
+                let src_hash = hash_path(src, progress)?;
+                let dst_hash = hash_path(dst, progress)?;
+                if src_hash != dst_hash {
+                    return Err(FileSystemError::Io(format!(
+                        "fs.verify_checksum_mismatch:{}",
+                        super::types::display_name_from_path(dst)
+                    )));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    for pair in pairs {
+        verify_pair(&pair.source, &pair.destination, progress)?;
+    }
+    Ok(())
 }
 
 /// The copy itself: backends resolved, local fast path or the generic engine,
@@ -981,6 +1072,57 @@ pub async fn create_shortcuts(
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+/// Explicitly creates a symbolic link, hard link, or Windows directory junction.
+pub async fn create_link(
+    target: String,
+    link_path: String,
+    kind: super::shortcuts::LinkKind,
+) -> Result<String, FileSystemError> {
+    tokio::task::spawn_blocking(move || super::shortcuts::create_link(&target, &link_path, kind))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+/// Retargets an existing symbolic link.
+pub async fn retarget_symlink(
+    link_path: String,
+    new_target: String,
+) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || super::shortcuts::retarget_symlink(&link_path, &new_target))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+/// Batch-updates timestamps (creation/modification/access) across one or more local paths.
+pub async fn update_timestamps_batch(
+    operation_id: String,
+    paths: Vec<String>,
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    accessed_at: Option<u64>,
+    recursive: bool,
+    host: Arc<dyn Host>,
+) -> Result<RecursivePropertyUpdateOutcome, FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        let progress = FileOperationProgressReporter::new(
+            host,
+            operation_id,
+            FileOperationKind::Properties,
+        );
+        let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        local::update_timestamps_batch(
+            &path_bufs,
+            created_at,
+            modified_at,
+            accessed_at,
+            recursive,
+            &progress,
+        )
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
 /// Places `paths` on the system clipboard as a file list carrying `effect`.
 pub async fn write_files_to_clipboard(
     paths: Vec<String>,
@@ -1462,7 +1604,31 @@ fn is_pure_local(sources: &[TransferSource], destination: &str) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::{ini_value, split_terminal_command, terminal_args};
+    use super::{ini_value, split_terminal_command, terminal_args, verify_copied_pairs};
+
+    #[test]
+    fn verify_copied_pairs_passes_on_match_and_fails_on_mismatch() {
+        let dir = std::env::temp_dir().join(format!("dae-verify-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.bin");
+        let dst = dir.join("dst.bin");
+        std::fs::write(&src, b"exact-bytes").unwrap();
+        std::fs::write(&dst, b"exact-bytes").unwrap();
+
+        let pair = crate::types::TransferPair {
+            source: src.to_string_lossy().into_owned(),
+            destination: dst.to_string_lossy().into_owned(),
+        };
+        let progress = crate::fs::test_support::TestProgress::new();
+        assert!(verify_copied_pairs(std::slice::from_ref(&pair), &progress).is_ok());
+
+        std::fs::write(&dst, b"corrupt-byt").unwrap();
+        let err = verify_copied_pairs(&[pair], &progress).unwrap_err();
+        assert!(err.to_string().contains("fs.verify_checksum_mismatch"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn terminal_command_splits_program_and_extra_flags() {

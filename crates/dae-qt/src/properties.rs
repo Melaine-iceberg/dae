@@ -94,6 +94,10 @@ mod properties_impl {
         created_text: String,
         modified_text: String,
         accessed_text: String,
+        created_ms: f64,
+        modified_ms: f64,
+        accessed_ms: f64,
+        save_notice: String,
         is_directory: bool,
         is_symlink: bool,
         remote: bool,
@@ -182,6 +186,10 @@ mod properties_impl {
         qproperty!("createdText", Member = created_text, Notify = created_text_changed);
         qproperty!("modifiedText", Member = modified_text, Notify = modified_text_changed);
         qproperty!("accessedText", Member = accessed_text, Notify = accessed_text_changed);
+        qproperty!("createdMs", Member = created_ms, Notify = created_ms_changed);
+        qproperty!("modifiedMs", Member = modified_ms, Notify = modified_ms_changed);
+        qproperty!("accessedMs", Member = accessed_ms, Notify = accessed_ms_changed);
+        qproperty!("saveNotice", Member = save_notice, Notify = save_notice_changed);
         qproperty!("isDirectory", Member = is_directory, Notify = is_directory_changed);
         qproperty!("isSymlink", Member = is_symlink, Notify = is_symlink_changed);
         qproperty!("remote", Member = remote, Notify = remote_changed);
@@ -261,6 +269,14 @@ mod properties_impl {
         fn modified_text_changed(&mut self);
         #[qsignal]
         fn accessed_text_changed(&mut self);
+        #[qsignal]
+        fn created_ms_changed(&mut self);
+        #[qsignal]
+        fn modified_ms_changed(&mut self);
+        #[qsignal]
+        fn accessed_ms_changed(&mut self);
+        #[qsignal]
+        fn save_notice_changed(&mut self);
         #[qsignal]
         fn is_directory_changed(&mut self);
         #[qsignal]
@@ -389,6 +405,10 @@ mod properties_impl {
             set_created_text(String) => created_text, created_text_changed;
             set_modified_text(String) => modified_text, modified_text_changed;
             set_accessed_text(String) => accessed_text, accessed_text_changed;
+            set_created_ms(f64) => created_ms, created_ms_changed;
+            set_modified_ms(f64) => modified_ms, modified_ms_changed;
+            set_accessed_ms(f64) => accessed_ms, accessed_ms_changed;
+            set_save_notice(String) => save_notice, save_notice_changed;
             set_is_directory(bool) => is_directory, is_directory_changed;
             set_is_symlink(bool) => is_symlink, is_symlink_changed;
             set_remote(bool) => remote, remote_changed;
@@ -473,6 +493,10 @@ mod properties_impl {
             self.set_path(path.to_owned());
             self.set_error(String::new());
             self.set_save_error(String::new());
+            self.set_save_notice(String::new());
+            self.set_created_ms(-1.0);
+            self.set_modified_ms(-1.0);
+            self.set_accessed_ms(-1.0);
             self.set_saving(false);
             self.set_loading(true);
             self.set_remote(!vfs::is_local_path(&path));
@@ -577,6 +601,9 @@ mod properties_impl {
                             .map(format::timestamp)
                             .unwrap_or_else(|| "—".to_owned()),
                     );
+                    self.set_created_ms(properties.created_at.map(|v| v as f64).unwrap_or(-1.0));
+                    self.set_modified_ms(properties.modified_at.map(|v| v as f64).unwrap_or(-1.0));
+                    self.set_accessed_ms(properties.accessed_at.map(|v| v as f64).unwrap_or(-1.0));
                     self.set_is_directory(properties.kind == EntryKind::Directory);
                     self.set_is_symlink(properties.kind == EntryKind::Symlink);
                     self.set_remote(remote);
@@ -707,6 +734,39 @@ mod properties_impl {
             system: bool,
             recursive: bool,
         ) {
+            self.save_with_extras(
+                mode,
+                user,
+                group,
+                read_only,
+                hidden,
+                archive,
+                system,
+                recursive,
+                -1.0,
+                -1.0,
+                -1.0,
+                String::new(),
+            );
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        #[qslot]
+        fn save_with_extras(
+            &mut self,
+            mode: i32,
+            user: String,
+            group: String,
+            read_only: bool,
+            hidden: bool,
+            archive: bool,
+            system: bool,
+            recursive: bool,
+            created_ms: f64,
+            modified_ms: f64,
+            accessed_ms: f64,
+            symlink_target: String,
+        ) {
             if self.loading || self.saving {
                 return;
             }
@@ -715,7 +775,7 @@ mod properties_impl {
                 return;
             }
 
-            let changes = self.build_changes(
+            let mut changes = self.build_changes(
                 mode,
                 &user,
                 &group,
@@ -724,6 +784,34 @@ mod properties_impl {
                 archive,
                 system,
             );
+            let ts_changed = |new_val: f64, orig: Option<u64>| -> Option<u64> {
+                if !new_val.is_finite() || new_val < 0.0 {
+                    return None;
+                }
+                let ms = new_val as u64;
+                match orig {
+                    Some(o) if ms.abs_diff(o) < 1_000 => None,
+                    _ => Some(ms),
+                }
+            };
+            let orig_created = self.loaded.as_ref().and_then(|p| p.created_at);
+            let orig_modified = self.loaded.as_ref().and_then(|p| p.modified_at);
+            let orig_accessed = self.loaded.as_ref().and_then(|p| p.accessed_at);
+            changes.created_at = ts_changed(created_ms, orig_created);
+            changes.modified_at = ts_changed(modified_ms, orig_modified);
+            changes.accessed_at = ts_changed(accessed_ms, orig_accessed);
+
+            let new_target = symlink_target.trim().to_owned();
+            let orig_target = self
+                .loaded
+                .as_ref()
+                .and_then(|p| p.target.as_deref())
+                .unwrap_or("");
+            let retarget = self.is_symlink
+                && !self.remote
+                && !new_target.is_empty()
+                && new_target != orig_target;
+
             // A dialog that changed nothing closes quietly instead of writing the
             // same attributes back.
             let has_changes = changes.mode.is_some()
@@ -731,15 +819,19 @@ mod properties_impl {
                 || changes.read_only.is_some()
                 || changes.hidden.is_some()
                 || changes.archive.is_some()
-                || changes.system.is_some();
+                || changes.system.is_some()
+                || changes.created_at.is_some()
+                || changes.modified_at.is_some()
+                || changes.accessed_at.is_some();
 
-            if !has_changes {
+            if !has_changes && !retarget {
                 self.saved();
                 return;
             }
 
             self.set_saving(true);
             self.set_save_error(String::new());
+            self.set_save_notice(String::new());
 
             let operation = self.next_operation_id("props");
             let generation = self.generation;
@@ -748,13 +840,37 @@ mod properties_impl {
                 thread: self.get_thread_handle(),
             }) as Arc<dyn Host>;
             runtime::spawn(async move {
-                let result = if recursive {
-                    service::update_file_properties_recursive(operation, path.clone(), changes, host)
+                let mut notice = String::new();
+                let mut result: Result<(), dae_core::error::FileSystemError> = Ok(());
+                if retarget {
+                    result = service::retarget_symlink(path.clone(), new_target).await;
+                }
+                if result.is_ok() && has_changes {
+                    if recursive {
+                        match service::update_file_properties_recursive(
+                            operation,
+                            path.clone(),
+                            changes,
+                            host,
+                        )
                         .await
-                        .map(|_| ())
-                } else {
-                    service::update_file_properties(path.clone(), changes).await
-                };
+                        {
+                            Ok(outcome) => {
+                                notice = if outcome.failed > 0 {
+                                    format!(
+                                        "Updated {} item(s) ({} failed)",
+                                        outcome.updated, outcome.failed
+                                    )
+                                } else {
+                                    format!("Updated {} item(s)", outcome.updated)
+                                };
+                            }
+                            Err(err) => result = Err(err),
+                        }
+                    } else {
+                        result = service::update_file_properties(path.clone(), changes).await;
+                    }
+                }
                 // Re-read on success: the platform may normalize what it stored
                 // (a `chmod` through a umask, an archive bit Windows adds on its
                 // own), and the dialog should show what is there, not what was
@@ -764,17 +880,17 @@ mod properties_impl {
                     Err(_) => None,
                 };
                 thread.invoke_mut(move |controller| {
-                    controller
-                        .apply_save(generation, result, refreshed)
+                    controller.apply_save_with_notice(generation, result, refreshed, notice)
                 });
             });
         }
 
-        fn apply_save(
+        fn apply_save_with_notice(
             &mut self,
             generation: u64,
             result: Result<(), dae_core::error::FileSystemError>,
             refreshed: Option<FileProperties>,
+            notice: String,
         ) {
             if self.generation != generation {
                 return;
@@ -782,6 +898,7 @@ mod properties_impl {
             self.set_saving(false);
             match result {
                 Ok(()) => {
+                    self.set_save_notice(notice);
                     if let Some(properties) = refreshed {
                         self.apply_refreshed(properties);
                     }
@@ -800,6 +917,28 @@ mod properties_impl {
         fn apply_refreshed(&mut self, properties: FileProperties) {
             let remote = !vfs::is_local_path(&properties.path);
             self.set_remote(remote);
+            self.set_target_text(properties.target.as_deref().unwrap_or("").to_owned());
+            self.set_created_text(
+                properties
+                    .created_at
+                    .map(format::timestamp)
+                    .unwrap_or_else(|| "—".to_owned()),
+            );
+            self.set_modified_text(
+                properties
+                    .modified_at
+                    .map(format::timestamp)
+                    .unwrap_or_else(|| "—".to_owned()),
+            );
+            self.set_accessed_text(
+                properties
+                    .accessed_at
+                    .map(format::timestamp)
+                    .unwrap_or_else(|| "—".to_owned()),
+            );
+            self.set_created_ms(properties.created_at.map(|v| v as f64).unwrap_or(-1.0));
+            self.set_modified_ms(properties.modified_at.map(|v| v as f64).unwrap_or(-1.0));
+            self.set_accessed_ms(properties.accessed_at.map(|v| v as f64).unwrap_or(-1.0));
             match &properties.platform {
                 PlatformProperties::Unix(unix) => {
                     self.set_mode((unix.mode & 0o7777) as i32);

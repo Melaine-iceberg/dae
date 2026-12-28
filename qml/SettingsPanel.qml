@@ -337,6 +337,7 @@ FocusScope {
                 { id: "explorer.toggleTreeInList", label: qsTr("列表树形展开") },
                 { id: "explorer.toggleSyncBrowsing", label: qsTr("双栏同步浏览") },
                 { id: "explorer.compareDirectories", label: qsTr("对比左右目录") },
+                { id: "explorer.compareFiles", label: qsTr("对比两个文件 (Diff)") },
                 { id: "explorer.toggleTabLock", label: qsTr("锁定标签页根目录") },
                 { id: "explorer.manageWorkspaces", label: qsTr("命名工作区") },
                 { id: "explorer.toggleShelf", label: qsTr("暂存篮") },

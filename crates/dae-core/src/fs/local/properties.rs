@@ -243,7 +243,14 @@ fn apply_properties_child(
         }
     }
 
-    match plan.apply_at(parent, entry.name()) {
+    let result = plan.apply_at(parent, entry.name()).and_then(|()| {
+        if plan.has_timestamps() {
+            apply_timestamps(display, plan.created_at, plan.modified_at, plan.accessed_at)
+        } else {
+            Ok(())
+        }
+    });
+    match result {
         Ok(()) => outcome.updated += 1,
         Err(_) => outcome.failed += 1,
     }
@@ -362,11 +369,18 @@ fn apply_relative_entry(
 ) {
     progress.begin_entry(display);
     let flags = plan.apply_to_attributes(attributes);
-    let result = if flags == attributes {
+    let result = (if flags == attributes {
         Ok(())
     } else {
         parent.set_child_attributes(name, is_dir, flags)
-    };
+    })
+    .and_then(|()| {
+        if plan.has_timestamps() {
+            apply_timestamps(display, plan.created_at, plan.modified_at, plan.accessed_at)
+        } else {
+            Ok(())
+        }
+    });
     match result {
         Ok(()) => outcome.updated += 1,
         Err(_) => outcome.failed += 1,
@@ -436,6 +450,9 @@ struct PropertyPlan {
     mode: Option<u32>,
     uid: Option<u32>,
     gid: Option<u32>,
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    accessed_at: Option<u64>,
 }
 
 #[cfg(unix)]
@@ -461,11 +478,18 @@ impl PropertyPlan {
             mode: changes.mode,
             uid,
             gid,
+            created_at: changes.created_at,
+            modified_at: changes.modified_at,
+            accessed_at: changes.accessed_at,
         })
     }
 
+    fn has_timestamps(&self) -> bool {
+        self.created_at.is_some() || self.modified_at.is_some() || self.accessed_at.is_some()
+    }
+
     fn is_empty(&self) -> bool {
-        self.mode.is_none() && self.uid.is_none() && self.gid.is_none()
+        self.mode.is_none() && self.uid.is_none() && self.gid.is_none() && !self.has_timestamps()
     }
 
     /// Applies the plan to one child through its parent descriptor. The
@@ -496,6 +520,10 @@ impl PropertyPlan {
             std::os::unix::fs::chown(path, self.uid, self.gid)?;
         }
 
+        if self.has_timestamps() {
+            apply_timestamps(path, self.created_at, self.modified_at, self.accessed_at)?;
+        }
+
         Ok(())
     }
 }
@@ -504,6 +532,9 @@ impl PropertyPlan {
 struct PropertyPlan {
     set_mask: u32,
     clear_mask: u32,
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    accessed_at: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -512,6 +543,9 @@ impl PropertyPlan {
         let mut plan = Self {
             set_mask: 0,
             clear_mask: 0,
+            created_at: changes.created_at,
+            modified_at: changes.modified_at,
+            accessed_at: changes.accessed_at,
         };
 
         for (value, flag) in [
@@ -530,8 +564,12 @@ impl PropertyPlan {
         Ok(plan)
     }
 
+    fn has_timestamps(&self) -> bool {
+        self.created_at.is_some() || self.modified_at.is_some() || self.accessed_at.is_some()
+    }
+
     fn is_empty(&self) -> bool {
-        self.set_mask == 0 && self.clear_mask == 0
+        self.set_mask == 0 && self.clear_mask == 0 && !self.has_timestamps()
     }
 
     fn apply_to_attributes(&self, attributes: u32) -> u32 {
@@ -541,8 +579,14 @@ impl PropertyPlan {
     fn apply(&self, path: &Path) -> std::io::Result<()> {
         use std::os::windows::fs::MetadataExt;
 
-        let attributes = fs::symlink_metadata(path)?.file_attributes();
-        self.apply_with_attributes(path, attributes)
+        if self.set_mask != 0 || self.clear_mask != 0 {
+            let attributes = fs::symlink_metadata(path)?.file_attributes();
+            self.apply_with_attributes(path, attributes)?;
+        }
+        if self.has_timestamps() {
+            apply_timestamps(path, self.created_at, self.modified_at, self.accessed_at)?;
+        }
+        Ok(())
     }
 
     /// The same write, with the attributes a directory enumeration already
@@ -584,6 +628,187 @@ fn timestamp_millis(time: std::io::Result<std::time::SystemTime>) -> Option<u64>
         .as_millis()
         .try_into()
         .ok()
+}
+
+/// Applies creation, modification, and/or access timestamps (ms since Unix epoch)
+/// to a single local path. Passing `None` leaves that timestamp unchanged.
+pub fn apply_timestamps(
+    path: &Path,
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    accessed_at: Option<u64>,
+) -> std::io::Result<()> {
+    if created_at.is_none() && modified_at.is_none() && accessed_at.is_none() {
+        return Ok(());
+    }
+
+    #[cfg(unix)]
+    {
+        if modified_at.is_some() || accessed_at.is_some() {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            let c_path = CString::new(path.as_os_str().as_bytes())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            let to_timespec = |ms: Option<u64>| match ms {
+                Some(ms) => libc::timespec {
+                    tv_sec: (ms / 1000) as _,
+                    tv_nsec: ((ms % 1000) * 1_000_000) as _,
+                },
+                None => libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT as _,
+                },
+            };
+            let times = [to_timespec(accessed_at), to_timespec(modified_at)];
+            let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(cr_ms) = created_at {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            let c_path = CString::new(path.as_os_str().as_bytes())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            let mut attrlist: libc::attrlist = unsafe { std::mem::zeroed() };
+            attrlist.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+            attrlist.commonattr = libc::ATTR_CMN_CRTIME;
+            let ts = libc::timespec {
+                tv_sec: (cr_ms / 1000) as libc::time_t,
+                tv_nsec: ((cr_ms % 1000) * 1_000_000) as libc::c_long,
+            };
+            let rc = unsafe {
+                libc::setattrlist(
+                    c_path.as_ptr(),
+                    &mut attrlist as *mut libc::attrlist as *mut libc::c_void,
+                    &ts as *const libc::timespec as *mut libc::c_void,
+                    std::mem::size_of::<libc::timespec>(),
+                    0,
+                )
+            };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = created_at;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, SetFileTime,
+        };
+        use windows::core::PCWSTR;
+
+        fn ms_to_filetime(ms: u64) -> FILETIME {
+            // 100-ns intervals between 1601-01-01 and 1970-01-01.
+            const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+            let ticks = EPOCH_DIFF_100NS.saturating_add(ms.saturating_mul(10_000));
+            FILETIME {
+                dwLowDateTime: ticks as u32,
+                dwHighDateTime: (ticks >> 32) as u32,
+            }
+        }
+
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                FILE_WRITE_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        }
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+        let c_ft = created_at.map(ms_to_filetime);
+        let a_ft = accessed_at.map(ms_to_filetime);
+        let m_ft = modified_at.map(ms_to_filetime);
+        let res = unsafe {
+            SetFileTime(
+                handle,
+                c_ft.as_ref().map(|v| v as *const FILETIME),
+                a_ft.as_ref().map(|v| v as *const FILETIME),
+                m_ft.as_ref().map(|v| v as *const FILETIME),
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        res.map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, created_at, modified_at, accessed_at);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Timestamps editing is not available on this platform",
+        ))
+    }
+}
+
+/// Applies timestamps across a batch of paths (and recursively inside directories
+/// when `recursive` is true, skipping symlinks).
+pub fn update_timestamps_batch(
+    paths: &[std::path::PathBuf],
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    accessed_at: Option<u64>,
+    recursive: bool,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<RecursivePropertyUpdateOutcome, FileSystemError> {
+    let changes = PropertyChanges {
+        created_at,
+        modified_at,
+        accessed_at,
+        ..Default::default()
+    };
+    let mut total = RecursivePropertyUpdateOutcome {
+        updated: 0,
+        failed: 0,
+    };
+    for path in paths {
+        if recursive && path.is_dir() && !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            match apply_properties_recursive(path, &changes, progress) {
+                Ok(out) => {
+                    total.updated += out.updated;
+                    total.failed += out.failed;
+                }
+                Err(_) => {
+                    total.failed += 1;
+                }
+            }
+        } else {
+            progress.begin_entry(path);
+            match apply_timestamps(path, created_at, modified_at, accessed_at) {
+                Ok(()) => total.updated += 1,
+                Err(_) => total.failed += 1,
+            }
+            progress.advance(path);
+        }
+    }
+    if total.updated == 0 && total.failed > 0 {
+        return Err(FileSystemError::Io(format!(
+            "Failed to update timestamps on {} items",
+            total.failed
+        )));
+    }
+    Ok(total)
 }
 
 #[cfg(unix)]
@@ -654,13 +879,20 @@ fn update_windows(path: &Path, changes: &PropertyChanges) -> Result<(), FileSyst
         return Ok(());
     }
 
-    let attributes = fs::symlink_metadata(path)?.file_attributes();
-    let flags = plan.apply_to_attributes(attributes);
-    if flags == attributes {
-        return Ok(());
+    if plan.set_mask != 0 || plan.clear_mask != 0 {
+        let attributes = fs::symlink_metadata(path)?.file_attributes();
+        let flags = plan.apply_to_attributes(attributes);
+        if flags != attributes {
+            set_file_attributes(path, flags).map_err(FileSystemError::from)?;
+        }
     }
 
-    set_file_attributes(path, flags).map_err(FileSystemError::from)
+    if plan.has_timestamps() {
+        apply_timestamps(path, plan.created_at, plan.modified_at, plan.accessed_at)
+            .map_err(FileSystemError::from)?;
+    }
+
+    Ok(())
 }
 
 /// Raw Win32 attribute write; unlike `fs::set_permissions` it can toggle the
@@ -1312,5 +1544,34 @@ mod tests {
         restore_traversal(&[&directory]);
         fs::remove_dir_all(directory).expect("remove test directory");
         fs::remove_dir_all(outside_dir).expect("remove outside directory");
+    }
+
+    #[test]
+    fn updates_timestamps_single_and_recursive() {
+        let directory = temp_dir("timestamps");
+        let _ = fs::remove_dir_all(&directory);
+        let nested = directory.join("nested");
+        let file = nested.join("a.txt");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(&file, b"hello").unwrap();
+
+        let target_ms = 1_700_000_000_000u64;
+        let outcome = update_timestamps_batch(
+            &[directory.clone()],
+            None,
+            Some(target_ms),
+            Some(target_ms),
+            true,
+            &TestProgress::new(),
+        )
+        .unwrap();
+        assert_eq!(outcome.updated, 3);
+        assert_eq!(outcome.failed, 0);
+
+        let props = read_properties(&file).unwrap();
+        assert_eq!(props.modified_at, Some(target_ms));
+        assert_eq!(props.accessed_at, Some(target_ms));
+
+        let _ = fs::remove_dir_all(&directory);
     }
 }

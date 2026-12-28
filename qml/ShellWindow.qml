@@ -561,6 +561,8 @@ Window {
         || filePickerLayer.shown
         || locksmithDialog.shown || duplicateFinderDialog.shown || checksumDialog.shown
         || spaceAnalyzerDialog.shown || workspaceManagerDialog.shown
+        || diffViewerDialog.shown || touchDialog.shown || createLinkDialog.shown
+        || imageToolsDialog.shown || splitCombineDialog.shown || compressDialog.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown
@@ -2786,8 +2788,52 @@ Window {
         return formats
     }
 
+    function isImageFilePath(path: string): bool {
+        return /\.(png|jpe?g|webp|gif|bmp|tiff?|ico|avif|heic|heif)$/i.test(path)
+    }
+
+    function selectionAllImages(paths): bool {
+        if (!paths || paths.length === 0)
+            return false
+        for (let i = 0; i < paths.length; i += 1) {
+            if (root.isRemotePath(paths[i]) || !root.isImageFilePath(paths[i]))
+                return false
+        }
+        return true
+    }
+
+    function tryCompareOpen(path: string): bool {
+        if (!CompareBridge.active)
+            return false
+        const raw = CompareBridge.counterpartPairJson(path)
+        if (!raw)
+            return false
+        try {
+            const pair = JSON.parse(raw)
+            if (pair && pair.leftPath && pair.rightPath) {
+                diffViewerDialog.open(pair.leftPath, pair.rightPath)
+                return true
+            }
+        } catch (err) {
+        }
+        return false
+    }
+
+    function openCompareFiles(paths): void {
+        const list = (paths && paths.length > 0) ? paths : root.currentSelection()
+        if (list.length === 2) {
+            diffViewerDialog.open(list[0], list[1])
+            return
+        }
+        if (list.length === 1 && CompareBridge.active) {
+            if (root.tryCompareOpen(list[0]))
+                return
+        }
+        toast.show(qsTr("请选中两个文件或在目录对比中双击差异文件"), false)
+    }
+
     function isArchivePath(path: string): bool {
-        const builtin = /\.(zip|tar|tar\.gz|tgz|7z)$/i.test(path)
+        const builtin = /\.(zip|tar|tar\.gz|tgz|tar\.zst|tzst|zst|tar\.xz|txz|tar\.bz2|tbz2|tbz|7z)(\.0*1)?$/i.test(path)
         if (builtin)
             return true
         for (let index = 0; index < root.externalArchiveFormats.length; index += 1) {
@@ -3344,6 +3390,29 @@ Window {
             root.openGenerateChecksums(undefined, "")
         } else if (id === "verify-checksum") {
             root.openVerifyChecksum("")
+        } else if (id === "compare-files") {
+            root.openCompareFiles(root.shortcutSelection())
+        } else if (id === "touch-entries") {
+            const sel = root.shortcutSelection()
+            if (sel.length > 0 && !root.remoteLocation)
+                touchDialog.open(sel, root.selectionHasDirectory())
+        } else if (id === "create-link") {
+            const sel = root.shortcutSelection()
+            createLinkDialog.open(sel.length === 1 ? sel[0] : "", root.activePath)
+        } else if (id === "compress-advanced") {
+            const sel = root.shortcutSelection()
+            if (sel.length > 0 && !root.remoteLocation)
+                compressDialog.open(sel, root.activePath, sel.length === 1 && !root.selectionHasDirectory())
+        } else if (id === "image-tools") {
+            const sel = root.shortcutSelection()
+            if (root.selectionAllImages(sel))
+                imageToolsDialog.open(sel)
+            else
+                toast.show(qsTr("请先选择本地图片文件"), false)
+        } else if (id === "split-file") {
+            const sel = root.shortcutSelection()
+            if (sel.length === 1 && !root.remoteLocation && !root.selectionHasDirectory())
+                splitCombineDialog.openSplit(sel[0], root.activePath)
         }
     }
 
@@ -3636,10 +3705,26 @@ Window {
         return [
             { id: "compressZip", label: qsTr("ZIP 压缩包") },
             { id: "compressZipEncrypted", label: qsTr("ZIP 压缩包（加密）") },
-            { id: "compressTar", label: qsTr("TAR 归档") },
+            { id: "compressTarZst", label: qsTr("TAR.ZST 压缩包") },
+            { id: "compressTarXz", label: qsTr("TAR.XZ 压缩包") },
             { id: "compressTarGz", label: qsTr("TAR.GZ 压缩包") },
+            { id: "compressTarBz2", label: qsTr("TAR.BZ2 压缩包") },
             { id: "compress7z", label: qsTr("7Z 压缩包") },
-            { id: "compress7zEncrypted", label: qsTr("7Z 压缩包（加密）") }
+            { id: "compress7zEncrypted", label: qsTr("7Z 压缩包（加密）") },
+            { id: "compressTar", label: qsTr("TAR 归档") },
+            { separator: true },
+            { id: "compressAdvanced", glyph: "gear", label: qsTr("高级压缩选项…") }
+        ]
+    }
+
+    function imageToolsSubmenu() {
+        return [
+            { id: "imgRotateCw", label: qsTr("顺时针旋转 90°") },
+            { id: "imgRotateCcw", label: qsTr("逆时针旋转 90°") },
+            { id: "imgRotate180", label: qsTr("旋转 180°") },
+            { separator: true },
+            { id: "imgBatchConvert", label: qsTr("批量缩图与格式转换…") },
+            { id: "imgStripExif", label: qsTr("清除 EXIF 隐私信息") }
         ]
     }
 
@@ -4049,14 +4134,33 @@ Window {
             { id: "compareHashes", glyph: "check", label: qsTr("比较 SHA-256"),
               enabled: root.currentSelection().length === 2 && !remote
                   && !root.selectionHasDirectory() },
+            { id: "compareFiles", glyph: "split", label: qsTr("对比文件 (Diff)"),
+              shortcut: root.shortcutDisplay("explorer.compareFiles"),
+              enabled: (root.currentSelection().length === 2 && !root.selectionHasDirectory())
+                  || (hasPath && !isDir && !manySelection() && CompareBridge.active
+                      && CompareBridge.counterpartPairJson(path) !== "") },
+            { id: "touchEntries", glyph: "clock", label: qsTr("修改时间戳 (Touch)…"),
+              enabled: hasPath && !remote },
+            { id: "createLink", glyph: "link", label: qsTr("创建链接…"),
+              enabled: hasPath && !isDir && !manySelection() ? !remote : (hasPath && !remote) },
             { id: "generateChecksums", glyph: "check",
               label: qsTr("生成校验清单 (.sha256 / .md5)…"),
               enabled: hasPath && !remote },
             { id: "verifyChecksum", glyph: "check",
               label: qsTr("校验当前清单"),
               enabled: hasPath && !isDir && !manySelection() && !remote
-                  && Workspace.isChecksumManifest(path) }
+                  && Workspace.isChecksumManifest(path) },
+            { id: "splitFile", glyph: "split", label: qsTr("分割大文件…"),
+              enabled: hasPath && !isDir && !manySelection() && !remote },
+            { id: "combineFile", glyph: "archive", label: qsTr("合并分卷文件…"),
+              enabled: hasPath && !isDir && !manySelection() && !remote
+                  && FileToolsBridge.isSplitPart(path) }
         ]
+
+        if (!remote && root.selectionAllImages(root.currentSelection())) {
+            items.push({ id: "imageTools", glyph: "image", label: qsTr("图片工具"),
+                         submenu: root.imageToolsSubmenu() })
+        }
 
         // 打开方式、压缩、移动到 and the applications' verbs are on the first
         // page now (the §7.5 group order); what remains here is what a
@@ -4792,6 +4896,8 @@ Window {
               enabled: !readOnlyPane },
             { id: "newFromTemplate", glyph: "file", label: qsTr("从模板新建"),
               enabled: !remote, submenu: root.templateSubmenu() },
+            { id: "createLink", glyph: "link", label: qsTr("创建链接…"),
+              enabled: !remote },
             { separator: true },
             { id: "paste", glyph: "paste", label: qsTr("粘贴"),
               shortcut: root.shortcutDisplay("explorer.paste"),
@@ -5083,6 +5189,8 @@ Window {
             { id: "newFromTemplate", glyph: "file", label: qsTr("从模板新建"),
               enabled: root.folderActive && !root.remoteLocation,
               submenu: root.templateSubmenu() },
+            { id: "createLink", glyph: "link", label: qsTr("创建链接…"),
+              enabled: root.folderActive && !root.remoteLocation },
             { separator: true },
             { id: "newTab", glyph: "plus", label: qsTr("新建标签页"),
               shortcut: root.shortcutDisplay("app.newTab") },
@@ -5321,6 +5429,50 @@ Window {
             break
         case "compressTarGz":
             root.startCompress("tar.gz", false)
+            break
+        case "compressTarZst":
+            root.startCompress("tar.zst", false)
+            break
+        case "compressTarXz":
+            root.startCompress("tar.xz", false)
+            break
+        case "compressTarBz2":
+            root.startCompress("tar.bz2", false)
+            break
+        case "compressAdvanced":
+            compressDialog.open(root.currentSelection(), root.contextDirectory(),
+                                root.currentSelection().length === 1 && !root.selectionHasDirectory())
+            break
+        case "compareFiles":
+            root.openCompareFiles(root.currentSelection())
+            break
+        case "touchEntries":
+            touchDialog.open(root.currentSelection(), root.selectionHasDirectory())
+            break
+        case "createLink":
+            createLinkDialog.open(root.contextPath !== "" ? root.contextPath : "",
+                                  root.contextDirectory())
+            break
+        case "imgRotateCw":
+            FileToolsBridge.rotateImages(root.currentSelection(), 90)
+            break
+        case "imgRotateCcw":
+            FileToolsBridge.rotateImages(root.currentSelection(), -90)
+            break
+        case "imgRotate180":
+            FileToolsBridge.rotateImages(root.currentSelection(), 180)
+            break
+        case "imgBatchConvert":
+            imageToolsDialog.open(root.currentSelection())
+            break
+        case "imgStripExif":
+            FileToolsBridge.stripExif(root.currentSelection())
+            break
+        case "splitFile":
+            splitCombineDialog.openSplit(path, root.contextDirectory())
+            break
+        case "combineFile":
+            splitCombineDialog.openCombine(path)
             break
         case "compress7z":
             root.startCompress("7z", false)
@@ -6221,6 +6373,7 @@ Window {
                         searchMode: root.searchMode
                         shortcutMap: root.shortcutMap
                         enterArchive: root.enterArchivePath
+                        compareOpenHook: root.tryCompareOpen
 
                         onNavigateRequested: function (path) {
                             root.navigate(path)
@@ -6336,6 +6489,7 @@ Window {
                                 splitTab: root.splitTab
                                 shortcutMap: root.shortcutMap
                                 enterArchivePath: root.enterArchivePath
+                                compareOpenHook: root.tryCompareOpen
                                 tabLabelFn: root.tabLabelOf
                                 expandedCrumbPath: (menu.shown && root.contextKind === "breadcrumb"
                                     && root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
@@ -7513,6 +7667,153 @@ Window {
         }
     }
 
+    LazySurface {
+        id: diffViewerDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            DiffViewerDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(leftPath: string, rightPath: string): void {
+            instantiate().open(leftPath, rightPath);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: touchDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            TouchDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(paths: list<string>, hasDir: bool): void {
+            instantiate().open(paths, hasDir);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: createLinkDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            CreateLinkDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(targetPath: string, dir: string): void {
+            instantiate().open(targetPath, dir);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: imageToolsDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            ImageToolsDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(paths: list<string>): void {
+            instantiate().open(paths);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: splitCombineDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            SplitCombineDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function openSplit(path: string, dir: string): void {
+            instantiate().openSplit(path, dir);
+        }
+        function openCombine(partPath: string): void {
+            instantiate().openCombine(partPath);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    LazySurface {
+        id: compressDialog
+        anchors.fill: parent
+        z: 1013
+        surface: Component {
+            CompressDialog {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                onClosed: root.modalClosed()
+            }
+        }
+        function open(paths: list<string>, destDir: string, singleFile: bool): void {
+            instantiate().open(paths, destDir, singleFile);
+        }
+        function close(): void {
+            if (content !== null)
+                content.close();
+        }
+    }
+
+    Connections {
+        target: FileToolsBridge
+
+        function onOperationFinished(kind, message, outputs) {
+            if (root.activeTab !== null && root.activeTab.listing !== null)
+                root.activeTab.listing.reload()
+            if (root.splitTab !== null && root.splitTab.listing !== null)
+                root.splitTab.listing.reload()
+            if (message !== "")
+                toast.show(Localize.message(message), false)
+        }
+
+        function onOperationFailed(kind, message) {
+            if (message !== "")
+                toast.show(Localize.message(message), true)
+        }
+    }
+
     Connections {
         target: CompareBridge
 
@@ -8231,6 +8532,12 @@ Window {
     }
 
     Shortcut {
+        sequence: root.shortcutSequence("explorer.compareFiles")
+        enabled: !root.modalOpen && sequence !== "" && root.folderActive
+        onActivated: root.openCompareFiles(root.shortcutSelection())
+    }
+
+    Shortcut {
         sequence: root.shortcutSequence("explorer.toggleSyncBrowsing")
         enabled: !root.modalOpen && sequence !== ""
         onActivated: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
@@ -8288,6 +8595,18 @@ Window {
                 spaceAnalyzerDialog.close()
             else if (workspaceManagerDialog.shown)
                 workspaceManagerDialog.close()
+            else if (diffViewerDialog.shown)
+                diffViewerDialog.close()
+            else if (touchDialog.shown)
+                touchDialog.close()
+            else if (createLinkDialog.shown)
+                createLinkDialog.close()
+            else if (imageToolsDialog.shown)
+                imageToolsDialog.close()
+            else if (splitCombineDialog.shown)
+                splitCombineDialog.close()
+            else if (compressDialog.shown)
+                compressDialog.close()
             else if (openWithDialog.shown)
                 openWithDialog.dismiss()
             else if (namePrompt.shown)

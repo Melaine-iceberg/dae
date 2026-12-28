@@ -192,32 +192,74 @@ Flickable {
 
         SettingsSectionHeader {
             text: qsTr("复制与移动")
-            visible: Qt.platform.os === "linux"
         }
 
         SettingsCard {
-            visible: Qt.platform.os === "linux"
+            SettingsRow {
+                onResetMenuRequested: function (r, s, x, y) { generalPage.resetMenuRequested(r, s, x, y) }
+                label: qsTr("传输队列模式")
+                onReset: Workspace.applyTransferQueueMode("parallel")
+
+                Row {
+                    spacing: 2
+                    SettingsChoiceChip {
+                        label: qsTr("并发")
+                        selected: Workspace.transferQueueMode === "parallel"
+                        onClicked: Workspace.applyTransferQueueMode("parallel")
+                    }
+                    SettingsChoiceChip {
+                        label: qsTr("同盘串行")
+                        selected: Workspace.transferQueueMode === "same_drive_serial"
+                        onClicked: Workspace.applyTransferQueueMode("same_drive_serial")
+                    }
+                    SettingsChoiceChip {
+                        label: qsTr("顺序排队")
+                        selected: Workspace.transferQueueMode === "serial"
+                        onClicked: Workspace.applyTransferQueueMode("serial")
+                    }
+                }
+            }
 
             SettingsRow {
                 onResetMenuRequested: function (r, s, x, y) { generalPage.resetMenuRequested(r, s, x, y) }
-            visible: Qt.platform.os === "linux"
-            label: qsTr("保留完整元数据")
-            onReset: Workspace.applyPreserveCopyMetadata(true)
+                label: qsTr("拷贝后校验 (SHA-256)")
+                onReset: Workspace.applyVerifyAfterCopy(false)
 
-            Row {
-                spacing: 2
-                SettingsChoiceChip {
-                    label: qsTr("完整保留")
-                    selected: Workspace.preserveCopyMetadata
-                    onClicked: Workspace.applyPreserveCopyMetadata(true)
-                }
-                SettingsChoiceChip {
-                    label: qsTr("仅基本权限")
-                    selected: !Workspace.preserveCopyMetadata
-                    onClicked: Workspace.applyPreserveCopyMetadata(false)
+                Row {
+                    spacing: 2
+                    SettingsChoiceChip {
+                        label: qsTr("关闭")
+                        selected: !Workspace.verifyAfterCopy
+                        onClicked: Workspace.applyVerifyAfterCopy(false)
+                    }
+                    SettingsChoiceChip {
+                        label: qsTr("开启")
+                        selected: Workspace.verifyAfterCopy
+                        onClicked: Workspace.applyVerifyAfterCopy(true)
+                    }
                 }
             }
-        }
+
+            SettingsRow {
+                onResetMenuRequested: function (r, s, x, y) { generalPage.resetMenuRequested(r, s, x, y) }
+                visible: Qt.platform.os === "linux"
+                label: qsTr("保留完整元数据")
+                onReset: Workspace.applyPreserveCopyMetadata(true)
+
+                Row {
+                    spacing: 2
+                    SettingsChoiceChip {
+                        label: qsTr("完整保留")
+                        selected: Workspace.preserveCopyMetadata
+                        onClicked: Workspace.applyPreserveCopyMetadata(true)
+                    }
+                    SettingsChoiceChip {
+                        label: qsTr("仅基本权限")
+                        selected: !Workspace.preserveCopyMetadata
+                        onClicked: Workspace.applyPreserveCopyMetadata(false)
+                    }
+                }
+            }
         }
 
         SettingsSectionHeader {

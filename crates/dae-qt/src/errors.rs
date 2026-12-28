@@ -88,6 +88,14 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("The source file changed during the copy. Try the operation again.")
     } else if code.starts_with("fs.copy_incomplete:") {
         Some("The copy ended before the whole file was written. Try the operation again.")
+    } else if code.starts_with("fs.verify_checksum_mismatch") {
+        Some("Post-copy checksum verification failed. The destination file may be corrupted.")
+    } else if code.starts_with("fs.archive_zst_single_file_only") {
+        Some("Plain .zst compresses a single file. Use .tar.zst for folders or multiple items.")
+    } else if code.starts_with("fs.hardlink_dir_unsupported") {
+        Some("Hard links cannot point to a folder")
+    } else if code.starts_with("fs.junction_windows_only") {
+        Some("Directory junctions are only supported on Windows")
     } else if code.starts_with("fs.undo_empty") {
         Some("Nothing to undo")
     } else if code.starts_with("fs.redo_empty") {

@@ -290,7 +290,19 @@ Item {
             root.command("generate-checksums", qsTr("生成校验清单 (.sha256 / .md5)…"),
                          "", "check", qsTr("文件")),
             root.command("verify-checksum", qsTr("校验当前清单 (.sha256 / .md5 / .sha1)"),
-                         "", "check", qsTr("文件"))
+                         "", "check", qsTr("文件")),
+            root.command("compare-files", qsTr("对比选中文件 (Diff)"),
+                         root.shortcutHint("explorer.compareFiles", ""), "split", qsTr("文件")),
+            root.command("touch-entries", qsTr("修改时间戳 (Touch)…"),
+                         "", "clock", qsTr("文件")),
+            root.command("create-link", qsTr("创建链接 (Symlink / Hardlink)…"),
+                         "", "link", qsTr("文件")),
+            root.command("compress-advanced", qsTr("高级压缩选项…"),
+                         "", "archive", qsTr("文件")),
+            root.command("image-tools", qsTr("批量图片处理…"),
+                         "", "image", qsTr("文件")),
+            root.command("split-file", qsTr("分割大文件…"),
+                         "", "split", qsTr("文件"))
         ]
         // Trash and terminal have no remote implementation, so neither row
         // should be offered on a network tab.
@@ -301,6 +313,11 @@ Item {
                     && item.value !== "analyze-space"
                     && item.value !== "generate-checksums"
                     && item.value !== "verify-checksum"
+                    && item.value !== "touch-entries"
+                    && item.value !== "create-link"
+                    && item.value !== "compress-advanced"
+                    && item.value !== "image-tools"
+                    && item.value !== "split-file"
             })
             : items
     }

@@ -1409,6 +1409,8 @@ Item {
     function activatePath(path: string, isDir: bool): void {
         if (isDir)
             root.navigateRequested(path)
+        else if (root.compareOpenHook !== null && root.compareOpenHook(path))
+            return
         else if (!root.remote && Workspace.isBrowsableArchive(path))
             root.navigateRequested("archive:" + path + "!")
         else if (root.remote)
@@ -1422,6 +1424,9 @@ Item {
     /// The shell's archive-entry hook: a local zip/tar row is a directory
     /// view, not a file to launch. `null` when the shell does not provide it.
     property var enterArchive: null
+    /// Optional hook fired before launching a file so active directory compare
+    /// can open differing files in the side-by-side Diff Viewer on double-click.
+    property var compareOpenHook: null
 
 
     function selectAll(): void {

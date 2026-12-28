@@ -212,8 +212,10 @@ mod workspace_impl {
         conflict_cut: bool,
         conflict_source_category: String,
         conflict_source_detail: String,
+        conflict_source_path: String,
         conflict_target_category: String,
         conflict_target_detail: String,
+        conflict_target_path: String,
         conflict_job_id: i64,
         conflict_waiting: i32,
         /// Each asking job's frozen conflict prompt, in the order their prompts
@@ -234,6 +236,8 @@ mod workspace_impl {
         /// Linux local copies/cross-device moves preserve ACLs, xattrs and
         /// nanosecond timestamps; disabling trades those for faster small files.
         preserve_copy_metadata: bool,
+        verify_after_copy: bool,
+        transfer_queue_mode: String,
         transfer_speed: String,
         /// One row per accepted transfer — checking, answering conflicts or
         /// running. The scheduler addresses them by job id; an elevated retry
@@ -332,8 +336,10 @@ mod workspace_impl {
                 conflict_cut: false,
                 conflict_source_category: String::new(),
                 conflict_source_detail: String::new(),
+                conflict_source_path: String::new(),
                 conflict_target_category: String::new(),
                 conflict_target_detail: String::new(),
+                conflict_target_path: String::new(),
                 conflict_job_id: 0,
                 conflict_waiting: 0,
                 pending_conflicts: Vec::new(),
@@ -348,6 +354,8 @@ mod workspace_impl {
                 transfer_total_bytes: 0.0,
                 transfer_speed_limit,
                 preserve_copy_metadata: settings.transfer.preserve_metadata,
+                verify_after_copy: settings.transfer.verify_after_copy,
+                transfer_queue_mode: settings.transfer.queue_mode.clone(),
                 transfer_speed: String::new(),
                 transfer_rows: Vec::new(),
                 next_local_job: 1_000_000_000,
@@ -420,8 +428,10 @@ mod workspace_impl {
         qproperty!("conflictCut", Member = conflict_cut, Notify = conflict_cut_changed);
         qproperty!("conflictSourceCategory", Member = conflict_source_category, Notify = conflict_source_category_changed);
         qproperty!("conflictSourceDetail", Member = conflict_source_detail, Notify = conflict_source_detail_changed);
+        qproperty!("conflictSourcePath", Member = conflict_source_path, Notify = conflict_source_path_changed);
         qproperty!("conflictTargetCategory", Member = conflict_target_category, Notify = conflict_target_category_changed);
         qproperty!("conflictTargetDetail", Member = conflict_target_detail, Notify = conflict_target_detail_changed);
+        qproperty!("conflictTargetPath", Member = conflict_target_path, Notify = conflict_target_path_changed);
         qproperty!("conflictJobId", Member = conflict_job_id, Notify = conflict_job_id_changed);
         qproperty!("conflictWaiting", Member = conflict_waiting, Notify = conflict_waiting_changed);
         qproperty!("queuedTransfers", Member = queued_transfers, Notify = queued_transfers_changed);
@@ -435,6 +445,8 @@ mod workspace_impl {
         qproperty!("transferTotalBytes", Member = transfer_total_bytes, Notify = transfer_total_bytes_changed);
         qproperty!("transferSpeedLimit", Member = transfer_speed_limit, Notify = transfer_speed_limit_changed);
         qproperty!("preserveCopyMetadata", Member = preserve_copy_metadata, Notify = preserve_copy_metadata_changed);
+        qproperty!("verifyAfterCopy", Member = verify_after_copy, Notify = verify_after_copy_changed);
+        qproperty!("transferQueueMode", Member = transfer_queue_mode, Notify = transfer_queue_mode_changed);
         qproperty!("transferSpeed", Member = transfer_speed, Notify = transfer_speed_changed);
         qproperty!("clipboardMode", Member = clipboard_mode, Notify = clipboard_mode_changed);
         qproperty!("clipboardPaths", Member = clipboard_paths, Notify = clipboard_paths_changed);
@@ -508,9 +520,13 @@ mod workspace_impl {
         #[qsignal]
         fn conflict_source_detail_changed(&mut self);
         #[qsignal]
+        fn conflict_source_path_changed(&mut self);
+        #[qsignal]
         fn conflict_target_category_changed(&mut self);
         #[qsignal]
         fn conflict_target_detail_changed(&mut self);
+        #[qsignal]
+        fn conflict_target_path_changed(&mut self);
         #[qsignal]
         fn conflict_job_id_changed(&mut self);
         #[qsignal]
@@ -537,6 +553,10 @@ mod workspace_impl {
         fn transfer_speed_limit_changed(&mut self);
         #[qsignal]
         fn preserve_copy_metadata_changed(&mut self);
+        #[qsignal]
+        fn verify_after_copy_changed(&mut self);
+        #[qsignal]
+        fn transfer_queue_mode_changed(&mut self);
         #[qsignal]
         fn transfer_speed_changed(&mut self);
         #[qsignal]
@@ -604,8 +624,10 @@ mod workspace_impl {
             set_conflict_cut(bool) => conflict_cut, conflict_cut_changed;
             set_conflict_source_category(String) => conflict_source_category, conflict_source_category_changed;
             set_conflict_source_detail(String) => conflict_source_detail, conflict_source_detail_changed;
+            set_conflict_source_path(String) => conflict_source_path, conflict_source_path_changed;
             set_conflict_target_category(String) => conflict_target_category, conflict_target_category_changed;
             set_conflict_target_detail(String) => conflict_target_detail, conflict_target_detail_changed;
+            set_conflict_target_path(String) => conflict_target_path, conflict_target_path_changed;
             set_conflict_job_id(i64) => conflict_job_id, conflict_job_id_changed;
             set_conflict_waiting(i32) => conflict_waiting, conflict_waiting_changed;
             set_queued_transfers(Vec<String>) => queued_transfers, queued_transfers_changed;
@@ -619,6 +641,8 @@ mod workspace_impl {
             set_transfer_total_bytes(f64) => transfer_total_bytes, transfer_total_bytes_changed;
             set_transfer_speed_limit(i32) => transfer_speed_limit, transfer_speed_limit_changed;
             set_preserve_copy_metadata(bool) => preserve_copy_metadata, preserve_copy_metadata_changed;
+            set_verify_after_copy(bool) => verify_after_copy, verify_after_copy_changed;
+            set_transfer_queue_mode(String) => transfer_queue_mode, transfer_queue_mode_changed;
             set_transfer_speed(String) => transfer_speed, transfer_speed_changed;
             set_clipboard_mode(String) => clipboard_mode, clipboard_mode_changed;
             set_clipboard_paths(Vec<String>) => clipboard_paths, clipboard_paths_changed;
@@ -2042,6 +2066,73 @@ mod workspace_impl {
             });
         }
 
+        #[allow(clippy::too_many_arguments)]
+        #[qslot]
+        fn compress_entries_with_options(
+            &mut self,
+            sources: Vec<String>,
+            destination_dir: String,
+            format: String,
+            password: String,
+            level: String,
+            split_volume_bytes: f64,
+            archive_name: String,
+        ) {
+            if sources.is_empty() {
+                self.finish_operation(
+                    "compress",
+                    "",
+                    Some("Select items to compress".to_owned()),
+                );
+                return;
+            }
+            if destination_dir.is_empty() {
+                self.finish_operation(
+                    "compress",
+                    "",
+                    Some("Cannot determine archive destination".to_owned()),
+                );
+                return;
+            }
+            let Some(format) = archive_format(&format) else {
+                self.finish_operation(
+                    "compress",
+                    "",
+                    Some("Unsupported archive format".to_owned()),
+                );
+                return;
+            };
+            let password = optional_string(&password);
+            let options = archive::CompressOptions {
+                password,
+                level: archive::CompressionLevel::from_str_lossy(&level),
+                split_volume_bytes: (split_volume_bytes.is_finite()
+                    && split_volume_bytes >= 65_536.0)
+                    .then_some(split_volume_bytes as u64),
+                archive_name: optional_string(&archive_name),
+            };
+            let target_paths = sources.clone();
+            self.begin_operation("Compressing…");
+            let host = host_for(self.get_thread_handle());
+            let thread = self.get_thread_handle();
+            dispatch(thread, "compress", async move {
+                match archive::compress_entries_with_options(
+                    sources,
+                    destination_dir,
+                    format,
+                    options,
+                    operation_id(),
+                    host,
+                )
+                .await
+                {
+                    Ok(archive_path) => Outcome::ok(archive_path),
+                    Err(error) => Outcome::failed(error),
+                }
+                .with_context(None, target_paths)
+            });
+        }
+
         #[qslot]
 
         fn extract_archive(
@@ -2149,6 +2240,9 @@ mod workspace_impl {
                 runtime::runtime().handle().clone(),
                 host_for(self.get_thread_handle()),
             );
+            scheduler.set_queue_mode(dae_core::fs::jobs::QueueMode::from_str_lossy(
+                &self.transfer_queue_mode,
+            ));
             self.transfer_scheduler = Some(Arc::clone(&scheduler));
             scheduler
         }
@@ -2454,6 +2548,43 @@ mod workspace_impl {
             }
         }
 
+        #[qslot]
+        fn apply_verify_after_copy(&mut self, enabled: bool) {
+            self.set_verify_after_copy(enabled);
+            if let Ok(mut settings) = dae_core::settings::load_settings()
+                && settings.transfer.verify_after_copy != enabled
+            {
+                settings.transfer.verify_after_copy = enabled;
+                if let Err(error) = dae_core::settings::save_settings(settings) {
+                    log::warn!(
+                        target: "dae::workspace",
+                        "could not persist the verify-after-copy policy: {error}"
+                    );
+                }
+            }
+        }
+
+        #[qslot]
+        fn apply_transfer_queue_mode(&mut self, mode: String) {
+            let parsed = dae_core::fs::jobs::QueueMode::from_str_lossy(&mode);
+            let canonical = parsed.as_str().to_owned();
+            self.set_transfer_queue_mode(canonical.clone());
+            if let Some(scheduler) = &self.transfer_scheduler {
+                scheduler.set_queue_mode(parsed);
+            }
+            if let Ok(mut settings) = dae_core::settings::load_settings()
+                && settings.transfer.queue_mode != canonical
+            {
+                settings.transfer.queue_mode = canonical;
+                if let Err(error) = dae_core::settings::save_settings(settings) {
+                    log::warn!(
+                        target: "dae::workspace",
+                        "could not persist the transfer queue mode: {error}"
+                    );
+                }
+            }
+        }
+
         /// Retries a failed copy or move in an elevated copy of this binary.
         ///
         /// The record's own retry payload is the job: the same sources, the same
@@ -2594,6 +2725,7 @@ mod workspace_impl {
                             conflict.source_size,
                             conflict.source_modified_at,
                         ),
+                        source_path: conflict.source_path.clone(),
                         target_category: glyph_category(conflict.target_kind).to_owned(),
                         target_detail: conflict_detail(
                             conflict.target_kind,
@@ -2601,6 +2733,7 @@ mod workspace_impl {
                             conflict.target_size,
                             conflict.target_modified_at,
                         ),
+                        target_path: conflict.target_path.clone(),
                     };
                     {
                         let rust = &mut *self;
@@ -2736,8 +2869,10 @@ mod workspace_impl {
             self.set_conflict_cut(false);
             self.set_conflict_source_category(String::new());
             self.set_conflict_source_detail(String::new());
+            self.set_conflict_source_path(String::new());
             self.set_conflict_target_category(String::new());
             self.set_conflict_target_detail(String::new());
+            self.set_conflict_target_path(String::new());
         }
 
         /// Drops the prompt `job_id` is waiting on and repaints the dialog from
@@ -2770,8 +2905,10 @@ mod workspace_impl {
             self.set_conflict_cut(head.cut);
             self.set_conflict_source_category(head.source_category.to_owned());
             self.set_conflict_source_detail(head.source_detail.to_owned());
+            self.set_conflict_source_path(head.source_path.to_owned());
             self.set_conflict_target_category(head.target_category.to_owned());
             self.set_conflict_target_detail(head.target_detail.to_owned());
+            self.set_conflict_target_path(head.target_path.to_owned());
         }
 
         /// Records the answer for the job's conflict on screen; the core moves
@@ -2888,6 +3025,35 @@ mod workspace_impl {
             dispatch(thread, "shortcut", async move {
                 match service::create_shortcuts(sources, destination).await {
                     Ok(created) => Outcome::ok(created.into_iter().next().unwrap_or_default()),
+                    Err(error) => Outcome::failed(error),
+                }
+            });
+        }
+
+        #[qslot]
+        fn create_link(&mut self, target: String, link_path: String, kind: String) {
+            let link_kind = match kind.as_str() {
+                "hardlink" => dae_core::fs::shortcuts::LinkKind::Hardlink,
+                "junction" => dae_core::fs::shortcuts::LinkKind::Junction,
+                _ => dae_core::fs::shortcuts::LinkKind::Symlink,
+            };
+            self.begin_operation("Creating link…");
+            let thread = self.get_thread_handle();
+            dispatch(thread, "shortcut", async move {
+                match service::create_link(target, link_path, link_kind).await {
+                    Ok(created) => Outcome::ok(created),
+                    Err(error) => Outcome::failed(error),
+                }
+            });
+        }
+
+        #[qslot]
+        fn retarget_symlink(&mut self, link_path: String, new_target: String) {
+            self.begin_operation("Updating link target…");
+            let thread = self.get_thread_handle();
+            dispatch(thread, "shortcut", async move {
+                match service::retarget_symlink(link_path.clone(), new_target).await {
+                    Ok(()) => Outcome::ok(link_path),
                     Err(error) => Outcome::failed(error),
                 }
             });
@@ -4584,8 +4750,10 @@ struct PendingPrompt {
     name: String,
     source_category: String,
     source_detail: String,
+    source_path: String,
     target_category: String,
     target_detail: String,
+    target_path: String,
 }
 
 impl TransferRow {
@@ -4947,19 +5115,25 @@ fn archive_format(value: &str) -> Option<ArchiveFormat> {
         "zip" => Some(ArchiveFormat::Zip),
         "tar" => Some(ArchiveFormat::Tar),
         "tar.gz" => Some(ArchiveFormat::TarGz),
+        "tar.zst" => Some(ArchiveFormat::TarZst),
+        "zst" => Some(ArchiveFormat::Zst),
+        "tar.xz" => Some(ArchiveFormat::TarXz),
+        "tar.bz2" => Some(ArchiveFormat::TarBz2),
         "7z" => Some(ArchiveFormat::SevenZip),
         _ => None,
     }
 }
 
-/// The QML side's `"replace" | "skip" | "keepBoth"` → the core's enum. An
-/// unknown value is ignored rather than mapped to a default: the dialog is the
-/// only caller, and a typo there must not silently turn into "replace".
+/// The QML side's conflict button id → the core's enum. An unknown value is
+/// ignored rather than mapped to a default: the dialog is the only caller,
+/// and a typo there must not silently turn into "replace".
 fn conflict_action(value: &str) -> Option<ConflictAction> {
     match value {
         "replace" => Some(ConflictAction::Replace),
         "skip" => Some(ConflictAction::Skip),
         "keepBoth" => Some(ConflictAction::KeepBoth),
+        "replaceIfNewer" => Some(ConflictAction::ReplaceIfNewer),
+        "replaceIfDifferentSize" => Some(ConflictAction::ReplaceIfDifferentSize),
         _ => None,
     }
 }
@@ -5526,6 +5700,14 @@ mod tests {
         assert_eq!(conflict_action("replace"), Some(ConflictAction::Replace));
         assert_eq!(conflict_action("skip"), Some(ConflictAction::Skip));
         assert_eq!(conflict_action("keepBoth"), Some(ConflictAction::KeepBoth));
+        assert_eq!(
+            conflict_action("replaceIfNewer"),
+            Some(ConflictAction::ReplaceIfNewer)
+        );
+        assert_eq!(
+            conflict_action("replaceIfDifferentSize"),
+            Some(ConflictAction::ReplaceIfDifferentSize)
+        );
         // A string the dialog cannot produce must not quietly become a policy:
         // a typo that turned into `replace` would delete the user's file.
         assert_eq!(conflict_action(""), None);
@@ -5561,6 +5743,10 @@ mod tests {
         assert_eq!(archive_format("zip"), Some(ArchiveFormat::Zip));
         assert_eq!(archive_format("tar"), Some(ArchiveFormat::Tar));
         assert_eq!(archive_format("tar.gz"), Some(ArchiveFormat::TarGz));
+        assert_eq!(archive_format("tar.zst"), Some(ArchiveFormat::TarZst));
+        assert_eq!(archive_format("zst"), Some(ArchiveFormat::Zst));
+        assert_eq!(archive_format("tar.xz"), Some(ArchiveFormat::TarXz));
+        assert_eq!(archive_format("tar.bz2"), Some(ArchiveFormat::TarBz2));
         assert_eq!(archive_format("7z"), Some(ArchiveFormat::SevenZip));
         assert_eq!(archive_format("rar"), None);
     }

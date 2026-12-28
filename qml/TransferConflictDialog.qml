@@ -135,6 +135,7 @@ FocusScope {
                     heading: qsTr("准备%1的项目").arg(root.verb)
                     name: Workspace.conflictName
                     category: Workspace.conflictSourceCategory
+                    path: Workspace.conflictSourcePath
                     detail: Localize.message(Workspace.conflictSourceDetail)
                 }
 
@@ -146,7 +147,29 @@ FocusScope {
                     heading: qsTr("目标文件夹中的现有项目")
                     name: Workspace.conflictName
                     category: Workspace.conflictTargetCategory
+                    path: Workspace.conflictTargetPath
                     detail: Localize.message(Workspace.conflictTargetDetail)
+                }
+            }
+
+            Row {
+                width: parent.width
+                spacing: 8
+
+                M3Button {
+                    size: "sm"
+                    variant: "outlined"
+                    label: qsTr("源较新时替换")
+                    tip: qsTr("仅当源文件修改时间更新时替换目标")
+                    onClicked: root.answer("replaceIfNewer")
+                }
+
+                M3Button {
+                    size: "sm"
+                    variant: "outlined"
+                    label: qsTr("大小不同时替换")
+                    tip: qsTr("仅当文件大小或类型不同时替换目标")
+                    onClicked: root.answer("replaceIfDifferentSize")
                 }
             }
 

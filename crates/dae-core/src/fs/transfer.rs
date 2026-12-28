@@ -645,6 +645,26 @@ fn build_plan(
                 }
                 ConflictAction::Skip => continue,
                 ConflictAction::Replace => (target, Some(target_stat)),
+                ConflictAction::ReplaceIfNewer => {
+                    let replace = match (stat.modified_at, target_stat.modified_at) {
+                        (Some(s), Some(d)) => s > d.saturating_add(2_000),
+                        _ => true,
+                    };
+                    if replace {
+                        (target, Some(target_stat))
+                    } else {
+                        continue;
+                    }
+                }
+                ConflictAction::ReplaceIfDifferentSize => {
+                    let different = stat.kind != target_stat.kind
+                        || (stat.kind == EntryKind::File && stat.size != target_stat.size);
+                    if different {
+                        (target, Some(target_stat))
+                    } else {
+                        continue;
+                    }
+                }
                 // Merging keeps the existing entry: `copy_node` decides per
                 // file whether it still has to be written.
                 ConflictAction::Merge => (target, None),
@@ -1857,6 +1877,81 @@ mod tests {
             replace_progress.completed.load(AtomicOrdering::Relaxed),
             replace_progress.total.load(AtomicOrdering::Relaxed)
         );
+
+        // ReplaceIfDifferentSize on the streaming engine.
+        fs::write(source_dir.join("s.bin"), "1234").unwrap();
+        fs::write(destination_dir.join("s.bin"), "5678").unwrap();
+        copy_entries(
+            vec![TransferSource {
+                path: source_dir.join("s.bin").to_string_lossy().into_owned(),
+                backend: source_backend.clone(),
+                on_conflict: ConflictAction::ReplaceIfDifferentSize,
+            }],
+            &destination_dir.to_string_lossy(),
+            &destination_backend,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("s.bin")).unwrap(), "5678");
+        fs::write(source_dir.join("s.bin"), "123456").unwrap();
+        copy_entries(
+            vec![TransferSource {
+                path: source_dir.join("s.bin").to_string_lossy().into_owned(),
+                backend: source_backend.clone(),
+                on_conflict: ConflictAction::ReplaceIfDifferentSize,
+            }],
+            &destination_dir.to_string_lossy(),
+            &destination_backend,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("s.bin")).unwrap(), "123456");
+
+        // ReplaceIfNewer on the streaming engine.
+        let set_times = |path: &Path, secs: u64| {
+            let ts = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let times = fs::FileTimes::new().set_accessed(ts).set_modified(ts);
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        };
+        fs::write(source_dir.join("t.bin"), "src").unwrap();
+        fs::write(destination_dir.join("t.bin"), "dst").unwrap();
+        set_times(&source_dir.join("t.bin"), 1_700_000_000);
+        set_times(&destination_dir.join("t.bin"), 1_700_000_060);
+        copy_entries(
+            vec![TransferSource {
+                path: source_dir.join("t.bin").to_string_lossy().into_owned(),
+                backend: source_backend.clone(),
+                on_conflict: ConflictAction::ReplaceIfNewer,
+            }],
+            &destination_dir.to_string_lossy(),
+            &destination_backend,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("t.bin")).unwrap(), "dst");
+        set_times(&source_dir.join("t.bin"), 1_700_000_060);
+        set_times(&destination_dir.join("t.bin"), 1_700_000_000);
+        copy_entries(
+            vec![TransferSource {
+                path: source_dir.join("t.bin").to_string_lossy().into_owned(),
+                backend: source_backend.clone(),
+                on_conflict: ConflictAction::ReplaceIfNewer,
+            }],
+            &destination_dir.to_string_lossy(),
+            &destination_backend,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("t.bin")).unwrap(), "src");
 
         fs::remove_dir_all(root).expect("remove test directory");
     }

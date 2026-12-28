@@ -324,6 +324,33 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
 
+                M3Chip {
+                    anchors.verticalCenter: parent.verticalCenter
+                    pill: true
+                    label: Workspace.transferQueueMode === "serial"
+                        ? qsTr("顺序")
+                        : (Workspace.transferQueueMode === "same_drive_serial"
+                            ? qsTr("同盘串行") : qsTr("并发"))
+                    active: Workspace.transferQueueMode !== "parallel"
+                    tip: qsTr("切换队列并发模式（并发 / 同盘串行 / 顺序排队）")
+                    onClicked: {
+                        const next = Workspace.transferQueueMode === "parallel"
+                            ? "same_drive_serial"
+                            : (Workspace.transferQueueMode === "same_drive_serial"
+                                ? "serial" : "parallel")
+                        Workspace.applyTransferQueueMode(next)
+                    }
+                }
+
+                M3Chip {
+                    anchors.verticalCenter: parent.verticalCenter
+                    pill: true
+                    label: qsTr("校验")
+                    active: Workspace.verifyAfterCopy
+                    tip: qsTr("拷贝完成后执行 SHA-256 哈希核验")
+                    onClicked: Workspace.applyVerifyAfterCopy(!Workspace.verifyAfterCopy)
+                }
+
                 Item {
                     id: speedButton
                     width: speedText.implicitWidth + 16

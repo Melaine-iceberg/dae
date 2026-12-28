@@ -39,6 +39,9 @@ enum BrowsedFormat {
     Zip,
     Tar,
     TarGz,
+    TarZst,
+    TarXz,
+    TarBz2,
     SevenZip,
     Rar,
     Iso,
@@ -50,6 +53,9 @@ impl BrowsedFormat {
             Self::Zip => "ZIP",
             Self::Tar => "TAR",
             Self::TarGz => "TAR.GZ",
+            Self::TarZst => "TAR.ZST",
+            Self::TarXz => "TAR.XZ",
+            Self::TarBz2 => "TAR.BZ2",
             Self::SevenZip => "7Z",
             Self::Rar => "RAR",
             Self::Iso => "ISO",
@@ -66,6 +72,12 @@ impl BrowsedFormat {
             Some(Self::Zip)
         } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
             Some(Self::TarGz)
+        } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+            Some(Self::TarZst)
+        } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+            Some(Self::TarXz)
+        } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
+            Some(Self::TarBz2)
         } else if name.ends_with(".tar") {
             Some(Self::Tar)
         } else if name.ends_with(".7z") {
@@ -215,8 +227,8 @@ enum MemberData {
     },
     /// The byte offset of the member's data inside the uncompressed TAR file.
     Tar { data_start: u64 },
-    /// The uncompressed byte offset of the member's data inside the TAR.GZ stream.
-    TarGz { data_start: u64 },
+    /// The uncompressed byte offset of the member's data inside a compressed TAR stream.
+    TarStream { data_start: u64 },
     /// The file index and raw entry name inside the 7Z archive.
     SevenZip { file_index: usize, entry_name: String },
     /// Raw archive entry name passed to the external extraction tool.
@@ -533,9 +545,27 @@ fn tar_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
     Ok(members)
 }
 
-fn tar_gz_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
+fn open_compressed_tar_reader(
+    target: &Path,
+    format: BrowsedFormat,
+) -> Result<Box<dyn Read + Send>, FileSystemError> {
     let file = BufReader::new(std::fs::File::open(target)?);
-    let decoder = GzDecoder::new(file);
+    match format {
+        BrowsedFormat::TarGz => Ok(Box::new(GzDecoder::new(file))),
+        BrowsedFormat::TarZst => {
+            let decoder = zstd::stream::read::Decoder::new(file)?;
+            Ok(Box::new(decoder))
+        }
+        BrowsedFormat::TarXz => Ok(Box::new(lzma_rust2::XzReader::new(file, true))),
+        BrowsedFormat::TarBz2 => Ok(Box::new(bzip2::read::BzDecoder::new(file))),
+        _ => Err(FileSystemError::InvalidInput(
+            "Not a compressed tar archive".into(),
+        )),
+    }
+}
+
+fn tar_stream_members(target: &Path, format: BrowsedFormat) -> Result<Vec<Member>, FileSystemError> {
+    let decoder = open_compressed_tar_reader(target, format)?;
     let position = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counting = CountingReader {
         inner: decoder,
@@ -548,7 +578,7 @@ fn tar_gz_members(target: &Path) -> Result<Vec<Member>, FileSystemError> {
         // The iterator yields each entry with its data still unread, so the
         // shared counter holds the uncompressed data start offset here.
         let data_start = position.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(member) = tar_member_from(&entry, MemberData::TarGz { data_start })? {
+        if let Some(member) = tar_member_from(&entry, MemberData::TarStream { data_start })? {
             members.push(member);
         }
     }
@@ -1095,7 +1125,10 @@ fn cached_members(
     let members = Arc::new(match format {
         BrowsedFormat::Zip => zip_members(target)?,
         BrowsedFormat::Tar => tar_members(target)?,
-        BrowsedFormat::TarGz => tar_gz_members(target)?,
+        BrowsedFormat::TarGz
+        | BrowsedFormat::TarZst
+        | BrowsedFormat::TarXz
+        | BrowsedFormat::TarBz2 => tar_stream_members(target, format)?,
         BrowsedFormat::SevenZip => sevenzip_members(target)?,
         BrowsedFormat::Rar | BrowsedFormat::Iso => external_members(target, format)?,
     });
@@ -1805,9 +1838,8 @@ impl FileSystemBackend for ArchiveBackend {
                 file.seek(SeekFrom::Start(*data_start))?;
                 Ok(Box::new(file.take(member.size)))
             }
-            MemberData::TarGz { data_start } => {
-                let file = BufReader::new(std::fs::File::open(&self.target)?);
-                let mut decoder = GzDecoder::new(file);
+            MemberData::TarStream { data_start } => {
+                let mut decoder = open_compressed_tar_reader(&self.target, self.format)?;
                 if *data_start > 0 {
                     let skipped = std::io::copy(
                         &mut decoder.by_ref().take(*data_start),
@@ -2524,5 +2556,40 @@ mod tests {
         let capped = inspect_archive(&zip_path, 3).unwrap();
         assert!(capped.truncated);
         assert_eq!(capped.entries.len(), 3);
+    }
+
+    #[test]
+    fn browses_tar_zst_xz_and_bz2_in_place() {
+        let dir = scratch("modern-tar");
+        let build = |name: &str, format: crate::fs::archive::ArchiveFormat| {
+            let src = dir.join("src");
+            let _ = std::fs::remove_dir_all(&src);
+            std::fs::create_dir_all(src.join("docs")).unwrap();
+            std::fs::write(src.join("docs/hello.txt"), b"modern-tar-ok").unwrap();
+            let out_dir = dir.join(format!("out-{name}"));
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let archived = crate::fs::archive::compress_sync(
+                vec![src.to_string_lossy().into_owned()],
+                &out_dir.to_string_lossy(),
+                format,
+                None,
+                &crate::fs::test_support::TestProgress::new(),
+            )
+            .unwrap();
+            let path = std::path::PathBuf::from(archived);
+            let root = format!("archive:{}!", path.to_string_lossy());
+            let view = resolve(&root).read_dir(&root).unwrap();
+            assert_eq!(names(&view), ["src"]);
+            let mut content = String::new();
+            resolve(&root)
+                .open_read(&format!("{root}/src/docs/hello.txt"))
+                .unwrap()
+                .read_to_string(&mut content)
+                .unwrap();
+            assert_eq!(content, "modern-tar-ok");
+        };
+        build("zst", crate::fs::archive::ArchiveFormat::TarZst);
+        build("xz", crate::fs::archive::ArchiveFormat::TarXz);
+        build("bz2", crate::fs::archive::ArchiveFormat::TarBz2);
     }
 }

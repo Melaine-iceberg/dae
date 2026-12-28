@@ -1730,12 +1730,42 @@ fn build_transfer_plan(
                 // Transferring an entry onto itself is a no-op, not a conflict.
                 continue;
             }
-            Ok(_) => match on_conflict {
+            Ok(target_meta) => match on_conflict {
                 ConflictAction::Fail => {
                     return Err(FileSystemError::AlreadyExists(path_to_string(&target)));
                 }
                 ConflictAction::Skip => continue,
                 ConflictAction::Replace => (target.clone(), count_entry_units(&target)?, true),
+                ConflictAction::ReplaceIfNewer => {
+                    let src_ms = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64);
+                    let dst_ms = target_meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64);
+                    let replace = match (src_ms, dst_ms) {
+                        (Some(s), Some(d)) => s > d.saturating_add(2_000),
+                        _ => true,
+                    };
+                    if replace {
+                        (target.clone(), count_entry_units(&target)?, true)
+                    } else {
+                        continue;
+                    }
+                }
+                ConflictAction::ReplaceIfDifferentSize => {
+                    let different = metadata.is_dir() != target_meta.is_dir()
+                        || (!metadata.is_dir() && metadata.len() != target_meta.len());
+                    if different {
+                        (target.clone(), count_entry_units(&target)?, true)
+                    } else {
+                        continue;
+                    }
+                }
                 // Merging writes into the existing entry; nothing gets deleted
                 // up front, and `copy_entry` decides per file.
                 ConflictAction::Merge => (target.clone(), 0, false),
@@ -3280,6 +3310,61 @@ mod tests {
             keep_progress.completed.load(AtomicOrdering::Relaxed),
             keep_progress.total.load(AtomicOrdering::Relaxed)
         );
+
+        // ReplaceIfDifferentSize skips same-size content and replaces different size.
+        fs::write(source_dir.join("sz.txt"), "aaaa").unwrap();
+        fs::write(destination_dir.join("sz.txt"), "bbbb").unwrap();
+        copy_entries_with_progress(
+            vec![(source_dir.join("sz.txt"), ConflictAction::ReplaceIfDifferentSize)],
+            destination_dir.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("sz.txt")).unwrap(), "bbbb");
+        fs::write(source_dir.join("sz.txt"), "aaaaaa").unwrap();
+        copy_entries_with_progress(
+            vec![(source_dir.join("sz.txt"), ConflictAction::ReplaceIfDifferentSize)],
+            destination_dir.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("sz.txt")).unwrap(), "aaaaaa");
+
+        // ReplaceIfNewer skips older source and replaces when source is strictly newer.
+        let set_times = |path: &Path, secs: u64| {
+            let ts = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let times = fs::FileTimes::new().set_accessed(ts).set_modified(ts);
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        };
+        fs::write(source_dir.join("ts.txt"), "src").unwrap();
+        fs::write(destination_dir.join("ts.txt"), "dst").unwrap();
+        set_times(&source_dir.join("ts.txt"), 1_700_000_000);
+        set_times(&destination_dir.join("ts.txt"), 1_700_000_060);
+        copy_entries_with_progress(
+            vec![(source_dir.join("ts.txt"), ConflictAction::ReplaceIfNewer)],
+            destination_dir.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("ts.txt")).unwrap(), "dst");
+        set_times(&source_dir.join("ts.txt"), 1_700_000_060);
+        set_times(&destination_dir.join("ts.txt"), 1_700_000_000);
+        copy_entries_with_progress(
+            vec![(source_dir.join("ts.txt"), ConflictAction::ReplaceIfNewer)],
+            destination_dir.clone(),
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(destination_dir.join("ts.txt")).unwrap(), "src");
 
         // Move with replace removes the source once the target is replaced.
         let move_progress = TestProgress::new();

@@ -21,6 +21,7 @@ Item {
     property var splitTab: null
     property var shortcutMap: ({})
     property var enterArchivePath: null
+    property var compareOpenHook: null
     property var tabLabelFn: null
     property string expandedCrumbPath: ""
 
@@ -412,6 +413,7 @@ Item {
         tab: splitPane.splitTab
         shortcutMap: splitPane.shortcutMap
         enterArchive: splitPane.enterArchivePath
+        compareOpenHook: splitPane.compareOpenHook
 
         onNavigateRequested: function (path) {
             splitPane.navigateRequested(path)

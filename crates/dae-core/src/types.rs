@@ -207,6 +207,15 @@ pub struct PropertyChanges {
     /// Windows `SetFileAttributes`: system flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<bool>,
+    /// Optional creation time override (milliseconds since Unix epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    /// Optional modification time override (milliseconds since Unix epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<u64>,
+    /// Optional access time override (milliseconds since Unix epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessed_at: Option<u64>,
 }
 
 /// Summary of a recursive property update over a directory tree.
@@ -271,6 +280,11 @@ pub enum ConflictAction {
     Replace,
     /// Transfers under a generated "副本" name, keeping both entries.
     KeepBoth,
+    /// Replaces the existing entry only when the source modification time is
+    /// strictly newer than the target's (past the 2-second FAT/ZIP tolerance).
+    ReplaceIfNewer,
+    /// Replaces the existing entry only when the kind or byte length differs.
+    ReplaceIfDifferentSize,
     /// Writes into the existing destination tree instead of replacing it:
     /// directories are merged, and a file that is already there with the same
     /// size and modification time is skipped. Only the "continue a cancelled

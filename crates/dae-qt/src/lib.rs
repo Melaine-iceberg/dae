@@ -46,7 +46,9 @@ pub mod checksum_bridge;
 pub mod compare_bridge;
 pub mod config;
 mod default_manager;
+pub mod diff_bridge;
 pub mod duplicate_bridge;
+pub mod file_tools_bridge;
 /// The `org.freedesktop.FileManager1` service that makes "show in file
 /// manager" callers (Zed, Chrome, the portal) land in dae on Linux.
 #[cfg(target_os = "linux")]
@@ -130,6 +132,8 @@ pub fn init() {
     duplicate_bridge::DuplicateBridge::register();
     space_analyzer_bridge::SpaceAnalyzerBridge::register();
     compare_bridge::CompareBridge::register();
+    diff_bridge::DiffBridge::register();
+    file_tools_bridge::FileToolsBridge::register();
     workspace_store::WorkspaceStore::register();
     shelf_model::ShelfStore::register();
     sidebar_model::SidebarModel::register();
