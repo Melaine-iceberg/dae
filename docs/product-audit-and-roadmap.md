@@ -1,6 +1,6 @@
 # 产品体验审计与集各家所长功能规划
 
-> 日期：2026-12-07 · 状态：审计与规划稿（待按优先级拆项落地）
+> 日期：2026-12-07 · 状态：P0–P2 核心规划已于 2026-12 落地；后续规划见 [`docs/roadmap-next.md`](roadmap-next.md)
 > 基线：`341d724`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
 > 关联规划：[`docs/files-parity.md`](files-parity.md)（对齐 Files v4）、[`docs/managers-parity.md`](managers-parity.md)（首轮多管理器缺口 G-1…G-9 已落地）
 > 对照参考：Directory Opus、Total Commander、XYplorer、One Commander、Windows Explorer、macOS Finder、KDE Dolphin、Files、Everything / Listary、yazi、WizTree / Filelight
