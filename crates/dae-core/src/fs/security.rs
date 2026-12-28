@@ -1729,7 +1729,9 @@ mod linux_tests {
         let path = std::env::temp_dir().join(format!("dae-acl-{}.txt", std::process::id()));
         std::fs::write(&path, b"acl").expect("temp dir is writable");
         let path_str = path.to_str().unwrap();
-        let uid = std::fs::metadata(&path).expect("metadata").uid();
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let uid = metadata.uid();
+        let gid = metadata.gid();
 
         let changes = AclChanges {
             entries: vec![
@@ -1739,7 +1741,7 @@ mod linux_tests {
                     rights: "modify".to_owned(),
                 },
                 AclEntrySpec {
-                    principal: "g:0".to_owned(),
+                    principal: format!("g:{gid}"),
                     allow: true,
                     rights: "read".to_owned(),
                 },
@@ -1766,7 +1768,7 @@ mod linux_tests {
         let group = snapshot
             .entries
             .iter()
-            .find(|entry| entry.id == "g:0")
+            .find(|entry| entry.id == format!("g:{gid}"))
             .expect("named group entry");
         assert_eq!(group.rights, "read", "{group:?}");
         let mask = snapshot
@@ -1792,7 +1794,7 @@ mod linux_tests {
                     rights: "custom".to_owned(),
                 },
                 AclEntrySpec {
-                    principal: "g:0".to_owned(),
+                    principal: format!("g:{gid}"),
                     allow: true,
                     rights: "custom".to_owned(),
                 },

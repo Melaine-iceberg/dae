@@ -15,8 +15,9 @@
 //! ```
 //!
 //! SFTP uses `DAE_SFTP_HOST`, `DAE_SFTP_PORT`, `DAE_SFTP_USER`,
-//! `DAE_SFTP_PASSWORD` and `DAE_SFTP_ROOT`; cloud uses `DAE_CLOUD_ROOT` with
-//! an account already authorized in this profile.
+//! `DAE_SFTP_PASSWORD` (or optional `DAE_SFTP_IDENTITY_FILE`) and
+//! `DAE_SFTP_ROOT`; cloud uses `DAE_CLOUD_ROOT` with an account already
+//! authorized in this profile.
 //!
 //! FTP uses `DAE_FTP_HOST`, `DAE_FTP_PORT`, `DAE_FTP_USER`,
 //! `DAE_FTP_PASSWORD` and `DAE_FTP_ROOT`; the explicit-TLS leg swaps every
@@ -84,12 +85,19 @@ fn sftp_session() -> (SharedBackend, String) {
     let host = required("DAE_SFTP_HOST");
     let port = port("DAE_SFTP_PORT");
     let user = required("DAE_SFTP_USER");
-    let password = optional("DAE_SFTP_PASSWORD").unwrap_or_default();
+    let password = optional("DAE_SFTP_PASSWORD");
+    let identity_file = optional("DAE_SFTP_IDENTITY_FILE");
     let root = required("DAE_SFTP_ROOT");
 
     let backend: SharedBackend = Arc::new(
-        sftp::SftpBackend::connect_with(&host, port, Some(&user), Some(&password))
-            .expect("SFTP connection"),
+        sftp::SftpBackend::connect_with(
+            &host,
+            port,
+            Some(&user),
+            password.as_deref(),
+            identity_file.as_deref(),
+        )
+        .expect("SFTP connection"),
     );
     connections::store_session(Protocol::Sftp, &host, port, Arc::clone(&backend));
     (backend, root)
