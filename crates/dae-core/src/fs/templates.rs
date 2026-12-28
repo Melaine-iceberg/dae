@@ -90,6 +90,110 @@ fn list_in(directory: &Path) -> Result<Vec<Template>, FileSystemError> {
     Ok(templates)
 }
 
+/// Built-in starter templates shown when the user's templates directory is
+/// empty (and in a submenu alongside custom templates otherwise).
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinTemplate {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default_name: &'static str,
+    pub extension: &'static str,
+}
+
+const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
+    BuiltinTemplate {
+        id: "markdown",
+        label: "Markdown",
+        default_name: "notes.md",
+        extension: "md",
+    },
+    BuiltinTemplate {
+        id: "text",
+        label: "Plain Text",
+        default_name: "note.txt",
+        extension: "txt",
+    },
+    BuiltinTemplate {
+        id: "json",
+        label: "JSON",
+        default_name: "config.json",
+        extension: "json",
+    },
+    #[cfg(unix)]
+    BuiltinTemplate {
+        id: "script",
+        label: "Shell Script",
+        default_name: "script.sh",
+        extension: "sh",
+    },
+    #[cfg(windows)]
+    BuiltinTemplate {
+        id: "script",
+        label: "PowerShell Script",
+        default_name: "script.ps1",
+        extension: "ps1",
+    },
+];
+
+pub fn builtin_templates() -> &'static [BuiltinTemplate] {
+    BUILTIN_TEMPLATES
+}
+
+fn builtin_contents(builtin_id: &str) -> Option<(&'static [u8], bool)> {
+    match builtin_id {
+        "markdown" => Some((b"# Title\n\n", false)),
+        "text" => Some((b"", false)),
+        "json" => Some((b"{\n  \n}\n", false)),
+        #[cfg(unix)]
+        "script" => Some((b"#!/usr/bin/env bash\nset -euo pipefail\n\n", true)),
+        #[cfg(windows)]
+        "script" => Some((b"# PowerShell script\n", false)),
+        _ => None,
+    }
+}
+
+/// Creates a new file from one of the built-in starter templates without
+/// overwriting existing entries.
+pub fn create_from_builtin(
+    directory: &str,
+    builtin_id: &str,
+    name: &str,
+) -> Result<String, FileSystemError> {
+    create_from_builtin_in(Path::new(directory), builtin_id, name)
+}
+
+fn create_from_builtin_in(
+    directory: &Path,
+    builtin_id: &str,
+    name: &str,
+) -> Result<String, FileSystemError> {
+    validate_entry_name(name)?;
+    if !fs::metadata(directory)?.is_dir() {
+        return Err(FileSystemError::NotDirectory(path_to_string(directory)));
+    }
+    let Some((contents, executable)) = builtin_contents(builtin_id) else {
+        return Err(FileSystemError::InvalidInput(format!(
+            "Unknown built-in template: {builtin_id}"
+        )));
+    };
+    let target = directory.join(name);
+    if target.try_exists()? {
+        return Err(FileSystemError::AlreadyExists(path_to_string(&target)));
+    }
+    fs::write(&target, contents)?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&target)?.permissions();
+        perms.set_mode(0o755);
+        let _ = fs::set_permissions(&target, perms);
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    Ok(path_to_string(&target))
+}
+
 /// Instantiates `template` as `directory/name`, returning the new path.
 pub fn create_from_template(
     directory: &str,
@@ -332,6 +436,37 @@ mod tests {
         assert!(matches!(error, FileSystemError::InvalidInput(_)));
 
         fs::remove_dir_all(&templates).unwrap();
+        fs::remove_dir_all(&destination).unwrap();
+    }
+
+    #[test]
+    fn builtin_template_creates_file_and_guards_errors() {
+        let destination = unique_directory("builtin");
+        let created = create_from_builtin_in(&destination, "json", "settings.json")
+            .expect("create builtin json");
+        assert_eq!(fs::read_to_string(&created).unwrap(), "{\n  \n}\n");
+
+        let dup = create_from_builtin_in(&destination, "json", "settings.json")
+            .expect_err("duplicate must fail");
+        assert!(matches!(dup, FileSystemError::AlreadyExists(_)));
+
+        let bad_name = create_from_builtin_in(&destination, "text", "../escape.txt")
+            .expect_err("invalid name must fail");
+        assert!(matches!(bad_name, FileSystemError::InvalidInput(_)));
+
+        let unknown = create_from_builtin_in(&destination, "nope", "a.txt")
+            .expect_err("unknown id must fail");
+        assert!(matches!(unknown, FileSystemError::InvalidInput(_)));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = create_from_builtin_in(&destination, "script", "run.sh")
+                .expect("create builtin script");
+            let mode = fs::metadata(&script).unwrap().permissions().mode();
+            assert_ne!(mode & 0o111, 0, "shell script should be executable");
+        }
+
         fs::remove_dir_all(&destination).unwrap();
     }
 }

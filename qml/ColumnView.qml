@@ -26,6 +26,12 @@ Item {
     /// list and grid instead of a second, smaller shortcut set.
     property var keyHandler: null
     property real dpr: Screen.devicePixelRatio
+    /// Inline rename state owned by `FileList`.
+    property string renamePath: ""
+    property string renameOriginalName: ""
+    property string renameExtension: ""
+    property bool renameIsDir: false
+    property string renameError: ""
 
     /// Directories opened by each column, left to right: `chain[0]` is the
     /// folder the first column drilled into. The number of columns is
@@ -44,6 +50,10 @@ Item {
     signal emptyContextRequested(real x, real y)
     signal selectionChanged()
     signal dragOutRequested(var paths, string mode)
+    signal inlineRenameRequested(string path)
+    signal renameDraftEdited(string text)
+    signal renameCommitRequested()
+    signal renameCancelRequested()
 
     readonly property string density: ExplorerPrefs.density
     readonly property int rowHeight: density === "compact" ? Theme.rowCompact
@@ -59,9 +69,13 @@ Item {
         }
     }
 
-    onChainChanged: Qt.callLater(function () {
-        root.focusActivePane()
-    })
+    onChainChanged: {
+        if (root.renamePath !== "")
+            root.renameCancelRequested()
+        Qt.callLater(function () {
+            root.focusActivePane()
+        })
+    }
 
     function paneAt(index: int): ColumnPane {
         if (index < 0 || index >= panes.count)
@@ -152,6 +166,15 @@ Item {
             return pane.listing
         const active = root.activePane()
         return active !== null ? active.listing : null
+    }
+
+    function prepareInlineRename(path: string): bool {
+        const pane = root.paneForPath(path)
+        if (pane === null)
+            return false
+        root.activePaneIndex = pane.depth
+        root.scrollActiveIntoView()
+        return pane.prepareInlineRename(path)
     }
 
     function drill(path: string, depth: int): void {
@@ -335,6 +358,8 @@ Item {
         property real dpr: Screen.devicePixelRatio
         property bool keyboardCursor: false
         property string typeAheadBuffer: ""
+        property string lastClickPath: ""
+        property double lastClickTime: 0
 
         property bool dragArmed: false
         property bool dragStarted: false
@@ -590,6 +615,20 @@ Item {
             pane.selectionChanged()
         }
 
+        function prepareInlineRename(targetPath: string): bool {
+            const index = pane.listing.indexOfPath(targetPath)
+            if (index < 0)
+                return false
+            list.forceActiveFocus()
+            list.currentIndex = index
+            list.positionViewAtIndex(index, ListView.Contain)
+            pane.listing.selectOnly(index)
+            if (pane.tab !== null)
+                pane.tab.selectionAnchor = targetPath
+            pane.selectionChanged()
+            return true
+        }
+
         Timer {
             id: typeAheadTimer
             interval: 800
@@ -720,6 +759,8 @@ Item {
             }
 
             Keys.onPressed: function (event) {
+                if (root.renamePath !== "")
+                    return
                 pane.keyboardCursor = true
                 if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
                     return
@@ -813,12 +854,14 @@ Item {
                     && (pane.activeChildPath === row.filePath
                         || pane.activeChildPath === "archive:" + row.filePath + "!")
                 readonly property bool current: list.currentIndex === row.index
+                readonly property bool editing: root.renamePath !== ""
+                    && row.filePath === root.renamePath
                 readonly property bool cursorActive: list.activeFocus
                     && pane.keyboardCursor && row.current
                 readonly property bool showThumbnail: ExplorerPrefs.rowThumbnails
                     && row.thumbnailSource !== ""
 
-                title: row.fileName
+                title: row.editing ? "" : row.fileName
                 titleColor: row.hidden ? Theme.inkTertiary : Theme.ink
                 isSelected: row.selected
                 highlighted: row.expanded
@@ -892,6 +935,18 @@ Item {
                     }
                     const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
                     const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    const now = Date.now()
+                    const slow = !ExplorerPrefs.singleClickOpen && !ctrl && !shift
+                        && !row.isDir && row.filePath !== ""
+                        && row.filePath === pane.lastClickPath
+                        && pane.listing.selectedCount === 1
+                        && now - pane.lastClickTime > 500 && now - pane.lastClickTime < 1600
+                    pane.lastClickPath = row.filePath
+                    pane.lastClickTime = now
+                    if (slow) {
+                        root.inlineRenameRequested(row.filePath)
+                        return
+                    }
                     pane.handleClick(row.index, ctrl, shift)
                     if (!ctrl && !shift) {
                         if (row.isDir || row.archiveDrillable)
@@ -902,10 +957,126 @@ Item {
                 }
                 onDoubleClicked: function (mouse) {
                     if (mouse.button === Qt.LeftButton
-                            && (!ExplorerPrefs.singleClickOpen || row.isDir || row.archiveDrillable))
+                            && (!ExplorerPrefs.singleClickOpen || row.isDir || row.archiveDrillable)) {
+                        pane.lastClickPath = ""
+                        pane.lastClickTime = 0
                         pane.activateRequested(row.filePath, row.isDir)
+                    }
                 }
                 onActivated: pane.activateRequested(row.filePath, row.isDir)
+            }
+        }
+
+        Loader {
+            id: columnRenameOverlay
+            x: 38
+            y: headerBar.height + (list.currentItem !== null ? list.currentItem.y - list.contentY : 0)
+            width: Math.max(0, pane.width - x - 8)
+            height: pane.rowHeight
+            z: 10
+            active: root.renamePath !== ""
+                && pane.listing.indexOfPath(root.renamePath) >= 0
+                && list.currentItem !== null
+                && pane.listing.pathAt(list.currentIndex) === root.renamePath
+            visible: active
+
+            sourceComponent: Item {
+                id: columnRenameBox
+                anchors.fill: parent
+
+                function openField(): void {
+                    if (root.renamePath === "")
+                        return
+                    const fileName = root.renameOriginalName
+                    colRenameInput.text = fileName
+                    root.renameDraftEdited(fileName)
+                    const shown = ExplorerPrefs.showExtensions
+                        && root.renameExtension !== "" && !root.renameIsDir
+                    const stemLength = shown
+                        ? fileName.length - root.renameExtension.length - 1
+                        : fileName.length
+                    colRenameInput.forceActiveFocus()
+                    colRenameInput.select(0, Math.max(1, stemLength))
+                }
+
+                Component.onCompleted: Qt.callLater(columnRenameBox.openField)
+
+                Connections {
+                    target: root
+                    function onRenamePathChanged(): void {
+                        if (root.renamePath !== "")
+                            Qt.callLater(columnRenameBox.openField)
+                    }
+                }
+
+                Rectangle {
+                    id: colRenameWell
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: Theme.controlSm
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: Theme.radiusSm
+                    color: Theme.field
+                    border.width: 2
+                    border.color: root.renameError !== "" ? Theme.danger : Theme.accent
+
+                    TextInput {
+                        id: colRenameInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 5
+                        anchors.rightMargin: 5
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.ink
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.inkOnAccent
+                        font.family: Theme.uiFamily
+                        font.pixelSize: Theme.typeBody
+                        selectByMouse: true
+                        clip: true
+                        text: ""
+
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: qsTr("重命名 %1").arg(root.renameOriginalName)
+
+                        onTextEdited: root.renameDraftEdited(text)
+                        onAccepted: root.renameCommitRequested()
+                        onActiveFocusChanged: {
+                            if (!activeFocus && root.renamePath !== "")
+                                root.renameCommitRequested()
+                        }
+
+                        Keys.onEscapePressed: root.renameCancelRequested()
+                        Keys.onReturnPressed: root.renameCommitRequested()
+                        Keys.onEnterPressed: root.renameCommitRequested()
+                    }
+                }
+
+                Rectangle {
+                    visible: root.renameError !== ""
+                    anchors.top: colRenameWell.bottom
+                    anchors.topMargin: 2
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: colRenameErrorText.implicitHeight + 4
+                    radius: Theme.radiusSm
+                    color: Theme.raised
+                    border.width: 1
+                    border.color: Theme.danger
+                    z: 12
+
+                    Text {
+                        id: colRenameErrorText
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 10)
+                        text: root.renameError
+                        color: Theme.danger
+                        font.pixelSize: Theme.typeMicro
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                }
             }
         }
 

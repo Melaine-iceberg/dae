@@ -350,22 +350,36 @@ pub(crate) fn restore_one(
     id: &str,
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<PathBuf, FileSystemError> {
+    restore_one_to(id, None, progress)
+}
+
+fn restore_one_to(
+    id: &str,
+    destination_dir: Option<&Path>,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<PathBuf, FileSystemError> {
     let payload = validate_id(id)?;
     let metadata = read_metadata(&payload)?;
     let original = metadata.original;
-    progress.begin_entry(&original);
-    let parent = original.parent().ok_or_else(missing_entry)?.to_path_buf();
-
-    if !parent.try_exists()? {
-        fs::create_dir_all(&parent)?;
-    }
-
     let name = original
         .file_name()
         .ok_or_else(missing_entry)?
         .to_string_lossy()
         .into_owned();
-    let mut destination = original;
+    let (target, parent) = match destination_dir {
+        Some(dir) => (dir.join(&name), dir.to_path_buf()),
+        None => {
+            let parent = original.parent().ok_or_else(missing_entry)?.to_path_buf();
+            (original, parent)
+        }
+    };
+    progress.begin_entry(&target);
+
+    if destination_dir.is_none() && !parent.try_exists()? {
+        fs::create_dir_all(&parent)?;
+    }
+
+    let mut destination = target;
     let mut attempt = 0u32;
     while destination.try_exists()? {
         destination = parent.join(crate::fs::transfer::duplicate_name(&name, attempt));
@@ -394,6 +408,23 @@ pub(super) fn restore(
     ids: &[String],
     progress: &dyn FileOperationProgressReporterTrait,
 ) -> Result<u64, FileSystemError> {
+    restore_batch(ids, None, progress)
+}
+
+/// Restores every id in `ids` into `destination_dir`, returning how many moved.
+pub(super) fn restore_to(
+    ids: &[String],
+    destination_dir: &Path,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<u64, FileSystemError> {
+    restore_batch(ids, Some(destination_dir), progress)
+}
+
+fn restore_batch(
+    ids: &[String],
+    destination_dir: Option<&Path>,
+    progress: &dyn FileOperationProgressReporterTrait,
+) -> Result<u64, FileSystemError> {
     if ids.is_empty() {
         return Ok(0);
     }
@@ -404,7 +435,7 @@ pub(super) fn restore(
         // An entry restored or purged elsewhere since the view was read is
         // dropped, exactly as the shell-backed flow dropped it; only a real
         // failure aborts the batch.
-        match restore_one(id, progress) {
+        match restore_one_to(id, destination_dir, progress) {
             Ok(_) => restored += 1,
             Err(error) if is_missing(&error) => {
                 // The bar counts processed ids, not successes: a skipped id

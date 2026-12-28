@@ -1581,7 +1581,7 @@ fn date_group(timestamp: Option<u64>, granularity: GroupDate) -> (i64, String) {
 /// `String`. Sorting 120,000 names is 4.3× faster than the allocating version,
 /// which is what the model's completion re-sort needed (see
 /// `docs/decisions/listing-shell-costs.md` §2).
-fn natural_cmp(left: &str, right: &str) -> Ordering {
+pub(crate) fn natural_cmp(left: &str, right: &str) -> Ordering {
     let mut left = Folded::new(left);
     let mut right = Folded::new(right);
 
@@ -1726,6 +1726,59 @@ pub(crate) fn extension_of(name: &str) -> &str {
         .map(|(_, extension)| extension)
         .filter(|extension| !extension.is_empty())
         .unwrap_or("")
+}
+
+/// Case-insensitive wildcard matcher supporting `*` and `?`, plus comma- or
+/// semicolon-separated pattern lists. Patterns without wildcards match as a
+/// case-insensitive substring.
+pub(crate) fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let text: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    let mut saw_pattern = false;
+    for raw in pattern.split([',', ';']) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        saw_pattern = true;
+        let pat: Vec<char> = trimmed.chars().flat_map(char::to_lowercase).collect();
+        if pat.contains(&'*') || pat.contains(&'?') {
+            if single_wildcard_matches(&pat, &text) {
+                return true;
+            }
+        } else if pat.len() <= text.len()
+            && text.windows(pat.len()).any(|window| window == pat.as_slice())
+        {
+            return true;
+        }
+    }
+    let _ = saw_pattern;
+    false
+}
+
+fn single_wildcard_matches(pattern: &[char], text: &[char]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut match_t = 0usize;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            match_t = t;
+            p += 1;
+        } else if let Some(star_idx) = star {
+            p = star_idx + 1;
+            match_t += 1;
+            t = match_t;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// The coarse kind the built-in glyph set paints.
@@ -4476,6 +4529,105 @@ mod rows {
                     .iter()
                     .enumerate()
                     .filter(|(_, row)| category_of(row.kind, &row.name) == family.as_str())
+                    .map(|(index, _)| index)
+                    .collect();
+                selection.select_indices(rows, next)
+            };
+            self.publish_selection(runs);
+            self.selection.count()
+        }
+
+        #[qslot]
+        fn select_by_pattern(&mut self, pattern: String) -> i32 {
+            if pattern.split([',', ';']).all(|part| part.trim().is_empty()) {
+                return self.selection.count();
+            }
+            let runs = {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let next = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| wildcard_matches(&pattern, &row.name))
+                    .map(|(index, _)| index)
+                    .collect();
+                selection.select_indices(rows, next)
+            };
+            self.publish_selection(runs);
+            self.selection.count()
+        }
+
+        #[qslot]
+        fn select_same_extension(&mut self, path: String) -> i32 {
+            let runs = {
+                let Self {
+                    rows,
+                    selection,
+                    base,
+                    ..
+                } = self;
+                let baseline = if !path.is_empty() {
+                    rows.iter().find(|row| row_matches_path(row, base, &path))
+                } else {
+                    rows.iter().find(|row| row.selected)
+                };
+                let Some(baseline) = baseline else {
+                    return 0;
+                };
+                let want_dir = baseline.kind == EntryKind::Directory;
+                let want_ext = if want_dir {
+                    String::new()
+                } else {
+                    extension_of(&baseline.name).to_lowercase()
+                };
+                let next = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| {
+                        if want_dir {
+                            row.kind == EntryKind::Directory
+                        } else {
+                            row.kind != EntryKind::Directory
+                                && extension_of(&row.name).to_lowercase() == want_ext
+                        }
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                selection.select_indices(rows, next)
+            };
+            self.publish_selection(runs);
+            self.selection.count()
+        }
+
+        #[qslot]
+        fn select_files_only(&mut self) -> i32 {
+            let runs = {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let next = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.kind != EntryKind::Directory)
+                    .map(|(index, _)| index)
+                    .collect();
+                selection.select_indices(rows, next)
+            };
+            self.publish_selection(runs);
+            self.selection.count()
+        }
+
+        #[qslot]
+        fn select_dirs_only(&mut self) -> i32 {
+            let runs = {
+                let Self {
+                    rows, selection, ..
+                } = self;
+                let next = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.kind == EntryKind::Directory)
                     .map(|(index, _)| index)
                     .collect();
                 selection.select_indices(rows, next)
@@ -8535,5 +8687,16 @@ mod tests {
             });
             println!("  insert  {count:>2}  {ms:>8.3} ms");
         }
+    }
+
+    #[test]
+    fn wildcard_matches_patterns_lists_case_and_substrings() {
+        assert!(wildcard_matches("*.rs", "main.RS"));
+        assert!(wildcard_matches("*.png; *.jpg", "photo.JPG"));
+        assert!(wildcard_matches("report-?.csv, notes.*", "REPORT-2.csv"));
+        assert!(!wildcard_matches("report-?.csv", "report-12.csv"));
+        assert!(wildcard_matches("alpha", "my-ALPHA-file.txt"));
+        assert!(!wildcard_matches("*.md", "notes.txt"));
+        assert!(!wildcard_matches("   , ; ", "anything.txt"));
     }
 }

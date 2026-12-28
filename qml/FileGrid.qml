@@ -33,6 +33,15 @@ Item {
     /// stay dormant until it is actually shown.
     property bool active: true
     property var keyHandler: null
+    /// Inline rename state owned by `FileList` so list, grid and column views
+    /// share one validation/commit flow.
+    property string renamePath: ""
+    property string renameOriginalName: ""
+    property string renameExtension: ""
+    property bool renameIsDir: false
+    property string renameError: ""
+    property string lastClickPath: ""
+    property double lastClickTime: 0
     /// True while a key press owns the cursor. The focus ring is drawn only
     /// for keyboard movement, never for a click.
     property bool keyboardCursor: false
@@ -121,6 +130,10 @@ Item {
     signal emptyContextRequested(real x, real y)
     signal selectionChanged()
     signal dragOutRequested(var paths, string mode)
+    signal inlineRenameRequested(string path)
+    signal renameDraftEdited(string text)
+    signal renameCommitRequested()
+    signal renameCancelRequested()
 
     readonly property int padding: 16
     readonly property int gapX: 12
@@ -462,9 +475,21 @@ Item {
     function handleClick(index: int, ctrl: bool, shift: bool): void {
         if (model === null)
             return
+        const hitPath = model.pathAt(index)
+        const now = Date.now()
+        const slow = !ExplorerPrefs.singleClickOpen && !ctrl && !shift && hitPath !== ""
+            && hitPath === root.lastClickPath
+            && model.selectedCount === 1
+            && now - root.lastClickTime > 500 && now - root.lastClickTime < 1600
+        root.lastClickPath = hitPath
+        root.lastClickTime = now
         grid.forceActiveFocus()
+        if (slow) {
+            root.inlineRenameRequested(hitPath)
+            return
+        }
         grid.currentIndex = index
-        const path = model.pathAt(index)
+        const path = hitPath
         if (path === "")
             return
 
@@ -485,6 +510,22 @@ Item {
         if (tab !== null)
             tab.selectionAnchor = path
         root.selectionChanged()
+    }
+
+    function prepareInlineRename(index: int): bool {
+        if (model === null || index < 0 || index >= model.loaded)
+            return false
+        const path = model.pathAt(index)
+        if (path === "")
+            return false
+        grid.forceActiveFocus()
+        grid.currentIndex = index
+        grid.positionViewAtIndex(index, GridView.Contain)
+        model.selectOnly(index)
+        if (tab !== null)
+            tab.selectionAnchor = path
+        root.selectionChanged()
+        return true
     }
 
     function activate(index: int): void {
@@ -739,6 +780,8 @@ Item {
         }
         Component.onCompleted: root.updateThumbWindow()
         Keys.onPressed: function (event) {
+            if (root.renamePath !== "")
+                return
             root.keyboardCursor = true
             if (root.keyHandler !== null && root.keyHandler(event))
                 event.accepted = true
@@ -770,6 +813,8 @@ Item {
             /// §6.2: a drag is over this tile and the listing refuses it.
             readonly property bool dropBlocked: root.dropBlockedIndex === cell.index
             readonly property bool current: grid.currentIndex === cell.index
+            readonly property bool editing: root.renamePath !== ""
+                && cell.filePath === root.renamePath
             readonly property bool focusedCursor: grid.activeFocus
                 && root.keyboardCursor && cell.current
             readonly property bool hasThumbnail: cell.thumbnailSource !== ""
@@ -932,6 +977,7 @@ Item {
                 /// instead of following its own name length.
                 height: root.nameBoxHeight
                 verticalAlignment: Text.AlignBottom
+                visible: !cell.editing
                 text: {
                     if (ExplorerPrefs.showExtensions || cell.extension === "")
                         return cell.fileName
@@ -950,6 +996,113 @@ Item {
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
+            }
+
+            Loader {
+                id: renameLoader
+                anchors.top: thumb.bottom
+                anchors.topMargin: root.tilePadding
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 2
+                anchors.rightMargin: 2
+                height: root.nameBoxHeight
+                z: 10
+                active: cell.editing
+                visible: active
+
+                sourceComponent: Item {
+                    id: gridRenameBox
+                    anchors.fill: parent
+
+                    function openField(): void {
+                        if (root.renamePath === "")
+                            return
+                        const fileName = root.renameOriginalName
+                        gridRenameInput.text = fileName
+                        root.renameDraftEdited(fileName)
+                        const shown = ExplorerPrefs.showExtensions
+                            && root.renameExtension !== "" && !root.renameIsDir
+                        const stemLength = shown
+                            ? fileName.length - root.renameExtension.length - 1
+                            : fileName.length
+                        gridRenameInput.forceActiveFocus()
+                        gridRenameInput.select(0, Math.max(1, stemLength))
+                    }
+
+                    Component.onCompleted: Qt.callLater(gridRenameBox.openField)
+
+                    Rectangle {
+                        id: gridRenameWell
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: Theme.controlSm
+                        radius: Theme.radiusSm
+                        color: Theme.field
+                        border.width: 2
+                        border.color: root.renameError !== "" ? Theme.danger : Theme.accent
+
+                        TextInput {
+                            id: gridRenameInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 5
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.ink
+                            selectionColor: Theme.accent
+                            selectedTextColor: Theme.inkOnAccent
+                            font.family: Theme.uiFamily
+                            font.pixelSize: Theme.typeCaption
+                            selectByMouse: true
+                            clip: true
+                            text: ""
+
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: qsTr("重命名 %1").arg(root.renameOriginalName)
+
+                            onTextEdited: root.renameDraftEdited(text)
+                            onAccepted: root.renameCommitRequested()
+                            onActiveFocusChanged: {
+                                if (!activeFocus && root.renamePath !== "")
+                                    root.renameCommitRequested()
+                            }
+
+                            Keys.onEscapePressed: root.renameCancelRequested()
+                            Keys.onReturnPressed: root.renameCommitRequested()
+                            Keys.onEnterPressed: root.renameCommitRequested()
+                        }
+                    }
+
+                    Rectangle {
+                        visible: root.renameError !== ""
+                        anchors.top: gridRenameWell.bottom
+                        anchors.topMargin: 2
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(gridRenameErrorText.implicitWidth + 10,
+                                        Math.max(parent.width, 160))
+                        height: gridRenameErrorText.implicitHeight + 4
+                        radius: Theme.radiusSm
+                        color: Theme.raised
+                        border.width: 1
+                        border.color: Theme.danger
+                        z: 12
+
+                        Text {
+                            id: gridRenameErrorText
+                            anchors.centerIn: parent
+                            width: Math.max(0, parent.width - 10)
+                            text: root.renameError
+                            color: Theme.danger
+                            font.pixelSize: Theme.typeMicro
+                            horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                    }
+                }
             }
 
             Text {
@@ -1013,8 +1166,11 @@ Item {
                         root.activate(cell.index)
                 }
                 onDoubleClicked: function (mouse) {
-                    if (mouse.button === Qt.LeftButton && !ExplorerPrefs.singleClickOpen)
+                    if (mouse.button === Qt.LeftButton && !ExplorerPrefs.singleClickOpen) {
+                        root.lastClickPath = ""
+                        root.lastClickTime = 0
                         root.activate(cell.index)
+                    }
                 }
             }
         }

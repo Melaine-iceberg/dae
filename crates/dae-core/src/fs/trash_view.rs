@@ -226,6 +226,75 @@ mod browse {
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
     }
 
+    /// Restores selected trash entries into an explicit target directory,
+    /// avoiding overwrites with the standard duplicate-name suffix.
+    pub async fn restore_trash_entries_to(
+        ids: Vec<String>,
+        destination_dir: String,
+        operation_id: String,
+        host: std::sync::Arc<dyn crate::host::Host>,
+    ) -> Result<u64, FileSystemError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+
+        let target_dir = std::path::PathBuf::from(&destination_dir);
+        if !target_dir.is_dir() {
+            return Err(FileSystemError::NotDirectory(
+                "fs.trash_destination_not_dir".into(),
+            ));
+        }
+
+        emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Move);
+
+        tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "windows")]
+            {
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Move,
+                );
+                let restored = super::recycle_bin::restore_to(&ids, &target_dir, &progress)?;
+                if restored == 0 {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
+                progress.finish();
+                Ok(restored)
+            }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                let selected = take_trash_items(&ids)?;
+                if selected.is_empty() {
+                    return Err(FileSystemError::InvalidInput(
+                        "fs.trash_entries_missing".into(),
+                    ));
+                }
+
+                let progress = FileOperationProgressReporter::new(
+                    std::sync::Arc::clone(&host),
+                    operation_id,
+                    FileOperationKind::Move,
+                );
+                progress.start(selected.len() as u64);
+
+                let mut restored = 0u64;
+                for item in selected {
+                    let destination = restore_payload_to_dir(&item, &target_dir)?;
+                    restored += 1;
+                    progress.advance(&destination);
+                }
+                progress.finish();
+                Ok(restored)
+            }
+        })
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+    }
+
     /// See `commands::delete_trash_entries` for the contract; this half is engine-free.
     pub async fn delete_trash_entries(
         ids: Vec<String>,
@@ -368,19 +437,19 @@ mod browse {
 
         let home = dirs::home_dir()
             .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_restore_no_home".into()))?;
-        restore_payload_to_home(&item, &home)
+        restore_payload_to_dir(&item, &home)
     }
 
-    /// Moves one freedesktop trash payload into `home`, under a name that does
-    /// not collide with what is already there, and drops its `.trashinfo`.
+    /// Moves one freedesktop trash payload into `directory`, under a name that
+    /// does not collide with what is already there, and drops its `.trashinfo`.
     ///
     /// A rename is the normal case (the same filesystem); `copy_entry_unreported`
-    /// covers a payload on a mount whose home is elsewhere, then the trash copy
-    /// is removed only after the copy succeeded.
+    /// covers a payload on a mount whose target is elsewhere, then the trash
+    /// copy is removed only after the copy succeeded.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn restore_payload_to_home(
+    fn restore_payload_to_dir(
         item: &trash::TrashItem,
-        home: &Path,
+        directory: &Path,
     ) -> Result<PathBuf, FileSystemError> {
         let info = PathBuf::from(&item.id);
         let stem = info
@@ -392,7 +461,7 @@ mod browse {
             .ok_or_else(|| FileSystemError::InvalidInput("fs.trash_entries_missing".into()))?
             .join("files")
             .join(stem);
-        let destination = unique_restore_path(home, &item.name.to_string_lossy())?;
+        let destination = unique_restore_path(directory, &item.name.to_string_lossy())?;
 
         if std::fs::rename(&payload, &destination).is_err() {
             crate::fs::local::copy_entry_unreported(&payload, &destination)?;
@@ -459,7 +528,7 @@ mod browse {
             std::fs::create_dir(&home).expect("home");
             let item = trashed_file(root.path(), "report.txt");
 
-            let restored = restore_payload_to_home(&item, &home).expect("restore");
+            let restored = restore_payload_to_dir(&item, &home).expect("restore");
 
             assert_eq!(restored, home.join("report.txt"));
             assert_eq!(
@@ -479,7 +548,7 @@ mod browse {
             std::fs::write(home.join("report.txt"), b"old").expect("existing");
             let item = trashed_file(root.path(), "report.txt");
 
-            let restored = restore_payload_to_home(&item, &home).expect("restore");
+            let restored = restore_payload_to_dir(&item, &home).expect("restore");
 
             assert_eq!(
                 restored,
@@ -487,6 +556,32 @@ mod browse {
             );
             assert_eq!(std::fs::read(home.join("report.txt")).expect("old"), b"old");
             assert_eq!(std::fs::read(&restored).expect("new"), b"payload");
+        }
+
+        #[test]
+        fn restore_to_custom_directory_and_rejects_non_dir() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let target = root.path().join("target");
+            std::fs::create_dir(&target).expect("target");
+            let item = trashed_file(root.path(), "custom.txt");
+            let restored = restore_payload_to_dir(&item, &target).expect("restore to custom");
+            assert_eq!(restored, target.join("custom.txt"));
+            assert_eq!(std::fs::read(&restored).expect("bytes"), b"payload");
+
+            let not_dir = root.path().join("plain-file");
+            std::fs::write(&not_dir, b"x").expect("plain file");
+            let host: std::sync::Arc<dyn crate::host::Host> =
+                std::sync::Arc::new(crate::host::testing::RecordingHost::default());
+            let runtime = tokio::runtime::Runtime::new().expect("rt");
+            let err = runtime
+                .block_on(restore_trash_entries_to(
+                    vec!["dummy".to_owned()],
+                    not_dir.to_string_lossy().into_owned(),
+                    "op-1".to_owned(),
+                    host,
+                ))
+                .expect_err("non-directory must fail");
+            assert!(matches!(err, FileSystemError::NotDirectory(_)));
         }
     }
 }
@@ -569,6 +664,64 @@ mod macos_view {
                     ));
                 };
                 macos_trash::restore(&entry.path, &destination)?;
+                restored += 1;
+                progress.advance(&destination);
+            }
+            progress.finish();
+            Ok(restored)
+        })
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+    }
+
+    /// Restores selected macOS trash entries into an explicit target directory.
+    pub async fn restore_trash_entries_to(
+        ids: Vec<String>,
+        destination_dir: String,
+        operation_id: String,
+        host: std::sync::Arc<dyn crate::host::Host>,
+    ) -> Result<u64, FileSystemError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+
+        let target_dir = PathBuf::from(&destination_dir);
+        if !target_dir.is_dir() {
+            return Err(FileSystemError::NotDirectory(
+                "fs.trash_destination_not_dir".into(),
+            ));
+        }
+
+        emit_preparing(host.as_ref(), &operation_id, FileOperationKind::Move);
+
+        tokio::task::spawn_blocking(move || {
+            let selected = take_trash_entries(&ids)?;
+            if selected.is_empty() {
+                return Err(FileSystemError::InvalidInput(
+                    "fs.trash_entries_missing".into(),
+                ));
+            }
+
+            let progress = FileOperationProgressReporter::new(
+                std::sync::Arc::clone(&host),
+                operation_id,
+                FileOperationKind::Move,
+            );
+            progress.start(selected.len() as u64);
+
+            let mut restored = 0u64;
+            for entry in selected {
+                let mut destination = target_dir.join(&entry.name);
+                let mut attempt = 0u32;
+                while destination.try_exists()? {
+                    destination = target_dir
+                        .join(crate::fs::transfer::duplicate_name(&entry.name, attempt));
+                    attempt += 1;
+                }
+                if std::fs::rename(&entry.path, &destination).is_err() {
+                    crate::fs::local::copy_entry_unreported(&entry.path, &destination)?;
+                    macos_trash::purge(&entry.path)?;
+                }
                 restored += 1;
                 progress.advance(&destination);
             }

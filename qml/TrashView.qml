@@ -47,6 +47,7 @@ Item {
         && root.model.count > 0 && root.selectionCount === root.model.count
 
     signal restoreRequested(var ids)
+    signal restoreToRequested(var ids)
     signal purgeRequested(var ids)
     signal emptyRequested()
     signal contextRequested(string id, string originalParent, real x, real y)
@@ -156,8 +157,25 @@ Item {
         root.anchorIndex = index
     }
 
+    function clearFilter(): void {
+        trashFilterInput.text = ""
+        if (root.model !== null)
+            root.model.setFilterText("")
+    }
+
+    function sortIndicator(key: string): string {
+        if (root.model === null || root.model.sortKey !== key)
+            return ""
+        return root.model.sortOrder === "asc" ? " ▲" : " ▼"
+    }
+
     function handleKey(event: var): bool {
         const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+        if ((ctrl && event.key === Qt.Key_F) || (event.text === "/" && !ctrl)) {
+            trashFilterInput.forceActiveFocus()
+            trashFilterInput.selectAll()
+            return true
+        }
         if (event.key === Qt.Key_Delete) {
             const ids = root.targetIds()
             if (ids.length > 0)
@@ -207,13 +225,150 @@ Item {
         color: root.contentColor
     }
 
+    // Filter strip above the sortable column headers.
+    Rectangle {
+        id: filterStrip
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 40
+        color: root.headerColor
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Theme.ruleWidth(root.dpr)
+            color: root.hairline
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 8
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 360
+                Layout.preferredHeight: Theme.controlSm
+                radius: Theme.radiusSm
+                color: Theme.field
+                border.width: trashFilterInput.activeFocus ? 1.5 : 1
+                border.color: trashFilterInput.activeFocus ? Theme.accent : Theme.hairline
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 6
+                    spacing: 6
+
+                    Glyph {
+                        Layout.preferredWidth: 14
+                        Layout.preferredHeight: 14
+                        kind: "search"
+                        dpr: root.dpr
+                        tint: Theme.inkTertiary
+                    }
+
+                    TextInput {
+                        id: trashFilterInput
+                        Layout.fillWidth: true
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.ink
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.inkOnAccent
+                        font.family: Theme.uiFamily
+                        font.pixelSize: Theme.typeCaption
+                        selectByMouse: true
+                        clip: true
+
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: qsTr("过滤回收站项目")
+
+                        onTextEdited: {
+                            if (root.model !== null)
+                                root.model.setFilterText(text)
+                        }
+
+                        Keys.onEscapePressed: {
+                            if (text !== "")
+                                root.clearFilter()
+                            else
+                                list.forceActiveFocus()
+                        }
+
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            visible: trashFilterInput.text === ""
+                            text: qsTr("过滤回收站项目…")
+                            color: Theme.inkTertiary
+                            font.family: Theme.uiFamily
+                            font.pixelSize: Theme.typeCaption
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                        radius: 9
+                        visible: trashFilterInput.text !== ""
+                        color: clearFilterMouse.containsMouse ? Theme.hover : "transparent"
+
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("清除过滤")
+                        Accessible.onPressAction: {
+                            root.clearFilter()
+                            trashFilterInput.forceActiveFocus()
+                        }
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            width: 10
+                            height: 10
+                            kind: "close"
+                            dpr: root.dpr
+                            tint: Theme.inkSecondary
+                        }
+
+                        MouseArea {
+                            id: clearFilterMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.clearFilter()
+                                trashFilterInput.forceActiveFocus()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Text {
+                visible: root.model !== null && root.model.loaded && root.model.totalCount > 0
+                text: root.model !== null && root.model.filterText.trim() !== ""
+                    ? qsTr("%1 / %2 项").arg(root.model.count).arg(root.model.totalCount)
+                    : qsTr("%1 项").arg(root.model !== null ? root.model.totalCount : 0)
+                color: Theme.inkTertiary
+                font.pixelSize: Theme.typeMicro
+                font.features: { "tnum": 1 }
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
     // Column labels outside the scroller, like the file list. The Empty Trash
     // action lives once in the toolbar so the bin does not stack two controls.
     Item {
         id: columnHeader
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
+        anchors.top: filterStrip.bottom
         height: Theme.rowCompact
 
         Rectangle {
@@ -279,41 +434,117 @@ Item {
                 }
             }
 
-            Text {
+            Item {
                 Layout.fillWidth: true
-                text: qsTr("名称")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-                font.weight: Font.Medium
-                elide: Text.ElideRight
+                Layout.fillHeight: true
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("按名称排序")
+                Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("name")
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("名称") + root.sortIndicator("name")
+                    color: root.model !== null && root.model.sortKey === "name"
+                        ? Theme.ink : Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.model !== null) root.model.toggleSort("name")
+                }
             }
 
-            Text {
+            Item {
                 Layout.preferredWidth: 180
+                Layout.fillHeight: true
                 visible: !root.compactColumns
-                text: qsTr("原位置")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-                font.weight: Font.Medium
-                elide: Text.ElideRight
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("按原位置排序")
+                Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("location")
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("原位置") + root.sortIndicator("location")
+                    color: root.model !== null && root.model.sortKey === "location"
+                        ? Theme.ink : Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.model !== null) root.model.toggleSort("location")
+                }
             }
 
-            Text {
+            Item {
                 Layout.preferredWidth: 76
-                horizontalAlignment: Text.AlignRight
-                text: qsTr("大小")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-                font.weight: Font.Medium
+                Layout.fillHeight: true
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("按大小排序")
+                Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("size")
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignRight
+                    text: qsTr("大小") + root.sortIndicator("size")
+                    color: root.model !== null && root.model.sortKey === "size"
+                        ? Theme.ink : Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Font.Medium
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.model !== null) root.model.toggleSort("size")
+                }
             }
 
-            Text {
+            Item {
                 Layout.preferredWidth: 150
-                horizontalAlignment: Text.AlignRight
-                text: qsTr("删除时间")
-                color: Theme.inkTertiary
-                font.pixelSize: Theme.typeMicro
-                font.weight: Font.Medium
+                Layout.fillHeight: true
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("按删除时间排序")
+                Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("deleted")
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignRight
+                    text: qsTr("删除时间") + root.sortIndicator("deleted")
+                    color: root.model !== null && root.model.sortKey === "deleted"
+                        ? Theme.ink : Theme.inkTertiary
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Font.Medium
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.model !== null) root.model.toggleSort("deleted")
+                }
             }
         }
     }
@@ -324,9 +555,42 @@ Item {
         anchors.top: columnHeader.bottom
         anchors.bottom: parent.bottom
         visible: root.model !== null && root.model.loaded
-                 && root.model.error === "" && root.model.count === 0
+                 && root.model.error === "" && root.model.totalCount === 0
         glyph: "trash"
         title: qsTr("回收站为空")
+    }
+
+    Column {
+        anchors.centerIn: parent
+        anchors.verticalCenterOffset: 40
+        spacing: 10
+        visible: root.model !== null && root.model.loaded
+                 && root.model.error === ""
+                 && root.model.totalCount > 0 && root.model.count === 0
+
+        Glyph {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 28
+            height: 28
+            kind: "search"
+            dpr: root.dpr
+            tint: Theme.inkSecondary
+        }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("没有匹配项")
+            color: Theme.ink
+            font.pixelSize: Theme.typeBody
+        }
+
+        M3Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            variant: "tonal"
+            size: "md"
+            label: qsTr("清除过滤")
+            onClicked: root.clearFilter()
+        }
     }
 
     MouseArea {
@@ -534,6 +798,8 @@ Item {
         onActionRequested: function (id) {
             if (id === "restore")
                 root.restoreRequested(root.selectedIdList())
+            else if (id === "restoreTo")
+                root.restoreToRequested(root.selectedIdList())
             else if (id === "purge")
                 root.purgeRequested(root.selectedIdList())
         }

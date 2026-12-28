@@ -897,13 +897,31 @@ pub async fn test_connection(input: SaveConnectionInput) -> Result<(), FileSyste
             ));
         }
 
+        let effective_password = input
+            .password
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                if !input.keep_existing_password {
+                    return None;
+                }
+                let lookup_id = input
+                    .previous_id
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| connections::session_key(input.protocol, &host, input.port));
+                connections::stored_password_for_id(&lookup_id)
+            });
+
         match input.protocol {
             Protocol::Smb => {
                 let backend = SmbBackend::connect_with(
                     &host,
                     input.port,
                     input.username.as_deref(),
-                    input.password.as_deref(),
+                    effective_password.as_deref(),
                 )?;
                 backend.share_names().map(|_| ())
             }
@@ -911,26 +929,27 @@ pub async fn test_connection(input: SaveConnectionInput) -> Result<(), FileSyste
                 &host,
                 input.port,
                 input.username.as_deref(),
-                input.password.as_deref(),
+                effective_password.as_deref(),
+                input.identity_file.as_deref(),
             ),
             Protocol::Ftp => super::ftp::test_backend(
                 &host,
                 input.port,
                 input.username.as_deref(),
-                input.password.as_deref(),
+                effective_password.as_deref(),
             ),
             Protocol::Ftps => super::ftp::test_backend_with_tls(
                 &host,
                 input.port,
                 input.username.as_deref(),
-                input.password.as_deref(),
+                effective_password.as_deref(),
                 super::ftp::TlsMode::Explicit,
             ),
             Protocol::WebDav => super::webdav::test_backend(
                 &host,
                 input.port,
                 input.username.as_deref(),
-                input.password.as_deref(),
+                effective_password.as_deref(),
             ),
         }
     })

@@ -465,6 +465,7 @@ pub struct ExplorerPrefs {
     typing_action: String,
     search_history: String,
     saved_searches: String,
+    recent_file_extensions: String,
     current_path: String,
 }
 
@@ -541,6 +542,11 @@ impl ExplorerPrefs {
                     .unwrap_or_else(|_| "[]".to_owned())
                     .as_str(),
             ),
+            recent_file_extensions: String::from(
+                serde_json::to_string(&prefs.recent_file_extensions)
+                    .unwrap_or_else(|_| "[]".to_owned())
+                    .as_str(),
+            ),
             current_path: String::default(),
         }
     }
@@ -600,6 +606,8 @@ impl ExplorerPrefs {
             typing_action: self.typing_action.clone(),
             search_history: serde_json::from_str(&self.search_history).unwrap_or_default(),
             saved_searches: serde_json::from_str(&self.saved_searches).unwrap_or_default(),
+            recent_file_extensions: serde_json::from_str(&self.recent_file_extensions)
+                .unwrap_or_default(),
         }
     }
 
@@ -721,6 +729,7 @@ impl ExplorerPrefs {
         set_adaptive_layout(bool) => adaptive_layout, adaptive_layout_changed;
         set_search_history(String) => search_history, search_history_changed;
         set_saved_searches(String) => saved_searches, saved_searches_changed;
+        set_recent_file_extensions(String) => recent_file_extensions, recent_file_extensions_changed;
         set_current_path(String) => current_path, current_path_changed;
         set_icon_style(String) => icon_style, icon_style_changed;
         set_row_thumbnails(bool) => row_thumbnails, row_thumbnails_changed;
@@ -811,6 +820,11 @@ impl ExplorerPrefs {
         "savedSearches",
         Member = saved_searches,
         Notify = saved_searches_changed
+    );
+    qproperty!(
+        "recentFileExtensions",
+        Member = recent_file_extensions,
+        Notify = recent_file_extensions_changed
     );
     qproperty!(
         "currentPath",
@@ -1018,6 +1032,8 @@ impl ExplorerPrefs {
     fn search_history_changed(&mut self);
     #[qsignal]
     fn saved_searches_changed(&mut self);
+    #[qsignal]
+    fn recent_file_extensions_changed(&mut self);
     #[qsignal]
     fn current_path_changed(&mut self);
     #[qsignal]
@@ -1679,6 +1695,22 @@ impl ExplorerPrefs {
         save(&self.stored());
     }
 
+    #[qslot]
+    fn record_file_extension(&mut self, file_name: String) {
+        let Some(ext) = normalize_extension(&file_name) else {
+            return;
+        };
+        let mut entries: Vec<String> =
+            serde_json::from_str(&self.recent_file_extensions).unwrap_or_default();
+        entries.retain(|entry| entry != &ext);
+        entries.insert(0, ext);
+        entries.truncate(dae_core::settings::RECENT_EXTENSIONS_LIMIT);
+        self.set_recent_file_extensions(
+            serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned()),
+        );
+        save(&self.stored());
+    }
+
     /// Stores `spec` (a `SavedSearch` as JSON) under `name`. A name that
     /// already exists replaces that entry instead of adding a second one
     /// with the same label. False when the name or the query is empty, or
@@ -2049,4 +2081,30 @@ mod tests {
         assert_eq!(invalid.new_tab_target, "current");
         assert_eq!(invalid.typing_action, "jump");
     }
+
+    #[test]
+    fn normalize_extension_accepts_valid_suffixes_and_rejects_noise() {
+        assert_eq!(normalize_extension("notes.MD").as_deref(), Some("md"));
+        assert_eq!(normalize_extension("archive.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(normalize_extension("script_1.py").as_deref(), Some("py"));
+        assert_eq!(normalize_extension(".gitignore"), None);
+        assert_eq!(normalize_extension("README"), None);
+        assert_eq!(normalize_extension("bad.a b"), None);
+        assert_eq!(normalize_extension("file.toolongextensionname"), None);
+    }
+}
+
+fn normalize_extension(file_name: &str) -> Option<String> {
+    let trimmed = file_name.trim();
+    let (stem, ext) = trimmed.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() || ext.len() > 16 {
+        return None;
+    }
+    if !ext
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
 }

@@ -31,6 +31,7 @@ Item {
     signal navigateRequested(string path)
     signal upRequested()
     signal createFolderRequested()
+    signal selectPatternRequested()
     signal renameRequested(string path, string name)
     signal rowContextRequested(string path, bool isDir, real x, real y)
     signal emptyContextRequested(real x, real y)
@@ -423,6 +424,7 @@ Item {
             Workspace.renameEntry(path, text)
         }
         onCreateFolderRequested: splitPane.createFolderRequested()
+        onSelectPatternRequested: splitPane.selectPatternRequested()
         onContextRequested: function (path, isDir, x, y) {
             splitPane.rowContextRequested(path, isDir, x, y)
         }

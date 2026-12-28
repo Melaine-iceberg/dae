@@ -44,6 +44,8 @@ pub struct StoredConnection {
     pub host: String,
     pub port: Option<u16>,
     pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
 }
 
 /// Input for creating or updating a connection. `id` is derived from
@@ -58,6 +60,12 @@ pub struct SaveConnectionInput {
     pub password: Option<String>,
     #[serde(default)]
     pub remember_password: bool,
+    #[serde(default)]
+    pub identity_file: Option<String>,
+    #[serde(default)]
+    pub previous_id: Option<String>,
+    #[serde(default)]
+    pub keep_existing_password: bool,
 }
 
 #[derive(Default)]
@@ -122,8 +130,23 @@ pub fn save_connection(input: SaveConnectionInput) -> Result<StoredConnection, F
     }
 
     let id = session_key(input.protocol, &host, input.port);
-    let password = input.password.clone();
+    let previous_id = input
+        .previous_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let supplied_password = input
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let remember_password = input.remember_password;
+    let identity_file = input
+        .identity_file
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     let connection = StoredConnection {
         id: id.clone(),
         protocol: input.protocol,
@@ -133,10 +156,28 @@ pub fn save_connection(input: SaveConnectionInput) -> Result<StoredConnection, F
             .username
             .map(|username| username.trim().to_owned())
             .filter(|username| !username.is_empty()),
+        identity_file,
+    };
+
+    let migrated_password = if let Some(ref old_id) = previous_id
+        && old_id != &id
+        && input.keep_existing_password
+        && supplied_password.is_none()
+    {
+        password_for(old_id)
+    } else {
+        None
     };
 
     {
         let mut registry = REGISTRY.lock().expect("connection registry poisoned");
+        if let Some(ref old_id) = previous_id
+            && old_id != &id
+        {
+            registry.saved.retain(|existing| existing.id != *old_id);
+            registry.memory_passwords.remove(old_id);
+            registry.sessions.remove(old_id);
+        }
         registry.saved.retain(|existing| existing.id != id);
         registry.saved.push(connection.clone());
         // Credentials may have changed; force a fresh session on next access.
@@ -144,8 +185,38 @@ pub fn save_connection(input: SaveConnectionInput) -> Result<StoredConnection, F
         persist_locked(&mut registry)?;
     }
 
-    apply_password_policy(&id, password.as_deref(), remember_password);
+    if let Some(ref old_id) = previous_id
+        && old_id != &id
+        && let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, old_id)
+    {
+        let _ = entry.delete_credential();
+    }
+
+    if let Some(password) = supplied_password {
+        apply_password_policy(&id, Some(&password), remember_password);
+    } else if let Some(password) = migrated_password {
+        apply_password_policy(&id, Some(&password), remember_password);
+    } else if !input.keep_existing_password {
+        apply_password_policy(&id, None, remember_password);
+    }
     Ok(connection)
+}
+
+/// Returns non-sensitive details of a saved connection plus whether a password
+/// is currently available in memory or the OS keychain.
+pub fn get_connection_details(id: &str) -> Option<(StoredConnection, bool)> {
+    let connection = {
+        let registry = REGISTRY.lock().expect("connection registry poisoned");
+        registry.saved.iter().find(|item| item.id == id).cloned()
+    }?;
+    let has_password = password_for(id).is_some();
+    Some((connection, has_password))
+}
+
+/// Looks up the stored password for `id`, if any (used when testing an edited
+/// connection with the password field left blank).
+pub fn stored_password_for_id(id: &str) -> Option<String> {
+    password_for(id)
 }
 
 /// See `commands::delete_connection` for the contract; this half is engine-free.
@@ -184,6 +255,27 @@ pub fn resolve_credentials(
 
     let password = password_for(&id);
     (username, password)
+}
+
+/// The credentials and optional identity file for an SFTP server.
+pub fn resolve_sftp_credentials(
+    host: &str,
+    port: Option<u16>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let id = session_key(Protocol::Sftp, host, port);
+
+    let (username, identity_file) = {
+        let registry = REGISTRY.lock().expect("connection registry poisoned");
+        registry
+            .saved
+            .iter()
+            .find(|existing| existing.id == id)
+            .map(|existing| (existing.username.clone(), existing.identity_file.clone()))
+            .unwrap_or((None, None))
+    };
+
+    let password = password_for(&id);
+    (username, password, identity_file)
 }
 
 /// Returns the cached live session for a server, if one is open.
@@ -310,6 +402,9 @@ mod tests {
             password: Some("session-only".into()),
             // Session memory instead of the OS keychain keeps the test hermetic.
             remember_password: false,
+            identity_file: None,
+            previous_id: None,
+            keep_existing_password: false,
         })
         .expect("save connection");
 
@@ -341,6 +436,9 @@ mod tests {
             username: Some("bob".into()),
             password: None,
             remember_password: false,
+            identity_file: None,
+            previous_id: None,
+            keep_existing_password: true,
         })
         .expect("update connection");
 
@@ -367,6 +465,9 @@ mod tests {
             username: Some("carol".into()),
             password: Some("tls-secret".into()),
             remember_password: false,
+            identity_file: None,
+            previous_id: None,
+            keep_existing_password: false,
         })
         .expect("save FTPS connection");
         assert_eq!(ftps.id, "ftps://ftps.local:2121");
@@ -381,6 +482,43 @@ mod tests {
         assert_eq!(listed, vec![ftps]);
 
         delete_connection("ftps://ftps.local:2121".into()).expect("delete FTPS connection");
+
+        // Editing an SFTP connection migrates its id and keeps the saved password.
+        let sftp = save_connection(SaveConnectionInput {
+            protocol: Protocol::Sftp,
+            host: "box-a.local".into(),
+            port: Some(22),
+            username: Some("dev".into()),
+            password: Some("sftp-secret".into()),
+            remember_password: false,
+            identity_file: Some("  ~/.ssh/id_work  ".into()),
+            previous_id: None,
+            keep_existing_password: false,
+        })
+        .expect("save SFTP");
+        assert_eq!(sftp.identity_file.as_deref(), Some("~/.ssh/id_work"));
+        let (details, has_pw) = get_connection_details(&sftp.id).expect("details");
+        assert_eq!(details.id, sftp.id);
+        assert!(has_pw);
+
+        let migrated = save_connection(SaveConnectionInput {
+            protocol: Protocol::Sftp,
+            host: "box-b.local".into(),
+            port: Some(2222),
+            username: Some("dev".into()),
+            password: None,
+            remember_password: false,
+            identity_file: Some("~/.ssh/id_work".into()),
+            previous_id: Some(sftp.id.clone()),
+            keep_existing_password: true,
+        })
+        .expect("migrate SFTP");
+        assert!(get_connection_details(&sftp.id).is_none());
+        let (u, p, id_file) = resolve_sftp_credentials("box-b.local", Some(2222));
+        assert_eq!(u.as_deref(), Some("dev"));
+        assert_eq!(p.as_deref(), Some("sftp-secret"));
+        assert_eq!(id_file.as_deref(), Some("~/.ssh/id_work"));
+        delete_connection(migrated.id).expect("delete migrated SFTP");
 
         fs::remove_dir_all(config_dir).expect("remove test directory");
     }

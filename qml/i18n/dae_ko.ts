@@ -633,6 +633,11 @@
         <source>没有匹配项</source>
         <translation>일치 항목 없음</translation>
     </message>
+    <message>
+        <location filename="../ColumnView.qml"/>
+        <source>重命名 %1</source>
+        <translation>%1 이름 바꾸기</translation>
+    </message>
 </context>
 <context>
     <name>CommandPalette</name>
@@ -1225,6 +1230,26 @@
         <source>缩小图标</source>
         <translation>아이콘 축소</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>按通配符选中…</source>
+        <translation>와일드카드로 선택…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>选中同扩展名</source>
+        <translation>같은 확장자 선택</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>仅选中文件</source>
+        <translation>파일만 선택</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>폴더만 선택</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1343,6 +1368,56 @@
         <location filename="../ConnectDialog.qml" line="210"/>
         <source>连接 SMB、SFTP、FTP、FTPS 或 WebDAV 服务器。</source>
         <translation>SMB, SFTP, FTP, FTPS 또는 WebDAV 서버에 연결합니다.</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>编辑网络存储</source>
+        <translation>네트워크 저장소 편집</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>从 ~/.ssh/config 填入</source>
+        <translation>~/.ssh/config에서 채우기</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>填入 SSH 主机 %1</source>
+        <translation>SSH 호스트 %1 채우기</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>检测到 ProxyJump：%1（当前直连客户端暂不支持跳板机）</source>
+        <translation>ProxyJump 감지됨: %1 (직접 연결은 아직 점프 호스트를 지원하지 않습니다)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>密码或密钥口令</source>
+        <translation>비밀번호 또는 키 암호 문구</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>留空则保留已保存密码</source>
+        <translation>비워 두면 저장된 비밀번호 유지</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>私钥文件（可选）</source>
+        <translation>개인 키 파일(선택)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>例如 ~/.ssh/id_ed25519</source>
+        <translation>예: ~/.ssh/id_ed25519</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>浏览…</source>
+        <translation>찾아보기…</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>保存</source>
+        <translation>저장</translation>
     </message>
 </context>
 <context>
@@ -1765,6 +1840,11 @@
         <location filename="../FileGrid.qml" line="326"/>
         <source>文件</source>
         <translation>파일</translation>
+    </message>
+    <message>
+        <location filename="../FileGrid.qml"/>
+        <source>重命名 %1</source>
+        <translation>%1 이름 바꾸기</translation>
     </message>
 </context>
 <context>
@@ -4620,6 +4700,11 @@
         <source>预设数据格式无效</source>
         <translation>프리셋 데이터 형식이 잘못되었습니다</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>所选还原目标不是文件夹</source>
+        <translation>선택한 복원 대상이 폴더가 아닙니다</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4859,6 +4944,11 @@
         <location filename="../NamePrompt.qml" line="143"/>
         <source>关闭</source>
         <translation>닫기</translation>
+    </message>
+    <message>
+        <location filename="../NamePrompt.qml"/>
+        <source>使用扩展名 %1</source>
+        <translation>확장자 %1 사용</translation>
     </message>
 </context>
 <context>
@@ -7943,6 +8033,26 @@
         <source>缩小图标</source>
         <translation>아이콘 축소</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>按通配符选中</source>
+        <translation>와일드카드로 선택</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>选中同扩展名</source>
+        <translation>같은 확장자 선택</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>仅选中文件</source>
+        <translation>파일만 선택</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>폴더만 선택</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -9787,6 +9897,113 @@
         <source>连接网络存储…</source>
         <translation>네트워크 저장소 연결…</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择 SSH 私钥文件</source>
+        <translation>SSH 개인 키 파일 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>确定</source>
+        <translation>확인</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>Markdown 文档</source>
+        <translation>Markdown 문서</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>纯文本文档</source>
+        <translation>일반 텍스트 문서</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>JSON 配置</source>
+        <translation>JSON 파일</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>PowerShell 脚本</source>
+        <translation>PowerShell 스크립트</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>Shell 脚本</source>
+        <translation>셸 스크립트</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>按通配符选中</source>
+        <translation>와일드카드로 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>例如 *.png; *.jpg 或 report*</source>
+        <translation>예: *.png; *.jpg 또는 report*</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选中</source>
+        <translation>선택</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../ShellWindow.qml"/>
+        <source>已选中 %n 项</source>
+        <translation>
+            <numerusform>%n개 항목 선택됨</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>内置起步模板</source>
+        <translation>기본 템플릿</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选中同扩展名</source>
+        <translation>같은 확장자 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择还原目标文件夹</source>
+        <translation>복원 대상 폴더 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>还原到…</source>
+        <translation>다른 위치로 복원…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择</source>
+        <translation>선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>反选</source>
+        <translation>선택 반전</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>按通配符选中…</source>
+        <translation>와일드카드로 선택…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>仅选中文件</source>
+        <translation>파일만 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>폴더만 선택</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>编辑连接…</source>
+        <translation>연결 편집…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -10662,6 +10879,56 @@
         <source>清空回收站…</source>
         <translation>휴지통 비우기…</translation>
     </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>过滤回收站项目</source>
+        <translation>휴지통 항목 필터</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>过滤回收站项目…</source>
+        <translation>휴지통 항목 필터…</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>清除过滤</source>
+        <translation>필터 지우기</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>%1 / %2 项</source>
+        <translation>%1 / %2개 항목</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>%1 项</source>
+        <translation>%1개 항목</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按名称排序</source>
+        <translation>이름순 정렬</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按原位置排序</source>
+        <translation>원래 위치순 정렬</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按大小排序</source>
+        <translation>크기순 정렬</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按删除时间排序</source>
+        <translation>삭제된 날짜순 정렬</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>没有匹配项</source>
+        <translation>일치하는 항목 없음</translation>
+    </message>
 </context>
 <context>
     <name>UpdateDialog</name>
@@ -11363,6 +11630,11 @@
     <message>
         <source>重命名</source>
         <translation>이름 바꾸기</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>还原到…</source>
+        <translation>다른 위치로 복원…</translation>
     </message>
 </context>
 <context>

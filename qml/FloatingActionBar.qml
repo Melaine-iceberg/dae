@@ -47,6 +47,8 @@ Item {
         ? [
             { id: "restore", label: qsTr("还原"), glyph: "undo", tier: 0,
               enabled: bar.count > 0 && !Workspace.busy, primary: true },
+            { id: "restoreTo", label: qsTr("还原到…"), glyph: "folder", tier: 0,
+              enabled: bar.count > 0 && !Workspace.busy },
             { id: "purge", label: qsTr("永久删除"), glyph: "trash", tier: 0,
               enabled: bar.count > 0 && !Workspace.busy, danger: true }
         ]

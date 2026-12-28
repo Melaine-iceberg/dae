@@ -166,13 +166,14 @@ impl SftpBackend {
     /// connection store; SFTP has no anonymous mode, so the username falls
     /// back to the local account name.
     pub fn connect(server: &Server) -> Result<Self, FileSystemError> {
-        let (stored_user, password) =
-            connections::resolve_credentials(Protocol::Sftp, &server.host, server.port);
+        let (stored_user, password, identity_file) =
+            connections::resolve_sftp_credentials(&server.host, server.port);
         Self::connect_with(
             &server.host,
             server.port,
             server.username.as_deref().or(stored_user.as_deref()),
             password.as_deref(),
+            identity_file.as_deref(),
         )
     }
 
@@ -181,6 +182,7 @@ impl SftpBackend {
         port: Option<u16>,
         username: Option<&str>,
         password: Option<&str>,
+        identity_file: Option<&str>,
     ) -> Result<Self, FileSystemError> {
         let port = port.unwrap_or(DEFAULT_PORT);
         let username = username
@@ -205,6 +207,7 @@ impl SftpBackend {
             port,
             &username,
             password.filter(|value| !value.is_empty()),
+            identity_file.map(str::trim).filter(|value| !value.is_empty()),
         ))?;
         sftp.set_timeout(SESSION_TIMEOUT_SECS);
 
@@ -251,6 +254,7 @@ async fn connect_session(
     port: u16,
     username: &str,
     password: Option<&str>,
+    identity_file: Option<&str>,
 ) -> Result<SftpSession, FileSystemError> {
     let config = Arc::new(russh::client::Config::default());
     let refusal = Arc::new(Mutex::new(None));
@@ -273,7 +277,7 @@ async fn connect_session(
             }
         })?;
 
-    authenticate_session(&mut session, username, password).await?;
+    authenticate_session(&mut session, username, password, identity_file).await?;
 
     let channel = session
         .channel_open_session()
@@ -291,19 +295,24 @@ async fn connect_session(
         .map_err(|error| FileSystemError::Io(format!("Could not start the SFTP session: {error}")))
 }
 
-/// Authenticates an SFTP session using password, SSH agent, and default
-/// `~/.ssh` private keys.
+/// Authenticates an SFTP session using an optional explicit identity file,
+/// password, SSH agent, and default `~/.ssh` private keys.
 ///
-/// When the user supplied a password, password auth runs first; if the server
-/// refuses it (for example, `PasswordAuthentication no`), we still try the
-/// agent and local keys (using the supplied password as a key passphrase if
-/// needed). Without a password, agent and unencrypted local keys run before an
-/// empty-password fallback.
+/// When an explicit `identity_file` is supplied, it is attempted first (trying
+/// an empty passphrase, then the supplied `password` as a passphrase). If no
+/// key succeeds, password auth, SSH agent, and default keys follow in order.
 async fn authenticate_session(
     session: &mut russh::client::Handle<KnownHostsHandler>,
     username: &str,
     password: Option<&str>,
+    identity_file: Option<&str>,
 ) -> Result<(), FileSystemError> {
+    if let Some(key_path) = identity_file
+        && try_identity_file(session, username, key_path, password).await
+    {
+        return Ok(());
+    }
+
     if let Some(password) = password {
         let authenticated = session
             .authenticate_password(username, password)
@@ -335,6 +344,160 @@ async fn authenticate_session(
     Err(FileSystemError::PermissionDenied(
         "The server rejected the account or password. Check the credentials or SSH key/agent configuration.".into(),
     ))
+}
+
+fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    if let Some(home) = home {
+        if trimmed == "~" {
+            return home.to_path_buf();
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+            return home.join(rest);
+        }
+    }
+    std::path::PathBuf::from(trimmed)
+}
+
+async fn try_identity_file(
+    session: &mut russh::client::Handle<KnownHostsHandler>,
+    username: &str,
+    key_path: &str,
+    passphrase: Option<&str>,
+) -> bool {
+    let path = expand_tilde_path(key_path, dirs::home_dir().as_deref());
+    if !path.is_file() {
+        return false;
+    }
+    let key = match russh::keys::load_secret_key(&path, None) {
+        Ok(key) => key,
+        Err(_) => {
+            let Some(pass) = passphrase else {
+                return false;
+            };
+            match russh::keys::load_secret_key(&path, Some(pass)) {
+                Ok(key) => key,
+                Err(_) => return false,
+            }
+        }
+    };
+    let mut rsa_hash = None;
+    let hash_alg =
+        negotiated_rsa_hash(session, &mut rsa_hash, key.public_key().algorithm()).await;
+    let with_hash = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+    matches!(
+        session.authenticate_publickey(username, with_hash).await,
+        Ok(result) if result.success()
+    )
+}
+
+/// One concrete host entry parsed from `~/.ssh/config`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHost {
+    pub alias: String,
+    pub host_name: String,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub identity_file: Option<String>,
+    pub proxy_jump: Option<String>,
+}
+
+/// Reads concrete `Host` entries from the user's `~/.ssh/config`.
+pub fn list_ssh_config_hosts() -> Vec<SshConfigHost> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let Ok(content) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
+        return Vec::new();
+    };
+    parse_ssh_config(&content, Some(&home))
+}
+
+/// Pure parser for OpenSSH client config files. Wildcard/negated `Host` blocks
+/// are skipped; leading `~` in `IdentityFile` is expanded when `home` is known.
+pub fn parse_ssh_config(content: &str, home: Option<&std::path::Path>) -> Vec<SshConfigHost> {
+    #[derive(Default)]
+    struct Block {
+        aliases: Vec<String>,
+        host_name: Option<String>,
+        port: Option<u16>,
+        user: Option<String>,
+        identity_file: Option<String>,
+        proxy_jump: Option<String>,
+    }
+
+    fn flush(block: Option<Block>, out: &mut Vec<SshConfigHost>) {
+        let Some(block) = block else {
+            return;
+        };
+        for alias in block.aliases {
+            if alias.is_empty() || alias.contains('*') || alias.contains('?') || alias.starts_with('!') {
+                continue;
+            }
+            out.push(SshConfigHost {
+                host_name: block.host_name.clone().unwrap_or_else(|| alias.clone()),
+                alias,
+                port: block.port,
+                user: block.user.clone(),
+                identity_file: block.identity_file.clone(),
+                proxy_jump: block.proxy_jump.clone(),
+            });
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut current: Option<Block> = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line
+            .split_once(|c: char| c.is_whitespace() || c == '=')
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().trim_start_matches('=').trim()))
+        else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if key == "host" {
+            flush(current.take(), &mut out);
+            current = Some(Block {
+                aliases: value.split_whitespace().map(str::to_owned).collect(),
+                ..Block::default()
+            });
+            continue;
+        }
+        if key == "match" {
+            flush(current.take(), &mut out);
+            continue;
+        }
+        let Some(block) = current.as_mut() else {
+            continue;
+        };
+        match key.as_str() {
+            "hostname" => block.host_name = Some(value.to_owned()),
+            "port" => block.port = value.parse::<u16>().ok(),
+            "user" => block.user = Some(value.to_owned()),
+            "identityfile" => {
+                if block.identity_file.is_none() {
+                    let expanded = expand_tilde_path(value, home);
+                    block.identity_file = Some(expanded.to_string_lossy().into_owned());
+                }
+            }
+            "proxyjump" => {
+                if !value.eq_ignore_ascii_case("none") {
+                    block.proxy_jump = Some(value.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(current.take(), &mut out);
+    out
 }
 
 async fn negotiated_rsa_hash(
@@ -465,8 +628,9 @@ pub fn test_backend(
     port: Option<u16>,
     username: Option<&str>,
     password: Option<&str>,
+    identity_file: Option<&str>,
 ) -> Result<(), FileSystemError> {
-    let backend = SftpBackend::connect_with(host, port, username, password)?;
+    let backend = SftpBackend::connect_with(host, port, username, password, identity_file)?;
     backend
         .runtime
         .block_on(backend.sftp.canonicalize("/"))
@@ -1192,5 +1356,47 @@ mod sftp_tests {
                 .iter()
                 .all(|path| path.parent() == Some(&home.join(".ssh")))
         );
+    }
+
+    #[test]
+    fn parses_ssh_config_hosts_and_skips_wildcards() {
+        let cfg = r#"
+# Global defaults
+Host *
+    ServerAliveInterval 60
+
+Host prod web-1
+    HostName 203.0.113.10
+    Port 2222
+    User deploy
+    IdentityFile ~/.ssh/id_prod
+    ProxyJump bastion.example.com
+
+Host staging
+    User alice
+    ProxyJump none
+
+Host !blocked
+    HostName 10.0.0.1
+
+Match host foo
+    User ignored
+"#;
+        let home = std::path::Path::new("/home/alice");
+        let hosts = parse_ssh_config(cfg, Some(home));
+        assert_eq!(hosts.len(), 3);
+        assert_eq!(hosts[0].alias, "prod");
+        assert_eq!(hosts[0].host_name, "203.0.113.10");
+        assert_eq!(hosts[0].port, Some(2222));
+        assert_eq!(hosts[0].user.as_deref(), Some("deploy"));
+        assert_eq!(
+            hosts[0].identity_file.as_deref(),
+            Some(home.join(".ssh/id_prod").to_string_lossy().as_ref())
+        );
+        assert_eq!(hosts[0].proxy_jump.as_deref(), Some("bastion.example.com"));
+        assert_eq!(hosts[1].alias, "web-1");
+        assert_eq!(hosts[2].alias, "staging");
+        assert_eq!(hosts[2].host_name, "staging");
+        assert_eq!(hosts[2].proxy_jump, None);
     }
 }

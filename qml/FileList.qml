@@ -784,6 +784,7 @@ Item {
         root.parkedIndex = list.currentIndex
     }
     onViewModeChanged: {
+        root.cancelRename()
         if (viewMode === "grid") {
             root.gridUsed = true
             root.gridPrewarm = false
@@ -876,6 +877,7 @@ Item {
     /// undo stack, the toast and the reload are the window's.
     signal renameSubmitted(string path, string text)
     signal createFolderRequested()
+    signal selectPatternRequested()
     /// The empty search state's "clear search" action. The query and the field
     /// belong to the shell, so the view only asks.
     signal clearSearchRequested()
@@ -1059,6 +1061,7 @@ Item {
                 root.gridPrewarm = false
         }
         function onPathChanged() {
+            root.cancelRename()
             if (!root.gridUsed && root.gridPrewarm)
                 root.gridPrewarm = false
         }
@@ -1446,6 +1449,42 @@ Item {
         if (model === null || model === undefined)
             return 0
         const count = model.selectFamily(id)
+        root.selectionChanged()
+        return count
+    }
+
+    function selectByPattern(pattern: string): int {
+        const model = root.activeModel()
+        if (model === null || model === undefined)
+            return 0
+        const count = model.selectByPattern(pattern)
+        root.selectionChanged()
+        return count
+    }
+
+    function selectSameExtension(path: string): int {
+        const model = root.activeModel()
+        if (model === null || model === undefined)
+            return 0
+        const count = model.selectSameExtension(path)
+        root.selectionChanged()
+        return count
+    }
+
+    function selectFilesOnly(): int {
+        const model = root.activeModel()
+        if (model === null || model === undefined)
+            return 0
+        const count = model.selectFilesOnly()
+        root.selectionChanged()
+        return count
+    }
+
+    function selectDirsOnly(): int {
+        const model = root.activeModel()
+        if (model === null || model === undefined)
+            return 0
+        const count = model.selectDirsOnly()
         root.selectionChanged()
         return count
     }
@@ -1928,7 +1967,9 @@ Item {
     /// `indexOfPath` is one call into the model, which already holds every
     /// row, so this never touches the disk and works while a listing streams.
     function nameTaken(path: string, name: string): bool {
-        if (root.model === null || name === "")
+        const lookupModel = root.viewMode === "column" && columnView !== null
+            ? columnView.modelForPath(path) : root.model
+        if (lookupModel === null || name === "")
             return false
         const directory = root.parentPath(path)
         if (directory === "")
@@ -1936,7 +1977,7 @@ Item {
         const candidate = root.joinName(directory, name)
         if (candidate === path)
             return false
-        return root.model.indexOfPath(candidate) >= 0
+        return lookupModel.indexOfPath(candidate) >= 0
     }
 
     /// Validates the draft and publishes the hint under the field. Windows
@@ -1964,24 +2005,53 @@ Item {
         return true
     }
 
-    /// Starts an in-row rename. Returns false when this surface has no row to
-    /// edit (grid, column, a search result, a remote listing), which is when
-    /// the caller falls back to the modal prompt.
+    /// Starts an inline rename in list, grid or column view. Returns false
+    /// when this surface has no editable row (a search result or read-only
+    /// remote listing), which is when the caller falls back to the modal prompt.
     function beginRename(path: string): bool {
-        if (path === "" || root.model === null || root.searchModel !== null
-                || root.viewMode !== "list" || (root.remote && !root.writableArchive))
+        if (path === "" || root.searchModel !== null)
             return false
-        const index = root.model.indexOfPath(path)
-        if (index < 0)
-            return false
-        root.takeFocus()
-        list.currentIndex = index
-        list.positionViewAtIndex(index, ListView.Contain)
-        root.model.selectOnly(index)
-        if (root.tab !== null)
-            root.tab.selectionAnchor = path
-        root.selectionChanged()
-        const isDir = root.model.isDirectoryAt(index)
+        let isDir = false
+        if (root.viewMode === "column") {
+            if (columnView === null)
+                return false
+            const pane = columnView.paneForPath(path)
+            if (pane === null)
+                return false
+            const listing = pane.listing
+            if (listing.remote && !Workspace.isWritableArchive(listing.path))
+                return false
+            const colIndex = listing.indexOfPath(path)
+            if (colIndex < 0)
+                return false
+            if (!columnView.prepareInlineRename(path))
+                return false
+            isDir = listing.isDirectoryAt(colIndex)
+        } else if (root.viewMode === "grid") {
+            if (root.model === null || (root.remote && !root.writableArchive)
+                    || gridView === null)
+                return false
+            const gridIndex = root.model.indexOfPath(path)
+            if (gridIndex < 0)
+                return false
+            if (!gridView.prepareInlineRename(gridIndex))
+                return false
+            isDir = root.model.isDirectoryAt(gridIndex)
+        } else {
+            if (root.model === null || (root.remote && !root.writableArchive))
+                return false
+            const index = root.model.indexOfPath(path)
+            if (index < 0)
+                return false
+            root.takeFocus()
+            list.currentIndex = index
+            list.positionViewAtIndex(index, ListView.Contain)
+            root.model.selectOnly(index)
+            if (root.tab !== null)
+                root.tab.selectionAnchor = path
+            root.selectionChanged()
+            isDir = root.model.isDirectoryAt(index)
+        }
         const name = path.split(/[\\/]/).pop()
         const dot = name.lastIndexOf(".")
         root.renameError = ""
@@ -2060,6 +2130,22 @@ Item {
         }
         if (root.matches("explorer.selectAll", event)) {
             root.selectAll()
+            return true
+        }
+        if (root.matches("explorer.selectPattern", event)) {
+            root.selectPatternRequested()
+            return true
+        }
+        if (root.matches("explorer.selectSameExtension", event)) {
+            root.selectSameExtension(root.currentPath())
+            return true
+        }
+        if (root.matches("explorer.selectFilesOnly", event)) {
+            root.selectFilesOnly()
+            return true
+        }
+        if (root.matches("explorer.selectDirsOnly", event)) {
+            root.selectDirsOnly()
             return true
         }
         if (root.matches("explorer.copy", event)) {
@@ -4012,6 +4098,11 @@ Item {
                     dropTargetPath: root.dropTargetPath
                     dropBlockedIndex: root.dropBlockedRow
                     keyHandler: root.handleKey
+                    renamePath: root.renamePath
+                    renameOriginalName: root.renameOriginalName
+                    renameExtension: root.renameExtension
+                    renameIsDir: root.renameIsDir
+                    renameError: root.renameError
 
                     onActivateRequested: function (path, isDir) {
                         root.activatePath(path, isDir)
@@ -4026,6 +4117,15 @@ Item {
                     onDragOutRequested: function (paths, mode) {
                         root.startDrag(paths, mode)
                     }
+                    onInlineRenameRequested: function (path) {
+                        root.requestRename(path)
+                    }
+                    onRenameDraftEdited: function (text) {
+                        root.renameDraft = text
+                        root.checkRename(text)
+                    }
+                    onRenameCommitRequested: root.commitRename()
+                    onRenameCancelRequested: root.cancelRename()
                 }
             }
         }
@@ -4042,6 +4142,11 @@ Item {
                     dpr: root.dpr
                     floatingBarActive: root.selectionCount > 0
                     keyHandler: root.handleKey
+                    renamePath: root.renamePath
+                    renameOriginalName: root.renameOriginalName
+                    renameExtension: root.renameExtension
+                    renameIsDir: root.renameIsDir
+                    renameError: root.renameError
 
                     onActivateRequested: function (path, isDir) {
                         root.activatePath(path, isDir)
@@ -4057,6 +4162,15 @@ Item {
                     onDragOutRequested: function (paths, mode) {
                         root.startDrag(paths, mode)
                     }
+                    onInlineRenameRequested: function (path) {
+                        root.requestRename(path)
+                    }
+                    onRenameDraftEdited: function (text) {
+                        root.renameDraft = text
+                        root.checkRename(text)
+                    }
+                    onRenameCommitRequested: root.commitRename()
+                    onRenameCancelRequested: root.cancelRename()
                 }
             }
         }

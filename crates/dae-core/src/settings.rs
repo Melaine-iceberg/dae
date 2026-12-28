@@ -91,6 +91,8 @@ pub struct AppSettings {
 
 /// Queries kept in the search field's history.
 pub const SEARCH_HISTORY_LIMIT: usize = 20;
+/// Recent extensions kept for the New File dialog quick chips.
+pub const RECENT_EXTENSIONS_LIMIT: usize = 8;
 /// Named searches kept on disk.
 pub const SAVED_SEARCH_LIMIT: usize = 40;
 /// Column ids the list view knows.
@@ -191,6 +193,7 @@ pub struct ExplorerSettings {
     pub typing_action: String,
     pub search_history: Vec<String>,
     pub saved_searches: Vec<SavedSearch>,
+    pub recent_file_extensions: Vec<String>,
     pub vulkan_rhi: bool,
     pub lazy_metadata: bool,
     pub gpu_row_layer: bool,
@@ -249,6 +252,7 @@ impl Default for ExplorerSettings {
             typing_action: "jump".to_owned(),
             search_history: Vec::new(),
             saved_searches: Vec::new(),
+            recent_file_extensions: Vec::new(),
             vulkan_rhi: false,
             lazy_metadata: false,
             gpu_row_layer: false,
@@ -512,7 +516,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
     } else {
         ("Alt+Left", "Alt+Right")
     };
-    let entries: [(&str, &str); 64] = [
+    let entries: [(&str, &str); 68] = [
         // Global (App.tsx)
         ("app.commandBar", "Mod+K"),
         ("app.pathJump", "Mod+L"),
@@ -599,6 +603,10 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         ("explorer.toggleTreeInList", ""),
         ("explorer.toggleTabLock", ""),
         ("explorer.manageWorkspaces", ""),
+        ("explorer.selectPattern", ""),
+        ("explorer.selectSameExtension", ""),
+        ("explorer.selectFilesOnly", ""),
+        ("explorer.selectDirsOnly", ""),
     ];
     entries
         .into_iter()
@@ -887,6 +895,7 @@ fn normalize_explorer(mut explorer: ExplorerSettings) -> ExplorerSettings {
     explorer.toolbar_extras = sanitize_toolbar_extras(&explorer.toolbar_extras);
     explorer.background_dim = explorer.background_dim.clamp(0, 90);
     explorer.search_history.truncate(SEARCH_HISTORY_LIMIT);
+    explorer.recent_file_extensions.truncate(RECENT_EXTENSIONS_LIMIT);
     explorer
         .saved_searches
         .retain(|entry| !entry.query.trim().is_empty() && !entry.name.trim().is_empty());
@@ -999,6 +1008,10 @@ mod tests {
             "explorer.toggleTreeInList",
             "explorer.toggleTabLock",
             "explorer.manageWorkspaces",
+            "explorer.selectPattern",
+            "explorer.selectSameExtension",
+            "explorer.selectFilesOnly",
+            "explorer.selectDirsOnly",
         ];
         assert_eq!(ids.len(), expected.len(), "shortcut count drifted");
         for id in expected {

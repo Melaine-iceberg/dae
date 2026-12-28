@@ -654,6 +654,7 @@ mod tests {
             host: "nas.local".into(),
             port: Some(2222),
             username: Some("alice".into()),
+            identity_file: None,
         });
 
         assert_eq!(row.section, SECTION_NETWORK);
@@ -672,6 +673,7 @@ mod tests {
             host: "nas.local".into(),
             port: Some(2121),
             username: Some("alice".into()),
+            identity_file: None,
         });
 
         assert_eq!(row.path, "ftps://nas.local:2121");

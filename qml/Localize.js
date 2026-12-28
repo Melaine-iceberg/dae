@@ -302,6 +302,7 @@ function line(value) {
     case "Use the system dialog to change the default app": return qsTr("请在系统对话框中更改默认应用")
     case "The selected items are no longer in Trash": return qsTr("所选项目已不在回收站中")
     case "The item's original location could not be determined": return qsTr("无法确定项目的原始位置")
+    case "The selected restore destination is not a folder": return qsTr("所选还原目标不是文件夹")
     case "Archive browsing is only available for local archives": return qsTr("浏览压缩包仅适用于本地压缩包")
     case "This archive is encrypted. Extract it with the password to browse its files": return qsTr("此压缩包已加密，请先输入密码解压再浏览")
     case "This archive format cannot be browsed. Use Extract instead": return qsTr("此压缩包格式不支持浏览，请使用解压")

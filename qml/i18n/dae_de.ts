@@ -633,6 +633,11 @@
         <source>没有匹配项</source>
         <translation>Keine Treffer</translation>
     </message>
+    <message>
+        <location filename="../ColumnView.qml"/>
+        <source>重命名 %1</source>
+        <translation>%1 umbenennen</translation>
+    </message>
 </context>
 <context>
     <name>CommandPalette</name>
@@ -1226,6 +1231,26 @@
         <source>缩小图标</source>
         <translation>Symbole verkleinern</translation>
     </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>按通配符选中…</source>
+        <translation>Nach Platzhalter auswählen…</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>选中同扩展名</source>
+        <translation>Gleiche Erweiterung auswählen</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>仅选中文件</source>
+        <translation>Nur Dateien auswählen</translation>
+    </message>
+    <message>
+        <location filename="../CommandPalette.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>Nur Ordner auswählen</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -1344,6 +1369,56 @@
         <location filename="../ConnectDialog.qml" line="210"/>
         <source>连接 SMB、SFTP、FTP、FTPS 或 WebDAV 服务器。</source>
         <translation>Mit einem SMB-, SFTP-, FTP-, FTPS- oder WebDAV-Server verbinden.</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>编辑网络存储</source>
+        <translation>Netzwerkspeicher bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>从 ~/.ssh/config 填入</source>
+        <translation>Aus ~/.ssh/config ausfüllen</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>填入 SSH 主机 %1</source>
+        <translation>SSH-Host %1 übernehmen</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>检测到 ProxyJump：%1（当前直连客户端暂不支持跳板机）</source>
+        <translation>ProxyJump erkannt: %1 (Direktverbindungen unterstützen noch keine Jump-Hosts)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>密码或密钥口令</source>
+        <translation>Passwort oder Schlüssel-Passphrase</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>留空则保留已保存密码</source>
+        <translation>Leer lassen, um gespeichertes Passwort zu behalten</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>私钥文件（可选）</source>
+        <translation>Privatschlüsseldatei (optional)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>例如 ~/.ssh/id_ed25519</source>
+        <translation>z. B. ~/.ssh/id_ed25519</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>浏览…</source>
+        <translation>Durchsuchen…</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>保存</source>
+        <translation>Speichern</translation>
     </message>
 </context>
 <context>
@@ -1768,6 +1843,11 @@
         <location filename="../FileGrid.qml" line="326"/>
         <source>文件</source>
         <translation>Dateien</translation>
+    </message>
+    <message>
+        <location filename="../FileGrid.qml"/>
+        <source>重命名 %1</source>
+        <translation>%1 umbenennen</translation>
     </message>
 </context>
 <context>
@@ -4628,6 +4708,11 @@
         <source>预设数据格式无效</source>
         <translation>Ungültiges Vorlagendatenformat</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>所选还原目标不是文件夹</source>
+        <translation>Das gewählte Wiederherstellungsziel ist kein Ordner</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4867,6 +4952,11 @@
         <location filename="../NamePrompt.qml" line="143"/>
         <source>关闭</source>
         <translation>Schließen</translation>
+    </message>
+    <message>
+        <location filename="../NamePrompt.qml"/>
+        <source>使用扩展名 %1</source>
+        <translation>Erweiterung %1 verwenden</translation>
     </message>
 </context>
 <context>
@@ -7955,6 +8045,26 @@
         <source>缩小图标</source>
         <translation>Symbole verkleinern</translation>
     </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>按通配符选中</source>
+        <translation>Nach Platzhalter auswählen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>选中同扩展名</source>
+        <translation>Gleiche Erweiterung auswählen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>仅选中文件</source>
+        <translation>Nur Dateien auswählen</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>Nur Ordner auswählen</translation>
+    </message>
 </context>
 <context>
     <name>ShelfPanel</name>
@@ -9812,6 +9922,114 @@
         <source>连接网络存储…</source>
         <translation>Mit Netzwerkspeicher verbinden…</translation>
     </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择 SSH 私钥文件</source>
+        <translation>SSH-Privatschlüssel auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>Markdown 文档</source>
+        <translation>Markdown-Dokument</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>纯文本文档</source>
+        <translation>Textdokument</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>JSON 配置</source>
+        <translation>JSON-Datei</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>PowerShell 脚本</source>
+        <translation>PowerShell-Skript</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>Shell 脚本</source>
+        <translation>Shell-Skript</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>按通配符选中</source>
+        <translation>Nach Platzhalter auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>例如 *.png; *.jpg 或 report*</source>
+        <translation>z. B. *.png; *.jpg oder report*</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选中</source>
+        <translation>Auswählen</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../ShellWindow.qml"/>
+        <source>已选中 %n 项</source>
+        <translation>
+            <numerusform>%n Element ausgewählt</numerusform>
+            <numerusform>%n Elemente ausgewählt</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>内置起步模板</source>
+        <translation>Standardvorlagen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选中同扩展名</source>
+        <translation>Gleiche Erweiterung auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择还原目标文件夹</source>
+        <translation>Wiederherstellungsziel wählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>还原到…</source>
+        <translation>Wiederherstellen nach…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择</source>
+        <translation>Auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>反选</source>
+        <translation>Auswahl umkehren</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>按通配符选中…</source>
+        <translation>Nach Platzhalter auswählen…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>仅选中文件</source>
+        <translation>Nur Dateien auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>仅选中文件夹</source>
+        <translation>Nur Ordner auswählen</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>编辑连接…</source>
+        <translation>Verbindung bearbeiten…</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -10694,6 +10912,56 @@
         <source>清空回收站…</source>
         <translation>Papierkorb leeren…</translation>
     </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>过滤回收站项目</source>
+        <translation>Papierkorb filtern</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>过滤回收站项目…</source>
+        <translation>Papierkorb filtern…</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>清除过滤</source>
+        <translation>Filter löschen</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>%1 / %2 项</source>
+        <translation>%1 / %2 Elemente</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>%1 项</source>
+        <translation>%1 Elemente</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按名称排序</source>
+        <translation>Nach Name sortieren</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按原位置排序</source>
+        <translation>Nach ursprünglichem Ort sortieren</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按大小排序</source>
+        <translation>Nach Größe sortieren</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>按删除时间排序</source>
+        <translation>Nach Löschzeitpunkt sortieren</translation>
+    </message>
+    <message>
+        <location filename="../TrashView.qml"/>
+        <source>没有匹配项</source>
+        <translation>Keine passenden Elemente</translation>
+    </message>
 </context>
 <context>
     <name>UpdateDialog</name>
@@ -11403,6 +11671,11 @@
     <message>
         <source>重命名</source>
         <translation>Umbenennen</translation>
+    </message>
+    <message>
+        <location filename="../FloatingActionBar.qml"/>
+        <source>还原到…</source>
+        <translation>Wiederherstellen nach…</translation>
     </message>
 </context>
 <context>

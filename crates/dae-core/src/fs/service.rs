@@ -303,6 +303,28 @@ pub async fn create_from_template(
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+/// Instantiates a built-in starter template into `directory` under `name`.
+pub async fn create_from_builtin_template(
+    directory: String,
+    builtin_id: String,
+    name: String,
+    host: Arc<dyn Host>,
+) -> Result<String, FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        let created = super::templates::create_from_builtin(&directory, &builtin_id, &name)?;
+        undo::state().record(
+            host.as_ref(),
+            Operation::Create {
+                path: created.clone(),
+                kind: NewEntryKind::File,
+            },
+        );
+        Ok(created)
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
 /// See `commands::copy_entries` for the contract; this half is engine-free.
 pub async fn copy_entries(
     items: Vec<TransferItem>,

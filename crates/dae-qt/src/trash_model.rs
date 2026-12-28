@@ -33,10 +33,13 @@ const ROLE_SELECTED: i32 = 0x0307;
 const ROLE_SELECTED_PREV: i32 = 0x0308;
 const ROLE_SELECTED_NEXT: i32 = 0x0309;
 
+#[derive(Clone)]
 struct TrashRow {
     entry_id: String,
     name: String,
     original_parent: String,
+    time_deleted: i64,
+    size_bytes: Option<u64>,
     deleted_text: String,
     size_text: String,
     is_directory: bool,
@@ -55,6 +58,8 @@ impl TrashRow {
             entry_id: entry.id.clone(),
             name: entry.name.clone(),
             original_parent: entry.original_parent.clone(),
+            time_deleted: entry.time_deleted,
+            size_bytes: entry.size_bytes,
             deleted_text: deleted_text(entry.time_deleted),
             size_text: entry
                 .size_bytes
@@ -65,6 +70,33 @@ impl TrashRow {
             selected: false,
         }
     }
+}
+
+fn trash_row_matches(row: &TrashRow, query: &str) -> bool {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return true;
+    }
+    dae_core::pinyin::matches_query(&row.name, needle)
+        || dae_core::pinyin::matches_query(&row.original_parent, needle)
+}
+
+fn compare_trash_rows(left: &TrashRow, right: &TrashRow, key: &str, ascending: bool) -> std::cmp::Ordering {
+    let ord = match key {
+        "name" => crate::model::natural_cmp(&left.name, &right.name),
+        "location" => crate::model::natural_cmp(&left.original_parent, &right.original_parent)
+            .then_with(|| crate::model::natural_cmp(&left.name, &right.name)),
+        "size" => left
+            .size_bytes
+            .unwrap_or(0)
+            .cmp(&right.size_bytes.unwrap_or(0))
+            .then_with(|| crate::model::natural_cmp(&left.name, &right.name)),
+        _ => left
+            .time_deleted
+            .cmp(&right.time_deleted)
+            .then_with(|| crate::model::natural_cmp(&left.name, &right.name)),
+    };
+    if ascending { ord } else { ord.reverse() }
 }
 
 impl SelectableRow for TrashRow {
@@ -95,16 +127,40 @@ fn deleted_text(time_deleted: i64) -> String {
 mod rows {
     use super::*;
 
-    #[derive(Default)]
     pub struct TrashModel {
+        all_rows: Vec<TrashRow>,
         rows: Vec<TrashRow>,
         selection: Selection,
         count: i32,
+        total_count: i32,
         selected_count: i32,
+        filter_text: String,
+        sort_key: String,
+        sort_order: String,
         loaded: bool,
         status: String,
         error: String,
         generation: u64,
+    }
+
+    impl Default for TrashModel {
+        fn default() -> Self {
+            Self {
+                all_rows: Vec::new(),
+                rows: Vec::new(),
+                selection: Selection::default(),
+                count: 0,
+                total_count: 0,
+                selected_count: 0,
+                filter_text: String::new(),
+                sort_key: "deleted".to_owned(),
+                sort_order: "desc".to_owned(),
+                loaded: false,
+                status: String::new(),
+                error: String::new(),
+                generation: 0,
+            }
+        }
     }
 
     impl QAbstractItemModel for TrashModel {
@@ -190,21 +246,70 @@ mod rows {
 
     impl TrashModel {
         qproperty!("count", Member = count, Notify = count_changed);
+        qproperty!("totalCount", Member = total_count, Notify = total_count_changed);
         qproperty!("loaded", Member = loaded, Notify = loaded_changed);
         qproperty!("selectedCount", Member = selected_count, Notify = selected_count_changed);
+        qproperty!("filterText", Member = filter_text, Notify = filter_text_changed);
+        qproperty!("sortKey", Member = sort_key, Notify = sort_key_changed);
+        qproperty!("sortOrder", Member = sort_order, Notify = sort_order_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("error", Member = error, Notify = error_changed);
 
         #[qsignal]
         fn count_changed(&mut self);
         #[qsignal]
+        fn total_count_changed(&mut self);
+        #[qsignal]
         fn loaded_changed(&mut self);
         #[qsignal]
         fn selected_count_changed(&mut self);
         #[qsignal]
+        fn filter_text_changed(&mut self);
+        #[qsignal]
+        fn sort_key_changed(&mut self);
+        #[qsignal]
+        fn sort_order_changed(&mut self);
+        #[qsignal]
         fn status_changed(&mut self);
         #[qsignal]
         fn error_changed(&mut self);
+
+        #[qslot]
+        fn set_filter_text(&mut self, text: String) {
+            if self.filter_text == text {
+                return;
+            }
+            self.filter_text = text;
+            self.filter_text_changed();
+            self.rebuild_visible_rows(true);
+        }
+
+        #[qslot]
+        fn toggle_sort(&mut self, key: String) {
+            let valid = match key.as_str() {
+                "name" | "location" | "size" | "deleted" => key,
+                _ => return,
+            };
+            if self.sort_key == valid {
+                self.sort_order = if self.sort_order == "asc" {
+                    "desc".to_owned()
+                } else {
+                    "asc".to_owned()
+                };
+                self.sort_order_changed();
+            } else {
+                let default_order = if valid == "deleted" || valid == "size" {
+                    "desc"
+                } else {
+                    "asc"
+                };
+                self.sort_key = valid;
+                self.sort_order = default_order.to_owned();
+                self.sort_key_changed();
+                self.sort_order_changed();
+            }
+            self.rebuild_visible_rows(true);
+        }
 
         /// Re-scans the system trash off the Qt thread.
         #[qslot]
@@ -375,18 +480,21 @@ mod rows {
 
             match result {
                 Ok(entries) => {
-                    let total_bytes: u64 = entries.iter().filter_map(|entry| entry.size_bytes).sum();
-                    let rows: Vec<TrashRow> = entries.iter().map(TrashRow::from_entry).collect();
-                    let status = summary(rows.len(), total_bytes);
-                    let count = rows.len() as i32;
-                    self.replace_rows(rows);
-                    self.count = count;
-                    self.count_changed();
-                    self.status = status;
-                    self.status_changed();
+                    self.all_rows = entries.iter().map(TrashRow::from_entry).collect();
+                    let total_count = self.all_rows.len() as i32;
+                    if self.total_count != total_count {
+                        self.total_count = total_count;
+                        self.total_count_changed();
+                    }
+                    self.rebuild_visible_rows(false);
                 }
                 Err(error) => {
-                    self.replace_rows(Vec::new());
+                    self.all_rows.clear();
+                    if self.total_count != 0 {
+                        self.total_count = 0;
+                        self.total_count_changed();
+                    }
+                    self.replace_rows(Vec::new(), None);
                     self.count = 0;
                     self.count_changed();
                     self.status = "Could not read Trash".to_owned();
@@ -399,15 +507,63 @@ mod rows {
             self.loaded_changed();
         }
 
-        fn replace_rows(&mut self, rows: Vec<TrashRow>) {
+        fn rebuild_visible_rows(&mut self, preserve_selection: bool) {
+            let selected_ids: Option<std::collections::HashSet<String>> = preserve_selection
+                .then(|| {
+                    self.rows
+                        .iter()
+                        .filter(|row| row.selected)
+                        .map(|row| row.entry_id.clone())
+                        .collect()
+                });
+
+            let mut visible: Vec<TrashRow> = self
+                .all_rows
+                .iter()
+                .filter(|row| trash_row_matches(row, &self.filter_text))
+                .cloned()
+                .collect();
+            let ascending = self.sort_order == "asc";
+            let key = self.sort_key.clone();
+            visible.sort_by(|left, right| compare_trash_rows(left, right, &key, ascending));
+
+            let total_bytes: u64 = visible.iter().filter_map(|row| row.size_bytes).sum();
+            let count = visible.len() as i32;
+            let status = summary(visible.len(), total_bytes);
+            self.replace_rows(visible, selected_ids.as_ref());
+            if self.count != count {
+                self.count = count;
+                self.count_changed();
+            }
+            self.status = status;
+            self.status_changed();
+        }
+
+        fn replace_rows(
+            &mut self,
+            mut rows: Vec<TrashRow>,
+            keep_selected: Option<&std::collections::HashSet<String>>,
+        ) {
             self.begin_reset_model();
-            self.rows = rows;
-            // A restored or purged id no longer exists. A refresh is a
-            // new snapshot, so no selection is allowed to leak into it.
             self.selection.reset();
+            if let Some(selected_ids) = keep_selected
+                && !selected_ids.is_empty()
+            {
+                let indices: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| selected_ids.contains(&row.entry_id))
+                    .map(|(index, _)| index)
+                    .collect();
+                self.selection.select_indices(&mut rows, indices);
+            }
+            self.rows = rows;
             self.end_reset_model();
-            self.selected_count = 0;
-            self.selected_count_changed();
+            let next_count = self.selection.count();
+            if self.selected_count != next_count {
+                self.selected_count = next_count;
+                self.selected_count_changed();
+            }
         }
     }
 }
@@ -515,5 +671,33 @@ mod tests {
                 "trash-2".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn filtering_matches_name_location_and_pinyin() {
+        let mut e = entry(10, Some(100), false);
+        e.name = "项目文档.docx".to_owned();
+        e.original_parent = "/home/me/Work".to_owned();
+        let row = TrashRow::from_entry(&e);
+        assert!(trash_row_matches(&row, ""));
+        assert!(trash_row_matches(&row, "work"));
+        assert!(trash_row_matches(&row, "xmwd"));
+        assert!(!trash_row_matches(&row, "music"));
+    }
+
+    #[test]
+    fn sorting_uses_raw_sizes_timestamps_and_natural_names() {
+        let mut a = entry(100, Some(900), false);
+        a.name = "item2.txt".to_owned();
+        a.original_parent = "/b".to_owned();
+        let mut b = entry(200, Some(1024), false);
+        b.name = "item10.txt".to_owned();
+        b.original_parent = "/a".to_owned();
+        let ra = TrashRow::from_entry(&a);
+        let rb = TrashRow::from_entry(&b);
+        assert_eq!(compare_trash_rows(&ra, &rb, "name", true), std::cmp::Ordering::Less);
+        assert_eq!(compare_trash_rows(&ra, &rb, "location", true), std::cmp::Ordering::Greater);
+        assert_eq!(compare_trash_rows(&ra, &rb, "size", false), std::cmp::Ordering::Greater);
+        assert_eq!(compare_trash_rows(&ra, &rb, "deleted", false), std::cmp::Ordering::Greater);
     }
 }

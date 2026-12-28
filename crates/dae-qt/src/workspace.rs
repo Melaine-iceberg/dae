@@ -1547,6 +1547,43 @@ mod workspace_impl {
         }
 
         #[qslot]
+        fn builtin_templates_json(&self) -> String {
+            serde_json::to_string(templates::builtin_templates())
+                .unwrap_or_else(|_| "[]".to_owned())
+        }
+
+        #[qslot]
+        fn create_from_builtin_template(
+            &mut self,
+            directory: String,
+            builtin_id: String,
+            name: String,
+        ) {
+            if name.trim().is_empty() {
+                self.finish_operation("create", "", Some("Name cannot be empty".to_owned()));
+                return;
+            }
+            if !vfs::is_local_path(&directory) {
+                self.finish_operation(
+                    "create",
+                    "",
+                    Some("Templates can only be used in local folders".to_owned()),
+                );
+                return;
+            }
+            self.begin_operation("Creating…");
+            let host = host_for(self.get_thread_handle());
+            let thread = self.get_thread_handle();
+            dispatch(thread, "create", async move {
+                match service::create_from_builtin_template(directory, builtin_id, name, host).await
+                {
+                    Ok(created) => Outcome::ok(created),
+                    Err(error) => Outcome::failed(error),
+                }
+            });
+        }
+
+        #[qslot]
 
         fn open_templates_directory(&mut self) {
             let directory = match templates::ensure_directory() {
@@ -3314,6 +3351,29 @@ mod workspace_impl {
         }
 
         #[qslot]
+        fn restore_trash_entries_to(&mut self, ids: Vec<String>, destination_dir: String) {
+            if ids.is_empty() || destination_dir.trim().is_empty() {
+                return;
+            }
+            self.begin_operation("Restoring…");
+            let host = host_for(self.get_thread_handle());
+            let thread = self.get_thread_handle();
+            dispatch(thread, "restore_trash", async move {
+                match trash_view::restore_trash_entries_to(
+                    ids,
+                    destination_dir,
+                    operation_id(),
+                    host,
+                )
+                .await
+                {
+                    Ok(_) => Outcome::empty(),
+                    Err(error) => Outcome::failed(error),
+                }
+            });
+        }
+
+        #[qslot]
 
         fn delete_trash_entries(&mut self, ids: Vec<String>) {
             let ids = ids;
@@ -3913,8 +3973,21 @@ mod workspace_impl {
             port: String,
             username: String,
             password: String,
+            identity_file: String,
+            previous_id: String,
+            keep_existing_password: bool,
         ) {
-            let input = match connection_input(&protocol, &host, &port, &username, &password, false) {
+            let input = match connection_input(
+                &protocol,
+                &host,
+                &port,
+                &username,
+                &password,
+                false,
+                &identity_file,
+                &previous_id,
+                keep_existing_password,
+            ) {
                 Ok(input) => input,
                 Err(message) => {
                     self.connection_test_finished(false, String::from(message.as_str()));
@@ -3949,19 +4022,31 @@ mod workspace_impl {
             username: String,
             password: String,
             remember_password: bool,
+            identity_file: String,
+            previous_id: String,
+            keep_existing_password: bool,
         ) {
-            let input =
-                match connection_input(&protocol, &host, &port, &username, &password, remember_password) {
-                    Ok(input) => input,
-                    Err(message) => {
-                        self.connection_save_finished(
-                            false,
-                            String::default(),
-                            String::from(message.as_str()),
-                        );
-                        return;
-                    }
-                };
+            let input = match connection_input(
+                &protocol,
+                &host,
+                &port,
+                &username,
+                &password,
+                remember_password,
+                &identity_file,
+                &previous_id,
+                keep_existing_password,
+            ) {
+                Ok(input) => input,
+                Err(message) => {
+                    self.connection_save_finished(
+                        false,
+                        String::default(),
+                        String::from(message.as_str()),
+                    );
+                    return;
+                }
+            };
 
             let thread = self.get_thread_handle();
             runtime::spawn(async move {
@@ -3990,6 +4075,29 @@ mod workspace_impl {
                     }
                 });
             });
+        }
+
+        #[qslot]
+        fn connection_details_json(&self, id: String) -> String {
+            let Some((connection, has_password)) = connections::get_connection_details(&id) else {
+                return String::new();
+            };
+            let payload = serde_json::json!({
+                "id": connection.id,
+                "protocol": connection.protocol,
+                "host": connection.host,
+                "port": connection.port.map(|p| p.to_string()).unwrap_or_default(),
+                "username": connection.username.unwrap_or_default(),
+                "identityFile": connection.identity_file.unwrap_or_default(),
+                "hasPassword": has_password,
+            });
+            payload.to_string()
+        }
+
+        #[qslot]
+        fn ssh_config_hosts_json(&self) -> String {
+            let hosts = dae_core::fs::sftp::list_ssh_config_hosts();
+            serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".to_owned())
         }
 
         #[qslot]
@@ -4786,6 +4894,9 @@ fn connection_input(
     username: &str,
     password: &str,
     remember_password: bool,
+    identity_file: &str,
+    previous_id: &str,
+    keep_existing_password: bool,
 ) -> Result<SaveConnectionInput, String> {
     let protocol = protocol_from(&protocol.to_string())?;
     let host = host.to_string().trim().to_owned();
@@ -4793,6 +4904,8 @@ fn connection_input(
         return Err("Enter a server address".into());
     }
     let username = username.to_string().trim().to_owned();
+    let identity_file = identity_file.trim().to_owned();
+    let previous_id = previous_id.trim().to_owned();
 
     Ok(SaveConnectionInput {
         protocol,
@@ -4801,6 +4914,9 @@ fn connection_input(
         username: (!username.is_empty()).then_some(username),
         password: optional_string(password),
         remember_password,
+        identity_file: (!identity_file.is_empty()).then_some(identity_file),
+        previous_id: (!previous_id.is_empty()).then_some(previous_id),
+        keep_existing_password,
     })
 }
 
@@ -5458,6 +5574,9 @@ mod tests {
             " alice ",
             "",
             true,
+            "",
+            "",
+            false,
         )
         .expect("valid connection input");
 
@@ -5475,11 +5594,17 @@ mod tests {
             "",
             "secret",
             false,
+            " ~/.ssh/id_ed25519 ",
+            "sftp://old:22",
+            true,
         )
         .expect("valid sftp input");
         assert_eq!(sftp.protocol, Protocol::Sftp);
         assert_eq!(sftp.port, Some(2222));
         assert_eq!(sftp.password.as_deref(), Some("secret"));
+        assert_eq!(sftp.identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(sftp.previous_id.as_deref(), Some("sftp://old:22"));
+        assert!(sftp.keep_existing_password);
 
         let ftps = connection_input(
             "FTPS",
@@ -5487,6 +5612,9 @@ mod tests {
             "2121",
             " alice ",
             "secret",
+            false,
+            "",
+            "",
             false,
         )
         .expect("valid FTPS input");
@@ -5505,6 +5633,9 @@ mod tests {
             "",
             "",
             false,
+            "",
+            "",
+            false,
         )
         .expect_err("host is required");
         assert_eq!(missing_host, "Enter a server address");
@@ -5516,6 +5647,9 @@ mod tests {
             "",
             "",
             false,
+            "",
+            "",
+            false,
         )
         .expect_err("port is out of range");
         assert_eq!(bad_port, "Port must be between 1 and 65535");
@@ -5524,6 +5658,9 @@ mod tests {
             "s3",
             "bucket",
             "",
+            "",
+            "",
+            false,
             "",
             "",
             false,

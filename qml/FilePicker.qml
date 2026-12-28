@@ -147,7 +147,7 @@ FocusScope {
         root.startFolder = String(opts.startFolder || "")
         root.filterIndex = Math.max(0, Number(opts.filterIndex) || 0)
         root.acceptCallback = typeof onAccepted === "function" ? onAccepted : null
-        root.showHidden = false
+        root.showHidden = opts.showHidden === true
         root.present()
     }
 

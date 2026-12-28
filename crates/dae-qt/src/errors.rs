@@ -120,6 +120,8 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("The selected items are no longer in Trash")
     } else if code.starts_with("fs.trash_restore_no_origin") {
         Some("The item's original location could not be determined")
+    } else if code.starts_with("fs.trash_destination_not_dir") {
+        Some("The selected restore destination is not a folder")
     } else if code.starts_with("fs.archive_local_only") {
         Some("Archive browsing is only available for local archives")
     } else if code.starts_with("fs.archive_encrypted") {

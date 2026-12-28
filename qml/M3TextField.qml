@@ -102,6 +102,13 @@ Item {
             // qmllint enable missing-property
     }
 
+    function select(start: int, end: int): void {
+        if (inputLoader.item !== null)
+            // qmllint disable missing-property
+            inputLoader.item.select(start, end)
+            // qmllint enable missing-property
+    }
+
     /// Empties the field the way typing does, so a caller that listens to
     /// `edited` sees the clear.
     function clear() {

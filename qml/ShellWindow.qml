@@ -2574,14 +2574,49 @@ Window {
         cloudDialog.open()
     }
 
-    function startConnectionTest(protocol, host, port, username, password) {
+    function startConnectionTest(protocol, host, port, username, password,
+                                 identityFile, previousId, keepExistingPassword) {
         connectDialog.setTesting(true)
-        Workspace.testConnection(protocol, host, port, username, password)
+        Workspace.testConnection(
+            protocol, host, port, username, password,
+            identityFile || "", previousId || "", keepExistingPassword === true)
     }
 
-    function startConnectionSave(protocol, host, port, username, password, remember) {
+    function startConnectionSave(protocol, host, port, username, password, remember,
+                                 identityFile, previousId, keepExistingPassword) {
         connectDialog.setSaving(true)
-        Workspace.saveConnection(protocol, host, port, username, password, remember)
+        Workspace.saveConnection(
+            protocol, host, port, username, password, remember,
+            identityFile || "", previousId || "", keepExistingPassword === true)
+    }
+
+    function openEditConnectionDialog(id: string): void {
+        if (root.modalOpen || id === "")
+            return
+        const raw = Workspace.connectionDetailsJson(id)
+        if (raw === "")
+            return
+        try {
+            const details = JSON.parse(raw)
+            connectDialog.openEdit(details)
+        } catch (error) {
+        }
+    }
+
+    function browseSshIdentityFile(currentPath: string): void {
+        if (Qt.platform.os === "linux") {
+            filePickerLayer.pick({
+                mode: "open",
+                title: qsTr("选择 SSH 私钥文件"),
+                startFolder: currentPath !== "" ? root.parentOf(currentPath) : "~/.ssh",
+                showHidden: true
+            }, function (path) {
+                if (path !== "")
+                    connectDialog.setIdentityFile(path)
+            })
+            return
+        }
+        sshKeyFileDialog.open()
     }
 
     function startCloudAuthorize(provider, clientId, clientSecret) {
@@ -2885,14 +2920,46 @@ Window {
         root.archivePendingTab = null
     }
 
+    function recentFileChips(): var {
+        const merged = []
+        function pushExt(raw) {
+            const clean = String(raw || "").trim().replace(/^\.+/, "").toLowerCase()
+            if (clean === "")
+                return
+            const dot = "." + clean
+            if (merged.indexOf(dot) < 0 && merged.length < 6)
+                merged.push(dot)
+        }
+        try {
+            const saved = JSON.parse(ExplorerPrefs.recentFileExtensions)
+            if (Array.isArray(saved)) {
+                for (let i = 0; i < saved.length; i += 1)
+                    pushExt(saved[i])
+            }
+        } catch (error) {
+        }
+        const defaults = ["md", "txt", "json"]
+        for (let i = 0; i < defaults.length; i += 1)
+            pushExt(defaults[i])
+        return merged
+    }
+
     function promptCreate(folder) {
         if (root.modalOpen)
             return
         root.promptMode = folder ? "folder" : "file"
         root.promptPath = root.contextTab !== null
             ? root.contextTab.listing.path : root.activePath
-        namePrompt.open(folder ? qsTr("新建文件夹") : qsTr("新建文件"),
-                        folder ? qsTr("新建文件夹") : qsTr("新建文件.txt"), "")
+        if (folder) {
+            namePrompt.open(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
+            return
+        }
+        namePrompt.openWithOptions(
+            qsTr("新建文件"),
+            qsTr("新建文件.txt"),
+            "",
+            root.recentFileChips(),
+            qsTr("确定"))
     }
 
     function promptCreateIn(path, folder) {
@@ -2900,8 +2967,63 @@ Window {
             return
         root.promptMode = folder ? "folder" : "file"
         root.promptPath = path
-        namePrompt.open(folder ? qsTr("新建文件夹") : qsTr("新建文件"),
-                        folder ? qsTr("新建文件夹") : qsTr("新建文件.txt"), "")
+        if (folder) {
+            namePrompt.open(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
+            return
+        }
+        namePrompt.openWithOptions(
+            qsTr("新建文件"),
+            qsTr("新建文件.txt"),
+            "",
+            root.recentFileChips(),
+            qsTr("确定"))
+    }
+
+    function builtinTemplateLabel(item: var): string {
+        if (!item)
+            return ""
+        switch (String(item.id || "")) {
+        case "markdown": return qsTr("Markdown 文档")
+        case "text": return qsTr("纯文本文档")
+        case "json": return qsTr("JSON 配置")
+        case "script":
+            return Qt.platform.os === "windows" ? qsTr("PowerShell 脚本") : qsTr("Shell 脚本")
+        default: return String(item.label || item.defaultName || "")
+        }
+    }
+
+    function promptFromBuiltinTemplate(builtinId: string): void {
+        if (root.modalOpen || builtinId === "")
+            return
+        if (root.rowMenuRemote()) {
+            toast.show(qsTr("模板只能用于本地文件夹"), true)
+            return
+        }
+        const directory = root.contextDirectory()
+        if (directory === "")
+            return
+        let item = null
+        try {
+            const list = JSON.parse(Workspace.builtinTemplatesJson())
+            for (let i = 0; i < list.length; i += 1) {
+                if (String(list[i].id) === builtinId) {
+                    item = list[i]
+                    break
+                }
+            }
+        } catch (error) {
+        }
+        const suggested = item !== null ? String(item.defaultName) : "untitled.txt"
+        const label = item !== null ? root.builtinTemplateLabel(item) : builtinId
+        root.promptMode = "builtinTemplate"
+        root.promptPath = directory
+        root.promptTemplate = builtinId
+        namePrompt.openWithOptions(
+            qsTr("从模板新建"),
+            suggested,
+            qsTr("模板：%1").arg(label),
+            item !== null && item.extension ? ["." + String(item.extension)] : [],
+            qsTr("确定"))
     }
 
     /// "从模板新建": the suggested name is the template's own name, which is
@@ -2960,6 +3082,19 @@ Window {
     /// §10.1's 按类型选择: one menu built from the families the listing
     /// actually contains, so a folder with no images in it does not offer
     /// "图片". A selection of zero is reported rather than silent.
+    function promptSelectPattern() {
+        if (root.modalOpen)
+            return
+        root.promptMode = "selectPattern"
+        root.promptPath = ""
+        namePrompt.openWithOptions(
+            qsTr("按通配符选中"),
+            "",
+            qsTr("例如 *.png; *.jpg 或 report*"),
+            [],
+            qsTr("选中"))
+    }
+
     function openSelectFamilyMenu() {
         const list = root.actionList
         if (list === null)
@@ -3086,6 +3221,23 @@ Window {
                 root.actionList.invertSelection()
         } else if (id === "select-by-type") {
             root.openSelectFamilyMenu()
+        } else if (id === "select-pattern") {
+            root.promptSelectPattern()
+        } else if (id === "select-same-extension") {
+            if (root.actionList !== null) {
+                const count = root.actionList.selectSameExtension(root.actionList.currentPath())
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+        } else if (id === "select-files-only") {
+            if (root.actionList !== null) {
+                const count = root.actionList.selectFilesOnly()
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+        } else if (id === "select-dirs-only") {
+            if (root.actionList !== null) {
+                const count = root.actionList.selectDirsOnly()
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
         } else if (id === "trash-selection") {
             root.requestTrash(root.currentSelection())
         } else if (id === "copy") {
@@ -3404,12 +3556,24 @@ Window {
         root.promptTemplate = ""
         if (mode === "folder")
             Workspace.createFolder(path, text)
-        else if (mode === "file")
+        else if (mode === "file") {
+            ExplorerPrefs.recordFileExtension(text)
             Workspace.createFile(path, text)
-        else if (mode === "template")
+        } else if (mode === "template") {
+            ExplorerPrefs.recordFileExtension(text)
             Workspace.createFromTemplate(path, template, text)
-        else if (mode === "rename")
+        } else if (mode === "builtinTemplate") {
+            ExplorerPrefs.recordFileExtension(text)
+            Workspace.createFromBuiltinTemplate(path, template, text)
+        } else if (mode === "rename")
             Workspace.renameEntry(path, text)
+        else if (mode === "selectPattern") {
+            const targetList = root.contextList !== null ? root.contextList : root.actionList
+            if (targetList !== null) {
+                const count = targetList.selectByPattern(text)
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+        }
         else if (mode === "saveSearch") {
             // The spec is one JSON object rather than ten arguments: the
             // preference setter takes a `SavedSearch`, and a spec that grows a
@@ -3758,8 +3922,33 @@ Window {
                 label: template.name
             })
         }
-        if (entries.length === 0)
-            entries.push({ id: "templateNone", label: qsTr("尚无模板"), enabled: false })
+        let builtins = []
+        try {
+            builtins = JSON.parse(Workspace.builtinTemplatesJson())
+        } catch (error) {
+            builtins = []
+        }
+        const builtinEntries = []
+        for (let index = 0; index < builtins.length; index += 1) {
+            const item = builtins[index]
+            builtinEntries.push({
+                id: "builtinTemplate:" + item.id,
+                glyph: "file",
+                label: root.builtinTemplateLabel(item)
+            })
+        }
+        if (entries.length === 0) {
+            for (let index = 0; index < builtinEntries.length; index += 1)
+                entries.push(builtinEntries[index])
+        } else if (builtinEntries.length > 0) {
+            entries.push({ separator: true })
+            entries.push({
+                id: "builtinTemplatesMenu",
+                glyph: "file",
+                label: qsTr("内置起步模板"),
+                submenu: builtinEntries
+            })
+        }
         entries.push({ separator: true })
         entries.push({ id: "openTemplates", glyph: "folder", label: qsTr("打开模板文件夹") })
         entries.push({ id: "chooseTemplates", glyph: "gear",
@@ -3850,6 +4039,9 @@ Window {
               label: root.inspectorShows(path) ? qsTr("隐藏预览") : qsTr("预览"),
               enabled: hasPath && !manySelection(), shortcut: root.shortcutDisplay("explorer.preview") },
             { id: "copyPath", glyph: "copy", label: qsTr("复制路径"), enabled: hasPath },
+            { id: "selectSameExtension", glyph: "file", label: qsTr("选中同扩展名"),
+              shortcut: root.shortcutDisplay("explorer.selectSameExtension"),
+              enabled: hasPath },
             { id: "measureSize", glyph: "info", label: qsTr("计算大小"),
               enabled: hasPath && !remote && root.selectionHasDirectory() },
             { id: "compareHashes", glyph: "check", label: qsTr("比较 SHA-256"),
@@ -4516,6 +4708,28 @@ Window {
         menu.openAt(x, y, root.compactMenuItems(items), [], true)
     }
 
+    property var pendingTrashRestoreIds: []
+
+    function requestTrashRestoreTo(ids) {
+        if (!ids || ids.length === 0)
+            return
+        root.pendingTrashRestoreIds = ids.slice(0)
+        if (Qt.platform.os === "linux") {
+            filePickerLayer.pick({
+                mode: "folder",
+                title: qsTr("选择还原目标文件夹"),
+                startFolder: Workspace.homeDirectory
+            }, function (path) {
+                const chosen = root.pendingTrashRestoreIds
+                root.pendingTrashRestoreIds = []
+                if (path !== "" && chosen.length > 0)
+                    Workspace.restoreTrashEntriesTo(chosen, path)
+            })
+            return
+        }
+        trashRestoreFolderDialog.open()
+    }
+
     function showTrashRowMenu(id, originalParent, x, y) {
         root.contextKind = "trash"
         root.contextTrashId = id
@@ -4523,6 +4737,7 @@ Window {
         menu.openAt(x, y, root.compactMenuItems([
             { id: "trashRestore", glyph: "undo", label: qsTr("恢复"),
               shortcut: root.chord("Enter") },
+            { id: "trashRestoreTo", glyph: "folder", label: qsTr("还原到…") },
             { id: "trashOpenOriginal", glyph: "external", label: qsTr("打开原位置"),
               enabled: originalParent !== "" },
             { separator: true },
@@ -4584,6 +4799,17 @@ Window {
               enabled: Workspace.clipboardMode !== "" && !remote && !readOnlyPane },
             { id: "selectAll", glyph: "check", label: qsTr("全选"),
               shortcut: root.shortcutDisplay("explorer.selectAll") },
+            { id: "selectMenu", glyph: "check", label: qsTr("选择"),
+              submenu: [
+                  { id: "invertSelection", glyph: "check", label: qsTr("反选") },
+                  { id: "selectPattern", glyph: "search", label: qsTr("按通配符选中…"),
+                    shortcut: root.shortcutDisplay("explorer.selectPattern") },
+                  { separator: true },
+                  { id: "selectFilesOnly", glyph: "file", label: qsTr("仅选中文件"),
+                    shortcut: root.shortcutDisplay("explorer.selectFilesOnly") },
+                  { id: "selectDirsOnly", glyph: "folder", label: qsTr("仅选中文件夹"),
+                    shortcut: root.shortcutDisplay("explorer.selectDirsOnly") }
+              ] },
             { id: "refresh", glyph: "refresh", label: qsTr("刷新"),
               shortcut: root.shortcutDisplay("explorer.refresh") },
             { id: "toggleFlatten", glyph: "branch", label: qsTr("压平视图（展开子目录）"),
@@ -4675,18 +4901,22 @@ Window {
         root.contextDevice = ""
         root.contextIsDir = true
         if (kind === "connection" || kind === "cloud") {
-            menu.openAt(x, y, [
+            const items = [
                 { id: "open", glyph: kind === "connection" ? "network" : "cloud",
                   label: qsTr("打开") },
                 { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") },
                 { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") },
                 { id: "copyPath", glyph: "copy", label: qsTr("复制路径") },
-                { separator: true },
-                { id: kind === "connection" ? "removeConnection" : "removeCloud",
-                  glyph: "trash",
-                  label: kind === "connection" ? qsTr("移除连接") : qsTr("移除云盘账户"),
-                  danger: true }
-            ])
+                { separator: true }
+            ]
+            if (kind === "connection") {
+                items.push({ id: "editConnection", glyph: "edit", label: qsTr("编辑连接…") })
+            }
+            items.push({ id: kind === "connection" ? "removeConnection" : "removeCloud",
+                         glyph: "trash",
+                         label: kind === "connection" ? qsTr("移除连接") : qsTr("移除云盘账户"),
+                         danger: true })
+            menu.openAt(x, y, items)
             return
         }
         // Place rows carry their icon name after `place:`; the menu needs the
@@ -4901,6 +5131,11 @@ Window {
         // has no per-row state once it is open.
         if (id.indexOf("template:") === 0) {
             root.promptFromTemplate(id.substring("template:".length))
+            root.clearContext()
+            return
+        }
+        if (id.indexOf("builtinTemplate:") === 0) {
+            root.promptFromBuiltinTemplate(id.substring("builtinTemplate:".length))
             root.clearContext()
             return
         }
@@ -5174,6 +5409,9 @@ Window {
         case "removeFavorite":
             Workspace.removeFavorite(path)
             break
+        case "editConnection":
+            root.openEditConnectionDialog(path)
+            break
         case "removeConnection":
             Workspace.deleteConnection(path)
             break
@@ -5198,9 +5436,42 @@ Window {
         case "selectAll":
             if (root.contextList !== null)
                 root.contextList.selectAll()
-            else
-                fileList.selectAll()
+            else if (root.actionList !== null)
+                root.actionList.selectAll()
             break
+        case "invertSelection":
+            if (root.contextList !== null)
+                root.contextList.invertSelection()
+            else if (root.actionList !== null)
+                root.actionList.invertSelection()
+            break
+        case "selectPattern":
+            root.promptSelectPattern()
+            break
+        case "selectSameExtension": {
+            const targetList = root.contextList !== null ? root.contextList : root.actionList
+            if (targetList !== null) {
+                const count = targetList.selectSameExtension(path !== "" ? path : targetList.currentPath())
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+            break
+        }
+        case "selectFilesOnly": {
+            const targetList = root.contextList !== null ? root.contextList : root.actionList
+            if (targetList !== null) {
+                const count = targetList.selectFilesOnly()
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+            break
+        }
+        case "selectDirsOnly": {
+            const targetList = root.contextList !== null ? root.contextList : root.actionList
+            if (targetList !== null) {
+                const count = targetList.selectDirsOnly()
+                toast.show(count > 0 ? qsTr("已选中 %n 项", "", count) : qsTr("没有匹配项"), false)
+            }
+            break
+        }
         case "refresh":
             if (root.contextTab !== null)
                 root.contextTab.listing.reload()
@@ -5209,6 +5480,9 @@ Window {
             break
         case "trashRestore":
             root.restoreTrash(root.trashTargetIds())
+            break
+        case "trashRestoreTo":
+            root.requestTrashRestoreTo(root.trashTargetIds())
             break
         case "trashOpenOriginal":
             if (root.contextTrashParent !== "")
@@ -5963,6 +6237,10 @@ Window {
                             else
                                 root.promptCreate(true)
                         }
+                        onSelectPatternRequested: {
+                            root.contextList = fileList
+                            root.promptSelectPattern()
+                        }
                         onClearSearchRequested: root.closeSearch()
                         onContentSearchRequested: root.setSearchMode("content")
                         onToastRequested: function(message) { toast.show(message, false) }
@@ -6067,6 +6345,10 @@ Window {
                                 onUpRequested: root.goUpSplit()
                                 onCreateFolderRequested: root.promptCreateIn(
                                     root.splitTab !== null ? root.splitTab.listing.path : "", true)
+                                onSelectPatternRequested: {
+                                    root.contextList = root.splitList
+                                    root.promptSelectPattern()
+                                }
                                 onRenameRequested: function (path, name) { root.promptRename(path, name) }
                                 onRowContextRequested: function (path, isDir, x, y) {
                                     root.showSplitRowMenu(path, isDir, x, y)
@@ -6247,6 +6529,9 @@ Window {
 
                                 onRestoreRequested: function (ids) {
                                     root.restoreTrash(ids)
+                                }
+                                onRestoreToRequested: function (ids) {
+                                    root.requestTrashRestoreTo(ids)
                                 }
                                 onPurgeRequested: function (ids) {
                                     root.requestTrashPurge(ids)
@@ -7285,6 +7570,10 @@ Window {
         function open(title: string, initial: string, placeholder: string): void {
             instantiate().open(title, initial, placeholder);
         }
+        function openWithOptions(title: string, initial: string, placeholder: string,
+                                 chips: var, confirmLabel: string): void {
+            instantiate().openWithOptions(title, initial, placeholder, chips, confirmLabel);
+        }
         function close(): void {
             if (content !== null)
                 content.close();
@@ -7399,11 +7688,18 @@ Window {
                 dark: root.dark
                 accent: root.accent
 
-                onTestRequested: function (protocol, host, port, username, password) {
-                    root.startConnectionTest(protocol, host, port, username, password)
+                onTestRequested: function (protocol, host, port, username, password,
+                                           identityFile, previousId, keepExistingPassword) {
+                    root.startConnectionTest(protocol, host, port, username, password,
+                                             identityFile, previousId, keepExistingPassword)
                 }
-                onSaveRequested: function (protocol, host, port, username, password, remember) {
-                    root.startConnectionSave(protocol, host, port, username, password, remember)
+                onSaveRequested: function (protocol, host, port, username, password, remember,
+                                           identityFile, previousId, keepExistingPassword) {
+                    root.startConnectionSave(protocol, host, port, username, password, remember,
+                                             identityFile, previousId, keepExistingPassword)
+                }
+                onBrowseIdentityFileRequested: function (currentPath) {
+                    root.browseSshIdentityFile(currentPath)
                 }
                 onCanceled: root.modalClosed()
             }
@@ -7415,6 +7711,13 @@ Window {
         /// already filled; the surface is created on this first use.
         function openWith(protocol, host, port) {
             instantiate().openWith(protocol, host, port);
+        }
+        function openEdit(details): void {
+            instantiate().openEdit(details);
+        }
+        function setIdentityFile(path: string): void {
+            if (content !== null)
+                content.setIdentityFile(path);
         }
         function close(): void {
             if (content !== null)
@@ -8169,6 +8472,32 @@ Window {
         title: qsTr("选择模板文件夹")
 
         onAccepted: root.applyTemplatesDirectory(root.localPath(selectedFolder))
+    }
+
+    FolderDialog {
+        id: trashRestoreFolderDialog
+        title: qsTr("选择还原目标文件夹")
+
+        onAccepted: {
+            const target = root.localPath(selectedFolder)
+            const chosen = root.pendingTrashRestoreIds
+            root.pendingTrashRestoreIds = []
+            if (target !== "" && chosen.length > 0)
+                Workspace.restoreTrashEntriesTo(chosen, target)
+        }
+        onRejected: root.pendingTrashRestoreIds = []
+    }
+
+    FileDialog {
+        id: sshKeyFileDialog
+        title: qsTr("选择 SSH 私钥文件")
+        fileMode: FileDialog.OpenFile
+
+        onAccepted: {
+            const path = root.localPath(selectedFile)
+            if (path !== "")
+                connectDialog.setIdentityFile(path)
+        }
     }
 
     Connections {

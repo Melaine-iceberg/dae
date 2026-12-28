@@ -120,6 +120,9 @@ fn save_session(
         username,
         password,
         remember_password: false,
+        identity_file: None,
+        previous_id: None,
+        keep_existing_password: false,
     })
     .expect("save the smoke connection");
 }
