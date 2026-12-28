@@ -1929,7 +1929,7 @@ Window {
         if (ids.length === 0 || Workspace.busy)
             return
         root.confirmMode = "purge"
-        root.confirmTrashIds = ids
+        root.confirmTrashIds = ids.slice(0)
         confirmDialog.open(qsTr("永久删除这些项目？"),
                            ids.length + qsTr(" 个项目将被永久删除，无法恢复。"),
                            qsTr("永久删除"), true)
@@ -1941,7 +1941,7 @@ Window {
         if (paths.length === 0 || Workspace.busy)
             return
         root.confirmMode = "remoteDelete"
-        root.confirmTrashIds = paths
+        root.confirmTrashIds = paths.slice(0)
         confirmDialog.open(qsTr("永久删除这些项目？"),
                            paths.length + qsTr(" 个远程项目无法移入回收站，将被永久删除。"),
                            qsTr("永久删除"), true)
@@ -1956,7 +1956,7 @@ Window {
         }
         if (ExplorerPrefs.confirmTrash) {
             root.confirmMode = "trash"
-            root.confirmTrashIds = paths
+            root.confirmTrashIds = paths.slice(0)
             confirmDialog.open(qsTr("移到回收站？"),
                                qsTr("确定要将选中的 %n 个项目移到回收站吗？", "", paths.length),
                                qsTr("移到回收站"), false)
@@ -1973,7 +1973,7 @@ Window {
             return
         if (ExplorerPrefs.confirmDelete) {
             root.confirmMode = "permanentDelete"
-            root.confirmTrashIds = paths
+            root.confirmTrashIds = paths.slice(0)
             confirmDialog.open(qsTr("永久删除这些项目？"),
                                paths.length + qsTr(" 个项目将被永久删除，无法恢复。"),
                                qsTr("永久删除"), true)
@@ -1994,7 +1994,9 @@ Window {
 
     function acceptConfirm(): void {
         const mode = root.confirmMode
-        const ids = root.confirmTrashIds
+        // `list<string>` returns a live alias to the property's backing sequence:
+        // resetting `confirmTrashIds = []` would empty `ids` too, so snapshot first.
+        const ids = root.confirmTrashIds.slice(0)
         root.confirmMode = ""
         root.confirmTrashIds = []
         if (mode === "purge") {
