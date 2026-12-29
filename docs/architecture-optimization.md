@@ -209,13 +209,24 @@
 
 远端会话在存入会话缓存前统一经 `vfs::decorate_remote` 叠加 `RetryLayer(remote_default)`（仅重试瞬态 `FileSystemError::Io`，`list_stream` 在发出首批后绝不重试）与 `ErrorContextLayer`（保留 `fs.*` 国际化错误键及错误变体，幂等加标签）。`RateLimitLayer` 作为独立可组合中间件暴露，默认不叠加在 `decorate_remote` 上以避免与 `transfer.rs::copy_stream` 的全局限速桶重复计费。
 
-### 7.3 进程外隔离（`--vfs-worker`）评估矩阵
+### 7.3 进程外隔离（`--vfs-worker`）评估矩阵与灰度状态
 
-当前默认 `DAE_VFS_WORKER_SCHEMES` 为空（保持进程内会话与内存凭据兼容），可通过 `DAE_VFS_WORKER_SCHEMES=archive,smb` 或 `all` 按协议灰度启用。基于崩溃/挂死风险、凭据共享约束与延迟权衡，评估如下：
+`apps/dae` 已于 2026-12-29 **默认启用 `archive` 进程外 worker 灰度**（在 `main.rs` 中严格位于 `--vfs-worker` 早期退出分支之后调用 `dae_qt::vfs_worker::enable_default_archive_canary()`）。可通过环境变量即时控制或回滚：
+- 回滚 / 关闭：`DAE_VFS_WORKER_SCHEMES=none`（同时兼容 `off` / `0` / 空串）。
+- 自定义灰度：`DAE_VFS_WORKER_SCHEMES=archive,smb` 或 `all`。
+- `dae-core` 单元测试默认不开启进程外隔离，确保测试进程不会递归拉起自身。
+
+为支撑 `archive:` 真实使用，已补齐三项跨进程闭环：
+- **加密压缩包密码同步**：新增 `SetArchivePassword` RPC，在 `WorkerProcess` 首次访问加密包、密码变更/清除或 worker 崩溃重建后自动同步会话密码。
+- **包内搜索**：新增 `Search` RPC 与 `WorkerBackend::search`，支持 `is_current()` 取消时强制终止 worker 并返回空结果。
+- **写入/改密缓存失效**：`archive_view::invalidate_cache` 通过 `notify_archive_mutated`（`IN_WORKER_PROCESS` 防重入）向活跃的隔离 worker 发送 `InvalidateArchiveCache`。
+- **灰度日志**：在 `dae::vfs_worker` target 下记录启用状态、worker 启动、超时/取消/异常击杀与重建日志。
+
+基于崩溃/挂死风险、凭据共享约束与延迟权衡，其余协议评估如下：
 
 | 协议 / 解析器 | 挂死 / 崩溃风险 | 凭据 / 会话共享约束 | 延迟影响 | 建议启用顺序 |
 | --- | --- | --- | --- | --- |
-| `archive`（ZIP/TAR/7Z/RAR/ISO） | 高（损坏包、恶意嵌套、外部 `7z`/`unrar`/`bsdtar` 解析） | 无网络凭据；仅需本地文件路径 | 低（索引缓存 + 512/批流式） | **第 1 批（优先灰度）** |
+| `archive`（ZIP/TAR/7Z/RAR/ISO） | 高（损坏包、恶意嵌套、外部 `7z`/`unrar`/`bsdtar` 解析） | 无网络凭据；密码已通过 `SetArchivePassword` 同步 | 低（索引缓存 + 512/批流式） | **已默认灰度** |
 | `smb` | 高（NAS 失联、共享挂载阻塞、协议状态机异常） | 依赖已保存凭据或密钥环（仅内存临时密码需后续 IPC 传递） | 中（连接池驻留 worker，单次 RPC 微秒级） | **第 2 批** |
 | `ftp` / `ftps` | 中–高（被动数据端口被防火墙挂起） | 同上 | 中 | **第 2 批** |
 | `webdav` / `webdavs` | 中（服务端慢响应、XML 解析异常） | 同上 | 低–中 | **第 3 批** |
@@ -228,8 +239,11 @@
 
 ### 7.4 验证结果
 
-- `cargo test -p dae-core --lib`：703 passed / 0 failed / 38 ignored（新增及修改文件零警告；保留 `search_index.rs:129` 既有 1 条测试警告）。
-- `cargo test -p dae-qt --lib`：319 passed / 0 failed / 11 ignored（`dae-qt` 零编译警告；`dae-core` 保留既有 10 条警告）。
-- `cargo check -p dae-app`：通过。
-- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
-- `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。
+- 阶段二主提交（`6817c775`）：`dae-core` 703 passed、`dae-qt` 319 passed、`cargo check -p dae-app`、`lint-qml.mjs` 与 `a11y-audit.mjs --baseline` 全部通过。
+- `archive` worker 灰度加固后：
+  - `target/debug/dae --vfs-worker` 实机端到端验证通过：`ping`/`pong` 绕过 Qt 与单实例锁，`big.zip`（601 项）`capabilities` / `list_stream`（`batches=[512, 89]`）/ `stat` / `search` / `read_file`，可写 ZIP `create_entry` / `write_file_*` / `invalidate_archive_cache` / `read_file` / `rename_entry` / `remove` / `not_found`，`shutdown` exit `0`。
+  - `cargo test -p dae-core --lib`：704 passed / 0 failed / 38 ignored（含加密 AES-256 ZIP 密码同步/错误/清除与包内搜索 RPC 单测；保留 `search_index.rs:129` 既有 1 条测试警告）。
+  - `cargo test -p dae-qt --lib`：319 passed / 0 failed / 11 ignored（`dae-qt` 零编译警告；`dae-core` 保留既有 10 条警告）。
+  - `cargo check -p dae-app`：通过。
+  - `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+  - `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。

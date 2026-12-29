@@ -119,6 +119,10 @@ fn main() {
     dae_qt::logging::init();
     dae_qt::window::startup_mark("logging");
 
+    // Default canary: run `archive:` browsing/ops in an isolated `--vfs-worker`
+    // subprocess unless `DAE_VFS_WORKER_SCHEMES` is explicitly set (e.g. `none`).
+    dae_qt::vfs_worker::enable_default_archive_canary();
+
     // A later launch must not create a second shell. The owner receives the
     // command line over a local socket; this process exits before any window
     // exists. Claiming also registers `dae://` for this user.

@@ -7,9 +7,10 @@
 //! stdin/stdout. A hung, cancelled, or crashing worker is killed cleanly and
 //! respawned transparently on the next call without taking down the UI process.
 
+use super::super::search::SearchFilters;
 use super::error::FileSystemError;
 use super::types::{
-    DirectoryEntry, DirectoryView, EntryStat, FileProperties, NewEntryKind,
+    DirectoryEntry, DirectoryView, EntryStat, FileProperties, NewEntryKind, SearchResponse,
 };
 use super::url::{EntryUrl, Location, Scheme};
 use super::{
@@ -21,8 +22,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::thread;
@@ -40,6 +42,7 @@ const POLL_SLICE: Duration = Duration::from_millis(50);
 const DEFAULT_READ_CHUNK_SIZE: usize = 64 * 1024;
 const MAX_READ_CHUNK_SIZE: usize = 256 * 1024;
 
+static IN_WORKER_PROCESS: AtomicBool = AtomicBool::new(false);
 static ISOLATED_OVERRIDE: LazyLock<RwLock<Option<Vec<Scheme>>>> =
     LazyLock::new(|| RwLock::new(None));
 static ENV_ISOLATED: LazyLock<Vec<Scheme>> = LazyLock::new(|| {
@@ -47,7 +50,7 @@ static ENV_ISOLATED: LazyLock<Vec<Scheme>> = LazyLock::new(|| {
         .map(|spec| parse_isolated_schemes(&spec))
         .unwrap_or_default()
 });
-static WORKER_CACHE: LazyLock<Mutex<HashMap<String, SharedBackend>>> =
+static WORKER_CACHE: LazyLock<Mutex<HashMap<String, Arc<WorkerBackend>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Parses a comma-separated isolation spec (`archive,smb`, `all`, etc.).
@@ -59,6 +62,7 @@ pub fn parse_isolated_schemes(spec: &str) -> Vec<Scheme> {
             continue;
         }
         match token.as_str() {
+            "none" | "off" | "0" => {}
             "all" | "*" => {
                 for scheme in [
                     Scheme::Archive,
@@ -116,6 +120,29 @@ pub fn clear_isolated_schemes_override() {
         .unwrap_or_else(|error| error.into_inner()) = None;
 }
 
+/// Enables the default `archive` out-of-process worker canary unless
+/// [`ISOLATED_SCHEMES_ENV`] is explicitly set in the environment (for example
+/// `DAE_VFS_WORKER_SCHEMES=none` to opt out / roll back immediately).
+///
+/// Must only be called by the GUI shell *after* [`run_from_args`] has handled
+/// the `--vfs-worker` child-process branch.
+pub fn enable_default_archive_canary() -> bool {
+    if let Some(explicit) = std::env::var_os(ISOLATED_SCHEMES_ENV) {
+        log::info!(
+            target: "dae::vfs_worker",
+            "Using explicit {ISOLATED_SCHEMES_ENV}={}",
+            explicit.to_string_lossy()
+        );
+        return false;
+    }
+    set_isolated_schemes(vec![Scheme::Archive]);
+    log::info!(
+        target: "dae::vfs_worker",
+        "Archive out-of-process VFS worker canary enabled (set {ISOLATED_SCHEMES_ENV}=none to disable)"
+    );
+    true
+}
+
 /// Returns `true` when `scheme` is configured to run in a `--vfs-worker` child.
 pub fn is_scheme_isolated(scheme: Scheme) -> bool {
     if scheme == Scheme::Local {
@@ -137,7 +164,7 @@ pub fn resolve_isolated(url: &EntryUrl) -> Result<SharedBackend, FileSystemError
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if let Some(existing) = cache.get(&key) {
-        return Ok(Arc::clone(existing));
+        return Ok(Arc::clone(existing) as SharedBackend);
     }
 
     let program = std::env::current_exe().map_err(|error| {
@@ -149,7 +176,7 @@ pub fn resolve_isolated(url: &EntryUrl) -> Result<SharedBackend, FileSystemError
         ),
         other => Capabilities::for_scheme(other),
     };
-    let backend: SharedBackend = Arc::new(WorkerBackend::new(WorkerConfig {
+    let backend = Arc::new(WorkerBackend::new(WorkerConfig {
         program,
         extra_args: vec![WORKER_FLAG.to_owned()],
         request_timeout: Duration::from_secs(30),
@@ -157,7 +184,35 @@ pub fn resolve_isolated(url: &EntryUrl) -> Result<SharedBackend, FileSystemError
         base_capabilities,
     }));
     cache.insert(key, Arc::clone(&backend));
-    Ok(backend)
+    Ok(backend as SharedBackend)
+}
+
+/// Invalidates the cached index for `target` in any live isolated archive
+/// worker process. No-op when running inside `--vfs-worker` or when no worker
+/// is active for `target`.
+pub(crate) fn notify_archive_mutated(target: &Path) {
+    if IN_WORKER_PROCESS.load(Ordering::Acquire) {
+        return;
+    }
+    let raw_text = target.to_string_lossy();
+    let raw_key = format!("archive:{raw_text}");
+    let canonical_key = EntryUrl::parse(&format!("archive:{raw_text}!"))
+        .ok()
+        .map(|url| isolation_key(&url));
+
+    let backend = {
+        let cache = WORKER_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache
+            .get(&raw_key)
+            .or_else(|| canonical_key.as_ref().and_then(|key| cache.get(key)))
+            .cloned()
+    };
+
+    if let Some(backend) = backend {
+        backend.invalidate_archive_cache(target);
+    }
 }
 
 fn isolation_key(url: &EntryUrl) -> String {
@@ -180,8 +235,11 @@ pub enum WorkerRequest {
     Ping,
     Shutdown,
     Capabilities { path: String },
+    SetArchivePassword { target: String, password: Option<String> },
+    InvalidateArchiveCache { target: String },
     ReadDir { path: String },
     ListStream { path: String },
+    Search { root: String, query: String, filters: SearchFilters },
     Stat { path: String },
     StatBatch { paths: Vec<String> },
     EntryName { path: String },
@@ -215,6 +273,7 @@ pub enum WorkerResponse {
     ListHeader { header: ListStreamHeader },
     ListBatch { entries: Vec<DirectoryEntry> },
     ListDone,
+    SearchResponse { response: SearchResponse },
     Stat { stat: EntryStat },
     StatBatch { results: Vec<StatBatchItem> },
     String { value: String },
@@ -241,6 +300,8 @@ pub fn run_from_args() -> Option<i32> {
     if !std::env::args().skip(1).any(|arg| arg == WORKER_FLAG) {
         return None;
     }
+
+    IN_WORKER_PROCESS.store(true, Ordering::Release);
 
     // Best-effort registry init so saved connection metadata and cloud
     // accounts are visible inside the worker process.
@@ -326,6 +387,31 @@ where
                             capabilities: backend.capabilities(),
                         },
                     )?;
+                }
+                Err(error) => write_json_line(&mut writer, &WorkerResponse::Error { error })?,
+            },
+            WorkerRequest::SetArchivePassword { target, password } => {
+                match password {
+                    Some(pw) => {
+                        super::super::archive_view::set_archive_password(Path::new(&target), &pw);
+                    }
+                    None => {
+                        super::super::archive_view::clear_archive_password(Path::new(&target));
+                    }
+                }
+                write_json_line(&mut writer, &WorkerResponse::Ok)?;
+            }
+            WorkerRequest::InvalidateArchiveCache { target } => {
+                super::super::archive_view::invalidate_cache(Path::new(&target));
+                write_json_line(&mut writer, &WorkerResponse::Ok)?;
+            }
+            WorkerRequest::Search {
+                root,
+                query,
+                filters,
+            } => match resolver(&root).and_then(|b| b.search(&root, &query, &filters, &|| true)) {
+                Ok(response) => {
+                    write_json_line(&mut writer, &WorkerResponse::SearchResponse { response })?;
                 }
                 Err(error) => write_json_line(&mut writer, &WorkerResponse::Error { error })?,
             },
@@ -601,6 +687,7 @@ struct WorkerProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<io::Result<String>>,
+    synced_archive_passwords: HashMap<String, Option<String>>,
 }
 
 impl WorkerProcess {
@@ -617,6 +704,12 @@ impl WorkerProcess {
                     config.program.display()
                 ))
             })?;
+
+        log::info!(
+            target: "dae::vfs_worker",
+            "Spawned VFS worker: {}",
+            config.program.display()
+        );
 
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or_else(|| {
@@ -657,7 +750,41 @@ impl WorkerProcess {
             child,
             stdin,
             lines: rx,
+            synced_archive_passwords: HashMap::new(),
         })
+    }
+
+    fn sync_archive_password(
+        &mut self,
+        path: &str,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), FileSystemError> {
+        let Some((target, password)) = super::super::archive_view::password_state_for_url(path)
+        else {
+            return Ok(());
+        };
+        let needs_sync = match self.synced_archive_passwords.get(&target) {
+            Some(synced) => synced != &password,
+            None => password.is_some(),
+        };
+        if !needs_sync {
+            return Ok(());
+        }
+        self.send(&WorkerRequest::SetArchivePassword {
+            target: target.clone(),
+            password: password.clone(),
+        })?;
+        match self.recv_response(timeout, cancel)? {
+            WorkerResponse::Ok => {
+                self.synced_archive_passwords.insert(target, password);
+                Ok(())
+            }
+            WorkerResponse::Error { error } => Err(error),
+            other => Err(FileSystemError::Internal(format!(
+                "Unexpected VFS worker password sync response: {other:?}"
+            ))),
+        }
     }
 
     fn send(&mut self, request: &WorkerRequest) -> Result<(), FileSystemError> {
@@ -674,9 +801,21 @@ impl WorkerProcess {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<WorkerResponse, FileSystemError> {
+        let is_current = cancel.as_is_current();
+        self.recv_response_while(timeout, &is_current)?
+            .ok_or_else(|| FileSystemError::Cancelled("The operation was cancelled".to_owned()))
+    }
+
+    fn recv_response_while(
+        &self,
+        timeout: Duration,
+        is_current: &dyn Fn() -> bool,
+    ) -> Result<Option<WorkerResponse>, FileSystemError> {
         let deadline = Instant::now() + timeout;
         loop {
-            cancel.check()?;
+            if !is_current() {
+                return Ok(None);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(FileSystemError::Io(format!(
@@ -686,11 +825,13 @@ impl WorkerProcess {
             }
             match self.lines.recv_timeout(remaining.min(POLL_SLICE)) {
                 Ok(Ok(line)) => {
-                    return serde_json::from_str(line.trim()).map_err(|error| {
-                        FileSystemError::Internal(format!(
-                            "Invalid VFS worker response: {error}"
-                        ))
-                    });
+                    return serde_json::from_str(line.trim())
+                        .map(Some)
+                        .map_err(|error| {
+                            FileSystemError::Internal(format!(
+                                "Invalid VFS worker response: {error}"
+                            ))
+                        });
                 }
                 Ok(Err(error)) => {
                     return Err(FileSystemError::Io(format!(
@@ -736,6 +877,7 @@ impl WorkerBackend {
 
     fn call(
         &self,
+        sync_path: Option<&str>,
         request: &WorkerRequest,
         timeout: Duration,
         cancel: &CancellationToken,
@@ -749,7 +891,23 @@ impl WorkerBackend {
             *guard = Some(WorkerProcess::spawn(&self.config)?);
         }
         let proc = guard.as_mut().expect("worker spawned above");
+        if let Some(path) = sync_path
+            && let Err(error) = proc.sync_archive_password(path, self.config.request_timeout, cancel)
+        {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after password sync failure: {error}"
+            );
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown_and_kill();
+            }
+            return Err(error);
+        }
         if let Err(error) = proc.send(request) {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after send failure: {error}"
+            );
             if let Some(mut dead) = guard.take() {
                 dead.shutdown_and_kill();
             }
@@ -758,6 +916,10 @@ impl WorkerBackend {
         match proc.recv_response(timeout, cancel) {
             Ok(response) => Ok(response),
             Err(error) => {
+                log::warn!(
+                    target: "dae::vfs_worker",
+                    "Killing VFS worker and clearing for respawn: {error}"
+                );
                 if let Some(mut dead) = guard.take() {
                     dead.shutdown_and_kill();
                 }
@@ -766,13 +928,41 @@ impl WorkerBackend {
         }
     }
 
+    fn invalidate_archive_cache(&self, target: &Path) {
+        let mut guard = self
+            .process
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(proc) = guard.as_mut() else {
+            return;
+        };
+        let req = WorkerRequest::InvalidateArchiveCache {
+            target: target.to_string_lossy().into_owned(),
+        };
+        let ok = proc.send(&req).is_ok()
+            && matches!(
+                proc.recv_response(self.config.request_timeout, &CancellationToken::new()),
+                Ok(WorkerResponse::Ok)
+            );
+        if !ok {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after archive cache invalidation failure"
+            );
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown_and_kill();
+            }
+        }
+    }
+
     fn expect_ok(
         &self,
+        sync_path: Option<&str>,
         request: &WorkerRequest,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<(), FileSystemError> {
-        match self.call(request, timeout, cancel)? {
+        match self.call(sync_path, request, timeout, cancel)? {
             WorkerResponse::Ok => Ok(()),
             WorkerResponse::Error { error } => Err(error),
             other => Err(FileSystemError::Internal(format!(
@@ -921,6 +1111,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         match self.call(
+            Some(path),
             &WorkerRequest::ReadDir {
                 path: path.to_owned(),
             },
@@ -932,6 +1123,92 @@ impl FileSystemBackend for WorkerBackend {
             other => Err(FileSystemError::Internal(format!(
                 "Unexpected VFS worker response: {other:?}"
             ))),
+        }
+    }
+
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<SearchResponse, FileSystemError> {
+        if !is_current() {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+        let mut guard = self
+            .process
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if guard.is_none() {
+            *guard = Some(WorkerProcess::spawn(&self.config)?);
+        }
+        let proc = guard.as_mut().expect("worker spawned above");
+        if let Err(error) = proc.sync_archive_password(
+            root,
+            self.config.request_timeout,
+            &CancellationToken::new(),
+        ) {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after search password sync failure: {error}"
+            );
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown_and_kill();
+            }
+            return Err(error);
+        }
+        if let Err(error) = proc.send(&WorkerRequest::Search {
+            root: root.to_owned(),
+            query: query.to_owned(),
+            filters: filters.clone(),
+        }) {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after search send failure: {error}"
+            );
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown_and_kill();
+            }
+            return Err(error);
+        }
+        match proc.recv_response_while(self.config.list_timeout, is_current) {
+            Ok(None) => {
+                log::info!(
+                    target: "dae::vfs_worker",
+                    "Killing VFS worker after cancelled search"
+                );
+                if let Some(mut dead) = guard.take() {
+                    dead.shutdown_and_kill();
+                }
+                Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                })
+            }
+            Ok(Some(WorkerResponse::SearchResponse { response })) => Ok(response),
+            Ok(Some(WorkerResponse::Error { error })) => Err(error),
+            Ok(Some(other)) => {
+                if let Some(mut dead) = guard.take() {
+                    dead.shutdown_and_kill();
+                }
+                Err(FileSystemError::Internal(format!(
+                    "Unexpected VFS worker search response: {other:?}"
+                )))
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "dae::vfs_worker",
+                    "Killing VFS worker after search error: {error}"
+                );
+                if let Some(mut dead) = guard.take() {
+                    dead.shutdown_and_kill();
+                }
+                Err(error)
+            }
         }
     }
 
@@ -950,9 +1227,23 @@ impl FileSystemBackend for WorkerBackend {
             *guard = Some(WorkerProcess::spawn(&self.config)?);
         }
         let proc = guard.as_mut().expect("worker spawned above");
+        if let Err(error) = proc.sync_archive_password(path, self.config.request_timeout, cancel) {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after list_stream password sync failure: {error}"
+            );
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown_and_kill();
+            }
+            return Err(error);
+        }
         if let Err(error) = proc.send(&WorkerRequest::ListStream {
             path: path.to_owned(),
         }) {
+            log::warn!(
+                target: "dae::vfs_worker",
+                "Killing VFS worker after list_stream send failure: {error}"
+            );
             if let Some(mut dead) = guard.take() {
                 dead.shutdown_and_kill();
             }
@@ -1010,6 +1301,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn entry_name(&self, path: &str) -> Result<String, FileSystemError> {
         match self.call(
+            Some(path),
             &WorkerRequest::EntryName {
                 path: path.to_owned(),
             },
@@ -1031,6 +1323,7 @@ impl FileSystemBackend for WorkerBackend {
         kind: NewEntryKind,
     ) -> Result<String, FileSystemError> {
         match self.call(
+            Some(directory),
             &WorkerRequest::CreateEntry {
                 directory: directory.to_owned(),
                 name: name.to_owned(),
@@ -1049,6 +1342,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn rename_entry(&self, path: &str, new_name: &str) -> Result<(), FileSystemError> {
         self.expect_ok(
+            Some(path),
             &WorkerRequest::RenameEntry {
                 path: path.to_owned(),
                 new_name: new_name.to_owned(),
@@ -1060,6 +1354,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn stat(&self, path: &str) -> Result<EntryStat, FileSystemError> {
         match self.call(
+            Some(path),
             &WorkerRequest::Stat {
                 path: path.to_owned(),
             },
@@ -1080,8 +1375,10 @@ impl FileSystemBackend for WorkerBackend {
         cancel: &CancellationToken,
     ) -> Vec<Result<EntryStat, FileSystemError>> {
         let count = paths.len();
+        let sync_path = paths.first().copied();
         let owned: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
         match self.call(
+            sync_path,
             &WorkerRequest::StatBatch { paths: owned },
             self.config.list_timeout,
             cancel,
@@ -1108,6 +1405,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn mkdir(&self, path: &str) -> Result<(), FileSystemError> {
         self.expect_ok(
+            Some(path),
             &WorkerRequest::Mkdir {
                 path: path.to_owned(),
             },
@@ -1118,6 +1416,12 @@ impl FileSystemBackend for WorkerBackend {
 
     fn open_read(&self, path: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
         let mut proc = WorkerProcess::spawn(&self.config)?;
+        if let Err(error) =
+            proc.sync_archive_password(path, self.config.request_timeout, &CancellationToken::new())
+        {
+            proc.shutdown_and_kill();
+            return Err(error);
+        }
         proc.send(&WorkerRequest::ReadFile {
             path: path.to_owned(),
             chunk_size: DEFAULT_READ_CHUNK_SIZE,
@@ -1133,6 +1437,12 @@ impl FileSystemBackend for WorkerBackend {
 
     fn open_write(&self, path: &str) -> Result<Box<dyn Write + Send>, FileSystemError> {
         let mut proc = WorkerProcess::spawn(&self.config)?;
+        if let Err(error) =
+            proc.sync_archive_password(path, self.config.request_timeout, &CancellationToken::new())
+        {
+            proc.shutdown_and_kill();
+            return Err(error);
+        }
         proc.send(&WorkerRequest::WriteFileStart {
             path: path.to_owned(),
             offset: None,
@@ -1162,6 +1472,12 @@ impl FileSystemBackend for WorkerBackend {
         offset: u64,
     ) -> Result<Box<dyn Write + Send>, FileSystemError> {
         let mut proc = WorkerProcess::spawn(&self.config)?;
+        if let Err(error) =
+            proc.sync_archive_password(path, self.config.request_timeout, &CancellationToken::new())
+        {
+            proc.shutdown_and_kill();
+            return Err(error);
+        }
         proc.send(&WorkerRequest::WriteFileStart {
             path: path.to_owned(),
             offset: Some(offset),
@@ -1187,6 +1503,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn remove(&self, path: &str) -> Result<(), FileSystemError> {
         self.expect_ok(
+            Some(path),
             &WorkerRequest::Remove {
                 path: path.to_owned(),
             },
@@ -1197,6 +1514,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
         self.expect_ok(
+            Some(source),
             &WorkerRequest::RenameTo {
                 source: source.to_owned(),
                 destination: destination.to_owned(),
@@ -1213,6 +1531,7 @@ impl FileSystemBackend for WorkerBackend {
         cancel: &CancellationToken,
     ) -> Result<(), FileSystemError> {
         self.expect_ok(
+            Some(source),
             &WorkerRequest::ServerSideCopy {
                 source: source.to_owned(),
                 destination: destination.to_owned(),
@@ -1224,6 +1543,7 @@ impl FileSystemBackend for WorkerBackend {
 
     fn properties(&self, path: &str) -> Result<FileProperties, FileSystemError> {
         match self.call(
+            Some(path),
             &WorkerRequest::Properties {
                 path: path.to_owned(),
             },

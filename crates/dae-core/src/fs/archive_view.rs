@@ -189,6 +189,13 @@ pub fn has_archive_password(target: &Path) -> bool {
     cached_password(target).is_some()
 }
 
+/// Returns `(archive_target_path, current_password)` when `path` is an `archive:` URL.
+pub(crate) fn password_state_for_url(path: &str) -> Option<(String, Option<String>)> {
+    let target = archive_target_from_url(path)?;
+    let password = cached_password(Path::new(&target));
+    Some((target, password))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExternalTool {
     SevenZip(&'static str),
@@ -1088,6 +1095,7 @@ pub fn invalidate_cache(target: &Path) {
             .entries
             .retain(|k, _| k != target && password_key(k) != target_key);
     }
+    super::vfs::worker::notify_archive_mutated(target);
 }
 
 /// The archive index cache: one parse per `(path, format, mtime, size)`,

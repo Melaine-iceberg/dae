@@ -749,6 +749,9 @@ fn rate_limit_layer_and_backend_stack_compose_cleanly() {
 #[test]
 fn parse_isolated_schemes_handles_tokens_and_wildcards() {
     assert!(worker::parse_isolated_schemes("").is_empty());
+    assert!(worker::parse_isolated_schemes("none").is_empty());
+    assert!(worker::parse_isolated_schemes("off").is_empty());
+    assert!(worker::parse_isolated_schemes("0").is_empty());
     assert_eq!(
         worker::parse_isolated_schemes("archive, WebDAV, unknown"),
         vec![Scheme::Archive, Scheme::WebDav, Scheme::WebDavS]
@@ -939,4 +942,129 @@ fn worker_backend_kills_hung_cancelled_and_recovering_subprocesses() {
     let err2 = crashing.stat("mock://crash").expect_err("respawn crash");
     assert!(matches!(err1, FileSystemError::Io(_)));
     assert!(matches!(err2, FileSystemError::Io(_)));
+}
+
+#[test]
+fn worker_serve_stdio_handles_archive_search_password_sync_and_cache_invalidation() {
+    let dir = temp_dir("dae-vfs-worker-archive-canary");
+    let plain_zip = dir.join("plain.zip");
+    {
+        let file = fs::File::create(&plain_zip).expect("create plain zip");
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("docs/report-2026.txt", zip::write::SimpleFileOptions::default())
+            .expect("start entry");
+        writer.write_all(b"annual report").expect("write entry");
+        writer
+            .start_file("docs/notes.md", zip::write::SimpleFileOptions::default())
+            .expect("start entry");
+        writer.write_all(b"misc").expect("write entry");
+        writer.finish().expect("finish plain zip");
+    }
+
+    let enc_zip = dir.join("secret.zip");
+    {
+        let file = fs::File::create(&enc_zip).expect("create encrypted zip");
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .with_aes_encryption(zip::AesMode::Aes256, "secret");
+        writer.start_file("vault.txt", opts).expect("start encrypted entry");
+        writer.write_all(b"top-secret-bytes").expect("write encrypted entry");
+        writer.finish().expect("finish encrypted zip");
+    }
+
+    let plain_url = format!("archive:{}!", plain_zip.to_string_lossy());
+    let enc_target = enc_zip.to_string_lossy().into_owned();
+    let enc_url = format!("archive:{enc_target}!");
+    let enc_file_url = format!("archive:{enc_target}!/vault.txt");
+
+    let requests = vec![
+        WorkerRequest::Search {
+            root: plain_url,
+            query: "report".into(),
+            filters: crate::fs::search::SearchFilters::default(),
+        },
+        WorkerRequest::InvalidateArchiveCache {
+            target: plain_zip.to_string_lossy().into_owned(),
+        },
+        WorkerRequest::ReadDir {
+            path: enc_url.clone(),
+        },
+        WorkerRequest::SetArchivePassword {
+            target: enc_target.clone(),
+            password: Some("wrong".into()),
+        },
+        WorkerRequest::ReadDir {
+            path: enc_url.clone(),
+        },
+        WorkerRequest::SetArchivePassword {
+            target: enc_target.clone(),
+            password: Some("secret".into()),
+        },
+        WorkerRequest::ReadDir {
+            path: enc_url.clone(),
+        },
+        WorkerRequest::ReadFile {
+            path: enc_file_url,
+            chunk_size: 4096,
+        },
+        WorkerRequest::SetArchivePassword {
+            target: enc_target,
+            password: None,
+        },
+        WorkerRequest::ReadDir { path: enc_url },
+        WorkerRequest::Shutdown,
+    ];
+
+    let mut input = String::new();
+    for req in &requests {
+        input.push_str(&serde_json::to_string(req).expect("serialize request"));
+        input.push('\n');
+    }
+
+    let mut output = Vec::new();
+    worker::serve_stdio(Cursor::new(input.as_bytes()), &mut output, resolve_raw)
+        .expect("serve_stdio");
+
+    let responses: Vec<WorkerResponse> = String::from_utf8(output)
+        .expect("utf8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse response"))
+        .collect();
+
+    assert!(matches!(
+        &responses[0],
+        WorkerResponse::SearchResponse { response }
+            if response.entries.len() == 1 && response.entries[0].name == "report-2026.txt"
+    ));
+    assert!(matches!(responses[1], WorkerResponse::Ok));
+    assert!(matches!(
+        &responses[2],
+        WorkerResponse::Error { error } if error.to_string().contains("fs.archive_encrypted")
+    ));
+    assert!(matches!(responses[3], WorkerResponse::Ok));
+    assert!(matches!(
+        &responses[4],
+        WorkerResponse::Error { error } if error.to_string().contains("fs.archive_wrong_password")
+    ));
+    assert!(matches!(responses[5], WorkerResponse::Ok));
+    assert!(matches!(
+        &responses[6],
+        WorkerResponse::DirectoryView { view }
+            if view.entries.len() == 1 && view.entries[0].name == "vault.txt"
+    ));
+    assert!(matches!(
+        &responses[7],
+        WorkerResponse::DataChunk { data_b64 }
+            if base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data_b64).unwrap() == b"top-secret-bytes"
+    ));
+    assert!(matches!(responses[8], WorkerResponse::Eof));
+    assert!(matches!(responses[9], WorkerResponse::Ok));
+    assert!(matches!(
+        &responses[10],
+        WorkerResponse::Error { error } if error.to_string().contains("fs.archive_encrypted")
+    ));
+    assert!(matches!(responses[11], WorkerResponse::Ok));
+
+    let _ = fs::remove_dir_all(dir);
 }
