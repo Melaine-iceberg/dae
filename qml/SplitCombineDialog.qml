@@ -140,8 +140,8 @@ FocusScope {
                     spacing: 8
                     M3Switch {
                         checked: root.writeSha256
-                        accessibleName: qsTr("生成 .sha256 校验清单")
-                        onToggled: root.writeSha256 = !root.writeSha256
+                        Accessible.name: qsTr("生成 .sha256 校验清单")
+                        onClicked: root.writeSha256 = !root.writeSha256
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter

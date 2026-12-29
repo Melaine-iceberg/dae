@@ -214,8 +214,8 @@ FocusScope {
                 spacing: 8
                 M3Switch {
                     checked: root.recursive
-                    accessibleName: qsTr("递归应用到所有子项")
-                    onToggled: root.recursive = !root.recursive
+                    Accessible.name: qsTr("递归应用到所有子项")
+                    onClicked: root.recursive = !root.recursive
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter

@@ -164,8 +164,8 @@ FocusScope {
                 spacing: 8
                 M3Switch {
                     checked: root.stripExif
-                    accessibleName: qsTr("清除 EXIF 隐私信息")
-                    onToggled: root.stripExif = !root.stripExif
+                    Accessible.name: qsTr("清除 EXIF 隐私信息")
+                    onClicked: root.stripExif = !root.stripExif
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -179,8 +179,8 @@ FocusScope {
                 spacing: 8
                 M3Switch {
                     checked: root.overwrite
-                    accessibleName: qsTr("覆盖原文件")
-                    onToggled: root.overwrite = !root.overwrite
+                    Accessible.name: qsTr("覆盖原文件")
+                    onClicked: root.overwrite = !root.overwrite
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter

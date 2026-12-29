@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
-import "DialogFocus.js" as DialogFocus
 import "Localize.js" as Localize
 
 // One entry's property sheet, laid out like the Win32 native dialog: General
@@ -392,6 +391,28 @@ FocusScope {
         return isNaN(d.getTime()) ? -1 : d.getTime()
     }
 
+    function syncTimestampInputs(): void {
+        if (createdInput.text !== root.draftCreatedText)
+            createdInput.text = root.draftCreatedText
+        if (detailsCreatedInput.text !== root.draftCreatedText)
+            detailsCreatedInput.text = root.draftCreatedText
+        if (modifiedInput.text !== root.draftModifiedText)
+            modifiedInput.text = root.draftModifiedText
+        if (detailsModifiedInput.text !== root.draftModifiedText)
+            detailsModifiedInput.text = root.draftModifiedText
+        if (accessedInput.text !== root.draftAccessedText)
+            accessedInput.text = root.draftAccessedText
+        if (detailsAccessedInput.text !== root.draftAccessedText)
+            detailsAccessedInput.text = root.draftAccessedText
+    }
+
+    function syncSymlinkInputs(): void {
+        if (symlinkField.text !== root.draftSymlinkTarget)
+            symlinkField.text = root.draftSymlinkTarget
+        if (detailsSymlinkField.text !== root.draftSymlinkTarget)
+            detailsSymlinkField.text = root.draftSymlinkTarget
+    }
+
     function syncDraftFromController(): void {
         root.draftMode = controller.mode
         root.draftUser = controller.userName
@@ -406,10 +427,8 @@ FocusScope {
         root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
         userField.text = controller.userName
         groupField.text = controller.groupName
-        symlinkField.text = controller.targetText
-        createdInput.text = root.draftCreatedText
-        modifiedInput.text = root.draftModifiedText
-        accessedInput.text = root.draftAccessedText
+        root.syncSymlinkInputs()
+        root.syncTimestampInputs()
     }
 
     /// One commit path for OK and Apply. Every dirty page is written; only OK
@@ -745,9 +764,7 @@ FocusScope {
                                         root.draftCreatedText = root.formatLocalTime(controller.createdMs)
                                         root.draftModifiedText = root.formatLocalTime(controller.modifiedMs)
                                         root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
-                                        createdInput.text = root.draftCreatedText
-                                        modifiedInput.text = root.draftModifiedText
-                                        accessedInput.text = root.draftAccessedText
+                                        root.syncTimestampInputs()
                                     }
                                 }
                             }
@@ -761,12 +778,9 @@ FocusScope {
                                     const nowText = root.formatLocalTime(Date.now())
                                     root.draftModifiedText = nowText
                                     root.draftAccessedText = nowText
-                                    modifiedInput.text = nowText
-                                    accessedInput.text = nowText
-                                    if (Qt.platform.os !== "linux") {
+                                    if (Qt.platform.os !== "linux")
                                         root.draftCreatedText = nowText
-                                        createdInput.text = nowText
-                                    }
+                                    root.syncTimestampInputs()
                                 }
                             }
                         }
@@ -785,7 +799,11 @@ FocusScope {
                                 label: qsTr("创建时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("创建时间")
-                                onTextChanged: root.draftCreatedText = text
+                                onTextChanged: {
+                                    root.draftCreatedText = text
+                                    if (detailsCreatedInput.text !== text)
+                                        detailsCreatedInput.text = text
+                                }
                             }
 
                             M3TextField {
@@ -794,7 +812,11 @@ FocusScope {
                                 label: qsTr("修改时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("修改时间")
-                                onTextChanged: root.draftModifiedText = text
+                                onTextChanged: {
+                                    root.draftModifiedText = text
+                                    if (detailsModifiedInput.text !== text)
+                                        detailsModifiedInput.text = text
+                                }
                             }
 
                             M3TextField {
@@ -803,7 +825,11 @@ FocusScope {
                                 label: qsTr("访问时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("访问时间")
-                                onTextChanged: root.draftAccessedText = text
+                                onTextChanged: {
+                                    root.draftAccessedText = text
+                                    if (detailsAccessedInput.text !== text)
+                                        detailsAccessedInput.text = text
+                                }
                             }
                         }
 
@@ -820,7 +846,11 @@ FocusScope {
                             label: qsTr("链接目标（可编辑）")
                             mono: true
                             accessibleName: qsTr("符号链接目标")
-                            onTextChanged: root.draftSymlinkTarget = text
+                            onTextChanged: {
+                                root.draftSymlinkTarget = text
+                                if (detailsSymlinkField.text !== text)
+                                    detailsSymlinkField.text = text
+                            }
                         }
 
                         // Win32 keeps the DOS attribute checkboxes on General.
@@ -1237,9 +1267,7 @@ FocusScope {
                                         root.draftCreatedText = root.formatLocalTime(controller.createdMs)
                                         root.draftModifiedText = root.formatLocalTime(controller.modifiedMs)
                                         root.draftAccessedText = root.formatLocalTime(controller.accessedMs)
-                                        createdInput.text = root.draftCreatedText
-                                        modifiedInput.text = root.draftModifiedText
-                                        accessedInput.text = root.draftAccessedText
+                                        root.syncTimestampInputs()
                                     }
                                 }
                             }
@@ -1253,12 +1281,9 @@ FocusScope {
                                     const nowText = root.formatLocalTime(Date.now())
                                     root.draftModifiedText = nowText
                                     root.draftAccessedText = nowText
-                                    modifiedInput.text = nowText
-                                    accessedInput.text = nowText
-                                    if (Qt.platform.os !== "linux") {
+                                    if (Qt.platform.os !== "linux")
                                         root.draftCreatedText = nowText
-                                        createdInput.text = nowText
-                                    }
+                                    root.syncTimestampInputs()
                                 }
                             }
                         }
@@ -1271,31 +1296,43 @@ FocusScope {
                             bottomPadding: 6
 
                             M3TextField {
-                                id: createdInput
+                                id: detailsCreatedInput
                                 width: parent.width
                                 visible: Qt.platform.os !== "linux"
                                 label: qsTr("创建时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("创建时间")
-                                onTextChanged: root.draftCreatedText = text
+                                onTextChanged: {
+                                    root.draftCreatedText = text
+                                    if (createdInput.text !== text)
+                                        createdInput.text = text
+                                }
                             }
 
                             M3TextField {
-                                id: modifiedInput
+                                id: detailsModifiedInput
                                 width: parent.width
                                 label: qsTr("修改时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("修改时间")
-                                onTextChanged: root.draftModifiedText = text
+                                onTextChanged: {
+                                    root.draftModifiedText = text
+                                    if (modifiedInput.text !== text)
+                                        modifiedInput.text = text
+                                }
                             }
 
                             M3TextField {
-                                id: accessedInput
+                                id: detailsAccessedInput
                                 width: parent.width
                                 label: qsTr("访问时间 (YYYY-MM-DD HH:MM:SS)")
                                 mono: true
                                 accessibleName: qsTr("访问时间")
-                                onTextChanged: root.draftAccessedText = text
+                                onTextChanged: {
+                                    root.draftAccessedText = text
+                                    if (accessedInput.text !== text)
+                                        accessedInput.text = text
+                                }
                             }
                         }
 
@@ -1306,13 +1343,17 @@ FocusScope {
                         }
 
                         M3TextField {
-                            id: symlinkField
+                            id: detailsSymlinkField
                             width: parent.width
                             visible: controller.isSymlink && !controller.remote
                             label: qsTr("链接目标（可编辑）")
                             mono: true
                             accessibleName: qsTr("符号链接目标")
-                            onTextChanged: root.draftSymlinkTarget = text
+                            onTextChanged: {
+                                root.draftSymlinkTarget = text
+                                if (symlinkField.text !== text)
+                                    symlinkField.text = text
+                            }
                         }
                         InfoRow {
                             label: qsTr("所有者")
