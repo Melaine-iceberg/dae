@@ -118,10 +118,9 @@
 
 namespace dae_qt {
 
-inline bool& app_icon_dark_state()
+inline bool app_icon_dark_state()
 {
-    static bool dark = false;
-    return dark;
+    return app_icon_dark_flag().load(std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +210,8 @@ inline void dae_qt_show_placeholder(bool system_titlebar)
     }
 
     dae_qt_dress_placeholder(window);
+    if (!QGuiApplication::windowIcon().isNull())
+        window->setIcon(QGuiApplication::windowIcon());
     dae_qt_placeholder() = window;
     window->show();
 }
@@ -1851,7 +1852,7 @@ inline void dae_qt_apply_app_icon(bool dark)
     if (!QGuiApplication::instance())
         return;
 
-    app_icon_dark_state() = dark;
+    app_icon_dark_flag().store(dark, std::memory_order_relaxed);
     const QIcon icon = build_app_icon(dark);
     if (!icon.isNull())
         QGuiApplication::setWindowIcon(icon);
@@ -1864,6 +1865,11 @@ inline void dae_qt_apply_app_icon(bool dark)
 #ifdef Q_OS_WIN
         if (window->handle())
             set_window_icon(reinterpret_cast<HWND>(window->winId()), dark);
+#elif defined(Q_OS_LINUX)
+        // Wayland xdg_toplevel_icon_manager_v1.set_icon is double-buffered
+        // state, so commit even when QML itself does not repaint.
+        if (auto* quick = qobject_cast<QQuickWindow*>(window); quick && quick->isVisible())
+            quick->update();
 #endif
     }
 }
@@ -2394,6 +2400,8 @@ inline bool dae_qt_set_system_titlebar(const QString& token, bool enabled)
                 guard->show();
                 guard->setGeometry(geom);
             }
+            if (!QGuiApplication::windowIcon().isNull())
+                guard->setIcon(QGuiApplication::windowIcon());
             guard->raise();
             guard->requestActivate();
         }

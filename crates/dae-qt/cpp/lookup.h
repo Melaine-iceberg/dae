@@ -6,12 +6,20 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QString>
 #include <QWindow>
 
 namespace dae_qt {
+
+inline std::atomic<bool>& app_icon_dark_flag()
+{
+    static std::atomic<bool> dark{ false };
+    return dark;
+}
 
 inline QQuickWindow* find_window_by_token(const QString& token)
 {

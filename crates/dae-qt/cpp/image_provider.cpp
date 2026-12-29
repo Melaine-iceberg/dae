@@ -3,6 +3,7 @@
 #include "dae-qt/src/icons.rs.h"
 #include "icon_image.h"
 #include "jpeg_thumbnail.h"
+#include "lookup.h"
 #include "material_marks.h"
 
 #include <QDir>
@@ -945,6 +946,7 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
         const QStringList candidates =
             QString::fromUtf8(names).split(QLatin1Char(':'));
         daeIcon = candidates.contains(QStringLiteral("dae"))
+            || candidates.contains(QStringLiteral("dae-dark"))
             || candidates.contains(QStringLiteral("dae-symbolic"));
     } else if (body.startsWith(QStringLiteral("path/"))) {
         const QByteArray path =
@@ -970,7 +972,9 @@ QImage FileIconImageProvider::requestImage(const QString& id, QSize* size,
         // installed one puts it in hicolor; neither is guaranteed in a
         // development run, where the launcher's `Icon=dae` still appears in
         // the open-with list.
-        image = QImage(QStringLiteral(":/qt/qml/dae/qml/assets/dae-icon.png"));
+        image = QImage(app_icon_dark_flag().load(std::memory_order_relaxed)
+                           ? QStringLiteral(":/qt/qml/dae/qml/assets/dae-icon-dark.png")
+                           : QStringLiteral(":/qt/qml/dae/qml/assets/dae-icon.png"));
         if (!image.isNull() && image.width() != dimension)
             image = image.scaled(dimension, dimension, Qt::KeepAspectRatio,
                                  Qt::SmoothTransformation);

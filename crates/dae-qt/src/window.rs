@@ -482,6 +482,8 @@ pub fn apply_app_identity() {
 
 pub fn apply_app_icon(dark: bool) {
     ffi::dae_qt_apply_app_icon(dark);
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::sync_app_icon(dark);
 }
 
 pub fn enable_alpha() {

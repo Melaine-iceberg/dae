@@ -125,6 +125,12 @@ pub(crate) fn volumes_changed() {
 /// This is called from C++ on the GUI thread, so the value is queued rather
 /// than applied inline: a watcher path never touches the QObject directly.
 pub(crate) fn theme_changed(dark: bool) {
+    #[cfg(target_os = "linux")]
+    if crate::platform::color_scheme_dark().is_some() {
+        // The freedesktop settings portal is authoritative on Linux;
+        // `accent_signal_loop` already delivers its `SettingChanged` updates.
+        return;
+    }
     let Some(thread) = WORKSPACE_THREAD.get() else {
         return;
     };

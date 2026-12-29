@@ -28,6 +28,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, SystemTime};
 
@@ -41,10 +42,26 @@ const PINNED_LIMIT: usize = 6;
 const FREQUENT_LIMIT: usize = 4;
 const REFRESH_QUIET: Duration = Duration::from_millis(600);
 
-const USER_HICOLOR_ICONS: &[(&str, &[u8])] = &[
+const USER_HICOLOR_ICONS_LIGHT: &[(&str, &[u8])] = &[
+    (
+        "16x16",
+        include_bytes!("../../../Assets/AppList.targetsize-16.png"),
+    ),
+    (
+        "24x24",
+        include_bytes!("../../../Assets/AppList.targetsize-24.png"),
+    ),
+    (
+        "32x32",
+        include_bytes!("../../../Assets/AppList.targetsize-32.png"),
+    ),
     (
         "48x48",
         include_bytes!("../../../Assets/AppList.targetsize-48.png"),
+    ),
+    (
+        "64x64",
+        include_bytes!("../../../Assets/AppList.targetsize-64.png"),
     ),
     ("128x128", include_bytes!("../../../packaging/icons/128x128.png")),
     (
@@ -53,7 +70,26 @@ const USER_HICOLOR_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
+const USER_HICOLOR_ICONS_DARK: &[(&str, &[u8])] = &[
+    ("16x16", include_bytes!("../../../packaging/icons/dark/16.png")),
+    ("24x24", include_bytes!("../../../packaging/icons/dark/24.png")),
+    ("32x32", include_bytes!("../../../packaging/icons/dark/32.png")),
+    ("48x48", include_bytes!("../../../packaging/icons/dark/48.png")),
+    ("64x64", include_bytes!("../../../packaging/icons/dark/64.png")),
+    (
+        "128x128",
+        include_bytes!("../../../packaging/icons/dark/128.png"),
+    ),
+    (
+        "256x256",
+        include_bytes!("../../../packaging/icons/dark/256.png"),
+    ),
+];
+
 static REFRESH_REQUESTS: OnceLock<SyncSender<()>> = OnceLock::new();
+static ICON_DARK: AtomicBool = AtomicBool::new(false);
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+static ICON_SYNC_REQUESTS: OnceLock<SyncSender<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DesktopAction {
@@ -65,14 +101,15 @@ struct DesktopAction {
 }
 
 pub(crate) fn ensure_registered() {
+    ensure_icons_installed();
+    REGISTERED.store(true, Ordering::Release);
+
     if let Some(entry) = installed_entry() {
         // The package owns the entry; writing another one here would hide it.
         log::debug!(target: "dae::linux", "desktop entry provided by {}", entry.display());
         set_default_handler();
         return;
     }
-
-    ensure_icons_installed();
 
     let Some(exe) = std::env::current_exe().ok() else {
         log::warn!(target: "dae::linux", "could not resolve the executable for scheme registration");
@@ -84,45 +121,97 @@ pub(crate) fn ensure_registered() {
     }
 }
 
-/// Ensures the user's hicolor icon theme contains `dae.png` when running
-/// unpackaged (portable zip or development build), so `Icon=dae` in a desktop
-/// entry resolves without a system package.
+/// Ensures the user's hicolor icon theme contains `dae.png` (matching the
+/// current light/dark OS colour scheme) and `dae-dark.png`, so `Icon=dae` /
+/// `Icon=dae-dark` resolve without a system package and override the packaged
+/// light icon when dark mode is active.
 pub(crate) fn ensure_icons_installed() {
     let Some(data_home) = data_home_dir() else {
         return;
     };
-    install_icons_in(&data_home);
+    install_icons_in(&data_home, ICON_DARK.load(Ordering::Relaxed));
 }
 
-fn install_icons_in(data_home: &Path) {
-    let hicolor = data_home.join("icons").join("hicolor");
-    let mut updated = false;
-    for &(size, bytes) in USER_HICOLOR_ICONS {
-        let apps_dir = hicolor.join(size).join("apps");
-        let target = apps_dir.join("dae.png");
-        // The icons are embedded in this binary, so a size mismatch is how an
-        // upgrade shows up; reading every PNG back just to compare bytes put
-        // three whole-file reads in front of the first frame on an unpackaged
-        // launch. A same-size rewrite would be cosmetically identical anyway.
-        let current = std::fs::metadata(&target).ok().map(|metadata| metadata.len());
-        if current == Some(bytes.len() as u64) {
-            continue;
-        }
-        if let Err(error) = std::fs::create_dir_all(&apps_dir)
-            .map_err(|error| error.to_string())
-            .and_then(|()| {
-                dae_core::fs::atomic::write_atomic(&target, bytes)
-                    .map_err(|error| error.to_string())
+/// Records the active OS light/dark state and, once desktop registration has
+/// completed after the first frame, updates the user hicolor icons and
+/// unpackaged `dae.desktop` `Icon=` field on a coalesced background worker.
+pub(crate) fn sync_app_icon(dark: bool) {
+    ICON_DARK.store(dark, Ordering::Relaxed);
+    if !REGISTERED.load(Ordering::Acquire) {
+        return;
+    }
+
+    let sender = ICON_SYNC_REQUESTS.get_or_init(|| {
+        let (sender, receiver) = sync_channel(1);
+        if let Err(error) = std::thread::Builder::new()
+            .name("dae-linux-icon".to_owned())
+            .spawn(move || {
+                while receiver.recv().is_ok() {
+                    let dark = ICON_DARK.load(Ordering::Relaxed);
+                    if let Some(data_home) = data_home_dir() {
+                        install_icons_in(&data_home, dark);
+                    }
+                    if installed_entry().is_none()
+                        && let Ok(exe) = std::env::current_exe()
+                    {
+                        let _ = write_entry(&exe, false);
+                    }
+                }
             })
         {
             log::warn!(
                 target: "dae::linux",
-                "could not write {}: {error}",
-                target.display()
+                "could not start the desktop icon sync thread: {error}"
             );
-            continue;
         }
-        updated = true;
+        sender
+    });
+
+    match sender.try_send(()) {
+        Ok(()) | Err(TrySendError::Full(())) | Err(TrySendError::Disconnected(())) => {}
+    }
+}
+
+fn write_icon_if_changed(target: &Path, bytes: &[u8]) -> bool {
+    let current_len = std::fs::metadata(target).ok().map(|metadata| metadata.len());
+    if current_len == Some(bytes.len() as u64)
+        && std::fs::read(target).ok().as_deref() == Some(bytes)
+    {
+        return false;
+    }
+    if let Err(error) = target
+        .parent()
+        .ok_or_else(|| "missing icon parent directory".to_owned())
+        .and_then(|parent| std::fs::create_dir_all(parent).map_err(|error| error.to_string()))
+        .and_then(|()| {
+            dae_core::fs::atomic::write_atomic(target, bytes).map_err(|error| error.to_string())
+        })
+    {
+        log::warn!(
+            target: "dae::linux",
+            "could not write {}: {error}",
+            target.display()
+        );
+        return false;
+    }
+    true
+}
+
+fn install_icons_in(data_home: &Path, dark: bool) {
+    let hicolor = data_home.join("icons").join("hicolor");
+    let active_icons = if dark {
+        USER_HICOLOR_ICONS_DARK
+    } else {
+        USER_HICOLOR_ICONS_LIGHT
+    };
+    let mut updated = false;
+    for &(size, bytes) in active_icons {
+        let target = hicolor.join(size).join("apps").join("dae.png");
+        updated |= write_icon_if_changed(&target, bytes);
+    }
+    for &(size, bytes) in USER_HICOLOR_ICONS_DARK {
+        let target = hicolor.join(size).join("apps").join("dae-dark.png");
+        updated |= write_icon_if_changed(&target, bytes);
     }
     if updated && hicolor.join("icon-theme.cache").is_file() {
         let _ = std::process::Command::new("gtk-update-icon-cache")
@@ -310,7 +399,7 @@ fn write_entry_cached(
         Some(cache) => cache.actions(),
         None => collect_actions(),
     };
-    let desired = contents_with_actions(exe, &actions);
+    let desired = contents_with_actions_themed(exe, &actions, ICON_DARK.load(Ordering::Relaxed));
 
     if let Some(cache) = cache.as_deref() {
         if let Some(written) = &cache.written {
@@ -366,11 +455,21 @@ pub(crate) fn installed_entry() -> Option<PathBuf> {
 /// The `Icon=` value for a portable build: the PNG beside the executable when
 /// present, falling back to the themed `dae` name.
 pub(crate) fn icon_value(exe: &Path) -> String {
+    themed_icon_value(exe, false)
+}
+
+fn themed_icon_value(exe: &Path, dark: bool) -> String {
     exe.parent()
         .map(|parent| parent.join("dae.png"))
         .filter(|icon| icon.is_file())
         .map(|icon| icon.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "dae".to_owned())
+        .unwrap_or_else(|| {
+            if dark {
+                "dae-dark".to_owned()
+            } else {
+                "dae".to_owned()
+            }
+        })
 }
 
 fn installed_entry_in(dirs: &str) -> Option<PathBuf> {
@@ -554,8 +653,13 @@ fn contents(exe: &Path) -> String {
     contents_with_actions(exe, &[new_window_action()])
 }
 
+#[cfg(test)]
 fn contents_with_actions(exe: &Path, actions: &[DesktopAction]) -> String {
-    let icon = icon_value(exe);
+    contents_with_actions_themed(exe, actions, false)
+}
+
+fn contents_with_actions_themed(exe: &Path, actions: &[DesktopAction], dark: bool) -> String {
+    let icon = themed_icon_value(exe, dark);
 
     let mut out = format!(
         "[Desktop Entry]\n\
@@ -962,8 +1066,29 @@ mod tests {
         let root = std::env::temp_dir().join(format!("dae-hicolor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
 
-        install_icons_in(&root);
-        for &(size, expected) in USER_HICOLOR_ICONS {
+        install_icons_in(&root, false);
+        for &(size, expected) in USER_HICOLOR_ICONS_LIGHT {
+            let icon = root
+                .join("icons")
+                .join("hicolor")
+                .join(size)
+                .join("apps")
+                .join("dae.png");
+            assert_eq!(std::fs::read(&icon).unwrap(), expected);
+        }
+        for &(size, expected) in USER_HICOLOR_ICONS_DARK {
+            let dark_icon = root
+                .join("icons")
+                .join("hicolor")
+                .join(size)
+                .join("apps")
+                .join("dae-dark.png");
+            assert_eq!(std::fs::read(&dark_icon).unwrap(), expected);
+        }
+
+        // Running again leaves the installed files intact.
+        install_icons_in(&root, false);
+        for &(size, expected) in USER_HICOLOR_ICONS_LIGHT {
             let icon = root
                 .join("icons")
                 .join("hicolor")
@@ -973,9 +1098,9 @@ mod tests {
             assert_eq!(std::fs::read(&icon).unwrap(), expected);
         }
 
-        // Running again leaves the installed files intact.
-        install_icons_in(&root);
-        for &(size, expected) in USER_HICOLOR_ICONS {
+        // Switching to dark replaces `dae.png` with the dark variant across all sizes.
+        install_icons_in(&root, true);
+        for &(size, expected) in USER_HICOLOR_ICONS_DARK {
             let icon = root
                 .join("icons")
                 .join("hicolor")
@@ -983,7 +1108,32 @@ mod tests {
                 .join("apps")
                 .join("dae.png");
             assert_eq!(std::fs::read(&icon).unwrap(), expected);
+            let dark_icon = root
+                .join("icons")
+                .join("hicolor")
+                .join(size)
+                .join("apps")
+                .join("dae-dark.png");
+            assert_eq!(std::fs::read(&dark_icon).unwrap(), expected);
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn themed_icon_value_switches_names_and_preserves_portable_png() {
+        let root = std::env::temp_dir().join(format!("dae-icon-value-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = root.join("dae");
+
+        assert_eq!(themed_icon_value(&exe, false), "dae");
+        assert_eq!(themed_icon_value(&exe, true), "dae-dark");
+
+        let portable = root.join("dae.png");
+        std::fs::write(&portable, b"png").unwrap();
+        assert_eq!(themed_icon_value(&exe, false), portable.to_string_lossy());
+        assert_eq!(themed_icon_value(&exe, true), portable.to_string_lossy());
 
         let _ = std::fs::remove_dir_all(&root);
     }
