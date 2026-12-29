@@ -89,6 +89,7 @@
 #include <QStringList>
 #include <QStyleHints>
 #include <QThread>
+#include <QTimer>
 #include <QVariant>
 #include <QWindow>
 
@@ -169,17 +170,23 @@ inline QPointer<QQuickWindow>& dae_qt_placeholder()
 /// read. Platform-specific; the other platforms do nothing.
 inline void dae_qt_dress_placeholder(QWindow* window);
 
-inline void dae_qt_show_placeholder()
+inline void dae_qt_show_placeholder(bool system_titlebar)
 {
     if (dae_qt_placeholder())
         return;
 
     auto* window = new QQuickWindow();
     // Same geometry the QML window starts with, so the real window replaces it
-    // without a jump. Frameless, and it takes the foreground like any launched
-    // app: a stand-in that stays behind whatever was in front has brought the
-    // first pixels forward on paper only.
+    // without a jump. Frameless unless Linux asks for the system title bar, and
+    // it takes the foreground like any launched app: a stand-in that stays
+    // behind whatever was in front has brought the first pixels forward on
+    // paper only.
+#if defined(Q_OS_LINUX)
+    window->setFlags(system_titlebar ? Qt::Window : (Qt::Window | Qt::FramelessWindowHint));
+#else
+    Q_UNUSED(system_titlebar);
     window->setFlags(Qt::Window | Qt::FramelessWindowHint);
+#endif
     window->setTitle(QStringLiteral("dae"));
     // Not `palette()`: the shell paints its own theme tokens and leaves the
     // palette alone, so a dark-mode launch would flash a light rectangle.
@@ -2331,6 +2338,81 @@ inline bool dae_qt_apply_backdrop_rs(rust::Str token, int material, bool dark)
     return dae_qt_apply_backdrop(
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
         material, dark);
+}
+
+inline int& system_titlebar_recreate_depth()
+{
+    static int depth = 0;
+    return depth;
+}
+
+inline bool& system_titlebar_saved_quit_on_last()
+{
+    static bool saved = true;
+    return saved;
+}
+
+inline bool dae_qt_set_system_titlebar(const QString& token, bool enabled)
+{
+#if defined(Q_OS_LINUX)
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+    const Qt::WindowFlags next = enabled
+        ? (Qt::Window | Qt::WindowTitleHint | Qt::WindowSystemMenuHint
+           | Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint
+           | Qt::WindowCloseButtonHint)
+        : (Qt::Window | Qt::FramelessWindowHint
+           | Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint
+           | Qt::WindowCloseButtonHint);
+    if (window->flags() == next)
+        return true;
+    if (!window->isVisible()) {
+        window->setFlags(next);
+        return true;
+    }
+    const Qt::WindowStates state = window->windowStates();
+    const QRect geom = window->geometry();
+    if (system_titlebar_recreate_depth()++ == 0) {
+        system_titlebar_saved_quit_on_last() = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+    }
+#if QT_CONFIG(wayland)
+    set_wayland_blur(window, false);
+#endif
+    window->hide();
+    window->destroy();
+    window->setFlags(next);
+    QTimer::singleShot(0, qApp, [guard = QPointer<QQuickWindow>(window), state, geom]() {
+        if (guard) {
+            if (state.testFlag(Qt::WindowFullScreen)) {
+                guard->showFullScreen();
+            } else if (state.testFlag(Qt::WindowMaximized)) {
+                guard->showMaximized();
+            } else {
+                guard->setGeometry(geom);
+                guard->show();
+                guard->setGeometry(geom);
+            }
+            guard->raise();
+            guard->requestActivate();
+        }
+        if (--system_titlebar_recreate_depth() == 0)
+            QGuiApplication::setQuitOnLastWindowClosed(system_titlebar_saved_quit_on_last());
+    });
+    return true;
+#else
+    Q_UNUSED(token);
+    Q_UNUSED(enabled);
+    return false;
+#endif
+}
+
+inline bool dae_qt_set_system_titlebar_rs(rust::Str token, bool enabled)
+{
+    return dae_qt_set_system_titlebar(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
+        enabled);
 }
 
 inline bool dae_qt_set_caption_client_rs(

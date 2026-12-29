@@ -19,6 +19,9 @@ Item {
     property string material: "none"
     /// Mirrors `Window.active` so the strip softens when unfocused like Chrome.
     property bool windowActive: true
+    /// When true on Linux, the window manager owns the title bar and buttons,
+    /// so the strip hides its own caption buttons and reclaims their width.
+    property bool systemTitlebar: false
     /// For the OS: `Window.title` comes from the same property.
     property string title: "dae"
 
@@ -80,6 +83,8 @@ Item {
     signal tabTornOff(int index, real globalX, real globalY)
     /// Right-click on a chip, in bar coordinates.
     signal tabContextRequested(int index, real x, real y)
+    /// Right-click on empty tab-strip space, in bar coordinates.
+    signal stripContextRequested(real x, real y)
     /// Chrome-style leading tab-switcher chevron button clicked, in bar coordinates.
     signal tabSearchRequested(real x, real y)
     /// Files dropped on a chip: the shell moves them into that tab's folder.
@@ -90,9 +95,11 @@ Item {
     height: Theme.shellTitle
 
     readonly property bool isMac: Qt.platform.os === "osx"
+    readonly property bool isLinux: Qt.platform.os === "linux"
+    readonly property bool showWindowButtons: !isMac && !systemTitlebar
     /// Where the tab strip ends and the window buttons begin. The shell anchors
     /// its strip to this instead of repeating the button width in QML.
-    readonly property real buttonWidth: isMac ? 0 : 46
+    readonly property real buttonWidth: showWindowButtons ? 46 : 0
     readonly property real buttonsWidth: buttonWidth * 3
 
     readonly property color chromeTint: Theme.backdropTint(material, dark, false)
@@ -666,6 +673,7 @@ Item {
 
         TapHandler {
             enabled: Qt.platform.os !== "windows"
+            acceptedButtons: Qt.LeftButton
             onDoubleTapped: {
                 if (root.window === null)
                     return
@@ -680,6 +688,14 @@ Item {
                     root.window.showMinimized()
                 else if (action === "zoom")
                     root.toggleMacZoom()
+            }
+        }
+
+        TapHandler {
+            enabled: root.isLinux
+            acceptedButtons: Qt.RightButton
+            onTapped: function (eventPoint) {
+                root.stripContextRequested(eventPoint.position.x, eventPoint.position.y)
             }
         }
     }
@@ -1556,7 +1572,7 @@ Item {
         anchors.right: parent.right
         height: parent.height
         width: root.buttonsWidth
-        visible: !root.isMac
+        visible: root.showWindowButtons
         z: 2
 
         Repeater {

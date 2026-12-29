@@ -10801,6 +10801,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>Выберите файл rclone.conf</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>Использовать системную строку заголовка и рамки</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13197,6 +13201,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>Диски</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>Строка заголовка и кнопки окна</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>В системном режиме строку заголовка, рамки и кнопки рисует оконный менеджер рабочего стола</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>Собственные</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>Системные</translation>
     </message>
 </context>
 <context>

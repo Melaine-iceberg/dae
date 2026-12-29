@@ -10749,6 +10749,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>選擇 rclone.conf 設定檔</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>使用系統標題列與邊框</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13109,6 +13113,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>磁碟機</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>視窗標題列與按鈕</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>系統原生模式交由桌面視窗管理員繪製標題列、邊框與按鈕</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>自繪</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>系統原生</translation>
     </message>
 </context>
 <context>

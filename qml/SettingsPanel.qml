@@ -226,7 +226,7 @@ FocusScope {
         { page: "appearance", title: qsTr("网格与密度"),
           keywords: "界面密度 紧凑 标准 宽松 缩略图形状 grid density compact comfortable spacious thumbnail density gridThumb" },
         { page: "appearance", title: qsTr("界面"),
-          keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 motion animation reduce material mica acrylic blur frosted glass home motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections" },
+          keywords: "动效 减少动效 窗口材质 云母 亚克力 背景效果 毛玻璃 启动 主页小部件 窗口标题栏 窗口按钮 系统原生 自绘 标题栏 边框 motion animation reduce material mica acrylic blur frosted glass home motionScheme reduceMotion material blur frostedGlass shellFirst hiddenHomeSections titlebar window buttons native custom systemTitlebar" },
         { page: "appearance", title: qsTr("背景"),
           keywords: "背景图 背景图片 遮罩 壁纸 background wallpaper image dim backgroundImage backgroundDim" },
         { page: "appearance", title: qsTr("字体"),
@@ -323,6 +323,7 @@ FocusScope {
     /// The material choice is a Windows concept; other platforms either have
     /// a single effect or none, so the section would only mislead.
     readonly property bool showMaterialChoices: Qt.platform.os === "windows"
+    readonly property bool showSystemTitlebarChoice: Qt.platform.os === "linux"
 
     /// Grouping mirrors the Rust action catalogue. Everything here is edited
     /// by id, so a missing translation never changes the stored key.
@@ -1175,6 +1176,7 @@ FocusScope {
                 languageOptions: root.languageOptions
                 materialOptions: root.materialOptions
                 showMaterialChoices: root.showMaterialChoices
+                showSystemTitlebarChoice: root.showSystemTitlebarChoice
                 homeSectionHiddenFn: root.homeSectionHidden
                 toggleHomeSectionFn: root.toggleHomeSection
                 fontError: root.fontError

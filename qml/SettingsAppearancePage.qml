@@ -14,6 +14,7 @@ Flickable {
     property var languageOptions: []
     property var materialOptions: []
     property bool showMaterialChoices: false
+    property bool showSystemTitlebarChoice: false
     property var homeSectionHiddenFn: null
     property var toggleHomeSectionFn: null
     property string fontError: ""
@@ -632,6 +633,31 @@ Flickable {
                 checked: ExplorerPrefs.reduceMotion
                 onClicked: ExplorerPrefs.setBool("reduceMotion",
                                                  !ExplorerPrefs.reduceMotion)
+            }
+        }
+
+        SettingsRow {
+            onResetMenuRequested: function (r, s, x, y) { appearancePage.resetMenuRequested(r, s, x, y) }
+            visible: appearancePage.showSystemTitlebarChoice
+            label: qsTr("窗口标题栏与按钮")
+            description: qsTr("系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮")
+            onReset: Appearance.chooseSystemTitlebar(false)
+
+            Row {
+                spacing: 2
+
+                Repeater {
+                    model: [
+                        { value: false, label: qsTr("自绘") },
+                        { value: true, label: qsTr("系统原生") }
+                    ]
+                    delegate: SettingsChoiceChip {
+                        required property var modelData
+                        label: modelData.label
+                        selected: Appearance.systemTitlebar === modelData.value
+                        onClicked: Appearance.chooseSystemTitlebar(modelData.value)
+                    }
+                }
             }
         }
 

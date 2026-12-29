@@ -10775,6 +10775,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>rclone.conf-Datei auswählen</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>Systemtitelleiste und -rahmen verwenden</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13153,6 +13157,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>Laufwerke</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>Fenstertitelleiste und -schaltflächen</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>Im nativen Systemmodus zeichnet der Fenstermanager Titelleiste, Rahmen und Schaltflächen</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>Eigene</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>System</translation>
     </message>
 </context>
 <context>

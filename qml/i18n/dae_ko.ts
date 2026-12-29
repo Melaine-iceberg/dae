@@ -10749,6 +10749,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>rclone.conf 파일 선택</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>시스템 제목 표시줄 및 테두리 사용</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13109,6 +13113,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>드라이브</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>창 제목 표시줄 및 버튼</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>시스템 기본 모드에서는 데스크톱 창 관리자가 제목 표시줄, 테두리 및 버튼을 그립니다</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>사용자 지정</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>시스템</translation>
     </message>
 </context>
 <context>

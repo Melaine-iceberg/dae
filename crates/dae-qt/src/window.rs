@@ -36,6 +36,10 @@ pub mod ffi {
         fn dae_qt_apply_backdrop_rs(token: &str, material: i32, dark: bool) -> bool;
 
         #[namespace = "dae_qt"]
+        #[rust_name = "set_window_system_titlebar"]
+        fn dae_qt_set_system_titlebar_rs(token: &str, enabled: bool) -> bool;
+
+        #[namespace = "dae_qt"]
         #[rust_name = "set_window_caption_client"]
         fn dae_qt_set_caption_client_rs(
             token: &str,
@@ -105,7 +109,7 @@ pub mod ffi {
         /// being built (`DAE_SHELL_FIRST=1`). Dropped automatically on the real
         /// window's first frame.
         #[namespace = "dae_qt"]
-        fn dae_qt_show_placeholder();
+        fn dae_qt_show_placeholder(system_titlebar: bool);
 
         #[namespace = "dae_qt"]
         fn dae_qt_hide_placeholder();
@@ -281,6 +285,12 @@ mod window_impl {
                     });
                 }
             }
+        }
+
+        #[qslot]
+
+        pub fn apply_system_titlebar(&self, enabled: bool) -> bool {
+            ffi::set_window_system_titlebar(&self.token.borrow(), enabled)
         }
 
         #[qslot]
@@ -583,8 +593,8 @@ pub fn watch_first_frame(engine_ptr: usize) {
 /// font database: its first frame can land while the QML tree is still being
 /// built and while the one-time font cost is being paid behind it. The real
 /// window's first frame drops it (`dae_qt_watch_first_frame`).
-pub fn show_placeholder() {
-    ffi::dae_qt_show_placeholder();
+pub fn show_placeholder(system_titlebar: bool) {
+    ffi::dae_qt_show_placeholder(system_titlebar);
 }
 
 /// Drops the stand-in window if it is still up.

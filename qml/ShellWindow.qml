@@ -37,6 +37,8 @@ Window {
     readonly property string material: chrome.appliedMaterial
     /// Cmd on macOS, Ctrl elsewhere; also how a recorded binding is written.
     readonly property bool isMac: Qt.platform.os === "osx"
+    readonly property bool isLinux: Qt.platform.os === "linux"
+    readonly property bool useSystemTitlebar: isLinux && Appearance.systemTitlebar
     readonly property real dpr: Screen.devicePixelRatio
 
     /// Right-to-left locales mirror the whole shell: Qt resolves the direction
@@ -749,6 +751,14 @@ Window {
             if (chrome && chrome.attached)
                 root.applyBackdrop()
         }
+        function onSystemTitlebarChanged() {
+            if (root.isLinux && chrome && chrome.attached) {
+                Qt.callLater(function () {
+                    if (chrome && chrome.attached)
+                        chrome.applySystemTitlebar(root.useSystemTitlebar)
+                })
+            }
+        }
     }
 
     WindowController {
@@ -1337,6 +1347,26 @@ Window {
               shortcut: root.chord("Mod+Shift+T"),
               enabled: root.closedTabs.length > 0 }
         )
+        menu.openAt(point.x, point.y, items)
+    }
+
+    function showTabStripMenu(x: real, y: real): void {
+        const point = topBar.mapToItem(null, x, y)
+        const items = [
+            { id: "tabNew", glyph: "plus", label: qsTr("新建标签页"),
+              shortcut: root.chord("Mod+T") },
+            { id: "tabReopen", glyph: "undo", label: qsTr("重新打开关闭的标签页"),
+              shortcut: root.chord("Mod+Shift+T"),
+              enabled: root.closedTabs.length > 0 }
+        ]
+        if (root.isLinux) {
+            items.push(
+                { separator: true },
+                { id: "toggleSystemTitlebar",
+                  label: qsTr("使用系统标题栏和边框"),
+                  checked: Appearance.systemTitlebar }
+            )
+        }
         menu.openAt(point.x, point.y, items)
     }
 
@@ -4740,6 +4770,9 @@ Window {
         case "tabReopen":
             root.reopenClosedTab()
             break
+        case "toggleSystemTitlebar":
+            Appearance.chooseSystemTitlebar(!Appearance.systemTitlebar)
+            break
         case "favorite":
             Workspace.addFavorite(path)
             break
@@ -5186,6 +5219,7 @@ Window {
                 dark: root.dark
                 material: root.material
                 windowActive: root.active || root.modalOpen
+                systemTitlebar: root.useSystemTitlebar
                 title: root.title
                 tabs: root.tabs
                 activeIndex: root.activeIndex
@@ -5218,6 +5252,9 @@ Window {
                 onNewTabRequested: root.addTabHere()
                 onTabContextRequested: function (index, x, y) {
                     root.showTabMenu(index, x, y)
+                }
+                onStripContextRequested: function (x, y) {
+                    root.showTabStripMenu(x, y)
                 }
                 onTabLockRootClicked: function (index) {
                     if (index >= 0 && index < root.tabs.length && root.tabs[index] !== null) {
@@ -6310,6 +6347,7 @@ Window {
     ResizeHandles {
         anchors.fill: parent
         window: root
+        active: !root.useSystemTitlebar
     }
 
     // A tab dragged from any window. The platform's drag loop owns the pointer
@@ -6604,6 +6642,8 @@ Window {
         Startup.mark("qml-root-completed")
         ShellState.register(root.token, root)
 
+        if (root.isLinux)
+            chrome.applySystemTitlebar(root.useSystemTitlebar)
         if (!chrome.attach())
             console.warn("dae: native window attach failed")
         // A window created during a running operation starts with its current

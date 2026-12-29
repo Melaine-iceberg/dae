@@ -10775,6 +10775,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>Seleccionar archivo rclone.conf</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>Usar la barra de título y los bordes del sistema</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13153,6 +13157,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>Unidades</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>Barra de título y botones de la ventana</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>El modo nativo del sistema deja que el gestor de ventanas dibuje la barra de título, los bordes y los botones</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>Personalizado</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>Sistema</translation>
     </message>
 </context>
 <context>

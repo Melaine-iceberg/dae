@@ -10749,6 +10749,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>rclone.conf を選択</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>システムのタイトルバーと枠線を使用</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13109,6 +13113,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>ドライブ</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>ウィンドウのタイトルバーとボタン</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>システムネイティブモードではデスクトップのウィンドウマネージャーがタイトルバー、枠線、ボタンを描画します</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>カスタム</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>システム</translation>
     </message>
 </context>
 <context>

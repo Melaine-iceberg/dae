@@ -17,8 +17,9 @@ Item {
     /// How close to the edge a press must land. Wide enough for a pointer,
     /// narrow enough not to swallow clicks on content that sits at the frame.
     property int thickness: 6
+    property bool active: true
 
-    visible: Qt.platform.os !== "windows"
+    visible: Qt.platform.os !== "windows" && root.active
 
     /// Eight anonymous strips are the frame, not content. Keyboard users resize
     /// a window through the window manager's own commands; announcing the

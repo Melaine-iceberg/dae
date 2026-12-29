@@ -65,6 +65,11 @@ pub struct AppSettings {
     /// The Windows backdrop the user asked for: `mica`, `acrylic` or `none`.
     /// Other platforms ignore it; they either have one effect or none.
     pub window_material: String,
+    /// On Linux, let the desktop window manager draw the system title bar,
+    /// borders, and window buttons (SSD) instead of the frameless client-side
+    /// tab strip buttons (CSD). Defaults to `false` (custom-drawn); ignored on
+    /// Windows and macOS.
+    pub system_titlebar: bool,
     pub default_file_manager: DefaultFileManagerState,
     /// User-defined external actions, plus the built-in "open in IDE" entry.
     /// A document written by an older build has no table and gets the default
@@ -474,6 +479,7 @@ impl Default for AppSettings {
             // default look; weak machines turn it off in settings.
             frosted_glass: true,
             window_material: "none".to_string(),
+            system_titlebar: false,
             default_file_manager: DefaultFileManagerState::default(),
             actions: default_actions(),
             shell_first: true,
@@ -1049,6 +1055,7 @@ mod tests {
         settings.language = "en".to_string();
         settings.blur = false;
         settings.window_material = "acrylic".to_string();
+        settings.system_titlebar = true;
         settings.shell_first = false;
         settings.fonts.ui_family = Some("Google Sans Flex".to_string());
         settings.fonts.mono_family = Some("Google Sans Code".to_string());
@@ -1061,6 +1068,7 @@ mod tests {
         assert_eq!(saved.language, "en");
         assert!(!saved.blur);
         assert_eq!(saved.window_material, "acrylic");
+        assert!(saved.system_titlebar);
         assert!(!saved.shell_first);
         assert_eq!(saved.fonts.ui_family.as_deref(), Some("Google Sans Flex"));
         assert_eq!(saved.fonts.mono_family.as_deref(), Some("Google Sans Code"));
@@ -1109,6 +1117,7 @@ mod tests {
         assert_eq!(loaded.language, "system");
         assert!(!loaded.blur);
         assert_eq!(loaded.window_material, "none");
+        assert!(!loaded.system_titlebar);
         // Absent means the shell-first window is on: the setting was added on by
         // default, so an older document must not silently turn it off.
         assert!(loaded.shell_first);

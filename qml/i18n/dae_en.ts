@@ -10839,6 +10839,10 @@
         <source>选择 rclone.conf 配置文件</source>
         <translation>Choose rclone.conf file</translation>
     </message>
+    <message>
+        <source>使用系统标题栏和边框</source>
+        <translation>Use system title bar and borders</translation>
+    </message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -13254,6 +13258,22 @@
         <location filename="../SettingsPanel.qml" line="1009"/>
         <source>驱动器</source>
         <translation>Drives</translation>
+    </message>
+    <message>
+        <source>窗口标题栏与按钮</source>
+        <translation>Window title bar and buttons</translation>
+    </message>
+    <message>
+        <source>系统原生模式交由桌面窗口管理器绘制标题栏、边框与按钮</source>
+        <translation>System native mode lets the desktop window manager draw the title bar, borders, and buttons</translation>
+    </message>
+    <message>
+        <source>自绘</source>
+        <translation>Custom</translation>
+    </message>
+    <message>
+        <source>系统原生</source>
+        <translation>System</translation>
     </message>
 </context>
 <context>

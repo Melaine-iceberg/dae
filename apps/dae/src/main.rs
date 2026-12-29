@@ -157,7 +157,7 @@ fn main() {
     // overrides it for measurement.
     let shell_first = dae_qt::appearance::stored_shell_first();
     if shell_first {
-        dae_qt::window::show_placeholder();
+        dae_qt::window::show_placeholder(dae_qt::appearance::stored_system_titlebar());
         dae_qt::window::startup_mark("shell");
     }
 

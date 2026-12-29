@@ -141,6 +141,21 @@ pub fn stored_shell_first() -> bool {
     }
 }
 
+/// Whether the Linux stand-in window should request the desktop window manager
+/// title bar, borders, and window buttons (SSD) before the QML engine exists.
+pub fn stored_system_titlebar() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        dae_core::settings::load_settings()
+            .map(|settings| settings.system_titlebar)
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 pub(crate) fn migrate_legacy() {
     let Some(legacy_path) = preferences_path() else {
         return;
@@ -222,6 +237,7 @@ pub struct Appearance {
     blur_enabled: bool,
     frosted_glass: bool,
     window_material: String,
+    system_titlebar: bool,
     /// Whether the next launch presents a text-free window while the QML
     /// tree is still being built (`docs/qml-aot.md` §16). Read by `main`
     /// before the engine exists, so it cannot live in QML state.
@@ -252,6 +268,7 @@ impl Default for Appearance {
             blur_enabled: stored.blur,
             frosted_glass: stored.frosted_glass,
             window_material: stored.window_material,
+            system_titlebar: stored.system_titlebar,
             shell_first: stored.shell_first,
             applied_ui_font: ui_font_family.clone(),
             ui_font_family,
@@ -273,6 +290,11 @@ impl Appearance {
         Member = window_material,
         Notify = window_material_changed
     );
+    qproperty!(
+        "systemTitlebar",
+        Member = system_titlebar,
+        Notify = system_titlebar_changed
+    );
     qproperty!("shellFirst", Member = shell_first, Notify = shell_first_changed);
     qproperty!("uiFontFamily", Member = ui_font_family, Notify = ui_font_family_changed);
     qproperty!("monoFontFamily", Member = mono_font_family, Notify = mono_font_family_changed);
@@ -292,6 +314,8 @@ impl Appearance {
     fn frosted_glass_changed(&mut self);
     #[qsignal]
     fn window_material_changed(&mut self);
+    #[qsignal]
+    fn system_titlebar_changed(&mut self);
     #[qsignal]
     fn shell_first_changed(&mut self);
     #[qsignal]
@@ -389,6 +413,16 @@ impl Appearance {
         self.window_material.clone_from(&value);
         self.window_material_changed();
         save(|settings| settings.window_material = value);
+    }
+
+    #[qslot]
+    fn choose_system_titlebar(&mut self, enabled: bool) {
+        if self.system_titlebar == enabled {
+            return;
+        }
+        self.system_titlebar = enabled;
+        self.system_titlebar_changed();
+        save(|settings| settings.system_titlebar = enabled);
     }
 
     /// Stores the two families. The mono side binds live in QML; the UI side
