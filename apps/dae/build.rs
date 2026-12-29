@@ -846,7 +846,7 @@ fn struct_field_types(text: &str, struct_name: &str) -> HashMap<String, String> 
         let Some((name, ty)) = line.split_once(':') else {
             continue;
         };
-        let name = name.trim();
+        let name = name.split_whitespace().last().unwrap_or("");
         let ty = ty.trim().trim_end_matches(',').trim();
         if !name.is_empty() && !ty.is_empty() {
             types.insert(name.to_owned(), ty.to_owned());
