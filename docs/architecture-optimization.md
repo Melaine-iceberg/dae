@@ -1,10 +1,10 @@
 # 架构短板分析与演进优化路线图
 
-> 日期：2026-12-29 · 状态：阶段一已完成（阶段二至阶段四待评估排期）
+> 日期：2026-12-29 · 状态：阶段一与阶段二已完成（阶段三至阶段四待评估排期）
 > 基线：`da55967c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
 > 关联文档：[`docs/architecture.md`](architecture.md)、[`docs/roadmap-next.md`](roadmap-next.md)、[`docs/decisions/README.md`](decisions/README.md)
 
-本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：当前优先完成**阶段一（拆分三大巨型模块）**，阶段二至阶段四在阶段一落地后再按收益与复杂度评估排期。
+本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：**阶段一（拆分三大巨型模块）**与**阶段二（VFS 演进）**已落地，阶段三至阶段四按收益与复杂度继续排期。
 
 ---
 
@@ -114,7 +114,7 @@
   - `qml/ShellActionRouter.qml`：命令面板、工具栏溢出、动作栏、右键菜单分发，以及回收站/删除/压缩/模板/选择弹窗流转。
   - （按耦合度可选）`qml/ShellMenus.qml`：弹出菜单实例与打开入口。
 
-### 阶段二（待阶段一完成后再评估）：VFS 演进
+### 阶段二（已完成）：VFS 演进
 
 借鉴 Apache OpenDAL 与 KIO：
 - 在 `dae-core/src/fs/vfs.rs` 引入 `Capabilities` 能力表、流式 `list_stream`、`CancellationToken` 与 `server_side_copy` 原语。
@@ -166,3 +166,70 @@
 - 新增 3 个 QML 控制器文件 `qsTr(` 扫描：0 命中。
 
 后续说明：`ShellWindow.qml` 剩余 4,331 行主要为声明式主窗口布局（`Column`）、`Connections`、`Menu` 定义与窗口级激活/Portal 胶水函数，可结合阶段四的命令注册中心（`CommandManager`）或 `FileList.qml` / `Inspector.qml` 治理一并继续瘦身；`listing_ops.rs`（1,996 行）与 `actions.rs`（2,074 行）后续也可按需再细分。
+
+---
+
+## §7 阶段二落地记录
+
+已于 2026-12-29 完成 VFS 核心原语升级、可组合中间件 `Layer`、全后端能力接入与同二进制 `--vfs-worker` 进程外隔离基础设施，保持既有公共 API、`Arc::ptr_eq` 会话复用语义与 `fs.*` 国际化错误键不变。
+
+### 7.1 模块结构（`crates/dae-core/src/fs/vfs.rs` + `vfs/`）
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/fs/vfs.rs` | 295 | 顶层入口；定义 `FileSystemBackend`（新增 `capabilities`、`list_stream`、`stat_batch`、`server_side_copy` 默认实现），提供 `resolve_raw`、`resolve`、`decorate_remote`、`capabilities_for_path` |
+| `crates/dae-core/src/fs/vfs/capabilities.rs` | 144 | `Capabilities` 显式能力表与静态 `for_scheme` / `local` / `remote_default` / `archive` 构造器 |
+| `crates/dae-core/src/fs/vfs/cancellation.rs` | 73 | 无锁层级式 `CancellationToken`（支持 `from_flag`、`child`、`check` 与 `as_is_current`） |
+| `crates/dae-core/src/fs/vfs/stream.rs` | 68 | `ListStreamHeader`、`ListStreamSink` 与 `VecListSink` |
+| `crates/dae-core/src/fs/vfs/layer.rs` | 1,271 | `Layer` / `BackendStack` 与 `ErrorContextLayer`、`RetryLayer`、`TimeoutLayer`、`RateLimitLayer`（完整转发全部 trait 方法） |
+| `crates/dae-core/src/fs/vfs/worker.rs` | 1,240 | `--vfs-worker` NDJSON stdio RPC 服务端、`WorkerBackend` 客户端、隔离策略解析（`DAE_VFS_WORKER_SCHEMES`）与超时/取消强制击杀重建 |
+| `crates/dae-core/src/fs/vfs/tests.rs` | 942 | 覆盖能力表、取消传播、流式列举、批量 `stat`、服务端拷贝、四类中间件与 worker RPC/子进程击杀恢复的单元测试 |
+
+前置与跨层联动：
+- `crates/dae-core/src/error.rs`：`FileSystemError` 增加 `Deserialize`，支持跨进程类型化错误往返。
+- `crates/dae-core/src/types.rs`：`EntryStat` 增加 `PartialEq, Eq, Serialize, Deserialize`。
+- `crates/dae-core/src/fs/transfer_control.rs`：新增共享原子取消标志与 `TransferControl::cancellation_token()`。
+- `crates/dae-core/src/fs/listing.rs`：新增 `open_backend_streamed_listing`，统一驱动非本地后端增量列举与轮询观察者挂载。
+- `crates/dae-core/src/fs/transfer.rs`：同后端且 `capabilities().server_side_copy` 时直走服务端拷贝（遇 `Unsupported` 回退流式传输）；仅在 `resumable_write` 为真时尝试 `open_write_at`；仅在 `rename` 为真时尝试原生 `rename_to`。
+- `crates/dae-core/src/fs/service.rs` 与 `crates/dae-qt/src/model/listing_ops.rs`：以 `capabilities()` / `capabilities_for_path()` 替代分散的本地路径判断，并接入 `open_backend_streamed_listing`。
+- `crates/dae-qt/src/lib.rs` 与 `apps/dae/src/main.rs`：复用 `--elevated-job` 早期退出模式暴露 `dae_qt::vfs_worker::run_from_args()`（`--vfs-worker`）。
+
+### 7.2 后端能力矩阵
+
+| 后端 | `is_local` | `write`/`rename`/`delete` | `resumable_write` | `server_side_copy` | `stream_list` | `native_watch` | `edit_properties` | `trash` | `batch_stat` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `LocalBackend` | ✓ | ✓ | ✓ | ✓（单文件） | ✓ | ✓ | ✓（含递归） | ✓ | ✓ |
+| `S3Backend` | — | ✓ | — | ✓（`CopyObject`） | ✓（分页） | — | — | — | — |
+| `WebDavBackend` | — | ✓ | — | ✓（`COPY`，405/501 回退） | — | — | — | — | — |
+| `SmbBackend` | — | ✓ | ✓ | — | — | — | — | — | — |
+| `SftpBackend` | — | ✓ | ✓ | — | — | — | ✓ | — | — |
+| `FtpBackend`（含 FTPS） | — | ✓ | ✓ | — | — | — | — | — | — |
+| `CloudBackend` | — | ✓ | — | — | — | — | — | — | — |
+| `ArchiveBackend` | — | 仅 ZIP | — | — | ✓（512/批） | — | — | — | — |
+
+远端会话在存入会话缓存前统一经 `vfs::decorate_remote` 叠加 `RetryLayer(remote_default)`（仅重试瞬态 `FileSystemError::Io`，`list_stream` 在发出首批后绝不重试）与 `ErrorContextLayer`（保留 `fs.*` 国际化错误键及错误变体，幂等加标签）。`RateLimitLayer` 作为独立可组合中间件暴露，默认不叠加在 `decorate_remote` 上以避免与 `transfer.rs::copy_stream` 的全局限速桶重复计费。
+
+### 7.3 进程外隔离（`--vfs-worker`）评估矩阵
+
+当前默认 `DAE_VFS_WORKER_SCHEMES` 为空（保持进程内会话与内存凭据兼容），可通过 `DAE_VFS_WORKER_SCHEMES=archive,smb` 或 `all` 按协议灰度启用。基于崩溃/挂死风险、凭据共享约束与延迟权衡，评估如下：
+
+| 协议 / 解析器 | 挂死 / 崩溃风险 | 凭据 / 会话共享约束 | 延迟影响 | 建议启用顺序 |
+| --- | --- | --- | --- | --- |
+| `archive`（ZIP/TAR/7Z/RAR/ISO） | 高（损坏包、恶意嵌套、外部 `7z`/`unrar`/`bsdtar` 解析） | 无网络凭据；仅需本地文件路径 | 低（索引缓存 + 512/批流式） | **第 1 批（优先灰度）** |
+| `smb` | 高（NAS 失联、共享挂载阻塞、协议状态机异常） | 依赖已保存凭据或密钥环（仅内存临时密码需后续 IPC 传递） | 中（连接池驻留 worker，单次 RPC 微秒级） | **第 2 批** |
+| `ftp` / `ftps` | 中–高（被动数据端口被防火墙挂起） | 同上 | 中 | **第 2 批** |
+| `webdav` / `webdavs` | 中（服务端慢响应、XML 解析异常） | 同上 | 低–中 | **第 3 批** |
+| `s3` | 低–中（HTTP 超时已受控，大桶分页内存波动） | 同上（Access/Secret Key） | 低 | **第 3 批** |
+| `cloud`（OAuth） | 低–中（令牌刷新并发一致性要求高） | OAuth 令牌刷新回写需避免多进程竞态 | 中 | **第 4 批（需单进程令牌协调）** |
+| `sftp` | 低–中（SSH 会话长连接、私钥代理交互） | 依赖 `SSH_AUTH_SOCK` 与 `known_hosts` 交互 | 中 | **第 4 批** |
+| 文档 / 媒体 / 缩略图外部解析器 | 高（第三方编解码器崩溃/内存泄漏） | 无网络凭据 | 低（按任务隔离） | **后续独立评估（可复用同套 stdio worker 框架）** |
+
+后续演进注记：若将 `smb`/`ftp`/`webdav`/`s3` 从灰度切为默认隔离，需补充父进程向 `--vfs-worker` 传递会话级内存凭据（不记住密码场景）的受控通道（如匿名管道/环境变量禁用命令行参数），避免 worker 进程读不到仅存于父进程 `memory_passwords` 的密码。
+
+### 7.4 验证结果
+
+- `cargo test -p dae-core --lib`：703 passed / 0 failed / 38 ignored（新增及修改文件零警告；保留 `search_index.rs:129` 既有 1 条测试警告）。
+- `cargo test -p dae-qt --lib`：319 passed / 0 failed / 11 ignored（`dae-qt` 零编译警告；`dae-core` 保留既有 10 条警告）。
+- `cargo check -p dae-app`：通过。
+- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+- `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。

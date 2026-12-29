@@ -157,6 +157,7 @@ pub fn copy_entries(
             |(index, entry)| -> Result<(), FileSystemError> {
                 progress.begin_entry(Path::new(&entry.source.path));
                 remove_replacement(destination_backend, entry, progress)?;
+                let same_backend = Arc::ptr_eq(&entry.source.backend, destination_backend);
                 copy_node(
                     entry.source.backend.as_ref(),
                     &entry.source.path,
@@ -165,6 +166,7 @@ pub fn copy_entries(
                     &entry.destination,
                     progress,
                     entry.source.on_conflict == ConflictAction::Merge,
+                    same_backend,
                 )?;
                 completed.push(
                     index,
@@ -229,7 +231,8 @@ pub fn move_entries(
             progress.begin_entry(Path::new(&entry.source.path));
             remove_replacement(destination_backend, entry, progress)?;
 
-            let native_rename = if Arc::ptr_eq(&entry.source.backend, destination_backend) {
+            let same_backend = Arc::ptr_eq(&entry.source.backend, destination_backend);
+            let native_rename = if same_backend && entry.source.backend.capabilities().rename {
                 entry
                     .source
                     .backend
@@ -259,6 +262,7 @@ pub fn move_entries(
                     &entry.destination,
                     progress,
                     entry.source.on_conflict == ConflictAction::Merge,
+                    same_backend,
                 )?;
                 delete_node(
                     entry.source.backend.as_ref(),
@@ -489,6 +493,7 @@ pub fn duplicate_sources(
                     &destination,
                     progress,
                     false,
+                    true,
                 )?;
 
                 created.push(index, destination);
@@ -781,12 +786,18 @@ fn copy_node(
     destination_path: &str,
     progress: &dyn FileOperationProgressReporterTrait,
     merge: bool,
+    same_backend: bool,
 ) -> Result<(), FileSystemError> {
     // One checkpoint per entry: a paused tree stops before the next file
     // instead of after it, and a cancelled one stops before it starts.
     if let Some(control) = progress.control() {
         control.gate()?;
     }
+
+    let cancel = progress
+        .control()
+        .map(|control| control.cancellation_token())
+        .unwrap_or_default();
 
     if stat.kind != EntryKind::Directory {
         if merge && destination_matches(destination_backend, destination_path, stat) {
@@ -802,8 +813,19 @@ fn copy_node(
             0
         };
 
+        if same_backend && resumed_at == 0 && source.capabilities().server_side_copy {
+            match source.server_side_copy(source_path, destination_path, &cancel) {
+                Ok(()) => {
+                    progress.advance_by(stat.size.max(1), Path::new(source_path));
+                    return Ok(());
+                }
+                Err(FileSystemError::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
         let mut reader = source.open_read(source_path)?;
-        let writer = if resumed_at > 0 {
+        let writer = if resumed_at > 0 && destination_backend.capabilities().resumable_write {
             match destination_backend.open_write_at(destination_path, resumed_at) {
                 Ok(writer) => {
                     // The skipped prefix is already on disk; count it so the
@@ -852,6 +874,7 @@ fn copy_node(
             &join_path(destination_path, &entry.name),
             progress,
             merge,
+            same_backend,
         )
     })
 }
@@ -1272,6 +1295,26 @@ mod tests {
     }
 
     impl FileSystemBackend for ProbeBackend {
+        fn capabilities(&self) -> vfs::Capabilities {
+            vfs::Capabilities {
+                is_local: false,
+                read: true,
+                write: true,
+                rename: true,
+                delete: true,
+                resumable_write: !self.deny_write_at,
+                server_side_copy: false,
+                stream_list: false,
+                search: true,
+                native_watch: false,
+                edit_properties: false,
+                edit_properties_recursive: false,
+                trash: false,
+                batch_stat: false,
+                isolated_worker: false,
+            }
+        }
+
         fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
             self.inner.read_dir(path)
         }
@@ -2309,5 +2352,204 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    struct CapabilityTestBackend {
+        inner: LocalBackend,
+        caps: vfs::Capabilities,
+        ssc_unsupported: bool,
+        ssc_calls: AtomicUsize,
+        read_calls: AtomicUsize,
+        write_calls: AtomicUsize,
+        write_at_calls: AtomicUsize,
+    }
+
+    impl CapabilityTestBackend {
+        fn new(caps: vfs::Capabilities, ssc_unsupported: bool) -> Self {
+            Self {
+                inner: LocalBackend,
+                caps,
+                ssc_unsupported,
+                ssc_calls: AtomicUsize::new(0),
+                read_calls: AtomicUsize::new(0),
+                write_calls: AtomicUsize::new(0),
+                write_at_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl FileSystemBackend for CapabilityTestBackend {
+        fn capabilities(&self) -> vfs::Capabilities {
+            self.caps
+        }
+        fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
+            self.inner.read_dir(path)
+        }
+        fn create_entry(
+            &self,
+            directory: &str,
+            name: &str,
+            kind: NewEntryKind,
+        ) -> Result<String, FileSystemError> {
+            self.inner.create_entry(directory, name, kind)
+        }
+        fn rename_entry(&self, path: &str, new_name: &str) -> Result<(), FileSystemError> {
+            self.inner.rename_entry(path, new_name)
+        }
+        fn stat(&self, path: &str) -> Result<EntryStat, FileSystemError> {
+            self.inner.stat(path)
+        }
+        fn mkdir(&self, path: &str) -> Result<(), FileSystemError> {
+            self.inner.mkdir(path)
+        }
+        fn open_read(&self, path: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
+            self.read_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            self.inner.open_read(path)
+        }
+        fn open_write(&self, path: &str) -> Result<Box<dyn Write + Send>, FileSystemError> {
+            self.write_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            self.inner.open_write(path)
+        }
+        fn open_write_at(
+            &self,
+            path: &str,
+            offset: u64,
+        ) -> Result<Box<dyn Write + Send>, FileSystemError> {
+            self.write_at_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            self.inner.open_write_at(path, offset)
+        }
+        fn remove(&self, path: &str) -> Result<(), FileSystemError> {
+            self.inner.remove(path)
+        }
+        fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
+            self.inner.rename_to(source, destination)
+        }
+        fn server_side_copy(
+            &self,
+            source: &str,
+            destination: &str,
+            cancel: &vfs::CancellationToken,
+        ) -> Result<(), FileSystemError> {
+            self.ssc_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            cancel.check()?;
+            if self.ssc_unsupported {
+                return Err(FileSystemError::Unsupported("not implemented".into()));
+            }
+            fs::copy(source, destination)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn same_backend_server_side_copy_bypasses_streams_and_falls_back_on_unsupported() {
+        let root = std::env::temp_dir().join(format!("dae-ssc-transfer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let src_file = src_dir.join("data.bin");
+        fs::write(&src_file, b"server-side-bytes").unwrap();
+
+        let fast = Arc::new(CapabilityTestBackend::new(
+            vfs::Capabilities {
+                server_side_copy: true,
+                ..vfs::Capabilities::remote_default()
+            },
+            false,
+        ));
+        let fast_shared: SharedBackend = fast.clone();
+        let progress = TestProgress::new();
+        copy_entries(
+            vec![TransferSource {
+                path: src_file.to_string_lossy().into_owned(),
+                backend: Arc::clone(&fast_shared),
+                on_conflict: ConflictAction::Fail,
+            }],
+            &dst_dir.to_string_lossy(),
+            &fast_shared,
+            &progress,
+            &mut Vec::new(),
+        )
+        .expect("server-side copy");
+        assert_eq!(fast.ssc_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fast.read_calls.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(fast.write_calls.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(fs::read(dst_dir.join("data.bin")).unwrap(), b"server-side-bytes");
+
+        // Unsupported server_side_copy falls back cleanly to streaming.
+        let dst_dir2 = root.join("dst2");
+        fs::create_dir_all(&dst_dir2).unwrap();
+        let fallback = Arc::new(CapabilityTestBackend::new(
+            vfs::Capabilities {
+                server_side_copy: true,
+                ..vfs::Capabilities::remote_default()
+            },
+            true,
+        ));
+        let fallback_shared: SharedBackend = fallback.clone();
+        copy_entries(
+            vec![TransferSource {
+                path: src_file.to_string_lossy().into_owned(),
+                backend: Arc::clone(&fallback_shared),
+                on_conflict: ConflictAction::Fail,
+            }],
+            &dst_dir2.to_string_lossy(),
+            &fallback_shared,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("fallback streaming copy");
+        assert_eq!(fallback.ssc_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fallback.read_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fallback.write_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(
+            fs::read(dst_dir2.join("data.bin")).unwrap(),
+            b"server-side-bytes"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn non_resumable_capability_skips_open_write_at() {
+        let root = std::env::temp_dir().join(format!("dae-skip-write-at-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let payload = vec![9u8; 2048];
+        fs::write(src_dir.join("file.bin"), &payload).unwrap();
+        fs::write(dst_dir.join("file.bin"), &payload[..512]).unwrap();
+
+        let src_backend: SharedBackend = Arc::new(ProbeBackend::new(None));
+        let dst_mock = Arc::new(CapabilityTestBackend::new(
+            vfs::Capabilities {
+                resumable_write: false,
+                ..vfs::Capabilities::remote_default()
+            },
+            false,
+        ));
+        let dst_backend: SharedBackend = dst_mock.clone();
+
+        copy_entries(
+            vec![TransferSource {
+                path: src_dir.join("file.bin").to_string_lossy().into_owned(),
+                backend: src_backend,
+                on_conflict: ConflictAction::Merge,
+            }],
+            &dst_dir.to_string_lossy(),
+            &dst_backend,
+            &TestProgress::new(),
+            &mut Vec::new(),
+        )
+        .expect("copy without resumable_write");
+
+        assert_eq!(dst_mock.write_at_calls.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(dst_mock.write_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fs::read(dst_dir.join("file.bin")).unwrap(), payload);
+
+        let _ = fs::remove_dir_all(root);
     }
 }

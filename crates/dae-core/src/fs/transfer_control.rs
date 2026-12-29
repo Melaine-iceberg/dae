@@ -24,7 +24,7 @@
 
 use crate::error::FileSystemError;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -141,6 +141,9 @@ struct Inner {
 /// Pause / cancellation / rate-limit state for one long operation.
 pub struct TransferControl {
     inner: Mutex<Inner>,
+    /// Shared lock-free cancellation flag exposed to VFS primitives via
+    /// [`Self::cancellation_token`].
+    cancelled_flag: Arc<AtomicBool>,
     /// One chunk is paid for at a time. Without this, N workers each sleep
     /// only their own share of the same bucket and the operation runs at N×
     /// the configured rate — measured at ~16× on a 40-file tree.
@@ -153,6 +156,7 @@ impl TransferControl {
         let rate = rate.filter(|rate| *rate > 0);
         Self {
             throttle: Mutex::new(()),
+            cancelled_flag: Arc::new(AtomicBool::new(false)),
             inner: Mutex::new(Inner {
                 paused: false,
                 cancelled: false,
@@ -192,9 +196,16 @@ impl TransferControl {
     /// Stops the operation at its next checkpoint. Idempotent.
     pub fn cancel(&self) {
         self.lock().cancelled = true;
+        self.cancelled_flag.store(true, Ordering::Release);
         // A cancelled transfer must not stay blocked on a pause it can never
         // leave: the gate re-checks cancellation after every wakeup.
         self.wake.notify_all();
+    }
+
+    /// Returns a lock-free VFS [`crate::fs::vfs::CancellationToken`] linked to
+    /// this control's cancellation state.
+    pub fn cancellation_token(&self) -> crate::fs::vfs::CancellationToken {
+        crate::fs::vfs::CancellationToken::from_flag(Arc::clone(&self.cancelled_flag))
     }
 
     pub fn is_cancelled(&self) -> bool {

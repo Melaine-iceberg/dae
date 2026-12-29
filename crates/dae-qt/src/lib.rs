@@ -62,6 +62,11 @@ pub mod file_chooser;
 pub mod elevated {
     pub use dae_core::fs::elevated::{JOB_FLAG, ElevatedJob, run_from_args};
 }
+/// Out-of-process VFS worker entry point (`--vfs-worker`), checked before Qt
+/// or single-instance locks initialize.
+pub mod vfs_worker {
+    pub use dae_core::fs::vfs::worker::{WORKER_FLAG, run_from_args};
+}
 mod errors;
 pub mod file_clipboard;
 pub mod format;

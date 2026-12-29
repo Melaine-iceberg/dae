@@ -292,7 +292,8 @@ impl FileProperties {
 }
 
 /// Backend-neutral metadata used by the generic transfer engine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntryStat {
     pub kind: EntryKind,
     pub size: u64,

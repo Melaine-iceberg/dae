@@ -9,7 +9,7 @@ use super::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, NewEntryKind, entry_sort_key,
 };
 use super::url::{EntryUrl, Scheme};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::vfs::{self, Capabilities, FileSystemBackend, SharedBackend};
 use smb2::{ErrorKind as SmbErrorKind, FileReader, FileWriter, SmbClient, Tree};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -258,7 +258,10 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
         return Ok(existing);
     }
 
-    let backend: SharedBackend = Arc::new(SmbBackend::connect(&server.host, server.port)?);
+    let backend: SharedBackend = vfs::decorate_remote(
+        url.scheme(),
+        Arc::new(SmbBackend::connect(&server.host, server.port)?),
+    );
     connections::store_session(Protocol::Smb, &server.host, server.port, backend.clone());
     Ok(backend)
 }
@@ -407,6 +410,13 @@ fn session_survives(error: &smb2::Error) -> bool {
 }
 
 impl FileSystemBackend for SmbBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            resumable_write: true,
+            ..Capabilities::remote_default()
+        }
+    }
+
     fn search(
         &self,
         root: &str,

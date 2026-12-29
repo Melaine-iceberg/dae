@@ -14,7 +14,7 @@ use crate::fs::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, NewEntryKind, entry_sort_key,
 };
 use crate::fs::url::{EntryUrl, Scheme};
-use crate::fs::vfs::{FileSystemBackend, SharedBackend};
+use crate::fs::vfs::{self, Capabilities, FileSystemBackend, SharedBackend};
 use provider::CloudMeta;
 use std::collections::HashMap;
 use std::future::Future;
@@ -63,7 +63,10 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
     })?;
     let material = accounts::token_material(&account_id)?;
 
-    let backend: SharedBackend = Arc::new(CloudBackend::connect(account, material)?);
+    let backend: SharedBackend = vfs::decorate_remote(
+        url.scheme(),
+        Arc::new(CloudBackend::connect(account, material)?),
+    );
     accounts::store_session(&account_id, Arc::clone(&backend));
     Ok(backend)
 }
@@ -382,6 +385,10 @@ impl CloudInner {
 }
 
 impl FileSystemBackend for CloudBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::remote_default()
+    }
+
     fn search(
         &self,
         root: &str,

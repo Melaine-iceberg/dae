@@ -1,8 +1,8 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io;
 use thiserror::Error;
 
-#[derive(Debug, Clone, Error, Serialize)]
+#[derive(Debug, Clone, Error, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "message", rename_all = "snake_case")]
 pub enum FileSystemError {
     #[error("The requested path was not found: {0}")]

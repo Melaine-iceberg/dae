@@ -193,24 +193,23 @@ impl DirectoryListModel {
             if remote {
                 match vfs::resolve(&requested_path) {
                     Ok(backend) => {
-                        // Armed before the read, like the local arm: a change
-                        // landing during enumeration is either in the view or
-                        // reported as an event.
-                        watch::arm_polling_watcher(
-                            Arc::clone(&watch_host),
-                            &requested_path,
-                            backend.clone(),
-                            &watcher_id,
-                        );
-                        match backend.read_dir(&requested_path) {
+                        match listing::open_backend_streamed_listing(
+                            watch_host,
+                            backend,
+                            requested_path.clone(),
+                            stream_id,
+                            Some(watcher_id),
+                            worker.clone(),
+                        ) {
                             Ok(view) => {
+                                let done = view.stream_id.is_none();
                                 let base = entry_codec::base_of(&view.path);
                                 let rows = view
                                     .entries
                                     .iter()
                                     .map(|entry| StoredRow::from_entry(entry, &base))
                                     .collect();
-                                worker.deliver_head(base, view.path, view.breadcrumbs, rows, true);
+                                worker.deliver_head(base, view.path, view.breadcrumbs, rows, done);
                             }
                             Err(error) => {
                                 let text = error.to_string();

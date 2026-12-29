@@ -13,7 +13,7 @@ use super::types::{
     path_to_string,
 };
 use super::undo::{self, Operation, TrashRecord, UndoRedoOutcome};
-use super::vfs::{self, SharedBackend};
+use super::vfs;
 use crate::fs::listing::{BatchTarget, EventsTarget};
 use crate::host::Host;
 use std::collections::HashSet;
@@ -112,17 +112,14 @@ pub async fn read_directory_into(
         let watch_host = Arc::clone(&host);
         return tokio::task::spawn_blocking(move || {
             let backend = vfs::resolve(&path)?;
-
-            if let Some(watcher_id) = &watcher_id {
-                super::watch::arm_polling_watcher(
-                    watch_host,
-                    &path,
-                    SharedBackend::clone(&backend),
-                    watcher_id,
-                );
-            }
-
-            backend.read_dir(&path)
+            listing::open_backend_streamed_listing(
+                watch_host,
+                backend,
+                path,
+                stream_id,
+                watcher_id,
+                target,
+            )
         })
         .await
         .map_err(|error| FileSystemError::Internal(error.to_string()))?;
@@ -497,7 +494,7 @@ pub fn execute_copy_with_metadata(
     let mut journal: Vec<TransferPair> = Vec::new();
     let result = resolve_transfer_items(items).and_then(|sources| {
         let destination_backend = vfs::resolve(destination)?;
-        if is_pure_local(&sources, destination) {
+        if is_pure_local(&sources, &destination_backend) {
             let paths = sources
                 .iter()
                 .map(|source| (PathBuf::from(&source.path), source.on_conflict))
@@ -578,7 +575,7 @@ pub fn execute_move_with_metadata(
     let mut journal: Vec<TransferPair> = Vec::new();
     let result = resolve_transfer_items(items).and_then(|sources| {
         let destination_backend = vfs::resolve(destination)?;
-        if is_pure_local(&sources, destination) {
+        if is_pure_local(&sources, &destination_backend) {
             let paths = sources
                 .iter()
                 .map(|source| (PathBuf::from(&source.path), source.on_conflict))
@@ -664,7 +661,7 @@ pub async fn delete_entries(
             res
         } else if targets
             .iter()
-            .all(|target| vfs::is_local_path(&target.path))
+            .all(|target| target.backend.capabilities().is_local)
         {
             let paths = targets
                 .iter()
@@ -833,7 +830,10 @@ pub async fn trash_entries(
     if paths.is_empty() {
         return Ok(());
     }
-    if paths.iter().any(|path| !vfs::is_local_path(path)) {
+    if paths
+        .iter()
+        .any(|path| !vfs::capabilities_for_path(path).is_ok_and(|c| c.trash))
+    {
         return Err(FileSystemError::InvalidInput("fs.trash_local_only".into()));
     }
 
@@ -1176,7 +1176,7 @@ pub async fn update_file_properties_recursive(
     changes: PropertyChanges,
     host: Arc<dyn Host>,
 ) -> Result<RecursivePropertyUpdateOutcome, FileSystemError> {
-    if !vfs::is_local_path(&path) {
+    if !vfs::capabilities_for_path(&path).is_ok_and(|c| c.edit_properties_recursive) {
         return Err(FileSystemError::InvalidInput(
             "fs.properties_local_only".into(),
         ));
@@ -1595,11 +1595,11 @@ fn open_system_with_dialog(_file: &Path) -> Result<(), FileSystemError> {
 
 /// True when every source and the destination sit on the local backend, which
 /// keeps its native rayon transfer path instead of the streaming engine.
-fn is_pure_local(sources: &[TransferSource], destination: &str) -> bool {
-    vfs::is_local_path(destination)
+fn is_pure_local(sources: &[TransferSource], destination_backend: &vfs::SharedBackend) -> bool {
+    destination_backend.capabilities().is_local
         && sources
             .iter()
-            .all(|source| vfs::is_local_path(&source.path))
+            .all(|source| source.backend.capabilities().is_local)
 }
 
 #[cfg(all(target_os = "linux", test))]

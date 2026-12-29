@@ -63,15 +63,55 @@ use crate::fs::types::{
     DirectoryView, EntryStat, FileProperties, NewEntryKind, PropertyChanges,
     RecursivePropertyUpdateOutcome, SearchResponse,
 };
-use crate::fs::vfs::FileSystemBackend;
+use crate::fs::vfs::{CancellationToken, Capabilities, FileSystemBackend, ListStreamHeader, ListStreamSink};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub struct LocalBackend;
 
 impl FileSystemBackend for LocalBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::local()
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         directory::read_directory_sync(PathBuf::from(path))
+    }
+
+    fn list_stream(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+        sink: &mut dyn ListStreamSink,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let canonical = crate::types::canonical_path(Path::new(path))?;
+        let listing =
+            directory::open_canonical_listing(canonical, super::listing::FIRST_BATCH_SIZE)?;
+        if !sink.on_header(ListStreamHeader {
+            path: listing.view.path,
+            breadcrumbs: listing.view.breadcrumbs,
+        }) {
+            return Ok(());
+        }
+        if !listing.view.entries.is_empty() && !sink.on_batch(listing.view.entries) {
+            return Ok(());
+        }
+        let Some(mut cursor) = listing.cursor else {
+            return Ok(());
+        };
+        let mut batch_size = super::listing::FIRST_BATCH_SIZE;
+        loop {
+            cancel.check()?;
+            let (entries, exhausted) = cursor.take(batch_size);
+            if !entries.is_empty() && !sink.on_batch(entries) {
+                return Ok(());
+            }
+            if exhausted {
+                return Ok(());
+            }
+            batch_size = (batch_size * 2).min(super::listing::MAX_BATCH_SIZE);
+        }
     }
 
     fn create_entry(
@@ -154,6 +194,23 @@ impl FileSystemBackend for LocalBackend {
 
     fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
         std::fs::rename(PathBuf::from(source), PathBuf::from(destination))?;
+        Ok(())
+    }
+
+    fn server_side_copy(
+        &self,
+        source: &str,
+        destination: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let metadata = std::fs::symlink_metadata(source)?;
+        if metadata.is_dir() {
+            return Err(FileSystemError::Unsupported(format!(
+                "Directory server-side copy is not supported: {source} -> {destination}"
+            )));
+        }
+        std::fs::copy(source, destination)?;
         Ok(())
     }
 

@@ -44,6 +44,12 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Out-of-process VFS worker (`--vfs-worker`): serves NDJSON VFS RPC over
+    // stdin/stdout before any Qt state or single-instance lock is created.
+    if let Some(code) = dae_qt::vfs_worker::run_from_args() {
+        std::process::exit(code);
+    }
+
     // Packaged Explorer context-menu server: this launch is COM activation,
     // not the shell. It is checked before any Qt state exists for the same
     // reason as the elevated child.

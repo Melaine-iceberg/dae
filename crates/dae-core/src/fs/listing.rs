@@ -19,7 +19,8 @@
 use super::entry_codec::{self, ListingRow, RowMetadata};
 use super::error::FileSystemError;
 use super::local::{self, DirectoryListing, DirectoryListingCursor};
-use super::types::{DirectoryView, canonical_path};
+use super::types::{DirectoryEntry, DirectoryView, canonical_path};
+use super::vfs::{CancellationToken, ListStreamHeader, ListStreamSink, SharedBackend, VecListSink};
 use super::watch;
 use crate::host::{Event as UiEvent, Host};
 use std::collections::HashMap;
@@ -166,6 +167,182 @@ pub(crate) fn forget_stream(stream_id: &str) {
 fn state() -> &'static DirectoryListingState {
     static STATE: OnceLock<DirectoryListingState> = OnceLock::new();
     STATE.get_or_init(DirectoryListingState::default)
+}
+
+/// Opens a listing against any [`SharedBackend`], using `list_stream` so
+/// incremental backends (S3 pagination, archives) deliver their first batch
+/// immediately and honor [`cancel_directory_listing`] between batches.
+///
+/// Backends whose `capabilities().stream_list` is `false` run synchronously on
+/// the caller's thread and return a complete view (`stream_id: None`) without
+/// spawning an extra reader thread.
+pub fn open_backend_streamed_listing(
+    host: Arc<dyn Host>,
+    backend: SharedBackend,
+    requested_path: String,
+    stream_id: String,
+    watcher_id: Option<String>,
+    target: Arc<dyn BatchTarget>,
+) -> Result<DirectoryView, FileSystemError> {
+    let caps = backend.capabilities();
+    let cancelled = state().register(&stream_id);
+    let cancel = CancellationToken::from_flag(Arc::clone(&cancelled));
+
+    if let Some(watcher_id) = &watcher_id
+        && !caps.native_watch
+    {
+        watch::arm_polling_watcher(
+            host,
+            &requested_path,
+            SharedBackend::clone(&backend),
+            watcher_id,
+        );
+    }
+
+    if !caps.stream_list {
+        let mut sink = VecListSink::default();
+        let outcome = backend.list_stream(&requested_path, &cancel, &mut sink);
+        state().forget(&stream_id);
+        outcome?;
+        return Ok(sink.into_view().unwrap_or(DirectoryView {
+            path: requested_path,
+            breadcrumbs: Vec::new(),
+            entries: Vec::new(),
+            stream_id: None,
+        }));
+    }
+
+    let (head_tx, head_rx) = sync_channel::<Result<DirectoryView, FileSystemError>>(1);
+    let stream_id_worker = stream_id.clone();
+    let requested_worker = requested_path.clone();
+
+    struct StreamingBackendSink {
+        stream_id: String,
+        requested_path: String,
+        header: Option<ListStreamHeader>,
+        head_tx: Option<SyncSender<Result<DirectoryView, FileSystemError>>>,
+        target: Arc<dyn BatchTarget>,
+        cancelled: Arc<AtomicBool>,
+        stopped_by_target: bool,
+    }
+
+    impl StreamingBackendSink {
+        fn send_head(&mut self, entries: Vec<DirectoryEntry>, complete: bool) -> bool {
+            let Some(head_tx) = self.head_tx.take() else {
+                return true;
+            };
+            let (path, breadcrumbs) = match &self.header {
+                Some(header) => (header.path.clone(), header.breadcrumbs.clone()),
+                None => (self.requested_path.clone(), Vec::new()),
+            };
+            let view = DirectoryView {
+                path,
+                breadcrumbs,
+                entries,
+                stream_id: (!complete).then(|| self.stream_id.clone()),
+            };
+            head_tx.send(Ok(view)).is_ok()
+        }
+
+        fn resolved_path(&self) -> String {
+            self.header
+                .as_ref()
+                .map(|header| header.path.clone())
+                .unwrap_or_else(|| self.requested_path.clone())
+        }
+    }
+
+    impl ListStreamSink for StreamingBackendSink {
+        fn on_header(&mut self, header: ListStreamHeader) -> bool {
+            self.header = Some(header);
+            !self.cancelled.load(AtomicOrdering::Acquire)
+        }
+
+        fn on_batch(&mut self, entries: Vec<DirectoryEntry>) -> bool {
+            if self.cancelled.load(AtomicOrdering::Acquire) {
+                return false;
+            }
+            if self.head_tx.is_some() {
+                return self.send_head(entries, false);
+            }
+            let rows = entries.iter().map(ListingRow::from).collect();
+            let delivered = self.target.deliver(Batch {
+                stream_id: self.stream_id.clone(),
+                path: self.resolved_path(),
+                rows,
+                done: false,
+            });
+            if !delivered {
+                self.stopped_by_target = true;
+            }
+            delivered
+        }
+    }
+
+    thread::spawn(move || {
+        let mut sink = StreamingBackendSink {
+            stream_id: stream_id_worker.clone(),
+            requested_path: requested_worker,
+            header: None,
+            head_tx: Some(head_tx),
+            target,
+            cancelled: Arc::clone(&cancelled),
+            stopped_by_target: false,
+        };
+
+        let result = backend.list_stream(&sink.requested_path.clone(), &cancel, &mut sink);
+        let head_pending = sink.head_tx.is_some();
+
+        match result {
+            Ok(()) if head_pending => {
+                // Empty directory (or cancelled before any batch arrived).
+                let _ = sink.send_head(Vec::new(), true);
+            }
+            Ok(()) => {
+                if !sink.stopped_by_target && !cancelled.load(AtomicOrdering::Acquire) {
+                    let _ = sink.target.deliver(Batch {
+                        stream_id: sink.stream_id.clone(),
+                        path: sink.resolved_path(),
+                        rows: Vec::new(),
+                        done: true,
+                    });
+                }
+            }
+            Err(error) if head_pending => {
+                if let Some(head_tx) = sink.head_tx.take() {
+                    let _ = head_tx.send(Err(error));
+                }
+            }
+            Err(error) => {
+                if !cancelled.load(AtomicOrdering::Acquire) {
+                    log::warn!(
+                        "Streamed backend listing interrupted for {}: {error}",
+                        sink.resolved_path()
+                    );
+                }
+                if !sink.stopped_by_target && !cancelled.load(AtomicOrdering::Acquire) {
+                    let _ = sink.target.deliver(Batch {
+                        stream_id: sink.stream_id.clone(),
+                        path: sink.resolved_path(),
+                        rows: Vec::new(),
+                        done: true,
+                    });
+                }
+            }
+        }
+
+        state().forget(&stream_id_worker);
+    });
+
+    match head_rx.recv() {
+        Ok(result) => result,
+        Err(_) => {
+            state().forget(&stream_id);
+            Err(FileSystemError::Internal(format!(
+                "Streamed listing worker exited unexpectedly: {requested_path}"
+            )))
+        }
+    }
 }
 
 /// Opens a streamed listing with lazy metadata: the head batch is eager, and
@@ -657,5 +834,225 @@ mod tests {
         assert_eq!(next_batch_size(FIRST_BATCH_SIZE), FIRST_BATCH_SIZE * 2);
         assert_eq!(next_batch_size(MAX_BATCH_SIZE), MAX_BATCH_SIZE);
         assert_eq!(next_batch_size(MAX_BATCH_SIZE * 4), MAX_BATCH_SIZE);
+    }
+
+    struct StreamMockBackend {
+        batches: Vec<Vec<DirectoryEntry>>,
+        fail_before_head: bool,
+        delay: std::time::Duration,
+    }
+
+    impl super::super::vfs::FileSystemBackend for StreamMockBackend {
+        fn capabilities(&self) -> super::super::vfs::Capabilities {
+            super::super::vfs::Capabilities {
+                stream_list: true,
+                native_watch: true,
+                ..super::super::vfs::Capabilities::remote_default()
+            }
+        }
+        fn read_dir(&self, _path: &str) -> Result<DirectoryView, FileSystemError> {
+            Err(FileSystemError::Unsupported("use list_stream".into()))
+        }
+        fn list_stream(
+            &self,
+            path: &str,
+            cancel: &CancellationToken,
+            sink: &mut dyn ListStreamSink,
+        ) -> Result<(), FileSystemError> {
+            cancel.check()?;
+            if self.fail_before_head {
+                return Err(FileSystemError::NotFound(path.to_owned()));
+            }
+            if !sink.on_header(ListStreamHeader {
+                path: path.to_owned(),
+                breadcrumbs: Vec::new(),
+            }) {
+                return Ok(());
+            }
+            for batch in &self.batches {
+                cancel.check()?;
+                if !self.delay.is_zero() {
+                    std::thread::sleep(self.delay);
+                }
+                if !sink.on_batch(batch.clone()) {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
+        fn create_entry(
+            &self,
+            _d: &str,
+            _n: &str,
+            _k: crate::types::NewEntryKind,
+        ) -> Result<String, FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn rename_entry(&self, _p: &str, _n: &str) -> Result<(), FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn stat(&self, _p: &str) -> Result<crate::types::EntryStat, FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn mkdir(&self, _p: &str) -> Result<(), FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn open_read(&self, _p: &str) -> Result<Box<dyn std::io::Read + Send>, FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn open_write(&self, _p: &str) -> Result<Box<dyn std::io::Write + Send>, FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn remove(&self, _p: &str) -> Result<(), FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+        fn rename_to(&self, _s: &str, _d: &str) -> Result<(), FileSystemError> {
+            Err(FileSystemError::Unsupported("mock".into()))
+        }
+    }
+
+    struct CollectingTarget {
+        batches: Mutex<Vec<(usize, bool)>>,
+        done_tx: SyncSender<()>,
+    }
+
+    impl BatchTarget for CollectingTarget {
+        fn deliver(&self, batch: Batch) -> bool {
+            let done = batch.done;
+            self.batches.lock().unwrap().push((batch.rows.len(), done));
+            if done {
+                let _ = self.done_tx.send(());
+            }
+            true
+        }
+    }
+
+    fn mock_entry(name: &str) -> DirectoryEntry {
+        DirectoryEntry {
+            name: name.to_owned(),
+            path: format!("s3://host/bucket/{name}"),
+            kind: EntryKind::File,
+            modified_at: None,
+            created_at: None,
+            created_fallback: false,
+            size: Some(1),
+            hidden: false,
+            read_only: false,
+            broken_link: None,
+            attributes: 0,
+        }
+    }
+
+    #[test]
+    fn backend_streamed_listing_delivers_head_batches_empty_and_errors() {
+        let host: Arc<dyn Host> = Arc::new(RecordingHost::default());
+
+        // Multi-batch stream
+        let backend: SharedBackend = Arc::new(StreamMockBackend {
+            batches: vec![
+                vec![mock_entry("a"), mock_entry("b")],
+                vec![mock_entry("c")],
+            ],
+            fail_before_head: false,
+            delay: std::time::Duration::ZERO,
+        });
+        let (done_tx, done_rx) = sync_channel(1);
+        let target = Arc::new(CollectingTarget {
+            batches: Mutex::new(Vec::new()),
+            done_tx,
+        });
+        let view = open_backend_streamed_listing(
+            Arc::clone(&host),
+            backend,
+            "s3://host/bucket".into(),
+            "test-stream-multi".into(),
+            None,
+            target.clone(),
+        )
+        .expect("head view");
+        assert_eq!(view.entries.len(), 2);
+        assert_eq!(view.stream_id.as_deref(), Some("test-stream-multi"));
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("done batch");
+        assert_eq!(*target.batches.lock().unwrap(), vec![(1, false), (0, true)]);
+
+        // Empty directory completes in head
+        let empty: SharedBackend = Arc::new(StreamMockBackend {
+            batches: Vec::new(),
+            fail_before_head: false,
+            delay: std::time::Duration::ZERO,
+        });
+        let (done_tx2, _done_rx2) = sync_channel(1);
+        let view = open_backend_streamed_listing(
+            Arc::clone(&host),
+            empty,
+            "s3://host/empty".into(),
+            "test-stream-empty".into(),
+            None,
+            Arc::new(CollectingTarget {
+                batches: Mutex::new(Vec::new()),
+                done_tx: done_tx2,
+            }),
+        )
+        .expect("empty view");
+        assert!(view.entries.is_empty());
+        assert!(view.stream_id.is_none());
+
+        // Pre-head error returns directly and releases registration
+        let failing: SharedBackend = Arc::new(StreamMockBackend {
+            batches: Vec::new(),
+            fail_before_head: true,
+            delay: std::time::Duration::ZERO,
+        });
+        let (done_tx3, _done_rx3) = sync_channel(1);
+        let err = open_backend_streamed_listing(
+            Arc::clone(&host),
+            failing,
+            "s3://host/missing".into(),
+            "test-stream-err".into(),
+            None,
+            Arc::new(CollectingTarget {
+                batches: Mutex::new(Vec::new()),
+                done_tx: done_tx3,
+            }),
+        )
+        .expect_err("missing error");
+        assert!(matches!(err, FileSystemError::NotFound(_)));
+        assert!(
+            !state()
+                .listings
+                .lock()
+                .unwrap()
+                .contains_key("test-stream-err")
+        );
+
+        // Cancellation stops remaining batches
+        let slow: SharedBackend = Arc::new(StreamMockBackend {
+            batches: vec![
+                vec![mock_entry("1")],
+                vec![mock_entry("2")],
+                vec![mock_entry("3")],
+            ],
+            fail_before_head: false,
+            delay: std::time::Duration::from_millis(60),
+        });
+        let (done_tx4, _done_rx4) = sync_channel(1);
+        let target4 = Arc::new(CollectingTarget {
+            batches: Mutex::new(Vec::new()),
+            done_tx: done_tx4,
+        });
+        let _view = open_backend_streamed_listing(
+            host,
+            slow,
+            "s3://host/slow".into(),
+            "test-stream-cancel".into(),
+            None,
+            target4.clone(),
+        )
+        .expect("slow head");
+        cancel_directory_listing("test-stream-cancel".into());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(target4.batches.lock().unwrap().len() <= 1);
     }
 }

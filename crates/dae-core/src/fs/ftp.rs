@@ -65,7 +65,7 @@ use super::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, NewEntryKind, entry_sort_key,
 };
 use super::url::{EntryUrl, Scheme, Server};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::vfs::{self, Capabilities, FileSystemBackend, SharedBackend};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -273,11 +273,14 @@ fn open_with(url: &EntryUrl, tls: TlsMode) -> Result<SharedBackend, FileSystemEr
     let pool = Arc::new(ConnectionPool::new(Arc::clone(&config)));
     pool.seed(client);
 
-    let backend: SharedBackend = Arc::new(FtpBackend {
-        config,
-        pool,
-        mlsd: AtomicU8::new(MLSD_UNKNOWN),
-    });
+    let backend: SharedBackend = vfs::decorate_remote(
+        url.scheme(),
+        Arc::new(FtpBackend {
+            config,
+            pool,
+            mlsd: AtomicU8::new(MLSD_UNKNOWN),
+        }),
+    );
     connections::store_session(protocol, &server.host, server.port, backend.clone());
     Ok(backend)
 }
@@ -1004,6 +1007,13 @@ impl FtpBackend {
 }
 
 impl FileSystemBackend for FtpBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            resumable_write: true,
+            ..Capabilities::remote_default()
+        }
+    }
+
     fn search(
         &self,
         root: &str,

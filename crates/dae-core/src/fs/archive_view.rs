@@ -20,7 +20,7 @@ use super::types::{
     SearchResponse,
 };
 use super::url::{EntryUrl, Location};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::vfs::{CancellationToken, Capabilities, FileSystemBackend, ListStreamHeader, ListStreamSink, SharedBackend};
 use flate2::read::GzDecoder;
 use sevenz_rust2::{Archive as SevenZipArchive, BlockDecoder, EncoderMethod, Password};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1592,6 +1592,74 @@ impl Drop for ZipSpoolWriter {
 }
 
 impl FileSystemBackend for ArchiveBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::archive(self.format == BrowsedFormat::Zip)
+    }
+
+    fn list_stream(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+        sink: &mut dyn ListStreamSink,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let url = EntryUrl::parse(path)?;
+        let inner = self.split(path)?;
+        let members = self.members()?;
+
+        if !inner.is_empty()
+            && let Some(member) = members.iter().find(|member| member.segments == inner)
+            && !member.is_dir
+            && !members.iter().any(|candidate| {
+                candidate.segments.len() > inner.len() && candidate.segments.starts_with(&inner)
+            })
+        {
+            return Err(FileSystemError::NotDirectory(path.to_owned()));
+        }
+
+        let children = children_of(&members, &inner);
+        if !inner.is_empty()
+            && children.is_empty()
+            && !members
+                .iter()
+                .any(|member| member.segments == inner && member.is_dir)
+        {
+            return Err(FileSystemError::NotFound(path.to_owned()));
+        }
+        if self.format == BrowsedFormat::Zip {
+            if let Ok(mut implied) = self.implied_dirs.lock() {
+                for child in &children {
+                    if child.directory
+                        && child.member.is_none_or(|m| {
+                            m.segments != [inner.as_slice(), &[child.name.clone()]].concat()
+                        })
+                    {
+                        let mut seg = inner.clone();
+                        seg.push(child.name.clone());
+                        implied.insert(seg);
+                    }
+                }
+            }
+        }
+        if !sink.on_header(ListStreamHeader {
+            path: url.to_string(),
+            breadcrumbs: self.breadcrumbs(&inner),
+        }) {
+            return Ok(());
+        }
+        for chunk in children.chunks(super::listing::FIRST_BATCH_SIZE) {
+            cancel.check()?;
+            let entries = chunk
+                .iter()
+                .map(|child| directory_entry(&url, &child.name, child))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !entries.is_empty() && !sink.on_batch(entries) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     fn search(
         &self,
         root: &str,

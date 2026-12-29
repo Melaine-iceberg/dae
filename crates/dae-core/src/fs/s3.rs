@@ -12,7 +12,7 @@ use super::types::{
     SearchResponse, entry_sort_key,
 };
 use super::url::{EntryUrl, Scheme};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::vfs::{self, CancellationToken, Capabilities, FileSystemBackend, ListStreamHeader, ListStreamSink, SharedBackend};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use sha2::{Digest, Sha256};
@@ -61,7 +61,10 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
     if let Some(existing) = connections::session_for(Protocol::S3, &server.host, server.port) {
         return Ok(existing);
     }
-    let backend: SharedBackend = Arc::new(S3Backend::connect(&server.host, server.port)?);
+    let backend: SharedBackend = vfs::decorate_remote(
+        url.scheme(),
+        Arc::new(S3Backend::connect(&server.host, server.port)?),
+    );
     connections::store_session(Protocol::S3, &server.host, server.port, Arc::clone(&backend));
     Ok(backend)
 }
@@ -578,6 +581,124 @@ impl Read for S3CursorReader {
 fn _keep_body_reader_unused(_: S3BodyReader) {}
 
 impl FileSystemBackend for S3Backend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            server_side_copy: true,
+            stream_list: true,
+            ..Capabilities::remote_default()
+        }
+    }
+
+    fn list_stream(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+        sink: &mut dyn ListStreamSink,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let url = Self::parse_url(path)?;
+        if !sink.on_header(ListStreamHeader {
+            path: url.to_string(),
+            breadcrumbs: self.breadcrumbs(&url),
+        }) {
+            return Ok(());
+        }
+        let segs = url.segments();
+        if segs.is_empty() {
+            cancel.check()?;
+            let mut entries = Vec::new();
+            for (name, created_ms) in self.list_buckets()? {
+                entries.push(DirectoryEntry {
+                    path: url.join(&name).to_string(),
+                    name,
+                    kind: EntryKind::Directory,
+                    modified_at: created_ms,
+                    created_at: created_ms,
+                    created_fallback: false,
+                    size: None,
+                    hidden: false,
+                    read_only: false,
+                    broken_link: None,
+                    attributes: 0,
+                });
+            }
+            if !entries.is_empty() {
+                let _ = sink.on_batch(entries);
+            }
+            return Ok(());
+        }
+
+        let bucket = &segs[0];
+        let prefix = if segs.len() > 1 {
+            format!("{}/", segs[1..].join("/"))
+        } else {
+            String::new()
+        };
+        let mut token: Option<String> = None;
+        let mut seen_dirs = HashSet::new();
+        loop {
+            cancel.check()?;
+            let page =
+                self.list_objects_v2(bucket, &prefix, Some("/"), 1000, token.as_deref())?;
+            let mut batch = Vec::with_capacity(page.prefixes.len() + page.objects.len());
+            for cp in page.prefixes {
+                let trimmed = cp.trim_end_matches('/');
+                let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                if name.is_empty() || !seen_dirs.insert(name.to_owned()) {
+                    continue;
+                }
+                batch.push(DirectoryEntry {
+                    path: url.join(name).to_string(),
+                    name: name.to_owned(),
+                    kind: EntryKind::Directory,
+                    modified_at: None,
+                    created_at: None,
+                    created_fallback: false,
+                    size: None,
+                    hidden: name.starts_with('.'),
+                    read_only: false,
+                    broken_link: None,
+                    attributes: 0,
+                });
+            }
+            for obj in page.objects {
+                if obj.key == prefix || obj.key.ends_with('/') {
+                    continue;
+                }
+                let name = obj
+                    .key
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&obj.key)
+                    .trim_end_matches('/');
+                if name.is_empty() || name.contains('/') {
+                    continue;
+                }
+                batch.push(DirectoryEntry {
+                    path: url.join(name).to_string(),
+                    name: name.to_owned(),
+                    kind: EntryKind::File,
+                    modified_at: obj.last_modified_ms,
+                    created_at: None,
+                    created_fallback: false,
+                    size: Some(obj.size),
+                    hidden: name.starts_with('.'),
+                    read_only: false,
+                    broken_link: None,
+                    attributes: 0,
+                });
+            }
+            if !batch.is_empty() && !sink.on_batch(batch) {
+                return Ok(());
+            }
+            if page.is_truncated && page.next_token.is_some() {
+                token = page.next_token;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let url = Self::parse_url(path)?;
         let segs = url.segments();
@@ -996,6 +1117,26 @@ impl FileSystemBackend for S3Backend {
         let dst_key = d_segs[1..].join("/");
         self.copy_object(&s_segs[0], &src_key, &d_segs[0], &dst_key)?;
         self.delete_object(&s_segs[0], &src_key)
+    }
+    fn server_side_copy(
+        &self,
+        source: &str,
+        destination: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let src = Self::parse_url(source)?;
+        let dst = Self::parse_url(destination)?;
+        let s_segs = src.segments();
+        let d_segs = dst.segments();
+        if s_segs.len() < 2 || d_segs.len() < 2 {
+            return Err(FileSystemError::InvalidInput(
+                "Cannot copy S3 buckets".into(),
+            ));
+        }
+        let src_key = s_segs[1..].join("/");
+        let dst_key = d_segs[1..].join("/");
+        self.copy_object(&s_segs[0], &src_key, &d_segs[0], &dst_key)
     }
 }
 

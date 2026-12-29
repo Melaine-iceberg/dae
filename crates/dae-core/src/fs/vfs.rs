@@ -1,5 +1,21 @@
+mod cancellation;
+mod capabilities;
+pub mod layer;
+mod stream;
+#[cfg(test)]
+mod tests;
+pub mod worker;
+
+pub use cancellation::CancellationToken;
+pub use capabilities::Capabilities;
+pub use layer::{
+    BackendStack, ErrorContextLayer, Layer, RateLimitLayer, RetryLayer, RetryPolicy, TimeoutLayer,
+    TimeoutPolicy,
+};
+pub use stream::{ListStreamHeader, ListStreamSink, VecListSink};
+
 use super::cloud;
-use super::error::FileSystemError;
+use super::error::{self, FileSystemError};
 use super::ftp;
 use super::local::LocalBackend;
 use super::progress::FileOperationProgressReporterTrait;
@@ -7,10 +23,10 @@ use super::s3;
 use super::sftp;
 use super::smb;
 use super::types::{
-    DirectoryView, EntryStat, FileProperties, NewEntryKind, PropertyChanges,
+    self, DirectoryView, EntryStat, FileProperties, NewEntryKind, PropertyChanges,
     RecursivePropertyUpdateOutcome, SearchResponse,
 };
-use super::url::{EntryUrl, Scheme};
+use super::url::{self, EntryUrl, Scheme};
 use super::webdav;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -20,10 +36,10 @@ use std::sync::LazyLock;
 /// and per-connection session caches.
 pub type SharedBackend = Arc<dyn FileSystemBackend>;
 
-/// Returns the backend that serves `path`, parsed once into an
-/// [`EntryUrl`]: the local backend is static, network schemes open (or
-/// reuse) a session through their backend module.
-pub fn resolve(path: &str) -> Result<SharedBackend, FileSystemError> {
+/// Resolves the concrete in-process backend for `path`, bypassing out-of-process
+/// worker isolation. Used directly by `--vfs-worker` subprocesses so they never
+/// recurse into another worker.
+pub fn resolve_raw(path: &str) -> Result<SharedBackend, FileSystemError> {
     static LOCAL: LazyLock<SharedBackend> = LazyLock::new(|| Arc::new(LocalBackend));
 
     let url = EntryUrl::parse(path)?;
@@ -37,9 +53,48 @@ pub fn resolve(path: &str) -> Result<SharedBackend, FileSystemError> {
         Scheme::WebDav | Scheme::WebDavS => webdav::open_backend(&url),
         Scheme::Cloud => cloud::open_backend(&url),
         Scheme::S3 => s3::open_backend(&url),
-        // A read-only view inside one archive file on the local disk.
+        // A view inside one archive file on the local disk.
         Scheme::Archive => super::archive_view::open_backend(&url),
     }
+}
+
+/// Returns the backend that serves `path`, parsed once into an
+/// [`EntryUrl`]: the local backend is static, network schemes open (or
+/// reuse) a session through their backend module, and schemes enabled for
+/// worker isolation return a cached [`worker::WorkerBackend`].
+pub fn resolve(path: &str) -> Result<SharedBackend, FileSystemError> {
+    let url = EntryUrl::parse(path)?;
+    if url.scheme() != Scheme::Local && worker::is_scheme_isolated(url.scheme()) {
+        return worker::resolve_isolated(&url);
+    }
+    resolve_raw(path)
+}
+
+/// Wraps a newly created remote backend in the standard middleware stack
+/// (transient `Io` retry + scheme-scoped error context). Callers wrap ONCE
+/// before storing in their session cache so `Arc::ptr_eq` identity stays
+/// stable across `vfs::resolve` calls.
+pub(crate) fn decorate_remote(scheme: Scheme, backend: SharedBackend) -> SharedBackend {
+    BackendStack::new(backend)
+        .layer(RetryLayer::new(RetryPolicy::remote_default()))
+        .layer(ErrorContextLayer::for_scheme(scheme))
+        .finish()
+}
+
+/// Returns capability metadata for `path` without opening a network session.
+pub fn capabilities_for_path(path: &str) -> Result<Capabilities, FileSystemError> {
+    let url = EntryUrl::parse(path)?;
+    let scheme = url.scheme();
+    let mut caps = match scheme {
+        Scheme::Archive => {
+            Capabilities::archive(super::archive_view::is_writable_archive_path(path))
+        }
+        other => Capabilities::for_scheme(other),
+    };
+    if scheme != Scheme::Local && worker::is_scheme_isolated(scheme) {
+        caps = caps.with_isolated_worker(true);
+    }
+    Ok(caps)
 }
 
 /// The scheme serving `path`, without parsing anything else.
@@ -61,7 +116,41 @@ pub fn is_local_path(path: &str) -> bool {
 /// transfers (copy/move/delete across directories and backends) are composed
 /// by the generic engine in `transfer.rs` from the primitive methods below.
 pub trait FileSystemBackend: Send + Sync {
+    /// Declares what operations this backend supports natively.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            read: true,
+            ..Capabilities::default()
+        }
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError>;
+
+    /// Lists `path` incrementally, delivering header and entry batches to
+    /// `sink` while respecting `cancel`.
+    ///
+    /// The default falls back to [`Self::read_dir`] and delivers all entries
+    /// in a single batch.
+    fn list_stream(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+        sink: &mut dyn ListStreamSink,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let view = self.read_dir(path)?;
+        cancel.check()?;
+        if !sink.on_header(ListStreamHeader {
+            path: view.path,
+            breadcrumbs: view.breadcrumbs,
+        }) {
+            return Ok(());
+        }
+        if !view.entries.is_empty() {
+            let _ = sink.on_batch(view.entries);
+        }
+        Ok(())
+    }
 
     /// Display name of the entry at `path`. Defaults to the final path
     /// segment; backends whose segments are opaque ids (cloud storage)
@@ -104,6 +193,23 @@ pub trait FileSystemBackend: Send + Sync {
 
     fn stat(&self, path: &str) -> Result<EntryStat, FileSystemError>;
 
+    /// Stats multiple paths in order, honoring `cancel` between entries.
+    fn stat_batch(
+        &self,
+        paths: &[&str],
+        cancel: &CancellationToken,
+    ) -> Vec<Result<EntryStat, FileSystemError>> {
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Err(error) = cancel.check() {
+                results.push(Err(error));
+                continue;
+            }
+            results.push(self.stat(path));
+        }
+        results
+    }
+
     /// Creates a directory; parents must already exist.
     fn mkdir(&self, path: &str) -> Result<(), FileSystemError>;
 
@@ -134,6 +240,20 @@ pub trait FileSystemBackend: Send + Sync {
     /// Moves an entry to another path on the same backend when the protocol
     /// supports it; the engine falls back to copy + delete on failure.
     fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError>;
+
+    /// Copies a single file within the same backend without streaming bytes
+    /// through the client (for example S3 `CopyObject` or WebDAV `COPY`).
+    fn server_side_copy(
+        &self,
+        source: &str,
+        destination: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        Err(FileSystemError::Unsupported(format!(
+            "This storage backend does not support server-side copy: {source} -> {destination}"
+        )))
+    }
 
     // -- Properties (permissions / ownership / attributes) --
 
@@ -171,88 +291,5 @@ pub trait FileSystemBackend: Send + Sync {
         Err(FileSystemError::Unsupported(format!(
             "This storage backend does not support editing properties: {path}"
         )))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_the_scheme_of_a_path() {
-        assert_eq!(scheme_of("smb://nas/media").expect("smb"), Scheme::Smb);
-        assert_eq!(
-            scheme_of("sftp://user@nas:22/home").expect("sftp"),
-            Scheme::Sftp
-        );
-        // The TLS spellings stay distinct; the FTP backend picks its mode
-        // off the scheme, not off a re-sniffed string.
-        assert_eq!(scheme_of("ftps://nas/pub").expect("ftps"), Scheme::Ftps);
-        assert_eq!(
-            scheme_of("webdavs://cloud.example/dav").expect("webdavs"),
-            Scheme::WebDavS
-        );
-        assert_eq!(
-            scheme_of("cloud://google_drive:user@example.com/folder-id").expect("cloud"),
-            Scheme::Cloud
-        );
-        // `file://` is local, in URI clothing.
-        assert_eq!(scheme_of("file:///home").expect("local"), Scheme::Local);
-    }
-
-    #[test]
-    fn treats_scheme_less_paths_as_local() {
-        for path in [
-            r"C:\Users\test",
-            "/home/user",
-            r"\\nas\share\folder",
-            r"relative\nested://segment",
-        ] {
-            assert!(is_local_path(path), "path should stay local: {path}");
-        }
-        assert!(
-            !is_local_path("smb://nas/share"),
-            "a remote scheme is not local"
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_and_unregistered_schemes() {
-        let unknown = resolve("gopher://host/data").err().expect("unknown scheme");
-        assert!(matches!(unknown, FileSystemError::InvalidInput(_)));
-
-        // Every scheme now has a backend: smb, sftp, ftp and webdav resolve to
-        // a connect attempt. Only an unknown scheme is a parse error, which the
-        // first assertion above covers.
-    }
-
-    #[test]
-    fn serves_local_paths_through_the_backend_trait() {
-        use std::fs;
-
-        let directory =
-            std::env::temp_dir().join(format!("dae-vfs-trait-test-{}", std::process::id()));
-        fs::create_dir_all(&directory).expect("create test directory");
-
-        let path = directory.to_string_lossy().into_owned();
-        let backend = resolve(&path).expect("local path resolves");
-
-        let created = backend
-            .create_entry(&path, "through-trait.txt", NewEntryKind::File)
-            .expect("create through trait object");
-        assert!(directory.join("through-trait.txt").is_file());
-
-        let view = backend.read_dir(&path).expect("read through trait object");
-        assert!(
-            view.entries
-                .iter()
-                .any(|entry| entry.name == "through-trait.txt")
-        );
-
-        backend
-            .remove(&created)
-            .expect("delete through trait object");
-
-        fs::remove_dir_all(directory).expect("remove test directory");
     }
 }

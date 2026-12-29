@@ -17,7 +17,7 @@ use super::types::{
     PlatformProperties, PropertyChanges, UnixProperties, entry_sort_key,
 };
 use super::url::{EntryUrl, Scheme, Server};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::vfs::{self, Capabilities, FileSystemBackend, SharedBackend};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::fs::File as SftpFile;
@@ -156,7 +156,8 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
         return Ok(existing);
     }
 
-    let backend: SharedBackend = Arc::new(SftpBackend::connect(server)?);
+    let backend: SharedBackend =
+        vfs::decorate_remote(url.scheme(), Arc::new(SftpBackend::connect(server)?));
     connections::store_session(Protocol::Sftp, &server.host, server.port, backend.clone());
     Ok(backend)
 }
@@ -639,6 +640,14 @@ pub fn test_backend(
 }
 
 impl FileSystemBackend for SftpBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            resumable_write: true,
+            edit_properties: true,
+            ..Capabilities::remote_default()
+        }
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let parsed = parse_dir(path)?;
         let mut entries = self.read_dir_entries(&parsed)?;

@@ -40,8 +40,8 @@ use super::error::FileSystemError;
 use super::types::{
     Breadcrumb, DirectoryEntry, DirectoryView, EntryKind, EntryStat, NewEntryKind, entry_sort_key,
 };
-use super::url::{EntryUrl, Scheme};
-use super::vfs::{FileSystemBackend, SharedBackend};
+use super::url::{EntryUrl, Scheme, Server};
+use super::vfs::{self, CancellationToken, Capabilities, FileSystemBackend, SharedBackend};
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock};
@@ -148,7 +148,10 @@ pub fn open_backend(url: &EntryUrl) -> Result<SharedBackend, FileSystemError> {
         return Ok(existing);
     }
 
-    let backend: SharedBackend = Arc::new(WebDavBackend::connect(&server.host, server.port)?);
+    let backend: SharedBackend = vfs::decorate_remote(
+        url.scheme(),
+        Arc::new(WebDavBackend::connect(&server.host, server.port)?),
+    );
     connections::store_session(
         Protocol::WebDav,
         &server.host,
@@ -310,6 +313,13 @@ impl WebDavBackend {
 }
 
 impl FileSystemBackend for WebDavBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            server_side_copy: true,
+            ..Capabilities::remote_default()
+        }
+    }
+
     fn search(
         &self,
         root: &str,
@@ -524,6 +534,43 @@ impl FileSystemBackend for WebDavBackend {
 
     fn rename_to(&self, source: &str, destination: &str) -> Result<(), FileSystemError> {
         self.move_entry(source, destination)
+    }
+
+    fn server_side_copy(
+        &self,
+        source: &str,
+        destination: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), FileSystemError> {
+        cancel.check()?;
+        let from = parse_dir(source)?;
+        let to = parse_dir(destination)?;
+        if from.segments().is_empty() {
+            return Err(FileSystemError::InvalidInput(
+                "The server root cannot be copied".into(),
+            ));
+        }
+        if from.server().map(Server::authority_text) != to.server().map(Server::authority_text) {
+            return Err(FileSystemError::Unsupported(
+                "Cannot server-side copy across WebDAV servers".into(),
+            ));
+        }
+        let request = self
+            .authenticated(http_client()?.request(custom_method("COPY")?, request_url(&from)))
+            .timeout(READ_TIMEOUT)
+            .header("Destination", request_url(&to))
+            .header("Overwrite", "T")
+            .header("Depth", "0");
+        let response = self.send(request)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+            || status == reqwest::StatusCode::NOT_IMPLEMENTED
+        {
+            return Err(FileSystemError::Unsupported(format!(
+                "WebDAV server does not support COPY ({status}): {source}"
+            )));
+        }
+        self.expect_success(response, &from.to_string()).map(|_| ())
     }
 }
 
