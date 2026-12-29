@@ -1,6 +1,6 @@
 # 架构短板分析与演进优化路线图
 
-> 日期：2026-12-29 · 状态：规划稿（阶段一实施中）
+> 日期：2026-12-29 · 状态：阶段一已完成（阶段二至阶段四待评估排期）
 > 基线：`da55967c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
 > 关联文档：[`docs/architecture.md`](architecture.md)、[`docs/roadmap-next.md`](roadmap-next.md)、[`docs/decisions/README.md`](decisions/README.md)
 
@@ -147,4 +147,22 @@
 
 ## §6 阶段一落地记录
 
-> 待各模块拆分完成后回填最终行数对比与验证结果。
+已于 2026-12-29 零行为变更地完成三大巨型模块拆分（文档提交 `72a19304` 已推送至 `origin/main`）：
+
+| 原文件 | 拆分前 | 拆分后主入口 | 降幅 | 子模块构成 | 提交 |
+| --- | ---: | ---: | ---: | --- | --- |
+| `crates/dae-qt/src/model.rs` | 8,702 行 | 1,159 行 | −86.7% | `crates/dae-qt/src/model/`：`row.rs` (574)、`sorting.rs` (631)、`grouping.rs` (212)、`filtering.rs` (507)、`patch.rs` (323)、`stream.rs` (313)、`git_ops.rs` (316)、`tags.rs` (272)、`tree_compare.rs` (283)、`selection_ops.rs` (360)、`listing_ops.rs` (1,996)、`tests.rs` (2,114) | `dbf2b071` |
+| `crates/dae-qt/src/workspace.rs` | 6,136 行 | 1,661 行 | −72.9% | `crates/dae-qt/src/workspace/`：`operations.rs` (779)、`transfers.rs` (1,072)、`clipboard.rs` (432)、`connections.rs` (510)、`actions.rs` (2,074)、`tests.rs` (524) | `17156a48` |
+| `qml/ShellWindow.qml` | 6,934 行 | 4,331 行 | −37.5% | `qml/ShellTabController.qml` (1,005)、`qml/ShellSearchController.qml` (282)、`qml/ShellActionRouter.qml` (1,689)；均使用 `qsTranslate("ShellWindow", ...)` 并注册至 `apps/dae/build.rs` `QML_FILES` | 本提交 |
+
+配套修复：
+- `apps/dae/build.rs` 的 `struct_field_types()` 改为剥离字段可见性前缀（如 `pub(super)`），确保 `qtbridge` 字段拆分后合成的 `qmltypes` 属性类型保持精确，不会退化为 `var`。
+
+验证结果：
+- `cargo test -p dae-qt --lib`：319 passed / 0 failed / 11 ignored（`dae-qt` 零编译警告；`dae-core` 保留既有 10 条警告）。
+- `cargo check -p dae-app`：通过。
+- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+- `node scripts/a11y-audit.mjs --baseline`：0 known，无新增无障碍负债。
+- 新增 3 个 QML 控制器文件 `qsTr(` 扫描：0 命中。
+
+后续说明：`ShellWindow.qml` 剩余 4,331 行主要为声明式主窗口布局（`Column`）、`Connections`、`Menu` 定义与窗口级激活/Portal 胶水函数，可结合阶段四的命令注册中心（`CommandManager`）或 `FileList.qml` / `Inspector.qml` 治理一并继续瘦身；`listing_ops.rs`（1,996 行）与 `actions.rs`（2,074 行）后续也可按需再细分。
