@@ -34,10 +34,11 @@ pub enum TaskLane {
     DirectorySize = 7,
     FileIndex = 8,
     LinkCheck = 9,
+    Extension = 10,
 }
 
 impl TaskLane {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::ThumbnailImage,
@@ -50,6 +51,7 @@ impl TaskLane {
         Self::DirectorySize,
         Self::FileIndex,
         Self::LinkCheck,
+        Self::Extension,
     ];
 
     pub const fn from_u8(value: u8) -> Option<Self> {
@@ -64,6 +66,7 @@ impl TaskLane {
             7 => Some(Self::DirectorySize),
             8 => Some(Self::FileIndex),
             9 => Some(Self::LinkCheck),
+            10 => Some(Self::Extension),
             _ => None,
         }
     }
@@ -80,6 +83,7 @@ impl TaskLane {
             Self::DirectorySize => "directory_size",
             Self::FileIndex => "file_index",
             Self::LinkCheck => "link_check",
+            Self::Extension => "extension",
         }
     }
 }
@@ -134,6 +138,7 @@ impl Default for SchedulerConfig {
         limits[TaskLane::DirectorySize as usize] = 2;
         limits[TaskLane::FileIndex as usize] = 1;
         limits[TaskLane::LinkCheck as usize] = 2;
+        limits[TaskLane::Extension as usize] = 2;
         Self { limits }
     }
 }

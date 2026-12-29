@@ -8,6 +8,7 @@ QtObject {
     id: actionRouter
 
     property var shell: null
+    property var commandManager: null
     property var dialogs: null
     property var fileList: null
     property var menu: null
@@ -451,189 +452,11 @@ QtObject {
         }
     }
 
-    /// The palette's command ids are deliberately action-shaped, not menu ids:
-    /// they describe what the user asked for, so the same id keeps working if
-    /// the menu grows another entry or moves a shortcut.
+    /// Delegated to `ShellCommandManager` so shortcuts, palette, toolbar
+    /// overflow, and menus share one execution path.
     function runPaletteCommand(id) {
-        if (id === "overview")
-            actionRouter.shell.openOverview()
-        else if (id === "trash")
-            actionRouter.shell.openTrash()
-        else if (id === "new-tab")
-            actionRouter.shell.addTabHere()
-        else if (id === "new-window")
-            actionRouter.shell.newWindowAt(actionRouter.shell.activePath)
-        else if (id === "close-tab")
-            actionRouter.shell.closeTab(actionRouter.shell.activeIndex)
-        else if (id === "settings")
-            actionRouter.shell.openSettingsTab()
-        else if (id === "path-jump") {
-            if (actionRouter.shell.folderActive)
-                actionRouter.shell.beginPathEditing()
-        } else if (id === "manage-workspaces") {
-            actionRouter.shell.openWorkspaceManager()
-        } else if (!actionRouter.shell.folderActive) {
-            return
-        } else if (id === "new-folder") {
-            actionRouter.shell.promptCreateIn(actionRouter.shell.activePath, true)
-        } else if (id === "new-file") {
-            actionRouter.shell.promptCreateIn(actionRouter.shell.activePath, false)
-        } else if (id === "rename") {
-            const list = actionRouter.shell.splitActive && actionRouter.shell.splitFocused && actionRouter.shell.splitList !== null
-                ? actionRouter.shell.splitList : actionRouter.fileList
-            const path = list.currentPath()
-            if (path !== "")
-                actionRouter.shell.renameInList(list, path)
-        } else if (id === "invert-selection") {
-            if (actionRouter.shell.actionList !== null)
-                actionRouter.shell.actionList.invertSelection()
-        } else if (id === "select-by-type") {
-            actionRouter.shell.openSelectFamilyMenu()
-        } else if (id === "select-pattern") {
-            actionRouter.shell.promptSelectPattern()
-        } else if (id === "select-same-extension") {
-            if (actionRouter.shell.actionList !== null) {
-                const count = actionRouter.shell.actionList.selectSameExtension(actionRouter.shell.actionList.currentPath())
-                actionRouter.toast.show(count > 0 ? qsTranslate("ShellWindow", "已选中 %n 项", "", count) : qsTranslate("ShellWindow", "没有匹配项"), false)
-            }
-        } else if (id === "select-files-only") {
-            if (actionRouter.shell.actionList !== null) {
-                const count = actionRouter.shell.actionList.selectFilesOnly()
-                actionRouter.toast.show(count > 0 ? qsTranslate("ShellWindow", "已选中 %n 项", "", count) : qsTranslate("ShellWindow", "没有匹配项"), false)
-            }
-        } else if (id === "select-dirs-only") {
-            if (actionRouter.shell.actionList !== null) {
-                const count = actionRouter.shell.actionList.selectDirsOnly()
-                actionRouter.toast.show(count > 0 ? qsTranslate("ShellWindow", "已选中 %n 项", "", count) : qsTranslate("ShellWindow", "没有匹配项"), false)
-            }
-        } else if (id === "trash-selection") {
-            actionRouter.shell.requestTrash(actionRouter.shell.currentSelection())
-        } else if (id === "copy") {
-            Workspace.setClipboard("copy", actionRouter.shell.currentSelection())
-        } else if (id === "cut") {
-            Workspace.setClipboard("cut", actionRouter.shell.currentSelection())
-        } else if (id === "paste") {
-            Workspace.pasteInto(actionRouter.shell.activePath)
-        } else if (id === "copy-path") {
-            if (Workspace.copyText(actionRouter.shell.currentSelection().join("\n"))) {}
-        } else if (id === "select-all") {
-            actionRouter.fileList.selectAll()
-        } else if (id === "refresh") {
-            actionRouter.shell.activeTab.listing.reload()
-        } else if (id === "go-up") {
-            actionRouter.shell.goUp()
-        } else if (id === "open-terminal") {
-            actionRouter.shell.toggleTerminal()
-        } else if (id === "toggle-favorite") {
-            if (actionRouter.shell.activePath !== "")
-                Workspace.addFavorite(actionRouter.shell.activePath)
-        } else if (id === "toggle-split") {
-            ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
-        } else if (id === "toggle-inspector") {
-            actionRouter.shell.toggleInspector()
-        } else if (id === "toggle-sidebar") {
-            actionRouter.shell.toggleSidebar()
-        } else if (id === "view-list") {
-            ExplorerPrefs.setString("viewMode", "list")
-        } else if (id === "view-grid") {
-            ExplorerPrefs.setString("viewMode", "grid")
-        } else if (id === "view-column") {
-            ExplorerPrefs.setString("viewMode", "column")
-        } else if (id === "zoom-in") {
-            actionRouter.shell.zoomIconSize(8)
-        } else if (id === "zoom-out") {
-            actionRouter.shell.zoomIconSize(-8)
-        } else if (id === "sort-name") {
-            ExplorerPrefs.setString("sortKey", "name")
-            ExplorerPrefs.setString("sortOrder", "asc")
-        } else if (id === "sort-modified") {
-            ExplorerPrefs.setString("sortKey", "modified")
-            ExplorerPrefs.setString("sortOrder", "desc")
-        } else if (id === "sort-type") {
-            ExplorerPrefs.setString("sortKey", "type")
-            ExplorerPrefs.setString("sortOrder", "asc")
-        } else if (id === "sort-size") {
-            ExplorerPrefs.setString("sortKey", "size")
-            ExplorerPrefs.setString("sortOrder", "desc")
-        } else if (id === "sort-created") {
-            ExplorerPrefs.setString("sortKey", "created")
-            ExplorerPrefs.setString("sortOrder", "desc")
-        } else if (id === "sort-path") {
-            ExplorerPrefs.setString("sortKey", "path")
-            ExplorerPrefs.setString("sortOrder", "asc")
-        } else if (id === "sort-tag") {
-            ExplorerPrefs.setString("sortKey", "tag")
-            ExplorerPrefs.setString("sortOrder", "asc")
-        } else if (id.indexOf("group-") === 0) {
-            const key = id.substring(6)
-            if (key === "date-day") {
-                ExplorerPrefs.setString("groupDate", "day")
-            } else if (key === "off") {
-                ExplorerPrefs.setString("groupKey", "")
-            } else {
-                ExplorerPrefs.setString("groupKey", key)
-            }
-        } else if (id.indexOf("columns-") === 0) {
-            actionRouter.shell.toggleColumn(id.substring(8))
-        } else if (id === "extensions-toggle") {
-            ExplorerPrefs.setBool("showExtensions", !ExplorerPrefs.showExtensions)
-        } else if (id === "clear-tags") {
-            TagStore.clearTags(actionRouter.shell.currentSelection())
-        } else if (id === "sort-order") {
-            ExplorerPrefs.setString("sortOrder",
-                                    ExplorerPrefs.sortOrder === "asc" ? "desc" : "asc")
-        } else if (id === "folders-first") {
-            ExplorerPrefs.setString("folderOrder",
-                                    ExplorerPrefs.folderOrder === "foldersFirst"
-                                        ? "mixed" : "foldersFirst")
-        } else if (id === "hidden-files") {
-            ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
-        } else if (id === "filters-reset") {
-            ExplorerPrefs.resetFilters()
-        } else if (id === "toggle-flatten") {
-            actionRouter.shell.toggleFlatten()
-        } else if (id === "toggle-tree-in-list") {
-            ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
-        } else if (id === "toggle-sync-browsing") {
-            ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-        } else if (id === "compare-directories") {
-            actionRouter.shell.toggleCompareDirectories()
-        } else if (id === "toggle-tab-lock") {
-            actionRouter.shell.toggleTabLock(actionRouter.shell.activeIndex)
-        } else if (id === "toggle-shelf") {
-            actionRouter.shell.toggleShelf()
-        } else if (id === "find-duplicates") {
-            actionRouter.shell.openFindDuplicates("")
-        } else if (id === "analyze-space") {
-            actionRouter.shell.openSpaceAnalyzer("")
-        } else if (id === "generate-checksums") {
-            actionRouter.shell.openGenerateChecksums(undefined, "")
-        } else if (id === "verify-checksum") {
-            actionRouter.shell.openVerifyChecksum("")
-        } else if (id === "compare-files") {
-            actionRouter.shell.openCompareFiles(actionRouter.shell.shortcutSelection())
-        } else if (id === "touch-entries") {
-            const sel = actionRouter.shell.shortcutSelection()
-            if (sel.length > 0 && !actionRouter.shell.remoteLocation)
-                actionRouter.dialogs.openTouch(sel, actionRouter.shell.selectionHasDirectory())
-        } else if (id === "create-link") {
-            const sel = actionRouter.shell.shortcutSelection()
-            actionRouter.dialogs.openCreateLink(sel.length === 1 ? sel[0] : "", actionRouter.shell.activePath)
-        } else if (id === "compress-advanced") {
-            const sel = actionRouter.shell.shortcutSelection()
-            if (sel.length > 0 && !actionRouter.shell.remoteLocation)
-                actionRouter.dialogs.openCompress(sel, actionRouter.shell.activePath, sel.length === 1 && !actionRouter.shell.selectionHasDirectory())
-        } else if (id === "image-tools") {
-            const sel = actionRouter.shell.shortcutSelection()
-            if (actionRouter.shell.selectionAllImages(sel))
-                actionRouter.dialogs.openImageTools(sel)
-            else
-                actionRouter.toast.show(qsTranslate("ShellWindow", "请先选择本地图片文件"), false)
-        } else if (id === "split-file") {
-            const sel = actionRouter.shell.shortcutSelection()
-            if (sel.length === 1 && !actionRouter.shell.remoteLocation && !actionRouter.shell.selectionHasDirectory())
-                actionRouter.dialogs.openSplit(sel[0], actionRouter.shell.activePath)
-        }
+        if (actionRouter.commandManager !== null)
+            actionRouter.commandManager.execute(id)
     }
 
     /// A folded row runs the live delegate rather than a second copy of the
@@ -654,15 +477,6 @@ QtObject {
     function runMoreAction(id) {
         if (id.indexOf("extra:") === 0) {
             actionRouter.shell.runToolbarExtra(id.substring(6))
-        } else if (id === "refresh") {
-            if (actionRouter.shell.activeTab !== null)
-                actionRouter.shell.activeTab.listing.reload()
-        } else if (id === "toggleHidden") {
-            ExplorerPrefs.setBool("showHiddenFiles", !ExplorerPrefs.showHiddenFiles)
-        } else if (id === "toggleSidebar") {
-            actionRouter.shell.toggleSidebar()
-        } else if (id === "toggleSplit") {
-            ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
         } else if (id.indexOf("folderOrder:") === 0) {
             ExplorerPrefs.setString("folderOrder", id.substring(12))
         } else if (id.indexOf("groupDate:") === 0) {
@@ -676,24 +490,8 @@ QtObject {
                                     value === "modified" || value === "size" ? "desc" : "asc")
         } else if (id.indexOf("order:") === 0) {
             ExplorerPrefs.setString("sortOrder", id.substring(6))
-        } else if (id === "filters") {
-            actionRouter.shell.openFiltersMenu()
-        } else if (id === "findDuplicates") {
-            actionRouter.shell.openFindDuplicates("")
-        } else if (id === "analyzeSpace") {
-            actionRouter.shell.openSpaceAnalyzer("")
-        } else if (id === "toggleTreeInList") {
-            ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
-        } else if (id === "toggleSyncBrowsing") {
-            ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-        } else if (id === "compareDirectories") {
-            actionRouter.shell.toggleCompareDirectories()
-        } else if (id === "manageWorkspaces") {
-            actionRouter.shell.openWorkspaceManager()
-        } else if (id === "settings") {
-            actionRouter.shell.openSettingsTab()
-        } else if (id === "checkUpdates") {
-            actionRouter.dialogs.openUpdate()
+        } else if (actionRouter.commandManager !== null) {
+            actionRouter.commandManager.execute(id)
         }
     }
 

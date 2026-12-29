@@ -1,10 +1,10 @@
 # 架构短板分析与演进优化路线图
 
-> 日期：2026-12-29 · 状态：阶段一、阶段二与阶段三已完成（阶段四待评估排期）
+> 日期：2026-12-29 · 状态：阶段一至阶段四已完成
 > 基线：`da55967c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
 > 关联文档：[`docs/architecture.md`](architecture.md)、[`docs/roadmap-next.md`](roadmap-next.md)、[`docs/decisions/README.md`](decisions/README.md)
 
-本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：**阶段一（拆分三大巨型模块）**、**阶段二（VFS 演进）**与**阶段三（统一异步任务调度器与共享目录缓存）**已落地，阶段四按收益与复杂度继续排期。
+本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：**阶段一（拆分三大巨型模块）**、**阶段二（VFS 演进）**、**阶段三（统一异步任务调度器与共享目录缓存）**与**阶段四（WLX/WDX 扩展边界、统一命令注册中心与次级大文件拆分）**均已落地。
 
 ---
 
@@ -127,10 +127,10 @@
 - 统一托管缩略图、预览、Git、目录大小、标签与索引更新的并发额度、优先级车道与目录切换批量取消。
 - 评估多标签/双窗格打开同一目录时的共享目录快照与 watcher 复用。
 
-### 阶段四（待议）：扩展边界与次级大文件拆分
+### 阶段四（已完成）：扩展边界与次级大文件拆分
 
-- 优先规划低耦合的 **预览器（WLX）** 与 **自定义列/元数据（WDX）** 扩展接口，再视生态需求评估外部 VFS（WFX）。
-- 引入统一命令注册中心（借鉴 Files v4 `CommandManager`），并按需拆分 `qml/FileList.qml`（4,290 行）与 `qml/Inspector.qml`（3,973 行）。
+- 优先规划低耦合的 **预览器（WLX）** 与 **自定义列/元数据（WDX）** 扩展接口，并输出外部 VFS（WFX）评估结论与复用 `--vfs-worker` 的演进蓝图（见 [`docs/decisions/extensions-contract.md`](decisions/extensions-contract.md)）。
+- 引入统一命令注册中心（借鉴 Files v4 `CommandManager`），并拆分 `qml/FileList.qml`（4,290 行）与 `qml/Inspector.qml`（3,973 行）。
 
 ---
 
@@ -250,6 +250,66 @@
 
 ---
 
+## §9 阶段四落地记录
+
+已于 2026-12-29 完成 WLX/WDX 扩展契约与 WFX 评估、统一命令注册中心，以及 `FileList.qml` / `Inspector.qml` 次级大文件拆解，全部门禁零回归通过。
+
+### 9.1 扩展边界（WLX 预览器 / WDX 自定义列 + WFX 评估）
+
+完整契约与 WFX 评估见 [`docs/decisions/extensions-contract.md`](decisions/extensions-contract.md)：
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/extensions.rs` | 30 | 顶层入口；重导出清单、WLX/WDX 契约与全局注册表 |
+| `crates/dae-core/src/extensions/manifest.rs` | 476 | `extension.toml`（`apiVersion = 1`）解析、slug/命令路径防逃逸校验、平台过滤与发现 |
+| `crates/dae-core/src/extensions/wlx.rs` | 479 | `PreviewExtension`、`ExternalPreviewer`（禁 shell、超时/取消立即 kill 并防孙进程管道挂起）、`sanitize_preview_html` |
+| `crates/dae-core/src/extensions/wdx.rs` | 372 | `MetadataColumnExtension`、`ExternalColumnProvider`（`batch_json` / `per_file_stdout`）、`ColumnValueCache`（8,192 上限） |
+| `crates/dae-core/src/extensions/registry.rs` | 334 | `ExtensionRegistry`（覆盖/兜底两级优先级调度、按修订号缓存查表与失效） |
+| `crates/dae-core/src/extensions/tests.rs` | 396 | 清单校验、优先级调度、HTML 清洗、子进程截断/取消/超时及 WDX 批量/单文件/缓存单元测试 |
+| `crates/dae-qt/src/extensions.rs` | 95 | `Extensions` QML 单例（`extensionsJson`、`columnsJson`、`revision`、`reload`、`extensionsDir`） |
+| `crates/dae-qt/src/model/extensions_ops.rs` | 150 | `DirectoryListModel` 可见范围异步 WDX 列加载（`TaskLane::Extension`、`ROLE_CUSTOM_VALUES = 0x0120`） |
+
+配套联动：
+- `crates/dae-core/src/scheduler/limiter.rs`：新增 `TaskLane::Extension = 10`（`TaskLane::COUNT = 11`，默认并发上限 `2`）。
+- `crates/dae-core/src/settings.rs`：`sanitize_columns` 在保留 5 个内置列规范顺序后支持追加最多 16 个合法 `ext:<ext_id>.<col_id>` 自定义列 ID；`sanitize_column_widths` 保持仅管理内置 5 列以兼容旧配置。
+- `crates/dae-qt/src/preview.rs`：将 `open_scope` / `preload_scope` 的 `CancellationToken` 透传至 `snapshot_cached` → `snapshot_body` → `run_wlx_preview`，新增 `extensionPreviewKind` / `extensionPreviewText` / `extensionPreviewProvider` / `extensionPreviewTruncated` 属性与信号。
+- `crates/dae-qt/src/search_model.rs`：新增空值角色 `SEARCH_CUSTOM_VALUES = 0x021F`，与 `FileListRowDelegate.qml` 共享统一契约。
+- `WFX`（外部 VFS）结论：**暂缓运行时加载**；后续如满足重开条件，直接复用阶段二 `--vfs-worker` NDJSON stdio RPC 与 `ext+<id>://` 命名空间。
+
+### 9.2 统一命令注册中心
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/commands.rs` | 312 | `CommandDescriptor` 权威目录，覆盖全部 69 个可配置快捷键与 `CommandPalette` / 工具栏溢出别名及作用域声明 |
+| `crates/dae-qt/src/command_registry.rs` | 124 | `CommandRegistry` QML 单例（`allCommandsJson`、`paletteCommandsJson`、`resolveId`、`shortcutIdFor`） |
+| `qml/ShellCommandManager.qml` | 517 | 统一命令执行与作用域校验中心（使用 `qsTranslate("ShellWindow", ...)`，0 `qsTr(`） |
+
+接入减重：
+- `qml/CommandPalette.qml`：移除硬编码的 `navigationCommands()` / `fileCommands()` / `viewCommands()`，改为消费 `CommandRegistry.paletteCommandsJson(...)`（1,302 → **1,154 行**，−11.4%）。
+- `qml/ShellActionRouter.qml`：`runPaletteCommand` 与 `runMoreAction` 常规分支收口至 `commandManager.execute(id)`（1,689 → **1,487 行**，−12.0%）。
+- `qml/ShellShortcuts.qml`：全部已注册命令的 `onActivated` 统一转发至 `shortcuts.run("<canonical-id>")`（399 → **380 行**）。
+- `qml/ShellWindow.qml`：实例化 `ShellCommandManager` 并注入 `ShellActionRouter` 与 `ShellShortcuts`。
+
+### 9.3 次级大文件拆分结果
+
+所有新建 QML 组件均启用 `pragma ComponentBehavior: Bound`、注册至 `apps/dae/build.rs` `QML_FILES`，并严格保持 `0 qsTr(`（沿用原上下文 `qsTranslate("FileList", ...)` / `qsTranslate("Inspector", ...)` / `qsTranslate("ShellWindow", ...)`）：
+
+| 原文件 | 拆分前 | 拆分后主入口 | 降幅 | 子模块构成 |
+| --- | ---: | ---: | ---: | --- |
+| `qml/FileList.qml` | 4,290 行 | 2,722 行 | −36.6% | `FileListRowDelegate.qml` (957，含 WDX 动态自定义列单元格)、`FileListDragController.qml` (336)、`FileListMarquee.qml` (164)、`FileListInstantFilter.qml` (151)；联动更新 `FileListHeader.qml` 与 `DisplayMenu.qml` 暴露 WDX 列 |
+| `qml/Inspector.qml` | 3,973 行 | 1,469 行 | −63.0% | `InspectorMetaRow.qml` (97)、`InspectorTagFlow.qml` (78)、`InspectorImageWell.qml` (236)、`InspectorOfficeWell.qml` (196)、`InspectorStructuredWell.qml` (560)、`InspectorTextWell.qml` (637，含 WLX 预览面板与 Markdown 提供方角标)、`InspectorContainerWell.qml` (346)、`InspectorDetailsSection.qml` (445)、`InspectorNativeStage.qml` (231) |
+
+### 9.4 验证结果
+
+- `cargo test -p dae-core --lib`：**729 passed / 0 failed / 38 ignored**（耗时 2.35s；含新增 `extensions` 7 项、`commands` 4 项、`settings` 1 项与 `scheduler` 8 项；仅保留 `search_index.rs:129` 既有 1 条测试警告）。
+- `cargo test -p dae-qt --lib`：**322 passed / 0 failed / 11 ignored**（耗时 3.13s；含新增 `extensions`、`command_registry` 与 `model::tests::custom_values_json_defaults_empty_and_encodes_populated_cells`；`dae-qt` 零编译警告，`dae-core` 保留既有 10 条警告）。
+- `cargo check -p dae-app`：exit 0，编译通过（耗时 4.70s）。
+- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+- `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。
+- 新增 14 个 QML 文件 `qsTr(` 扫描：**0 命中**。
+
+---
+
 ## §8 阶段三落地记录
 
 已于 2026-12-29 完成统一异步任务调度器（`dae_core::scheduler`）、基于观察者纪元（`watch_epoch`）的共享目录快照缓存（`dae_core::fs::directory_cache`）与跨平台/远端共享观察者复用，并同步接入 `dae-qt` 与 C++ 缩略图/文档线程池。
@@ -309,3 +369,63 @@
 - `cargo check -p dae-app`：通过（含 C++ `cxx` 桥接与 QML AOT）。
 - `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
 - `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。
+
+---
+
+## §9 阶段四落地记录
+
+已于 2026-12-29 完成 WLX/WDX 扩展契约与 WFX 评估、统一命令注册中心，以及 `FileList.qml` / `Inspector.qml` 次级大文件拆解，全部门禁零回归通过。
+
+### 9.1 扩展边界（WLX 预览器 / WDX 自定义列 + WFX 评估）
+
+完整契约与 WFX 评估见 [`docs/decisions/extensions-contract.md`](decisions/extensions-contract.md)：
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/extensions.rs` | 30 | 顶层入口；重导出清单、WLX/WDX 契约与全局注册表 |
+| `crates/dae-core/src/extensions/manifest.rs` | 476 | `extension.toml`（`apiVersion = 1`）解析、slug/命令路径防逃逸校验、平台过滤与发现 |
+| `crates/dae-core/src/extensions/wlx.rs` | 479 | `PreviewExtension`、`ExternalPreviewer`（禁 shell、超时/取消立即 kill 并防孙进程管道挂起）、`sanitize_preview_html` |
+| `crates/dae-core/src/extensions/wdx.rs` | 372 | `MetadataColumnExtension`、`ExternalColumnProvider`（`batch_json` / `per_file_stdout`）、`ColumnValueCache`（8,192 上限） |
+| `crates/dae-core/src/extensions/registry.rs` | 334 | `ExtensionRegistry`（覆盖/兜底两级优先级调度、按修订号缓存查表与失效） |
+| `crates/dae-core/src/extensions/tests.rs` | 396 | 清单校验、优先级调度、HTML 清洗、子进程截断/取消/超时及 WDX 批量/单文件/缓存单元测试 |
+| `crates/dae-qt/src/extensions.rs` | 95 | `Extensions` QML 单例（`extensionsJson`、`columnsJson`、`revision`、`reload`、`extensionsDir`） |
+| `crates/dae-qt/src/model/extensions_ops.rs` | 150 | `DirectoryListModel` 可见范围异步 WDX 列加载（`TaskLane::Extension`、`ROLE_CUSTOM_VALUES = 0x0120`） |
+
+配套联动：
+- `crates/dae-core/src/scheduler/limiter.rs`：新增 `TaskLane::Extension = 10`（`TaskLane::COUNT = 11`，默认并发上限 `2`）。
+- `crates/dae-core/src/settings.rs`：`sanitize_columns` 在保留 5 个内置列规范顺序后支持追加最多 16 个合法 `ext:<ext_id>.<col_id>` 自定义列 ID；`sanitize_column_widths` 保持仅管理内置 5 列以兼容旧配置。
+- `crates/dae-qt/src/preview.rs`：将 `open_scope` / `preload_scope` 的 `CancellationToken` 透传至 `snapshot_cached` → `snapshot_body` → `run_wlx_preview`，新增 `extensionPreviewKind` / `extensionPreviewText` / `extensionPreviewProvider` / `extensionPreviewTruncated` 属性与信号。
+- `crates/dae-qt/src/search_model.rs`：新增空值角色 `SEARCH_CUSTOM_VALUES = 0x021F`，与 `FileListRowDelegate.qml` 共享统一契约。
+- `WFX`（外部 VFS）结论：**暂缓运行时加载**；后续如满足重开条件，直接复用阶段二 `--vfs-worker` NDJSON stdio RPC 与 `ext+<id>://` 命名空间。
+
+### 9.2 统一命令注册中心
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/commands.rs` | 312 | `CommandDescriptor` 权威目录，覆盖全部 69 个可配置快捷键与 `CommandPalette` / 工具栏溢出别名及作用域声明 |
+| `crates/dae-qt/src/command_registry.rs` | 124 | `CommandRegistry` QML 单例（`allCommandsJson`、`paletteCommandsJson`、`resolveId`、`shortcutIdFor`） |
+| `qml/ShellCommandManager.qml` | 517 | 统一命令执行与作用域校验中心（使用 `qsTranslate("ShellWindow", ...)`，0 `qsTr(`） |
+
+接入减重：
+- `qml/CommandPalette.qml`：移除硬编码的 `navigationCommands()` / `fileCommands()` / `viewCommands()`，改为消费 `CommandRegistry.paletteCommandsJson(...)`（1,302 → **1,154 行**，−11.4%）。
+- `qml/ShellActionRouter.qml`：`runPaletteCommand` 与 `runMoreAction` 常规分支收口至 `commandManager.execute(id)`（1,689 → **1,487 行**，−12.0%）。
+- `qml/ShellShortcuts.qml`：全部已注册命令的 `onActivated` 统一转发至 `shortcuts.run("<canonical-id>")`（399 → **380 行**）。
+- `qml/ShellWindow.qml`：实例化 `ShellCommandManager` 并注入 `ShellActionRouter` 与 `ShellShortcuts`。
+
+### 9.3 次级大文件拆分结果
+
+所有新建 QML 组件均启用 `pragma ComponentBehavior: Bound`、注册至 `apps/dae/build.rs` `QML_FILES`，并严格保持 `0 qsTr(`（沿用原上下文 `qsTranslate("FileList", ...)` / `qsTranslate("Inspector", ...)` / `qsTranslate("ShellWindow", ...)`）：
+
+| 原文件 | 拆分前 | 拆分后主入口 | 降幅 | 子模块构成 |
+| --- | ---: | ---: | ---: | --- |
+| `qml/FileList.qml` | 4,290 行 | 2,722 行 | −36.6% | `FileListRowDelegate.qml` (957，含 WDX 动态自定义列单元格)、`FileListDragController.qml` (336)、`FileListMarquee.qml` (164)、`FileListInstantFilter.qml` (151)；联动更新 `FileListHeader.qml` 与 `DisplayMenu.qml` 暴露 WDX 列 |
+| `qml/Inspector.qml` | 3,973 行 | 1,469 行 | −63.0% | `InspectorMetaRow.qml` (97)、`InspectorTagFlow.qml` (78)、`InspectorImageWell.qml` (236)、`InspectorOfficeWell.qml` (196)、`InspectorStructuredWell.qml` (560)、`InspectorTextWell.qml` (637，含 WLX 预览面板与 Markdown 提供方角标)、`InspectorContainerWell.qml` (346)、`InspectorDetailsSection.qml` (445)、`InspectorNativeStage.qml` (231) |
+
+### 9.4 验证结果
+
+- `cargo test -p dae-core --lib`：**729 passed / 0 failed / 38 ignored**（耗时 2.35s；含新增 `extensions` 7 项、`commands` 4 项、`settings` 1 项与 `scheduler` 8 项；仅保留 `search_index.rs:129` 既有 1 条测试警告）。
+- `cargo test -p dae-qt --lib`：**322 passed / 0 failed / 11 ignored**（耗时 3.13s；含新增 `extensions`、`command_registry` 与 `model::tests::custom_values_json_defaults_empty_and_encodes_populated_cells`；`dae-qt` 零编译警告，`dae-core` 保留既有 10 条警告）。
+- `cargo check -p dae-app`：exit 0，编译通过（耗时 4.70s）。
+- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+- `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。
+- 新增 14 个 QML 文件 `qsTr(` 扫描：**0 命中**。

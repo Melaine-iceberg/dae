@@ -145,6 +145,10 @@ struct Snapshot {
     has_font: bool,
     font_url: String,
     font_info_json: String,
+    extension_preview_kind: String,
+    extension_preview_text: String,
+    extension_preview_provider: String,
+    extension_preview_truncated: bool,
     can_edit: bool,
     remote: bool,
 }
@@ -315,6 +319,10 @@ mod preview_impl {
         has_font: bool,
         font_url: String,
         font_info_json: String,
+        extension_preview_kind: String,
+        extension_preview_text: String,
+        extension_preview_provider: String,
+        extension_preview_truncated: bool,
         can_edit: bool,
         edit_content: String,
         edit_loading: bool,
@@ -394,6 +402,10 @@ mod preview_impl {
         qproperty!("hasFont", Member = has_font, Notify = has_font_changed);
         qproperty!("fontUrl", Member = font_url, Notify = font_url_changed);
         qproperty!("fontInfoJson", Member = font_info_json, Notify = font_info_json_changed);
+        qproperty!("extensionPreviewKind", Member = extension_preview_kind, Notify = extension_preview_kind_changed);
+        qproperty!("extensionPreviewText", Member = extension_preview_text, Notify = extension_preview_text_changed);
+        qproperty!("extensionPreviewProvider", Member = extension_preview_provider, Notify = extension_preview_provider_changed);
+        qproperty!("extensionPreviewTruncated", Member = extension_preview_truncated, Notify = extension_preview_truncated_changed);
         qproperty!("canEdit", Member = can_edit, Notify = can_edit_changed);
         qproperty!("editContent", Member = edit_content, Notify = edit_content_changed);
         qproperty!("editLoading", Member = edit_loading, Notify = edit_loading_changed);
@@ -508,6 +520,14 @@ mod preview_impl {
         #[qsignal]
         fn font_info_json_changed(&mut self);
         #[qsignal]
+        fn extension_preview_kind_changed(&mut self);
+        #[qsignal]
+        fn extension_preview_text_changed(&mut self);
+        #[qsignal]
+        fn extension_preview_provider_changed(&mut self);
+        #[qsignal]
+        fn extension_preview_truncated_changed(&mut self);
+        #[qsignal]
         fn can_edit_changed(&mut self);
         #[qsignal]
         fn edit_content_changed(&mut self);
@@ -578,6 +598,10 @@ mod preview_impl {
             set_has_font(bool) => has_font, has_font_changed;
             set_font_url(String) => font_url, font_url_changed;
             set_font_info_json(String) => font_info_json, font_info_json_changed;
+            set_extension_preview_kind(String) => extension_preview_kind, extension_preview_kind_changed;
+            set_extension_preview_text(String) => extension_preview_text, extension_preview_text_changed;
+            set_extension_preview_provider(String) => extension_preview_provider, extension_preview_provider_changed;
+            set_extension_preview_truncated(bool) => extension_preview_truncated, extension_preview_truncated_changed;
             set_can_edit(bool) => can_edit, can_edit_changed;
             set_edit_content(String) => edit_content, edit_content_changed;
             set_edit_loading(bool) => edit_loading, edit_loading_changed;
@@ -617,7 +641,7 @@ mod preview_impl {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let result = load_snapshot(&path, dark).await;
+                    let result = load_snapshot(&path, dark, &cancel).await;
                     if cancel.is_cancelled() {
                         return;
                     }
@@ -657,7 +681,7 @@ mod preview_impl {
                         if task_cancel.is_cancelled() || should_skip_preload(&properties) {
                             return;
                         }
-                        snapshot_cached(properties, &path, dark).await;
+                        snapshot_cached(properties, &path, dark, &task_cancel).await;
                     },
                 );
             }
@@ -723,6 +747,10 @@ mod preview_impl {
             self.set_has_font(false);
             self.set_font_url(String::new());
             self.set_font_info_json(String::new());
+            self.set_extension_preview_kind(String::new());
+            self.set_extension_preview_text(String::new());
+            self.set_extension_preview_provider(String::new());
+            self.set_extension_preview_truncated(false);
             self.set_can_edit(false);
             self.set_edit_content(String::new());
             self.set_edit_loading(false);
@@ -862,6 +890,10 @@ mod preview_impl {
                     self.set_has_font(snapshot.has_font);
                     self.set_font_url(snapshot.font_url.to_owned());
                     self.set_font_info_json(snapshot.font_info_json.to_owned());
+                    self.set_extension_preview_kind(snapshot.extension_preview_kind.to_owned());
+                    self.set_extension_preview_text(snapshot.extension_preview_text.to_owned());
+                    self.set_extension_preview_provider(snapshot.extension_preview_provider.to_owned());
+                    self.set_extension_preview_truncated(snapshot.extension_preview_truncated);
                     self.set_can_edit(snapshot.can_edit);
                     self.set_edit_content(String::new());
                     self.set_edit_loading(false);
@@ -940,6 +972,10 @@ mod preview_impl {
                     self.set_has_font(false);
                     self.set_font_url(String::new());
                     self.set_font_info_json(String::new());
+                    self.set_extension_preview_kind(String::new());
+                    self.set_extension_preview_text(String::new());
+                    self.set_extension_preview_provider(String::new());
+                    self.set_extension_preview_truncated(false);
                     self.set_can_edit(false);
                     self.set_edit_content(String::new());
                     self.set_edit_loading(false);
@@ -1191,30 +1227,118 @@ fn should_skip_preload(properties: &FileProperties) -> bool {
         || lower.ends_with(".iso")
 }
 
-async fn load_snapshot(path: &str, dark: bool) -> Result<Snapshot, String> {
+async fn load_snapshot(
+    path: &str,
+    dark: bool,
+    cancel: &vfs::CancellationToken,
+) -> Result<Snapshot, String> {
     let properties = service::get_file_properties(path.to_owned())
         .await
         .map_err(|error| friendly_preview_error(&error.to_string()))?;
-    Ok(snapshot_cached(properties, path, dark).await)
+    Ok(snapshot_cached(properties, path, dark, cancel).await)
 }
 
 /// The stat is done: answer from the cache when the file has not changed since
 /// the cached read, otherwise read the body and cache it. Shared by the
 /// interactive open and the preload lane, so a preload is exactly the read the
 /// open would have done — the open then costs one stat.
-async fn snapshot_cached(properties: FileProperties, path: &str, dark: bool) -> Snapshot {
+async fn snapshot_cached(
+    properties: FileProperties,
+    path: &str,
+    dark: bool,
+    cancel: &vfs::CancellationToken,
+) -> Snapshot {
     let revision = revision_of(&properties);
     if let Some(hit) = cache_get(&properties.path, &revision) {
         return hit;
     }
     let key = properties.path.clone();
-    let snapshot = snapshot_body(properties, path, dark).await;
-    cache_insert(&key, &revision, &snapshot);
+    let snapshot = snapshot_body(properties, path, dark, cancel).await;
+    if !cancel.is_cancelled() {
+        cache_insert(&key, &revision, &snapshot);
+    }
     snapshot
 }
 
-async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Snapshot {
+async fn run_wlx_preview(
+    properties: &FileProperties,
+    path: &str,
+    dark: bool,
+    override_tier: bool,
+    cancel: &vfs::CancellationToken,
+) -> Option<dae_core::extensions::PreviewOutput> {
+    let registry = dae_core::extensions::global();
+    if !registry.has_previewers() || cancel.is_cancelled() {
+        return None;
+    }
+    let req = dae_core::extensions::PreviewRequest {
+        path: path.to_owned(),
+        name: properties.name.clone(),
+        category: model::category_of(properties.kind, &properties.name).to_owned(),
+        dark,
+        width: 480,
+        height: 480,
+    };
+    let worker_cancel = cancel.clone();
+    let permit = dae_core::scheduler::global()
+        .acquire(
+            dae_core::scheduler::TaskLane::Extension,
+            if override_tier {
+                dae_core::scheduler::Priority::High
+            } else {
+                dae_core::scheduler::Priority::Normal
+            },
+            cancel,
+        )
+        .await?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let reg = dae_core::extensions::global();
+        if override_tier {
+            reg.preview_override(&req, &worker_cancel)
+        } else {
+            reg.preview_fallback(&req, &worker_cancel)
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    if cancel.is_cancelled() {
+        return None;
+    }
+    result
+}
+
+async fn snapshot_body(
+    properties: FileProperties,
+    path: &str,
+    dark: bool,
+    cancel: &vfs::CancellationToken,
+) -> Snapshot {
     let is_directory = properties.kind == EntryKind::Directory;
+
+    // Positive-priority WLX preview extensions override built-in previews on local files.
+    if !is_directory && vfs::is_local_path(path) {
+        if let Some(ext_out) = run_wlx_preview(&properties, path, dark, true, cancel).await {
+            let mut snapshot = snapshot_from(
+                properties,
+                None,
+                None,
+                None,
+                (0, Vec::new()),
+                None,
+                String::new(),
+                None,
+                None,
+                None,
+                false,
+                dark,
+                None,
+            );
+            apply_extension_preview(&mut snapshot, ext_out, dark);
+            return snapshot;
+        }
+    }
 
     let (text, media, exif) = if is_directory {
         (None, None, None)
@@ -1330,11 +1454,33 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         None
     };
 
+    // Fallback WLX preview extensions (`priority <= 0`) run before raw hex dump.
+    let ext_fallback = if is_directory || !vfs::is_local_path(path) {
+        None
+    } else {
+        let name = properties.name.as_str();
+        let claimed = text.is_some()
+            || media.is_some()
+            || exif.is_some()
+            || office.is_some()
+            || doc_probe.is_some()
+            || !office_error.is_empty()
+            || archive.is_some()
+            || font.is_some()
+            || preview::is_thumbnail_path(name)
+            || is_media_path(name);
+        if claimed {
+            None
+        } else {
+            run_wlx_preview(&properties, path, dark, false, cancel).await
+        }
+    };
+
     // The one honest preview of an unknown binary: its first bytes as a hex
     // view. Only when nothing else answered — an image keeps its picture,
     // media its tags, an Office container its sections, an archive its tree,
-    // a font its specimen — and only for a local file.
-    let hex = if is_directory || !vfs::is_local_path(path) {
+    // a font its specimen, a WLX extension its output — and only for a local file.
+    let hex = if is_directory || !vfs::is_local_path(path) || ext_fallback.is_some() {
         None
     } else {
         let name = properties.name.as_str();
@@ -1367,7 +1513,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         (None, None | Some(Err(_))) => (None, None),
     };
 
-    snapshot_from(
+    let mut snapshot = snapshot_from(
         properties,
         text,
         media,
@@ -1381,7 +1527,35 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         is_hex,
         dark,
         forced_kind,
-    )
+    );
+    if let Some(ext_out) = ext_fallback {
+        apply_extension_preview(&mut snapshot, ext_out, dark);
+    }
+    snapshot
+}
+
+fn apply_extension_preview(
+    snapshot: &mut Snapshot,
+    output: dae_core::extensions::PreviewOutput,
+    dark: bool,
+) {
+    let kind = output.format.as_kind_str().to_owned();
+    snapshot.extension_preview_kind = kind.clone();
+    snapshot.extension_preview_provider = output.provider_name;
+    snapshot.extension_preview_truncated = output.truncated;
+    if kind == "markdown" {
+        let blocks = Arc::new(preview_markup::render_markdown_blocks(
+            &output.content,
+            &snapshot.source_path,
+            dark,
+        ));
+        snapshot.markdown_blocks = blocks;
+        snapshot.source_kind = SourceKind::Markdown;
+        snapshot.content = output.content.clone();
+        snapshot.extension_preview_text = output.content;
+    } else {
+        snapshot.extension_preview_text = output.content;
+    }
 }
 
 /// The first [`HEX_PREVIEW_BYTES`] of a local file as a hex listing, or the
@@ -1813,6 +1987,10 @@ fn snapshot_from(
         has_font,
         font_url,
         font_info_json,
+        extension_preview_kind: String::new(),
+        extension_preview_text: String::new(),
+        extension_preview_provider: String::new(),
+        extension_preview_truncated: false,
         can_edit,
         remote: !vfs::is_local_path(&properties.path),
     }
@@ -2099,7 +2277,7 @@ mod tests {
             .unwrap();
         let snapshot = runtime.block_on(async {
             let properties = service::get_file_properties(path.clone()).await.unwrap();
-            snapshot_cached(properties, &path, true).await
+            snapshot_cached(properties, &path, true, &vfs::CancellationToken::new()).await
         });
         assert_eq!(snapshot.content, "the quick brown fox");
         assert!(snapshot.has_text);
@@ -2166,7 +2344,8 @@ mod tests {
         runtime.block_on(async {
             let code_path = code.to_string_lossy().into_owned();
             let props = service::get_file_properties(code_path.clone()).await.unwrap();
-            let snap = snapshot_body(props, &code_path, true).await;
+            let cancel = vfs::CancellationToken::new();
+            let snap = snapshot_body(props, &code_path, true, &cancel).await;
             assert_eq!(snap.source_kind, SourceKind::Code("rs".to_owned()));
             assert!(
                 snap.content_html.contains("<span style=\"color:"),
@@ -2176,7 +2355,7 @@ mod tests {
 
             let md_path = md.to_string_lossy().into_owned();
             let props = service::get_file_properties(md_path.clone()).await.unwrap();
-            let snap = snapshot_body(props, &md_path, true).await;
+            let snap = snapshot_body(props, &md_path, true, &cancel).await;
             assert_eq!(snap.source_kind, SourceKind::Markdown);
             assert!(
                 snap.markdown_blocks
@@ -2188,7 +2367,7 @@ mod tests {
 
             let bin_path = bin.to_string_lossy().into_owned();
             let props = service::get_file_properties(bin_path.clone()).await.unwrap();
-            let snap = snapshot_body(props, &bin_path, true).await;
+            let snap = snapshot_body(props, &bin_path, true, &cancel).await;
             assert_eq!(snap.source_kind, SourceKind::Code(String::new()));
             assert!(snap.content.starts_with("00000000  00 01 02 7f"));
         });
@@ -2244,7 +2423,8 @@ mod tests {
             .unwrap();
 
             let props = service::get_file_properties(zip_str.clone()).await.unwrap();
-            let snap = snapshot_body(props, &zip_str, true).await;
+            let cancel = vfs::CancellationToken::new();
+            let snap = snapshot_body(props, &zip_str, true, &cancel).await;
             assert!(snap.has_archive);
             assert!(!snap.has_text, "archive must not fall back to hex dump");
             assert!(snap.archive_browsable);
@@ -2258,7 +2438,7 @@ mod tests {
             let inner_props = service::get_file_properties(inner_dir.clone())
                 .await
                 .unwrap();
-            let inner_snap = snapshot_body(inner_props, &inner_dir, true).await;
+            let inner_snap = snapshot_body(inner_props, &inner_dir, true, &cancel).await;
             assert!(inner_snap.is_directory);
             assert_eq!(inner_snap.child_count, 1);
             assert_eq!(inner_snap.child_names, vec!["readme.md"]);
@@ -2266,7 +2446,7 @@ mod tests {
             let secret_props = service::get_file_properties(secret_str.clone())
                 .await
                 .unwrap();
-            let secret_snap = snapshot_body(secret_props, &secret_str, true).await;
+            let secret_snap = snapshot_body(secret_props, &secret_str, true, &cancel).await;
             assert!(secret_snap.has_archive);
             assert!(secret_snap.archive_encrypted);
             assert!(!secret_snap.has_text);

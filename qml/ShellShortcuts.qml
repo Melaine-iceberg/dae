@@ -10,6 +10,7 @@ Item {
     height: 0
 
     property var shell: null
+    property var commandManager: null
     property var dialogs: null
     property var toast: null
     property bool settingsCapturing: false
@@ -18,36 +19,41 @@ Item {
         return shortcuts.shell !== null ? shortcuts.shell.shortcutSequence(id) : ""
     }
 
+    function run(id: string): void {
+        if (shortcuts.commandManager !== null)
+            shortcuts.commandManager.execute(id)
+    }
+
     Shortcut {
         sequence: shortcuts.seq("explorer.viewList")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "list")
+        onActivated: shortcuts.run("explorer.viewList")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.viewGrid")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "grid")
+        onActivated: shortcuts.run("explorer.viewGrid")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.viewColumn")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "column")
+        onActivated: shortcuts.run("explorer.viewColumn")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.goBack")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.canGoBack && !shortcuts.shell.headerResizeFocused
-        onActivated: shortcuts.shell.goBack()
+        onActivated: shortcuts.run("explorer.goBack")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.goForward")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.canGoForward && !shortcuts.shell.headerResizeFocused
-        onActivated: shortcuts.shell.goForward()
+        onActivated: shortcuts.run("explorer.goForward")
     }
 
     Shortcut {
@@ -68,19 +74,19 @@ Item {
     Shortcut {
         sequence: shortcuts.seq("explorer.displayOptions")
         enabled: sequence !== ""
-        onActivated: shortcuts.shell.openDisplayMenu()
+        onActivated: shortcuts.run("explorer.displayOptions")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.filters")
         enabled: sequence !== ""
-        onActivated: shortcuts.shell.openFiltersMenu()
+        onActivated: shortcuts.run("explorer.filters")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleSplit")
         enabled: sequence !== ""
-        onActivated: ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
+        onActivated: shortcuts.run("explorer.toggleSplit")
     }
 
     Shortcut {
@@ -100,56 +106,56 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && !shortcuts.shell.pathEditing && !shortcuts.shell.trashActive
             && sequence !== ""
-        onActivated: shortcuts.shell.openSelectedProperties()
+        onActivated: shortcuts.run("explorer.properties")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.newTab")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.addTabHere()
+        onActivated: shortcuts.run("app.newTab")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.newWindow")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.newWindowAt(shortcuts.shell.activePath)
+        onActivated: shortcuts.run("app.newWindow")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.commandBar")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.dialogs.openCommandPalette()
+        onActivated: shortcuts.run("app.commandBar")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.closeTab")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.closeTab(shortcuts.shell.activeIndex)
+        onActivated: shortcuts.run("app.closeTab")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.reopenTab")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.reopenClosedTab()
+        onActivated: shortcuts.run("app.reopenTab")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.nextTab")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.cycleTab(1)
+        onActivated: shortcuts.run("app.nextTab")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.previousTab")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.cycleTab(-1)
+        onActivated: shortcuts.run("app.previousTab")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.pathJump")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && shortcuts.shell.folderActive && sequence !== ""
-        onActivated: shortcuts.shell.beginPathEditing()
+        onActivated: shortcuts.run("app.pathJump")
     }
 
     Shortcut {
@@ -157,7 +163,7 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && shortcuts.shell.folderActive && !shortcuts.shell.remoteLocation
             && sequence !== ""
-        onActivated: shortcuts.shell.toggleTerminal()
+        onActivated: shortcuts.run("app.toggleTerminal")
     }
 
     Shortcut {
@@ -165,13 +171,13 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && shortcuts.shell.folderActive && !shortcuts.shell.remoteLocation
             && sequence !== ""
-        onActivated: shortcuts.shell.openSearch()
+        onActivated: shortcuts.run("explorer.focusSearch")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.toggleSidebar")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.toggleSidebar()
+        onActivated: shortcuts.run("app.toggleSidebar")
     }
 
     Shortcut {
@@ -179,21 +185,21 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && (shortcuts.shell.folderActive || shortcuts.shell.trashActive)
             && sequence !== ""
-        onActivated: shortcuts.shell.toggleInspector()
+        onActivated: shortcuts.run("app.toggleInspector")
     }
 
     Shortcut {
         sequence: shortcuts.seq("app.openSettings")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && !shortcuts.settingsCapturing && sequence !== ""
-        onActivated: shortcuts.shell.openSettingsTab()
+        onActivated: shortcuts.run("app.openSettings")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.newFolder")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen
             && shortcuts.shell.folderActive && sequence !== ""
-        onActivated: shortcuts.shell.promptCreate(true)
+        onActivated: shortcuts.run("explorer.newFolder")
     }
 
     Shortcut {
@@ -201,166 +207,141 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && !(shortcuts.shell.splitTransferActive
                  && (sequence === "F5" || sequence === "F6"))
-        onActivated: shortcuts.shell.reloadActiveTab()
+        onActivated: shortcuts.run("explorer.refresh")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.copyPath")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: {
-            const path = shortcuts.shell.shortcutPath()
-            if (path === "")
-                return
-            if (Workspace.copyText(path))
-                shortcuts.toast.show(qsTranslate("ShellWindow", "已复制路径"), false)
-            else
-                shortcuts.toast.show(qsTranslate("ShellWindow", "无法写入剪贴板"), true)
-        }
+        onActivated: shortcuts.run("explorer.copyPath")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.copyName")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: {
-            const path = shortcuts.shell.shortcutPath()
-            if (path === "")
-                return
-            const name = path.split(/[\\/]/).pop()
-            if (Workspace.copyText(name))
-                shortcuts.toast.show(qsTranslate("ShellWindow", "已复制名称"), false)
-            else
-                shortcuts.toast.show(qsTranslate("ShellWindow", "无法写入剪贴板"), true)
-        }
+        onActivated: shortcuts.run("explorer.copyName")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.openWith")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length === 1
-        onActivated: {
-            const path = shortcuts.shell.shortcutPath()
-            if (Workspace.openWithPickerSupported)
-                shortcuts.dialogs.openOpenWith(path)
-            else
-                Workspace.openWith(path)
-        }
+        onActivated: shortcuts.run("explorer.openWith")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.compressZip")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: shortcuts.shell.startCompress("zip", false)
+        onActivated: shortcuts.run("explorer.compressZip")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.extractHere")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length === 1
-        onActivated: shortcuts.shell.startExtract(shortcuts.shell.shortcutPath())
+        onActivated: shortcuts.run("explorer.extractHere")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.measureSize")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: Workspace.measureFolders(shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.measureSize")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.compareHashes")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length === 2
-        onActivated: Workspace.compareHashes(shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.compareHashes")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.duplicate")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: Workspace.duplicateEntries(shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.duplicate")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.createShortcut")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: Workspace.createShortcuts(shortcuts.shell.shortcutSelection(),
-                                               shortcuts.shell.shortcutDirectory())
+        onActivated: shortcuts.run("explorer.createShortcut")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.moveTo")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: shortcuts.dialogs.openMoveTo(shortcuts.shell.shortcutDirectory(),
-                                                  shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.moveTo")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.bulkRename")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.shortcutSelection().length > 0
-        onActivated: shortcuts.dialogs.openBulkRename(shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.bulkRename")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.cycleView")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.cycleViewMode()
+        onActivated: shortcuts.run("explorer.cycleView")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleSizeUnits")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.toggleSizeUnits()
+        onActivated: shortcuts.run("explorer.toggleSizeUnits")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleFlatten")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive && !shortcuts.shell.remoteLocation
-        onActivated: shortcuts.shell.toggleFlatten()
+        onActivated: shortcuts.run("explorer.toggleFlatten")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleShelf")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.toggleShelf()
+        onActivated: shortcuts.run("explorer.toggleShelf")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.findDuplicates")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive && !shortcuts.shell.remoteLocation
-        onActivated: shortcuts.shell.openFindDuplicates("")
+        onActivated: shortcuts.run("explorer.findDuplicates")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.analyzeSpace")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive && !shortcuts.shell.remoteLocation
-        onActivated: shortcuts.shell.openSpaceAnalyzer("")
+        onActivated: shortcuts.run("explorer.analyzeSpace")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.compareDirectories")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.splitActive
-        onActivated: shortcuts.shell.toggleCompareDirectories()
+        onActivated: shortcuts.run("explorer.compareDirectories")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.compareFiles")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive
-        onActivated: shortcuts.shell.openCompareFiles(shortcuts.shell.shortcutSelection())
+        onActivated: shortcuts.run("explorer.compareFiles")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleSyncBrowsing")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
+        onActivated: shortcuts.run("explorer.toggleSyncBrowsing")
     }
 
     Shortcut {
@@ -368,20 +349,20 @@ Item {
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive && ExplorerPrefs.viewMode === "list"
             && !shortcuts.shell.searchActive
-        onActivated: ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
+        onActivated: shortcuts.run("explorer.toggleTreeInList")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.toggleTabLock")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
             && shortcuts.shell.folderActive
-        onActivated: shortcuts.shell.toggleTabLock(shortcuts.shell.activeIndex)
+        onActivated: shortcuts.run("explorer.toggleTabLock")
     }
 
     Shortcut {
         sequence: shortcuts.seq("explorer.manageWorkspaces")
         enabled: shortcuts.shell !== null && !shortcuts.shell.modalOpen && sequence !== ""
-        onActivated: shortcuts.shell.openWorkspaceManager()
+        onActivated: shortcuts.run("explorer.manageWorkspaces")
     }
 
     /// One Escape handler for whichever overlay is on top.

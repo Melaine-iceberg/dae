@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Shapes
 import dae 1.0
 import dae.m3 1.0
 import "Localize.js" as Localize
@@ -58,10 +57,47 @@ Item {
     readonly property int headerHeight: density === "compact" ? 28
         : density === "spacious" ? 36 : 32
     readonly property bool listHeaderVisible: viewMode === "list" && searchModel === null
+    readonly property var customColumnDefs: {
+        const rev = Extensions.revision
+        void rev
+        try {
+            const parsed = JSON.parse(Extensions.columnsJson || "[]")
+            return Array.isArray(parsed) ? parsed : []
+        } catch (error) {
+            return []
+        }
+    }
+    readonly property var shownCustomColumns: {
+        if (root.customColumnDefs.length === 0 || root.searchModel !== null)
+            return []
+        const configured = (ExplorerPrefs.columns || "").split(",")
+        const out = []
+        for (let i = 0; i < root.customColumnDefs.length; i += 1) {
+            const col = root.customColumnDefs[i]
+            if (col && configured.indexOf(col.id) >= 0) {
+                out.push({
+                    id: String(col.id),
+                    label: String(col.label || col.id),
+                    width: Number(col.defaultWidth || 120),
+                    defaultWidth: Number(col.defaultWidth || 120),
+                    align: String(col.align || "left")
+                })
+            }
+        }
+        return out
+    }
+    readonly property var activeCustomColumnIds: {
+        const out = []
+        for (let i = 0; i < root.shownCustomColumns.length; i += 1)
+            out.push(root.shownCustomColumns[i].id)
+        return out
+    }
     readonly property int detailsWidth: {
         let used = 0
         for (let index = 0; index < shownColumns.length; index += 1)
             used += effectiveColumnWidth(shownColumns[index])
+        for (let index = 0; index < shownCustomColumns.length; index += 1)
+            used += Number(shownCustomColumns[index].width || 120)
         return used
     }
     /// Maximum readable measure for the Name column (`Theme.listNameMaxWidth`)
@@ -228,7 +264,12 @@ Item {
         case "modified": return qsTr("修改时间")
         case "created": return qsTr("创建时间")
         case "tags": return qsTr("标签")
-        default: return id
+        default:
+            for (let i = 0; i < root.customColumnDefs.length; i += 1) {
+                if (root.customColumnDefs[i].id === id)
+                    return String(root.customColumnDefs[i].label || id)
+            }
+            return id
         }
     }
     /// Section headers are a rendering of the model's `groupLabel`, translated
@@ -665,21 +706,13 @@ Item {
         root.typeAheadBuffer = ""
         typeAheadTimer.stop()
         root.instantFilterOpen = true
-        const initial = String(seed)
-        if (instantFilterInput.text !== initial)
-            instantFilterInput.text = initial
-        root.model.setInstantFilter(initial)
-        Qt.callLater(function () {
-            if (root.instantFilterOpen) {
-                instantFilterInput.forceActiveFocus()
-                instantFilterInput.cursorPosition = instantFilterInput.text.length
-            }
-        })
+        root.model.setInstantFilter(String(seed))
+        instantFilterBar.setSeedAndFocus(String(seed))
     }
 
     function closeInstantFilter(): void {
         root.instantFilterOpen = false
-        instantFilterInput.text = ""
+        instantFilterBar.clearInput()
         if (root.model !== null && root.searchModel === null)
             root.model.setInstantFilter("")
         root.takeFocus()
@@ -800,56 +833,27 @@ Item {
         })
     }
 
-    /// A pressed row that could become a drag. The gesture becomes a native
-    /// drag once it travels far enough; until then it is still a click.
-    property bool dragArmed: false
-    property bool dragStarted: false
-    property real dragStartX: 0
-    property real dragStartY: 0
-    property list<string> dragPaths: []
-    /// A native drag ran, so the release it ended with must not select a row.
-    property bool suppressClick: false
-
-    /// A file drag is hovering the listing: where it would land, and which
-    /// action the source proposes. Empty when the drop is not allowed.
-    property list<string> dropSourcePaths: []
-    property string dropTargetPath: ""
-    property string dropAction: ""
-    /// The directory row the pointer is resting on during a file drag. After
-    /// 600 ms it opens (§10.3); moving to another row restarts the wait.
-    property string springPath: ""
-
-    /// §6.2: a file drag is over the listing but cannot land here. The row
-    /// under the pointer wears a dashed frame instead of the solid accent one
-    /// a valid target gets, and the sentence the ghost's verb line gives way
-    /// to rides the pointer. Both are empty when the drop is allowed.
-    property string dropBlockedReason: ""
-    property int dropBlockedRow: -1
-    property real dropPointerX: 0
-    property real dropPointerY: 0
-    /// The release of a drag the listing refused: the reason holds for a beat
-    /// and the chip springs back, so a refused drop is explained rather than
-    /// silently swallowed.
-    property bool dropBounce: false
-    property real dropBouncePhase: 0
-    readonly property real dropBounceOffset: dropBounce
-        ? Math.sin(dropBouncePhase * Math.PI * 3) * 6 * (1 - dropBouncePhase) : 0
-
-    /// A column header holding keyboard focus. Alt+←/→ resizes there, so the
-    /// window keeps its history chords out of the way while one is focused.
-    readonly property bool headerFocused: columnHeader.focusedCell !== null
-
-    Timer {
-        id: springTimer
-        interval: 600
-        repeat: false
-        onTriggered: {
-            const path = root.springPath
-            root.springPath = ""
-            if (path !== "")
-                root.navigateRequested(path)
-        }
+    FileListDragController {
+        id: dragController
+        fileList: root
+        listView: list
     }
+
+    property alias dragArmed: dragController.dragArmed
+    property alias dragStarted: dragController.dragStarted
+    property alias suppressClick: dragController.suppressClick
+    property alias dropSourcePaths: dragController.dropSourcePaths
+    property alias dropTargetPath: dragController.dropTargetPath
+    property alias dropAction: dragController.dropAction
+    property alias springPath: dragController.springPath
+    property alias dropBlockedReason: dragController.dropBlockedReason
+    property alias dropBlockedRow: dragController.dropBlockedRow
+    property alias dropPointerX: dragController.dropPointerX
+    property alias dropPointerY: dragController.dropPointerY
+    property alias dropBounce: dragController.dropBounce
+    readonly property real dropBounceOffset: dragController.dropBounceOffset
+
+    readonly property bool headerFocused: columnHeader.focusedCell !== null
 
     /// In-row rename (§10.4). The row's name cell becomes a `field` with a
     /// 1.5 dp accent border while `renamePath` names it; nothing is modal, and
@@ -1123,6 +1127,8 @@ Item {
         if (last < first)
             last = first
         root.model.requestTags(first, last)
+        if (root.activeCustomColumnIds.length > 0 && !root.remote)
+            root.model.requestCustomColumns(first, last, root.activeCustomColumnIds)
     }
 
     Timer {
@@ -1612,325 +1618,25 @@ Item {
 
     /// Arms a press as a possible drag. The row being dragged is the whole
     /// selection when it is part of it, otherwise the pressed row alone —
-    /// selecting it first unless a modifier says the gesture is extending the
-    /// selection instead.
-    function prepareDrag(index: int, selected: bool, mouse: var): void {
-        root.suppressClick = false
-        root.dragArmed = false
-        root.dragStarted = false
-        root.dragPaths = []
-
-        // Remote and archive entries are draggable too: the engine turns them
-        // into Windows virtual files and extracts the bytes on drop.
-        if (root.model === null || root.searchModel !== null || index < 0)
-            return
-
-        const path = root.pathAtIndex(index)
-        if (path === "")
-            return
-
-        if (!selected && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
-            root.handleClick(index, false, false)
-
-        root.dragPaths = selected ? root.selectedPathList() : [path]
-        root.dragStartX = mouse.x
-        root.dragStartY = mouse.y
-        root.dragArmed = true
-    }
-
-    /// Turns the armed press into a native drag once the pointer has moved
-    /// far enough. `"any"` offers copy, move and link and lets the target
-    /// choose; a held modifier pins the effect, like Explorer.
-    function continueDrag(mouse: var): void {
-        if (!root.dragArmed || root.dragStarted)
-            return
-        if ((mouse.buttons & Qt.LeftButton) === 0) {
-            root.dragArmed = false
-            return
-        }
-        const dx = mouse.x - root.dragStartX
-        const dy = mouse.y - root.dragStartY
-        if (Math.sqrt(dx * dx + dy * dy) < 6)
-            return
-
-        root.dragArmed = false
-        root.dragStarted = true
-        root.suppressClick = true
-        // A `list<string>` property hands back its live JS sequence: assigning
-        // `[]` to reset it also empties this alias, so take a snapshot first.
-        const paths = root.dragPaths.slice(0)
-        root.dragPaths = []
-        if (paths.length > 0)
-            root.startDrag(paths, root.dragOutMode(mouse.modifiers))
-    }
-
-    /// §10.3's ghost line: the verb and the count. `"any"` predicts a move,
-    /// because that is the same-volume default the OS will apply for a drag
-    /// that starts and lands in this window; a held modifier pins the verb.
-    function dragVerdictText(mode: string, count: int): string {
-        const verb = mode === "copy" ? qsTr("复制")
-            : mode === "link" ? qsTr("创建快捷方式") : qsTr("移动")
-        return qsTr("%1 %2 项").arg(verb).arg(count)
-    }
-
-    /// The one entry point for a file drag: the platform draws the ghost, the
-    /// count badge and the verdict line from these numbers (§10.3).
-    function startDrag(paths: list<string>, mode: string): void {
-        if (paths.length === 0)
-            return
-        // A virtual drag can only copy or link; saying "move" over an archive
-        // member or a server file would promise a delete that never happens.
-        if (root.remote && mode === "any")
-            mode = "copy"
-        Workspace.startDragOut(paths, mode, String(Theme.accent), paths.length,
-                              root.dragVerdictText(mode, paths.length),
-                              String(Theme.ink), String(Theme.canvas))
-    }
-
-    function dragOutMode(modifiers: int): string {
-        const ctrl = (modifiers & Qt.ControlModifier) !== 0
-        const shift = (modifiers & Qt.ShiftModifier) !== 0
-        if ((modifiers & Qt.AltModifier) !== 0 || (ctrl && shift))
-            return "link"
-        if (ctrl)
-            return "copy"
-        if (shift)
-            return "move"
-        return "any"
-    }
-
-    function dropUrls(drag: var): list<string> {
-        const urls = []
-        for (let index = 0; index < drag.urls.length; index += 1)
-            urls.push(String(drag.urls[index]))
-        return urls
-    }
-
-    function dropActionName(action: int): string {
-        if (action & Qt.LinkAction)
-            return "link"
-        if (action & Qt.MoveAction)
-            return "move"
-        if (action & Qt.CopyAction)
-            return "copy"
-        return "copy"
-    }
-
-    function qtAction(name: string): int {
-        return name === "move" ? Qt.MoveAction
-            : name === "link" ? Qt.LinkAction : Qt.CopyAction
-    }
-
-    function parentPath(path: string): string {
-        const text = String(path).replace(/[\\/]+$/, "")
-        const index = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"))
-        if (index < 0)
-            return ""
-        let parent = text.substring(0, index)
-        if (/^[a-zA-Z]:$/.test(parent))
-            parent += text.charAt(index)
-        return parent
-    }
-
-    /// A drop URL arrives as a forward-slash path (`QUrl.toLocalFile()`),
-    /// while the model speaks native separators. Compare a canonical key so a
-    /// self-drop and a same-folder copy are refused on Windows too.
-    function dropPathKey(path: string): string {
-        let text = String(path)
-        if (text === "")
-            return ""
-        if (Qt.platform.os === "windows") {
-            text = text.replace(/\\/g, "/").toLowerCase()
-            if (text.startsWith("//?/"))
-                text = text.substring(4)
-        }
-        text = text.replace(/\/+$/, "")
-        return text === "" ? "/" : text
-    }
-
-    /// A folder cannot move or copy into a directory below itself, including
-    /// a target reached by spring-loading or a Miller column while dragging.
-    function isInside(path: string, ancestor: string): bool {
-        const childKey = root.dropPathKey(path)
-        const parentKey = root.dropPathKey(ancestor)
-        if (childKey === "" || parentKey === "" || childKey === parentKey)
-            return false
-        return parentKey === "/" ? childKey.startsWith("/")
-            : childKey.startsWith(parentKey + "/")
-    }
-
-    /// A copy or move into the folder the sources already live in would only
-    /// duplicate the rows on screen; a mixed batch still has something to
-    /// transfer. A link drop into the same folder is a normal operation —
-    /// that is where shortcutting a file next to itself lands.
-    function canDrop(paths: list<string>, destination: string, action: string): bool {
-        if (paths.length === 0 || destination === "")
-            return false
-        const destinationKey = root.dropPathKey(destination)
-        let allHere = true
-        for (let index = 0; index < paths.length; index += 1) {
-            if (root.dropPathKey(paths[index]) === destinationKey
-                    || root.isInside(destination, paths[index]))
-                return false
-            if (root.dropPathKey(root.parentPath(paths[index])) !== destinationKey)
-                allHere = false
-        }
-        return action === "link" || !allHere
-    }
-
-    /// The folder under `x`,`y`: a directory row is the target, anything else
-    /// (a file row, the empty area) means the directory on screen.
-    function dropTargetAt(x: real, y: real): string {
-        if (root.model === null || root.model.path === "")
-            return ""
-        if (root.viewMode === "grid")
-            return gridView !== null ? gridView.dropDirectoryAt(x, y) : root.model.path
-        if (root.viewMode === "column")
-            return root.model.path
-        const index = list.indexAt(x, list.contentY + y)
-        if (index >= 0 && root.model.isDirectoryAt(index))
-            return root.model.pathAt(index)
-        return root.model.path
-    }
-
-    /// The row under a drag point, in the same geometry `dropTargetAt` uses.
-    /// Miller columns report -1: a column is a pane, not a row.
-    function dropRowAt(x: real, y: real): int {
-        if (root.model === null)
-            return -1
-        if (root.viewMode === "grid")
-            return gridView !== null ? gridView.indexAtPoint(x, y) : -1
-        if (root.viewMode === "column")
-            return -1
-        return list.indexAt(x, list.contentY + y)
-    }
-
-    /// Why the drag under the pointer cannot land, in the words the row and
-    /// the chip show. It mirrors `canDrop`'s refusals one by one, so the
-    /// sentence can never promise a drop the model would then refuse.
-    function dropBlockedText(target: string, action: string): string {
-        if (root.searchModel !== null)
-            return qsTr("搜索结果不支持拖放")
-        if (root.dropSourcePaths.length === 0)
-            return qsTr("无法识别拖入的项目")
-        if (target === "")
-            return qsTr("这里没有可放置的文件夹")
-        const targetKey = root.dropPathKey(target)
-        for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
-            if (root.dropPathKey(root.dropSourcePaths[index]) === targetKey)
-                return qsTr("不能放到自身")
-            if (root.isInside(target, root.dropSourcePaths[index]))
-                return qsTr("不能放到子文件夹中")
-        }
-        if (action !== "link") {
-            let allHere = true
-            for (let index = 0; index < root.dropSourcePaths.length; index += 1) {
-                if (root.dropPathKey(root.parentPath(root.dropSourcePaths[index])) !== targetKey)
-                    allHere = false
-            }
-            if (allHere)
-                return qsTr("已在该文件夹中")
-        }
-        return qsTr("不能放在这里")
-    }
-
-    function updateDropTarget(drag: var): bool {
-        root.dropPointerX = drag.x
-        root.dropPointerY = drag.y
-        if (root.searchModel !== null) {
-            root.dropTargetPath = ""
-            root.dropAction = ""
-            root.dropBlockedReason = root.dropBlockedText("", "")
-            root.dropBlockedRow = -1
-            return false
-        }
-        const target = root.dropTargetAt(drag.x, drag.y)
-        const action = root.dropActionName(drag.proposedAction)
-        if (!root.canDrop(root.dropSourcePaths, target, action)) {
-            root.dropTargetPath = ""
-            root.dropAction = ""
-            root.springPath = ""
-            springTimer.stop()
-            // The row and the reason are what the refused drag shows instead
-            // of a target; the area keeps receiving moves so they can follow
-            // the pointer.
-            root.dropBlockedReason = root.dropBlockedText(target, action)
-            root.dropBlockedRow = root.dropRowAt(drag.x, drag.y)
-            return false
-        }
-        root.dropBlockedReason = ""
-        root.dropBlockedRow = -1
-        root.dropTargetPath = target
-        root.dropAction = action
-        root.armSpring(target)
-        return true
-    }
-
-    /// §10.3's spring-loaded folder: a drag that rests on a directory row for
-    /// 600 ms opens it, and the ghost keeps following the pointer in the new
-    /// folder. The timer is keyed to the row, so sliding across a row of
-    /// folders never accumulates — only staying still opens something.
-    function armSpring(target: string): void {
-        if (root.model === null || root.searchModel !== null
-                || target === "" || target === root.model.path) {
-            root.springPath = ""
-            springTimer.stop()
-            return
-        }
-        if (target !== root.springPath) {
-            root.springPath = target
-            springTimer.restart()
-        }
-    }
-
-    function clearDrop(): void {
-        springTimer.stop()
-        root.springPath = ""
-        root.dropSourcePaths = []
-        root.dropTargetPath = ""
-        root.dropAction = ""
-        // A refused drop keeps its reason and its row for the beat the bounce
-        // lasts — the platform sends the leave that follows a drop straight
-        // away, and without this the explanation would never be read.
-        if (root.dropBounce)
-            return
-        root.dropBlockedReason = ""
-        root.dropBlockedRow = -1
-    }
-
-    /// §6.2: the release of a drag the listing refused. The reason holds for a
-    /// beat and the chip springs back toward the row it was over.
-    function bounceDrop(): void {
-        root.dropBounce = true
-        root.dropBouncePhase = 0
-        if (Theme.motion)
-            dropBounceAnimation.restart()
-        else
-            root.dropBouncePhase = 1
-        dropBounceTimer.restart()
-    }
-
-    Timer {
-        id: dropBounceTimer
-        interval: 900
-        repeat: false
-        onTriggered: {
-            root.dropBounce = false
-            root.dropBlockedReason = ""
-            root.dropBlockedRow = -1
-        }
-    }
-
-    NumberAnimation {
-        id: dropBounceAnimation
-        target: root
-        property: "dropBouncePhase"
-        from: 0
-        to: 1
-        duration: 420
-        easing.type: Theme.motionEaseEffects
-        running: false
-    }
+    function prepareDrag(index: int, selected: bool, mouse: var): void { dragController.prepareDrag(index, selected, mouse) }
+    function continueDrag(mouse: var): void { dragController.continueDrag(mouse) }
+    function dragVerdictText(mode: string, count: int): string { return dragController.dragVerdictText(mode, count) }
+    function startDrag(paths: list<string>, mode: string): void { dragController.startDrag(paths, mode) }
+    function dragOutMode(modifiers: int): string { return dragController.dragOutMode(modifiers) }
+    function dropUrls(drag: var): list<string> { return dragController.dropUrls(drag) }
+    function dropActionName(action: int): string { return dragController.dropActionName(action) }
+    function qtAction(name: string): int { return dragController.qtAction(name) }
+    function parentPath(path: string): string { return dragController.parentPath(path) }
+    function dropPathKey(path: string): string { return dragController.dropPathKey(path) }
+    function isInside(path: string, ancestor: string): bool { return dragController.isInside(path, ancestor) }
+    function canDrop(paths: list<string>, destination: string, action: string): bool { return dragController.canDrop(paths, destination, action) }
+    function dropTargetAt(x: real, y: real): string { return dragController.dropTargetAt(x, y) }
+    function dropRowAt(x: real, y: real): int { return dragController.dropRowAt(x, y) }
+    function dropBlockedText(target: string, action: string): string { return dragController.dropBlockedText(target, action) }
+    function updateDropTarget(drag: var): bool { return dragController.updateDropTarget(drag) }
+    function armSpring(target: string): void { dragController.armSpring(target) }
+    function clearDrop(): void { dragController.clearDrop() }
+    function bounceDrop(): void { dragController.bounceDrop() }
 
     function copySelection(cut: bool): void {
         let paths = root.selectedPathList()
@@ -2302,6 +2008,7 @@ Item {
         selectionCount: root.selectionCount
         detailsLeft: root.detailsLeft
         shownColumns: root.shownColumns
+        shownCustomColumns: root.shownCustomColumns
         columnGutter: root.columnGutter
         columnOverrides: root.columnOverrides
         columnLabelFn: root.columnLabel
@@ -2411,7 +2118,7 @@ Item {
             }
 
             onContentYChanged: {
-                cellToolTip.hide()
+                rowCellToolTip.hide()
                 tagTimer.restart()
                 root.updateStickyGroup()
                 if (root.viewMode === "list" && !root.restoringParked)
@@ -2459,998 +2166,10 @@ Item {
                     event.accepted = true
             }
 
-            delegate: Item {
-                id: row
-
-                required property int index
-                required property string fileName
-                required property string filePath
-                required property string relativePath
-                required property string sizeText
-                required property bool isDir
-                required property bool hidden
-                /// The read-only attribute, the one permission fact the
-                /// listing already carries per row.
-                required property bool readOnly
-                required property string iconSource
-                required property string category
-                required property string extension
-                required property string thumbnailSource
-                /// `added`, `modified`, `untracked`, or empty when the file is
-                /// clean. The search model answers empty for every row.
-                required property string gitStatus
-                required property bool createdFallback
-                required property string tagNames
-                required property string tagColors
-                required property string groupLabel
-                /// §7.1.6: the type label Rust already resolved.
-                required property string typeName
-                /// Epoch stamps for the relative modified/created labels.
-                required property double modifiedAt
-                required property double createdAt
-                /// A contiguous selection block rounds only its outer corners
-                /// (§6.4.2); a delegate cannot see its neighbours on its own.
-                required property bool previousSelected
-                required property bool nextSelected
-                required property bool selected
-                /// A symlink whose target no longer resolves. The listing
-                /// pipeline decided this once while it had the path in hand.
-                required property bool brokenLink
-                /// The Windows Files On-Demand state (`pinned`, `unpinned`,
-                /// `offline`, `online`), empty for a local file. It comes from
-                /// the attribute mask the enumeration already read, so the
-                /// badge costs no extra system call.
-                required property string cloudState
-                required property int treeDepth
-                required property bool treeExpanded
-                required property bool treeLoading
-                required property string compareStatus
-
-                readonly property real treeIndent: root.treeActive
-                    ? (16 + Math.min(row.treeDepth * 16, Math.max(0, root.nameColumnWidth - 96))) : 0
-                readonly property string compareLabel: row.compareStatus === "onlyLeft"
-                    ? qsTr("仅左侧")
-                    : (row.compareStatus === "onlyRight" ? qsTr("仅右侧")
-                        : (row.compareStatus === "newer" ? qsTr("较新")
-                            : (row.compareStatus === "older" ? qsTr("较旧")
-                                : (row.compareStatus === "diffHash" ? qsTr("内容不同") : ""))))
-                readonly property color compareBadgeColor: row.compareStatus === "newer"
-                    ? Theme.success
-                    : (row.compareStatus === "older" ? Theme.warning
-                        : (row.compareStatus === "diffHash" ? Theme.danger : Theme.accent))
-                readonly property color compareWash: row.compareStatus === "newer"
-                    ? Theme.mix(Theme.success, Theme.surface, Theme.dark ? 0.85 : 0.92)
-                    : (row.compareStatus === "older"
-                        ? Theme.mix(Theme.warning, Theme.surface, Theme.dark ? 0.86 : 0.92)
-                        : (row.compareStatus === "diffHash"
-                            ? Theme.mix(Theme.danger, Theme.surface, Theme.dark ? 0.85 : 0.92)
-                            : ((row.compareStatus === "onlyLeft" || row.compareStatus === "onlyRight")
-                                ? Theme.mix(Theme.accent, Theme.surface, Theme.dark ? 0.85 : 0.92)
-                                : "transparent")))
-
-                onEditingChanged: if (row.editing) root.activeRenameIndent = row.treeIndent
-
-                /// The row stops at the column track's cap; ListView leaves the
-                /// rest of the viewport as background, exactly like the
-                /// Tauri shell's Windows-style detail view.
-                width: root.tableWidth
-                height: root.rowHeight
-                /// A cut row stays legible but reads as pending (§7.1.7).
-                opacity: row.isCut ? 0.4 : 1
-
-                property bool reusing: false
-                property bool pooled: false
-                property bool externalIconReady: false
-
-                onIconSourceChanged: if (ExplorerPrefs.iconStyle === "system" && !row.showThumbnail) row.externalIconReady = false
-                onThumbnailSourceChanged: if (row.showThumbnail) row.externalIconReady = false
-
-                ListView.onPooled: {
-                    row.pooled = true
-                    row.reusing = true
-                    cellToolTip.hide()
-                    if (row.editing)
-                        root.cancelRename()
-                }
-                ListView.onReused: {
-                    row.pooled = false
-                    row.reusing = true
-                    Qt.callLater(function () {
-                        if (row !== null)
-                            row.reusing = false
-                    })
-                }
-
-                readonly property bool dropTarget: root.dropTargetPath !== ""
-                    && row.isDir && row.filePath === root.dropTargetPath
-                /// §6.2: a drag is over this row and the listing refuses it.
-                readonly property bool dropBlocked: root.dropBlockedRow === row.index
-                /// §10.4: this row's name cell is the field. The flag is the
-                /// single source for the label, the field and the mouse area,
-                /// so a recycled delegate cannot keep a stale editor.
-                readonly property bool editing: root.renamePath !== ""
-                    && row.filePath === root.renamePath
-                readonly property bool current: list.currentIndex === row.index
-                readonly property bool focusedCursor: list.activeFocus
-                    && root.keyboardCursor && row.current
-                readonly property bool showThumbnail: ExplorerPrefs.rowThumbnails
-                    && !row.isDir && row.thumbnailSource !== ""
-                readonly property bool hasGitStatus: row.gitStatus !== ""
-                readonly property string gitLetter: row.gitStatus === "added" ? "A"
-                    : (row.gitStatus === "modified" ? "M"
-                        : (row.gitStatus === "untracked" ? "?" : ""))
-                readonly property color gitBadgeColor: row.gitStatus === "modified"
-                    ? Theme.warning
-                    : (row.gitStatus === "added"
-                        ? Theme.success
-                        : Theme.accent)
-                /// §7.1.7: a cut row stays in place at 40%.
-                readonly property bool isCut: root.cutSet[row.filePath] === true
-                /// §7.1.7: the states the listing can prove without another
-                /// syscall. A read-only row has no write permission; a broken
-                /// link has lost its target. Both get the warning dot and a
-                /// short explanation at the end of the row.
-                readonly property string warningText: row.brokenLink
-                    ? qsTr("链接已失效")
-                    : (row.readOnly ? qsTr("只读，无写入权限") : "")
-                readonly property bool transferring: root.transferSet[row.filePath] === true
-                readonly property bool cloudPath: row.transferring
-                    && /^(cloud|webdav|webdavs|sftp|ftp|smb):\/\//i.test(row.filePath)
-                /// §6.3.2: at most one 8 dp status mark on the glyph, in the
-                /// order that matters most. The full explanation is in the row
-                /// suffix, so the mark only has to be a second channel.
-                readonly property string statusMark: row.brokenLink
-                    ? "broken" : (row.readOnly ? "locked"
-                        : (row.cloudState !== "" ? "cloud"
-                            : (row.transferring ? (row.cloudPath ? "cloud" : "busy") : "")))
-                /// §7.1.7: the new or just-pasted row is highlighted once.
-                readonly property bool flash: root.flashPath !== ""
-                    && root.flashPath === row.filePath
-                readonly property bool measuring: row.isDir && row.selected
-                    && root.measuringSizes
-                readonly property list<string> tagColorsList: row.tagColors !== ""
-                    ? row.tagColors.split(",") : root.emptyList
-                readonly property list<string> tagNamesList: root.showTagsCol && row.tagNames !== ""
-                    ? row.tagNames.split(", ") : root.emptyList
-                readonly property int tagDotCount: Math.min(3, row.tagColorsList.length)
-                readonly property real tagDotsWidth: row.tagDotCount === 0 ? 0
-                    : row.tagDotCount * 6 + (row.tagDotCount - 1) * 3 + 8
-                readonly property bool hasPath: (root.searchModel !== null
-                    || (root.tab !== null && root.tab.listing !== null
-                        && root.tab.listing.flattened))
-                    && row.relativePath !== "" && row.relativePath !== row.fileName
-                /// §7.1.3: the stem keeps the name, the extension is a second
-                /// run at 12 dp/400 so the two never merge into one ellipsis.
-                readonly property bool separateExtension: ExplorerPrefs.showExtensions
-                    && row.extension !== ""
-                readonly property string stemText: {
-                    if (!row.separateExtension)
-                        return root.displayName(row.fileName, row.extension)
-                    const suffix = "." + row.extension
-                    return row.fileName.endsWith(suffix)
-                        ? row.fileName.slice(0, -suffix.length) : row.fileName
-                }
-                readonly property string extensionText: row.separateExtension
-                    ? "." + row.extension : ""
-                readonly property real nameBudget: Math.max(0,
-                    nameCell.width - row.tagDotsWidth - (row.hasPath ? 104 : 0))
-                readonly property real extWidth: row.separateExtension
-                    ? (1 + root.extensionAdvance(row.extensionText)) : 0
-                readonly property real stemBudget: Math.max(0, row.nameBudget - row.extWidth)
-                readonly property bool truncated: {
-                    if (!row.separateExtension)
-                        return false
-                    if (row.stemBudget <= 0)
-                        return row.stemText.length > 0
-                    if (row.stemText.length * (Theme.typeRow * 2) <= row.stemBudget)
-                        return false
-                    return Shell.measureAdvance(row.stemText, Theme.typeRow, 450, Theme.uiFamily) > row.stemBudget
-                }
-                /// A stem below the rule's 14 characters elides as one string
-                /// rather than keeping a two-character fragment of it.
-                readonly property bool singleString: row.truncated
-                    && row.separateExtension && row.stemText.length < 14
-                readonly property string stemDisplay: {
-                    if (!row.separateExtension || row.singleString)
-                        return root.displayName(row.fileName, row.extension)
-                    if (!row.truncated)
-                        return row.stemText
-                    return root.middleElide(row.fileName, row.stemText,
-                                            row.extensionText)
-                }
-
-                /// The row, not the four cells inside it: a listing read cell
-                /// by cell is unlistenable, and the selection state lives on
-                /// the row. Press is the double click, so a reader has the same
-                /// one gesture a pointer does.
-                Accessible.role: Accessible.ListItem
-                Accessible.name: root.displayName(row.fileName, row.extension)
-                Accessible.description: Localize.typeName(row.typeName)
-                    + (row.warningText !== "" ? " · " + row.warningText : "")
-                    + (row.transferring ? " · " + qsTr("正在传输") : "")
-                Accessible.selectable: true
-                Accessible.selected: row.selected
-                Accessible.onPressAction: root.handleActivate(row.index)
-
-                /// Hover is the 8 % on-surface state layer, selection a
-                /// `secondaryContainer` block inset from the row's edges, and
-                /// the drop target / flash / focus cursor share this plate so
-                /// ordinary rows allocate one background Rectangle instead of four.
-                Rectangle {
-                    id: rowMask
-                    /// With the GPU layer on, ordinary selected rows are
-                    /// painted by `rowSelectionLayer`; only transient states
-                    /// (hover, drag, flash, keyboard ring, compare wash) keep
-                    /// their per-delegate QML plate.
-                    visible: !root.gpuRowLayer
-                        || row.dropTarget || row.focusedCursor || row.flash
-                        || (!row.selected
-                            && (rowHover.containsMouse || row.compareLabel !== ""))
-                    anchors.fill: parent
-                    anchors.leftMargin: 6
-                    anchors.rightMargin: 6
-                    anchors.topMargin: !row.dropTarget && row.selected && row.previousSelected
-                        ? -root.selectionBleed : 1
-                    anchors.bottomMargin: !row.dropTarget && row.selected && row.nextSelected
-                        ? -root.selectionBleed : 1
-                    topLeftRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    topRightRadius: !row.dropTarget && row.selected && row.previousSelected ? 0 : Theme.radiusMd
-                    bottomLeftRadius: !row.dropTarget && row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    bottomRightRadius: !row.dropTarget && row.selected && row.nextSelected ? 0 : Theme.radiusMd
-                    color: row.flash
-                        ? (row.selected
-                            ? Theme.mix(Theme.accent, Theme.selection, Theme.dark ? 0.40 : 0.22)
-                            : Theme.accentSoftStrong)
-                        : (row.selected ? Theme.selection
-                            : row.dropTarget ? Theme.accentSoft
-                            : (rowHover.containsMouse ? Theme.hover
-                                : (row.compareLabel !== "" ? row.compareWash : "transparent")))
-                    border.width: (row.dropTarget || row.focusedCursor) ? 2 : 0
-                    border.color: Theme.accent
-                    Accessible.ignored: true
-
-                    Behavior on color {
-                        enabled: Theme.motion && !row.reusing
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-                }
-
-                /// §6.2: the row a drag cannot land on. The frame is dashed
-                /// where a valid target's is solid, so "no" reads from the
-                /// edge's shape and not from its colour alone. Mounted only on
-                /// the one row under the pointer.
-                Loader {
-                    anchors.fill: rowMask
-                    active: row.dropBlocked
-                    visible: active
-                    Accessible.ignored: true
-
-                    sourceComponent: DashedFrame {
-                        stroke: Theme.inkTertiary
-                        radius: Theme.radiusMd
-                    }
-                }
-
-                /// §7.1.1: 16 dp left pad, an 18 dp icon, 8 dp to the name.
-                /// Built-in cached `fileglyph://` stays a direct Image (no extra
-                /// `FileIcon` wrapper or unused `knownFolder` Loader at 18 dp);
-                /// thumbnails and system icons load on demand in `externalIconLoader`.
-                Item {
-                    id: treeDisclosure
-                    x: Math.max(8, row.treeIndent - 8)
-                    width: 20
-                    height: parent.height
-                    visible: root.treeActive && row.isDir
-                    z: 5
-                    Accessible.ignored: true
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        kind: row.treeLoading ? "refresh" : "chevronRight"
-                        width: 11
-                        height: 11
-                        tint: row.treeLoading
-                            ? Theme.accent
-                            : (treeDisclosureArea.containsMouse ? Theme.ink : Theme.inkTertiary)
-                        rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
-
-                        Behavior on rotation {
-                            enabled: Theme.motion && !row.reusing
-                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-                        }
-                    }
-
-                    MouseArea {
-                        id: treeDisclosureArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        preventStealing: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: row.treeExpanded
-                            ? qsTr("折叠文件夹 %1").arg(row.fileName)
-                            : qsTr("展开文件夹 %1").arg(row.fileName)
-                        onPressed: function (mouse) {
-                            mouse.accepted = true
-                        }
-                        onClicked: function (mouse) {
-                            mouse.accepted = true
-                            if (root.tab !== null && root.tab.listing !== null)
-                                root.tab.listing.toggleTreeExpand(row.index)
-                        }
-                        onDoubleClicked: function (mouse) {
-                            mouse.accepted = true
-                        }
-                    }
-                }
-
-                Image {
-                    id: glyphIcon
-                    x: 16 + row.treeIndent
-                    width: root.rowGlyphPixelEdge / Math.max(1, root.dpr)
-                    height: width
-                    anchors.verticalCenter: parent.verticalCenter
-                    /// `wanted` is the row's own decision; `visible` also flips
-                    /// whenever an ancestor (an inactive tab, the window) hides
-                    /// the tree. `source` follows `wanted` so a hidden tab does
-                    /// not blank and reload every glyph on the way back.
-                    readonly property bool wanted: (row.showThumbnail
-                        || ExplorerPrefs.iconStyle === "system") ? !row.externalIconReady : true
-                    visible: wanted
-                    source: wanted ? root.rowFileGlyphUrl(row.category, row.isDir) : ""
-                    sourceSize.width: root.rowGlyphPixelEdge
-                    sourceSize.height: root.rowGlyphPixelEdge
-                    fillMode: Image.Stretch
-                    smooth: true
-                    cache: true
-                    asynchronous: false
-                    Accessible.ignored: true
-                }
-
-                Loader {
-                    id: externalIconLoader
-                    x: 16 + row.treeIndent
-                    width: 18
-                    height: 18
-                    anchors.verticalCenter: parent.verticalCenter
-                    active: row.showThumbnail || ExplorerPrefs.iconStyle === "system"
-                    visible: active && (row.showThumbnail || row.externalIconReady)
-                    Accessible.ignored: true
-
-                    sourceComponent: Image {
-                        anchors.fill: parent
-                        source: row.showThumbnail ? row.thumbnailSource : row.iconSource
-                        sourceSize.width: Math.round((row.showThumbnail ? 36 : 18) * root.dpr)
-                        sourceSize.height: Math.round((row.showThumbnail ? 36 : 18) * root.dpr)
-                        fillMode: row.showThumbnail ? Image.PreserveAspectCrop : Image.PreserveAspectFit
-                        asynchronous: true
-                        smooth: true
-                        onStatusChanged: row.externalIconReady = (status === Image.Ready)
-                        Component.onDestruction: row.externalIconReady = false
-                    }
-                }
-
-                /// 600 ms spring-loaded folder countdown ring during file drag.
-                /// Loaded only on the single hovered folder row so idle rows
-                /// pay zero memory or GPU cost.
-                Loader {
-                    id: springRingLoader
-                    anchors.centerIn: glyphIcon
-                    width: glyphIcon.width + 8
-                    height: glyphIcon.height + 8
-                    z: 3
-                    active: row.isDir && root.springPath !== ""
-                        && root.springPath === row.filePath
-                    visible: active
-                    Accessible.ignored: true
-
-                    sourceComponent: Shape {
-                        id: springArcShape
-                        anchors.fill: parent
-                        preferredRendererType: Shape.CurveRenderer
-
-                        property real progress: Theme.motion ? 0 : 1
-
-                        NumberAnimation on progress {
-                            running: Theme.motion
-                            from: 0
-                            to: 1
-                            duration: springTimer.interval
-                            easing.type: Easing.Linear
-                        }
-
-                        ShapePath {
-                            fillColor: "transparent"
-                            strokeColor: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.25)
-                            strokeWidth: 2
-                            PathAngleArc {
-                                centerX: springArcShape.width / 2
-                                centerY: springArcShape.height / 2
-                                radiusX: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
-                                radiusY: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
-                                startAngle: -90
-                                sweepAngle: 360
-                            }
-                        }
-
-                        ShapePath {
-                            fillColor: "transparent"
-                            strokeColor: Theme.accent
-                            strokeWidth: 2
-                            capStyle: ShapePath.RoundCap
-                            PathAngleArc {
-                                centerX: springArcShape.width / 2
-                                centerY: springArcShape.height / 2
-                                radiusX: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
-                                radiusY: Math.min(springArcShape.width, springArcShape.height) / 2 - 1.5
-                                startAngle: -90
-                                sweepAngle: 360 * springArcShape.progress
-                            }
-                        }
-                    }
-                }
-
-                /// §6.3.2's status mark: loaded only on rows that actually have a
-                /// broken-link, lock, cloud or transfer status (~99% stay unloaded).
-                Loader {
-                    x: glyphIcon.x + glyphIcon.width - 8
-                    y: glyphIcon.y + glyphIcon.height - 9
-                    width: 9
-                    height: 9
-                    active: row.statusMark !== ""
-                    visible: active
-                    Accessible.ignored: true
-
-                    sourceComponent: Item {
-                        anchors.fill: parent
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            visible: row.statusMark === "broken"
-                            kind: "external"
-                            dpr: root.dpr
-                            implicitWidth: 9
-                            implicitHeight: 9
-                            tint: Theme.danger
-                        }
-
-                        Item {
-                            anchors.centerIn: parent
-                            visible: row.statusMark === "locked"
-                            width: 7
-                            height: 8
-
-                            Rectangle {
-                                x: 2
-                                y: 0
-                                width: 3
-                                height: 4
-                                radius: 1.5
-                                color: "transparent"
-                                border.width: 1
-                                border.color: Theme.warning
-                            }
-
-                            Rectangle {
-                                anchors.bottom: parent.bottom
-                                width: parent.width
-                                height: 5
-                                radius: 1
-                                color: Theme.warning
-                            }
-                        }
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            visible: row.statusMark === "cloud"
-                            kind: "cloud"
-                            dpr: root.dpr
-                            implicitWidth: 9
-                            implicitHeight: 9
-                            tint: Theme.accent
-                        }
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            visible: row.statusMark === "busy"
-                            width: 6
-                            height: 6
-                            radius: 3
-                            color: Theme.accent
-                        }
-                    }
-                }
-
-                /// Measuring a directory's size is a background operation;
-                /// the row that started it shows a 12 dp spinner (§7.1.7).
-                Loader {
-                    id: measuringRing
-                    x: Math.max(0, detailsRow.x - 20)
-                    width: 12
-                    height: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    active: row.measuring && !row.pooled
-                    visible: active
-                    Accessible.ignored: true
-
-                    sourceComponent: ChromeSpinner {
-                        anchors.fill: parent
-                        color: Theme.accent
-                        strokeWidth: 1.5
-                        running: true
-                        reduceMotion: !Theme.motion
-                    }
-                }
-
-                /// The name cell (§7.1.3): stem at 13 dp/450 in ink, a 1 dp
-                /// gap, the extension at 12 dp/400 in `inkTertiary`, then up to
-                /// three tag dots and — in a search — the relative path.
-                Row {
-                    id: nameCell
-                    x: 42 + row.treeIndent
-                    width: Math.max(0, detailsRow.x - 8 - x
-                        - (rowTrailing.visible ? rowTrailing.width + 6 : 0))
-                    height: parent.height
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 0
-                    /// The in-row field takes this box over (§10.4); painting
-                    /// the stem under it as well would double the name.
-                    visible: !row.editing
-
-                    Text {
-                        id: stemLabel
-                        height: nameCell.height
-                        width: row.singleString
-                            ? row.nameBudget
-                            : Math.min(implicitWidth, row.stemBudget)
-                        verticalAlignment: Text.AlignVCenter
-                        /// §7.2: a search marks the matched run with an accent
-                        /// wash; the listing keeps plain text, which is both
-                        /// cheaper and the shape the row was designed around.
-                        text: root.highlightNeedle !== ""
-                            ? root.highlighted(row.stemDisplay) : row.stemDisplay
-                        color: row.hidden ? Theme.inkTertiary : Theme.ink
-                        font.family: Theme.uiFamily
-                        font.pixelSize: Theme.typeRow
-                        font.weight: 450
-                        font.italic: row.category === "link"
-                        textFormat: root.highlightNeedle !== ""
-                            ? Text.StyledText : Text.PlainText
-                        /// Backstop only: the rule's 8 + … + 6 candidate is
-                        /// usually short enough; when it is not, Qt's middle
-                        /// elide keeps the same shape.
-                        elide: Text.ElideMiddle
-                    }
-
-                    Text {
-                        id: extensionLabel
-                        visible: row.separateExtension && !row.singleString
-                        height: nameCell.height
-                        leftPadding: 1
-                        verticalAlignment: Text.AlignVCenter
-                        text: row.extensionText
-                        color: Theme.inkTertiary
-                        font.family: Theme.uiFamily
-                        font.pixelSize: Theme.typeCaption
-                        textFormat: Text.PlainText
-                    }
-
-                    Row {
-                        id: tagDotsRow
-                        visible: row.tagDotCount > 0
-                        height: nameCell.height
-                        leftPadding: 8
-                        spacing: 3
-
-                        Rectangle {
-                            visible: row.tagDotCount > 0
-                            width: 6
-                            height: 6
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDotCount > 0 ? Theme.tagColorFor(row.tagColorsList[0]) : "transparent"
-                        }
-                        Rectangle {
-                            visible: row.tagDotCount > 1
-                            width: 6
-                            height: 6
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDotCount > 1 ? Theme.tagColorFor(row.tagColorsList[1]) : "transparent"
-                        }
-                        Rectangle {
-                            visible: row.tagDotCount > 2
-                            width: 6
-                            height: 6
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: row.tagDotCount > 2 ? Theme.tagColorFor(row.tagColorsList[2]) : "transparent"
-                        }
-                    }
-
-                    Text {
-                        visible: row.hasPath
-                        height: nameCell.height
-                        leftPadding: 8
-                        width: row.hasPath ? Math.max(0, nameCell.width - stemLabel.width
-                            - (extensionLabel.visible ? extensionLabel.width : 0)
-                            - (tagDotsRow.visible ? tagDotsRow.width : 0)) : 0
-                        verticalAlignment: Text.AlignVCenter
-                        text: row.hasPath ? row.relativePath : ""
-                        color: Theme.inkTertiary
-                        font.pixelSize: Theme.typeCaption
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
-                    }
-                }
-
-                /// §7.1.7's warning suffix: a warning dot and a short
-                /// explanation, between the name and the details columns so
-                /// the columns stay aligned with their header.
-                Row {
-                    id: rowTrailing
-                    anchors.right: detailsRow.left
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 6
-                    visible: (row.compareLabel !== "" || row.warningText !== "") && !row.editing
-                    Accessible.ignored: true
-
-                    Rectangle {
-                        id: rowCompareBadge
-                        visible: row.compareLabel !== ""
-                        height: 18
-                        implicitWidth: compareBadgeLabel.implicitWidth + 10
-                        radius: height / 2
-                        y: Math.round((parent.height - height) / 2)
-                        color: Theme.mix(row.compareBadgeColor, Theme.surface, Theme.dark ? 0.78 : 0.88)
-                        border.width: 1
-                        border.color: Theme.mix(row.compareBadgeColor, Theme.hairline, Theme.dark ? 0.55 : 0.65)
-                        Accessible.ignored: true
-
-                        Text {
-                            id: compareBadgeLabel
-                            anchors.centerIn: parent
-                            text: row.compareLabel
-                            font.family: Theme.uiFamily
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                            color: row.compareBadgeColor
-                        }
-                    }
-
-                    Rectangle {
-                        visible: row.warningText !== ""
-                        width: 6
-                        height: 6
-                        radius: 3
-                        y: Math.round((parent.height - height) / 2)
-                        color: row.brokenLink ? Theme.danger : Theme.warning
-                    }
-
-                    Text {
-                        visible: row.warningText !== ""
-                        y: Math.round((parent.height - height) / 2)
-                        text: row.warningText
-                        color: row.brokenLink ? Theme.danger : Theme.warning
-                        font.pixelSize: Theme.typeMicro
-                        textFormat: Text.PlainText
-                    }
-                }
-
-                /// A symbolic link is marked at the end of the row (§6.1.6),
-                /// loaded only for symlink rows so ordinary rows allocate zero Glyphs.
-                Loader {
-                    x: root.tableWidth - 16
-                    width: 12
-                    height: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    active: row.category === "link"
-                    visible: active
-                    Accessible.ignored: true
-
-                    sourceComponent: Glyph {
-                        anchors.fill: parent
-                        kind: "external"
-                        dpr: root.dpr
-                        tint: row.brokenLink ? Theme.danger : Theme.inkTertiary
-                        Accessible.ignored: true
-                    }
-                }
-
-                /// The details columns, right-anchored in the order the
-                /// header paints them (`size`, `type`, `modified`, `created`,
-                /// `tags`). Fixed column items avoid per-row Repeater + 16
-                /// Loaders while keeping identical layout and accessibility.
-                Row {
-                    id: detailsRow
-                    x: root.detailsLeft
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: parent.height
-                    spacing: 0
-
-                    /// §7.1.4: size — right-aligned, tabular.
-                    Text {
-                        id: sizeCell
-                        visible: root.showSizeCol
-                        width: root.sizeColWidth
-                        height: detailsRow.height
-                        rightPadding: root.columnGutter
-                        horizontalAlignment: Text.AlignRight
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.showSizeCol ? row.sizeText : ""
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.features: { "tnum": 1 }
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-
-                    /// Type + git status letter (§7.1.6).
-                    Item {
-                        id: typeCell
-                        visible: root.showTypeCol
-                        width: root.typeColWidth
-                        height: detailsRow.height
-
-                        Row {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.rightMargin: root.columnGutter
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-
-                            Text {
-                                width: Math.min(implicitWidth,
-                                    Math.max(0, typeCell.width - root.columnGutter
-                                        - (row.hasGitStatus ? 18 : 0)))
-                                text: root.showTypeCol ? Localize.typeName(row.typeName) : ""
-                                color: Theme.inkSecondary
-                                font.pixelSize: Theme.typeCaption
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                Accessible.ignored: true
-                            }
-
-                            Text {
-                                visible: row.hasGitStatus
-                                text: row.gitLetter
-                                color: row.gitBadgeColor
-                                font.family: Theme.monoFamily
-                                font.pixelSize: Theme.typeMicro
-                                font.weight: Font.Medium
-                                font.preferShaping: false
-                                textFormat: Text.PlainText
-                                Accessible.ignored: true
-                            }
-                        }
-                    }
-
-                    /// Modified: relative label, right-aligned, tabular (§7.1.4).
-                    Text {
-                        id: modifiedCell
-                        visible: root.showModifiedCol
-                        width: root.modifiedColWidth
-                        height: detailsRow.height
-                        rightPadding: root.columnGutter
-                        horizontalAlignment: Text.AlignRight
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.showModifiedCol ? root.relativeTime(row.modifiedAt) : ""
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.features: { "tnum": 1 }
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-
-                    /// Created: relative label, right-aligned, tabular (§7.1.4).
-                    Text {
-                        id: createdCell
-                        visible: root.showCreatedCol
-                        width: root.createdColWidth
-                        height: detailsRow.height
-                        rightPadding: root.columnGutter
-                        horizontalAlignment: Text.AlignRight
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.showCreatedCol
-                            ? (row.createdAt ? root.relativeTime(row.createdAt) : "—") : ""
-                        color: row.createdFallback ? Theme.inkTertiary : Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                        font.features: { "tnum": 1 }
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-
-                    /// Tags: at most two outline capsules and a remainder count (§7.1.2).
-                    Item {
-                        id: tagsCell
-                        visible: root.showTagsCol
-                        width: root.tagsColWidth
-                        height: detailsRow.height
-
-                        Row {
-                            anchors.fill: parent
-                            anchors.leftMargin: 4
-                            anchors.rightMargin: root.columnGutter
-                            spacing: 4
-
-                            Rectangle {
-                                visible: root.showTagsCol && row.tagNamesList.length > 0
-                                width: Math.min(48, tagPill0.implicitWidth + 12)
-                                height: 16
-                                anchors.verticalCenter: parent.verticalCenter
-                                radius: Theme.radiusFull
-                                color: "transparent"
-                                border.width: 1
-                                border.color: Theme.outlineVariant
-
-                                Row {
-                                    id: tagPill0
-                                    anchors.centerIn: parent
-                                    spacing: 3
-
-                                    Rectangle {
-                                        width: 5
-                                        height: 5
-                                        radius: 2.5
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: Theme.tagColorFor(row.tagColorsList.length > 0 ? row.tagColorsList[0] : "")
-                                    }
-
-                                    Text {
-                                        width: Math.min(30, implicitWidth)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: row.tagNamesList.length > 0 ? row.tagNamesList[0] : ""
-                                        color: Theme.inkSecondary
-                                        font.pixelSize: Theme.typeMicro
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                visible: root.showTagsCol && row.tagNamesList.length > 1
-                                width: Math.min(48, tagPill1.implicitWidth + 12)
-                                height: 16
-                                anchors.verticalCenter: parent.verticalCenter
-                                radius: Theme.radiusFull
-                                color: "transparent"
-                                border.width: 1
-                                border.color: Theme.outlineVariant
-
-                                Row {
-                                    id: tagPill1
-                                    anchors.centerIn: parent
-                                    spacing: 3
-
-                                    Rectangle {
-                                        width: 5
-                                        height: 5
-                                        radius: 2.5
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: Theme.tagColorFor(row.tagColorsList.length > 1 ? row.tagColorsList[1] : "")
-                                    }
-
-                                    Text {
-                                        width: Math.min(30, implicitWidth)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: row.tagNamesList.length > 1 ? row.tagNamesList[1] : ""
-                                        color: Theme.inkSecondary
-                                        font.pixelSize: Theme.typeMicro
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            Text {
-                                visible: root.showTagsCol && row.tagNamesList.length > 2
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "+" + (row.tagNamesList.length - 2)
-                                color: Theme.inkTertiary
-                                font.pixelSize: Theme.typeMicro
-                                font.preferShaping: false
-                                textFormat: Text.PlainText
-                            }
-                        }
-                    }
-                }
-
-                function updateCellTooltip(mouseX: real): void {
-                    if (mouseX < detailsRow.x) {
-                        cellToolTip.hide()
-                        return
-                    }
-                    let cursorX = detailsRow.x
-                    if (root.showSizeCol) {
-                        if (mouseX < cursorX + root.sizeColWidth) {
-                            cellToolTip.hide()
-                            return
-                        }
-                        cursorX += root.sizeColWidth
-                    }
-                    if (root.showTypeCol) {
-                        if (mouseX < cursorX + root.typeColWidth) {
-                            cellToolTip.hide()
-                            return
-                        }
-                        cursorX += root.typeColWidth
-                    }
-                    if (root.showModifiedCol) {
-                        if (mouseX < cursorX + root.modifiedColWidth) {
-                            cellToolTip.scheduleFor(modifiedCell, root.fullTimestamp(row.modifiedAt))
-                            return
-                        }
-                        cursorX += root.modifiedColWidth
-                    }
-                    if (root.showCreatedCol) {
-                        if (mouseX < cursorX + root.createdColWidth) {
-                            cellToolTip.scheduleFor(createdCell, root.fullTimestamp(row.createdAt))
-                            return
-                        }
-                        cursorX += root.createdColWidth
-                    }
-                    if (root.showTagsCol && mouseX < cursorX + root.tagsColWidth) {
-                        if (row.tagNames !== "")
-                            cellToolTip.scheduleFor(tagsCell, row.tagNames)
-                        else
-                            cellToolTip.hide()
-                        return
-                    }
-                    cellToolTip.hide()
-                }
-
-                MouseArea {
-                    id: rowHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    cursorShape: ExplorerPrefs.singleClickOpen
-                        ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    /// The field owns the row while it is open: a press inside
-                    /// it belongs to the text cursor, not to selection.
-                    enabled: !row.editing
-                    onPressed: function (mouse) {
-                        cellToolTip.hide()
-                        root.keyboardCursor = false
-                        if (mouse.button === Qt.LeftButton)
-                            root.prepareDrag(row.index, row.selected, mouse)
-                    }
-                    onPositionChanged: function (mouse) {
-                        root.continueDrag(mouse)
-                        if (!root.dragStarted)
-                            row.updateCellTooltip(mouse.x)
-                    }
-                    onExited: cellToolTip.hide()
-                    onReleased: root.dragArmed = false
-                    onCanceled: root.dragArmed = false
-                    onClicked: function (mouse) {
-                        if (mouse.button === Qt.LeftButton && root.suppressClick) {
-                            root.suppressClick = false
-                            return
-                        }
-                        if (mouse.button === Qt.RightButton) {
-                            if (!row.selected)
-                                root.handleClick(row.index, false, false)
-                            const point = row.mapToItem(null, mouse.x, mouse.y)
-                            root.contextRequested(row.filePath, row.isDir, point.x, point.y)
-                            return
-                        }
-                        const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
-                        const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
-                        root.handleClick(row.index, ctrl, shift)
-                        if (ExplorerPrefs.singleClickOpen && !ctrl && !shift)
-                            root.handleActivate(row.index)
-                    }
-                    onDoubleClicked: function (mouse) {
-                        if (mouse.button === Qt.LeftButton && !ExplorerPrefs.singleClickOpen)
-                            root.handleActivate(row.index)
-                    }
-                }
+            delegate: FileListRowDelegate {
+                fileList: root
+                listView: list
+                cellToolTip: rowCellToolTip
             }
 
             /// §10.4's shared inline rename overlay: only one row can ever be
@@ -3537,7 +2256,7 @@ Item {
         }
 
         ToolTip {
-            id: cellToolTip
+            id: rowCellToolTip
             target: null
         }
 
@@ -3760,180 +2479,10 @@ Item {
             }
         }
 
-        /// Rubber-band selection over the detail list. The overlay sits above
-        /// the rows so a drag that began on empty space keeps receiving moves
-        /// over them; a press that began on a row is handed down instead.
-        MouseArea {
+        FileListMarquee {
             id: listMarquee
-            /// As in the grid: the marquee is the picture of a drag, not a target.
-            Accessible.ignored: true
-            anchors.fill: parent
-            z: 20
-            acceptedButtons: Qt.LeftButton
-            visible: root.viewMode === "list"
-            preventStealing: true
-            // The band can be dragged past the pane's edge; the listing's own
-            // clip is the boundary it should stop at.
-            clip: true
-
-            property bool active: false
-            property real startX: 0
-            property real startY: 0
-            property real startContentY: 0
-            property real pointerX: 0
-            property real pointerY: 0
-            /// Ctrl was held when the drag began: the band extends the
-            /// selection rather than replacing it. The model snapshots the
-            /// base itself.
-            property bool keptBase: false
-            /// The row range the last move applied. A pointer that stays inside
-            /// the same rows must not rebuild the selection: a drag emits moves
-            /// far faster than the rows under it change.
-            property int appliedFirstRow: -2
-            property int appliedLastRow: -2
-            property bool appliedInBand: false
-
-            Timer {
-                interval: 16
-                repeat: true
-                running: listMarquee.active
-                onTriggered: {
-                    const margin = 28
-                    if (listMarquee.pointerY < margin)
-                        list.contentY = Math.max(0, list.contentY - 12)
-                    else if (listMarquee.pointerY > list.height - margin)
-                        list.contentY = Math.max(0, Math.min(
-                            list.contentHeight - list.height, list.contentY + 12))
-                    else
-                        return
-                    listMarquee.apply()
-                }
-            }
-
-            function apply() {
-                if (!active || root.model === null)
-                    return
-                // Rows stop at the column track's edge, so the band has to
-                // cross that box horizontally as well: dragging over the blank
-                // area right of the columns selects nothing.
-                const left = Math.min(startX, pointerX)
-                const right = Math.max(startX, pointerX)
-                const inBand = right > 0 && left < root.tableWidth
-                let firstRow = -1
-                let lastRow = -1
-                if (inBand) {
-                    const currentContent = list.contentY + pointerY
-                    const top = Math.min(startContentY, currentContent)
-                    const bottom = Math.max(startContentY, currentContent)
-                    // `indexAt` rather than row arithmetic: a section header
-                    // is taller than a row, and dividing the content offset
-                    // by the row height would drift one row per section.
-                    firstRow = list.indexAt(4, top + 2)
-                    if (firstRow < 0)
-                        firstRow = list.indexAt(4, top + root.headerHeight + 2)
-                    lastRow = list.indexAt(4, bottom - 2)
-                    if (lastRow < 0)
-                        lastRow = list.indexAt(4, bottom - root.rowHeight)
-                    if (firstRow < 0)
-                        firstRow = 0
-                    if (lastRow < 0)
-                        lastRow = root.model.loaded - 1
-                    firstRow = Math.max(0, firstRow)
-                    lastRow = Math.min(root.model.loaded - 1, lastRow)
-                }
-                if (inBand === appliedInBand && firstRow === appliedFirstRow
-                        && lastRow === appliedLastRow)
-                    return
-                appliedInBand = inBand
-                appliedFirstRow = firstRow
-                appliedLastRow = lastRow
-
-                // One call for the whole band. The model holds the selection
-                // the drag started from and the rows it already covered, so
-                // the move sets flags instead of shipping paths across.
-                if (inBand && lastRow >= firstRow)
-                    root.model.marqueeCells(firstRow, 0, lastRow, 0, 1)
-                else
-                    root.model.marqueeCells(-1, -1, -1, -1, 1)
-                root.selectionChanged()
-            }
-
-            onPressed: function (mouse) {
-                if (root.model === null || root.searchModel !== null) {
-                    mouse.accepted = false
-                    return
-                }
-                const index = list.indexAt(mouse.x, list.contentY + mouse.y)
-                if (index >= 0) {
-                    mouse.accepted = false
-                    return
-                }
-                root.keyboardCursor = false
-                list.forceActiveFocus()
-                keptBase = (mouse.modifiers & Qt.ControlModifier) !== 0
-                root.model.beginMarquee(keptBase)
-                startX = mouse.x
-                startY = mouse.y
-                startContentY = list.contentY + mouse.y
-                pointerX = mouse.x
-                pointerY = mouse.y
-                active = true
-                appliedInBand = false
-                appliedFirstRow = -2
-                appliedLastRow = -2
-                // A plain drag starts from an empty selection, and the press is
-                // what clears it — before the first move reaches the model.
-                if (!keptBase)
-                    root.selectionChanged()
-                mouse.accepted = true
-            }
-
-            onPositionChanged: function (mouse) {
-                if (!active)
-                    return
-                pointerX = mouse.x
-                pointerY = mouse.y
-                apply()
-            }
-
-            onReleased: {
-                if (!active)
-                    return
-                const width = Math.abs(pointerX - startX)
-                const height = Math.abs(list.contentY + pointerY - startContentY)
-                active = false
-                root.model.endMarquee()
-                // A drag that never travelled is a click in the empty space
-                // below the rows, which clears the selection.
-                if (width < 4 && height < 4 && !keptBase) {
-                    root.clearSelection()
-                    root.selectionChanged()
-                }
-            }
-
-            onCanceled: {
-                active = false
-                if (root.model !== null)
-                    root.model.endMarquee()
-            }
-
-            Rectangle {
-                visible: listMarquee.active
-                // The band follows the pointer in both axes. A fixed
-                // full-width plate jumped to the columns' edge on the first
-                // pixel of the drag, which read as the bar animating on its
-                // own rather than as the rectangle the user was drawing.
-                x: Math.min(listMarquee.startX, listMarquee.pointerX)
-                y: Math.max(0, Math.min(listMarquee.startContentY,
-                                         list.contentY + listMarquee.pointerY) - list.contentY)
-                width: Math.abs(listMarquee.pointerX - listMarquee.startX)
-                height: Math.max(0, Math.abs(list.contentY + listMarquee.pointerY
-                                             - listMarquee.startContentY))
-                color: Theme.accentSoft
-                border.width: 1
-                border.color: Theme.accent
-                radius: Theme.radiusSm
-            }
+            fileList: root
+            listView: list
         }
 
         EmptyState {
@@ -3982,125 +2531,9 @@ Item {
             }
         }
 
-        Rectangle {
+        FileListInstantFilter {
             id: instantFilterBar
-
-            visible: root.searchModel === null && root.model !== null
-                && (root.instantFilterOpen || root.model.instantFilter !== "")
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 12
-            height: 36
-            z: 35
-            radius: Theme.radiusMd
-            color: Theme.raised
-            border.width: 1
-            border.color: instantFilterInput.activeFocus ? Theme.accent : Theme.hairline
-
-            Row {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 8
-                spacing: 8
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "/"
-                    color: Theme.accent
-                    font.family: Theme.monoFamily
-                    font.pixelSize: Theme.typeBody
-                    font.weight: Font.Bold
-                    Accessible.ignored: true
-                }
-
-                TextInput {
-                    id: instantFilterInput
-                    width: Math.max(80, parent.width - 140)
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: root.textColor
-                    selectionColor: Theme.accentSoft
-                    selectedTextColor: root.textColor
-                    font.family: Theme.uiFamily
-                    font.pixelSize: Theme.typeBody
-                    clip: true
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("即时过滤当前目录")
-
-                    Text {
-                        anchors.fill: parent
-                        verticalAlignment: Text.AlignVCenter
-                        visible: instantFilterInput.text === ""
-                        text: qsTr("即时过滤（支持文件名与拼音首字母）…")
-                        color: Theme.inkTertiary
-                        font.pixelSize: Theme.typeCaption
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-
-                    onTextEdited: {
-                        if (root.model !== null && root.searchModel === null)
-                            root.model.setInstantFilter(text)
-                    }
-                    Keys.onEscapePressed: root.closeInstantFilter()
-                    Keys.onReturnPressed: {
-                        const idx = root.cursorIndex()
-                        if (idx >= 0)
-                            root.handleActivate(idx)
-                        else
-                            root.takeFocus()
-                    }
-                    Keys.onEnterPressed: {
-                        const idx = root.cursorIndex()
-                        if (idx >= 0)
-                            root.handleActivate(idx)
-                        else
-                            root.takeFocus()
-                    }
-                    Keys.onDownPressed: {
-                        root.takeFocus()
-                        if (root.model !== null && root.model.loaded > 0 && root.cursorIndex() < 0)
-                            root.model.selectOnly(0)
-                    }
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.model !== null
-                        ? qsTr("%n 项", "", root.model.loaded)
-                        : ""
-                    color: Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.features: { "tnum": 1 }
-                    Accessible.ignored: true
-                }
-
-                Item {
-                    width: 24
-                    height: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("关闭即时过滤")
-                    Accessible.onPressAction: root.closeInstantFilter()
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        kind: "close"
-                        width: 12
-                        height: 12
-                        tint: closeFilterMouse.containsMouse ? root.textColor : Theme.inkTertiary
-                    }
-
-                    MouseArea {
-                        id: closeFilterMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        Accessible.ignored: true
-                        onClicked: root.closeInstantFilter()
-                    }
-                }
-            }
+            fileList: root
         }
     }
 
@@ -4151,8 +2584,7 @@ Item {
                 root.dropSourcePaths = []
                 root.dropTargetPath = ""
                 root.dropAction = ""
-                springTimer.stop()
-                root.springPath = ""
+                dragController.stopSpring()
                 root.bounceDrop()
                 return
             }

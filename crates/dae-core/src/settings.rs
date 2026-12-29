@@ -265,19 +265,27 @@ impl Default for ExplorerSettings {
     }
 }
 
-/// Keeps only known column ids, in the canonical order, with no duplicates.
+/// Keeps built-in column ids in canonical order, followed by up to 16 valid
+/// custom WDX column ids (`ext:<ext_id>.<col_id>`) in user order.
 pub fn sanitize_columns(value: &str) -> String {
-    let requested: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|id| COLUMN_IDS.contains(id))
-        .collect();
-    COLUMN_IDS
+    const MAX_CUSTOM_COLUMNS: usize = 16;
+    let tokens: Vec<&str> = value.split(',').map(str::trim).collect();
+    let mut out: Vec<&str> = COLUMN_IDS
         .iter()
-        .filter(|id| requested.contains(id))
+        .filter(|id| tokens.contains(id))
         .copied()
-        .collect::<Vec<_>>()
-        .join(",")
+        .collect();
+    let mut custom_count = 0usize;
+    for token in tokens {
+        if custom_count >= MAX_CUSTOM_COLUMNS {
+            break;
+        }
+        if crate::extensions::is_valid_custom_column_id(token) && !out.contains(&token) {
+            out.push(token);
+            custom_count += 1;
+        }
+    }
+    out.join(",")
 }
 
 /// Keeps only known optional toolbar action ids in requested order, deduplicated.
@@ -1036,6 +1044,25 @@ mod tests {
         for id in expected {
             assert!(ids.contains_key(id), "missing shortcut id: {id}");
         }
+    }
+
+    #[test]
+    fn sanitize_columns_preserves_builtins_and_valid_custom_ids() {
+        let input = "modified,type,bogus,ext:alpha.lines,ext:BAD,ext:alpha.lines,ext:a..b,ext:beta.words,size";
+        assert_eq!(
+            sanitize_columns(input),
+            "type,size,modified,ext:alpha.lines,ext:beta.words"
+        );
+
+        let mut many = String::from("size");
+        for idx in 0..20 {
+            many.push_str(&format!(",ext:p{idx}.col"));
+        }
+        let result = sanitize_columns(&many);
+        let parts: Vec<&str> = result.split(',').collect();
+        assert_eq!(parts[0], "size");
+        assert_eq!(parts.len(), 17);
+        assert_eq!(parts[16], "ext:p15.col");
     }
 
     #[test]

@@ -106,7 +106,9 @@ const ROLE_ATTRIBUTES: i32 = 0x011E;
 /// The Files On-Demand state (`pinned`, `unpinned`, `offline`, `online`) or
 /// empty for a local file. The `cloud` status mark is painted from it.
 const ROLE_CLOUD_STATE: i32 = 0x011F;
+const ROLE_CUSTOM_VALUES: i32 = 0x0120;
 
+mod extensions_ops;
 mod filtering;
 mod git_ops;
 mod grouping;
@@ -318,6 +320,10 @@ mod rows {
         /// path. Folders are never walked during enumeration; this map only holds
         /// the totals a "calculate size" pass returned.
         pub(super) folder_sizes: HashMap<String, u64>,
+        /// Lazily populated WDX custom column cell values keyed by `full_path -> (col_id -> value)`.
+        pub(super) custom_values_cache: HashMap<String, HashMap<String, String>>,
+        /// Incremented on navigation/refresh to drop stale WDX column responses.
+        pub(super) custom_values_generation: u64,
     }
 
     impl Default for DirectoryListModel {
@@ -392,6 +398,8 @@ mod rows {
                 tag_definitions: Vec::new(),
                 git_directory_untracked: false,
                 folder_sizes: HashMap::new(),
+                custom_values_cache: HashMap::new(),
+                custom_values_generation: 0,
                 git_generation: 0,
                 nav_scope: dae_core::scheduler::TaskScope::default(),
                 tag_scope: dae_core::scheduler::TaskScope::default(),
@@ -614,6 +622,14 @@ mod rows {
                         .is_some_and(|row| row.selected);
                     QVariant::from(&next)
                 }
+                ROLE_CUSTOM_VALUES => {
+                    if self.custom_values_cache.is_empty() {
+                        QVariant::from(&QString::default())
+                    } else {
+                        let json = self.custom_values_json_for(&row.full_path(&self.base));
+                        QVariant::from(&QString::from(json.as_str()))
+                    }
+                }
                 _ => QVariant::default(),
             }
         }
@@ -652,6 +668,7 @@ mod rows {
             roles.insert(ROLE_COMPARE_STATUS, QByteArray::from("compareStatus"));
             roles.insert(ROLE_ATTRIBUTES, QByteArray::from("attributes"));
             roles.insert(ROLE_CLOUD_STATE, QByteArray::from("cloudState"));
+            roles.insert(ROLE_CUSTOM_VALUES, QByteArray::from("customValues"));
             roles
         }
 
@@ -935,6 +952,11 @@ mod rows {
         #[qslot]
         fn request_tags(&mut self, first: i32, last: i32) {
             self.request_tags_impl(first, last)
+        }
+
+        #[qslot]
+        fn request_custom_columns(&mut self, first: i32, last: i32, column_ids: Vec<String>) {
+            self.request_custom_columns_impl(first, last, column_ids)
         }
 
         #[qslot]

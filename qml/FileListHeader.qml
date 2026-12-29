@@ -14,6 +14,7 @@ Rectangle {
     property int selectionCount: 0
     property real detailsLeft: 0
     property var shownColumns: []
+    property var shownCustomColumns: []
     property int columnGutter: 12
     property var columnOverrides: ({})
     property var columnLabelFn: null
@@ -361,6 +362,27 @@ Rectangle {
                     gutter: header.columnGutter
                     columnId: modelData
                     onClicked: header.sortRequested(modelData)
+                }
+            }
+
+            Repeater {
+                model: header.shownCustomColumns
+
+                Text {
+                    required property var modelData
+                    width: Number(modelData.width || modelData.defaultWidth || 120)
+                    height: detailsHeader.height
+                    rightPadding: header.columnGutter
+                    horizontalAlignment: modelData.align === "right"
+                        ? Text.AlignRight : Text.AlignLeft
+                    verticalAlignment: Text.AlignVCenter
+                    text: String(modelData.label || modelData.id || "")
+                    color: Theme.inkTertiary
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeCaption
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    Accessible.ignored: true
                 }
             }
         }

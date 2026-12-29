@@ -4000,9 +4000,19 @@ Window {
         toast: toast
     }
 
+    ShellCommandManager {
+        id: commandManager
+        shell: root
+        actionRouter: actionRouter
+        dialogs: dialogs
+        fileList: fileList
+        toast: toast
+    }
+
     ShellActionRouter {
         id: actionRouter
         shell: root
+        commandManager: commandManager
         dialogs: dialogs
         fileList: fileList
         menu: menu
@@ -4061,6 +4071,7 @@ Window {
     ShellShortcuts {
         id: shellShortcuts
         shell: root
+        commandManager: commandManager
         dialogs: dialogs
         toast: toast
         settingsCapturing: settingsView.capturing

@@ -2112,3 +2112,18 @@ fn wildcard_matches_patterns_lists_case_and_substrings() {
     assert!(!wildcard_matches("*.md", "notes.txt"));
     assert!(!wildcard_matches("   , ; ", "anything.txt"));
 }
+
+#[test]
+fn custom_values_json_defaults_empty_and_encodes_populated_cells() {
+    let model = DirectoryListModel::default();
+    assert_eq!(model.custom_values_json_for("/tmp/a.rs"), "");
+
+    let mut model = DirectoryListModel::default();
+    let mut cols = std::collections::HashMap::new();
+    cols.insert("ext:demo.lines".to_owned(), "42".to_owned());
+    model.custom_values_cache.insert("/tmp/a.rs".to_owned(), cols);
+    let json: serde_json::Value =
+        serde_json::from_str(&model.custom_values_json_for("/tmp/a.rs")).expect("valid json");
+    assert_eq!(json["ext:demo.lines"], "42");
+    assert_eq!(model.custom_values_json_for("/tmp/empty.rs"), "");
+}

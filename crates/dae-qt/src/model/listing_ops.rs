@@ -72,6 +72,10 @@ impl DirectoryListModel {
             if !refreshing {
                 rust.tags_cache.clear();
             }
+            rust.custom_values_generation = rust.custom_values_generation.wrapping_add(1);
+            if !refreshing {
+                rust.custom_values_cache.clear();
+            }
             // A pending filter answer describes the listing about to be
             // replaced; every load starts with a clean filter cache.
             rust.filter_request = rust.filter_request.wrapping_add(1);

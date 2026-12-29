@@ -203,191 +203,43 @@ Item {
         }
     }
 
-    /// Commands that are always reachable. The file and view groups are
-    /// appended only while a folder surface is active, because their ids are
-    /// no-ops on the overview or the recycle bin.
-    function navigationCommands() {
-        const items = [
-            root.command("overview", qsTr("概览"), "", "home", qsTr("导航")),
-            root.command("trash", qsTr("回收站"), "", "trash", qsTr("导航")),
-            root.command("new-tab", qsTr("新建标签页"), root.chord("Mod+T"), "plus", qsTr("导航")),
-            // This one lost its button when the chrome bar became one row: the
-            // strip is the window's drag handle now, so a permanent button in it
-            // costs the only empty space there is.
-            root.command("new-window", qsTr("新建窗口"),
-                         root.shortcutHint("app.newWindow", "Ctrl+N"), "window", qsTr("导航")),
-            root.command("close-tab", qsTr("关闭标签页"), root.chord("Mod+W"), "close", qsTr("导航")),
-            root.command("manage-workspaces", qsTr("命名工作区…"),
-                         root.shortcutHint("explorer.manageWorkspaces", ""), "window", qsTr("标签页")),
-            root.command("settings", qsTr("设置"),
-                         root.shortcutHint("app.openSettings", "Ctrl+,"),
-                         "gear", qsTr("导航"))
-        ]
-        if (root.folderActive) {
-            items.push(root.command("path-jump", qsTr("跳到路径…"),
-                                    root.shortcutHint("app.pathJump", "Ctrl+L"),
-                                    "chevron", qsTr("导航")))
-            items.push(root.command("toggle-tab-lock", qsTr("锁定/解锁标签页根目录"),
-                                    root.shortcutHint("explorer.toggleTabLock", ""),
-                                    "star", qsTr("标签页")))
-        }
-        return items
+    /// Build command entries from the shared Rust `CommandRegistry` singleton
+    /// so shortcuts, palette, toolbar overflow, and menus stay synchronized.
+    function translateEntry(context: string, source: string): string {
+        if (context === "ShellWindow")
+            return qsTranslate("ShellWindow", source)
+        return qsTranslate("CommandPalette", source)
     }
 
-    function fileCommands() {
-        const items = [
-            root.command("new-folder", qsTr("新建文件夹"), root.chord("Mod+Shift+N"), "folder", qsTr("文件")),
-            root.command("new-file", qsTr("新建文件"), "", "file", qsTr("文件")),
-            root.command("rename", qsTr("重命名"), root.shortcutHint("explorer.rename", "F2"),
-                         "", qsTr("文件")),
-            root.command("trash-selection", qsTr("移到回收站"),
-                         root.shortcutHint("explorer.trash", "Delete"), "trash", qsTr("文件")),
-            root.command("copy", qsTr("复制"), root.shortcutHint("explorer.copy", "Ctrl+C"),
-                         "", qsTr("文件")),
-            root.command("cut", qsTr("剪切"), root.shortcutHint("explorer.cut", "Ctrl+X"),
-                         "", qsTr("文件")),
-            root.command("paste", qsTr("粘贴"), root.shortcutHint("explorer.paste", "Ctrl+V"),
-                         "", qsTr("文件")),
-            root.command("copy-path", qsTr("复制路径"), "", "link", qsTr("文件")),
-            root.command("select-all", qsTr("全选"),
-                         root.shortcutHint("explorer.selectAll", "Ctrl+A"),
-                         "check", qsTr("文件")),
-            root.command("invert-selection", qsTr("反选"), "", "check", qsTr("文件")),
-            root.command("select-by-type", qsTr("按类型选择…"), "", "file", qsTr("文件")),
-            root.command("select-pattern", qsTr("按通配符选中…"),
-                         root.shortcutHint("explorer.selectPattern", ""), "check", qsTr("文件")),
-            root.command("select-same-extension", qsTr("选中同扩展名"),
-                         root.shortcutHint("explorer.selectSameExtension", ""), "file", qsTr("文件")),
-            root.command("select-files-only", qsTr("仅选中文件"),
-                         root.shortcutHint("explorer.selectFilesOnly", ""), "file", qsTr("文件")),
-            root.command("select-dirs-only", qsTr("仅选中文件夹"),
-                         root.shortcutHint("explorer.selectDirsOnly", ""), "folder", qsTr("文件")),
-            root.command("refresh", qsTr("刷新"),
-                         root.shortcutHint("explorer.refresh", "F5"),
-                         "", qsTr("文件")),
-            root.command("go-back", qsTr("后退"),
-                         root.shortcutHint("explorer.goBack", "Alt+Left"),
-                         "", qsTr("文件")),
-            root.command("go-forward", qsTr("前进"),
-                         root.shortcutHint("explorer.goForward", "Alt+Right"),
-                         "", qsTr("文件")),
-            root.command("go-up", qsTr("上一级"), "Alt+Up", "", qsTr("文件")),
-            root.command("open-terminal", qsTr("在终端中打开"),
-                         root.shortcutHint("explorer.openSystemTerminal", "Ctrl+`"),
-                         "terminal", qsTr("文件")),
-            root.command("toggle-favorite", qsTr("固定到侧边栏"), "", "star", qsTr("文件")),
-            root.command("toggle-split", qsTr("切换分栏"), "", "column", qsTr("文件")),
-            root.command("toggle-inspector", qsTr("切换检查器"),
-                         root.shortcutHint("app.toggleInspector", "Ctrl+I"),
-                         "panel", qsTr("文件")),
-            root.command("toggle-sidebar", qsTr("切换侧栏"), root.chord("Mod+B"), "panel", qsTr("文件")),
-            root.command("toggle-shelf", qsTr("显示/隐藏暂存篮"),
-                         root.shortcutHint("explorer.toggleShelf", ""), "plus", qsTr("文件")),
-            root.command("find-duplicates", qsTr("查找重复文件…"),
-                         root.shortcutHint("explorer.findDuplicates", ""), "copy", qsTr("文件")),
-            root.command("analyze-space", qsTr("空间占用分析…"),
-                         root.shortcutHint("explorer.analyzeSpace", ""), "drive", qsTr("文件")),
-            root.command("generate-checksums", qsTr("生成校验清单 (.sha256 / .md5)…"),
-                         "", "check", qsTr("文件")),
-            root.command("verify-checksum", qsTr("校验当前清单 (.sha256 / .md5 / .sha1)"),
-                         "", "check", qsTr("文件")),
-            root.command("compare-files", qsTr("对比选中文件 (Diff)"),
-                         root.shortcutHint("explorer.compareFiles", ""), "split", qsTr("文件")),
-            root.command("touch-entries", qsTr("修改时间戳 (Touch)…"),
-                         "", "clock", qsTr("文件")),
-            root.command("create-link", qsTr("创建链接 (Symlink / Hardlink)…"),
-                         "", "link", qsTr("文件")),
-            root.command("compress-advanced", qsTr("高级压缩选项…"),
-                         "", "archive", qsTr("文件")),
-            root.command("image-tools", qsTr("批量图片处理…"),
-                         "", "image", qsTr("文件")),
-            root.command("split-file", qsTr("分割大文件…"),
-                         "", "split", qsTr("文件"))
-        ]
-        // Trash and terminal have no remote implementation, so neither row
-        // should be offered on a network tab.
-        return root.remoteLocation
-            ? items.filter(function (item) {
-                return item.value !== "trash-selection" && item.value !== "open-terminal"
-                    && item.value !== "find-duplicates"
-                    && item.value !== "analyze-space"
-                    && item.value !== "generate-checksums"
-                    && item.value !== "verify-checksum"
-                    && item.value !== "touch-entries"
-                    && item.value !== "create-link"
-                    && item.value !== "compress-advanced"
-                    && item.value !== "image-tools"
-                    && item.value !== "split-file"
-            })
-            : items
-    }
-
-    function viewCommands() {
-        return [
-            root.command("view-list", qsTr("列表视图"),
-                         root.shortcutHint("explorer.viewList", "Ctrl+1"),
-                         "list", qsTr("视图")),
-            root.command("view-grid", qsTr("网格视图"),
-                         root.shortcutHint("explorer.viewGrid", "Ctrl+2"),
-                         "grid", qsTr("视图")),
-            root.command("view-column", qsTr("分栏视图"),
-                         root.shortcutHint("explorer.viewColumn", "Ctrl+3"),
-                         "column", qsTr("视图")),
-            root.command("zoom-in", qsTr("放大图标"),
-                         root.shortcutHint("explorer.zoomIn", "Ctrl+="),
-                         "zoomIn", qsTr("视图")),
-            root.command("zoom-out", qsTr("缩小图标"),
-                         root.shortcutHint("explorer.zoomOut", "Ctrl+-"),
-                         "zoomOut", qsTr("视图")),
-            root.command("sort-name", qsTr("按名称排序"), "", "", qsTr("视图")),
-            root.command("sort-modified", qsTr("按修改时间排序"), "", "", qsTr("视图")),
-            root.command("sort-type", qsTr("按类型排序"), "", "", qsTr("视图")),
-            root.command("sort-size", qsTr("按大小排序"), "", "", qsTr("视图")),
-            root.command("sort-created", qsTr("按创建时间排序"), "", "", qsTr("视图")),
-            root.command("sort-path", qsTr("按路径排序"), "", "", qsTr("视图")),
-            root.command("sort-tag", qsTr("按标签排序"), "", "", qsTr("视图")),
-            root.command("sort-order", qsTr("切换升降序"), "", "", qsTr("视图")),
-            root.command("folders-first", qsTr("文件夹优先"), "", "folder", qsTr("视图")),
-            root.command("group-off", qsTr("不分组"), "", "", qsTr("视图")),
-            root.command("group-name", qsTr("按名称分组"), "", "", qsTr("视图")),
-            root.command("group-modified", qsTr("按修改时间分组"), "", "", qsTr("视图")),
-            root.command("group-created", qsTr("按创建时间分组"), "", "", qsTr("视图")),
-            root.command("group-size", qsTr("按大小分组"), "", "", qsTr("视图")),
-            root.command("group-type", qsTr("按类型分组"), "", "", qsTr("视图")),
-            root.command("group-tag", qsTr("按标签分组"), "", "", qsTr("视图")),
-            root.command("group-date-day", qsTr("日期分组：按日"), "", "", qsTr("视图")),
-            root.command("columns-type", qsTr("显示/隐藏类型列"), "", "", qsTr("视图")),
-            root.command("columns-size", qsTr("显示/隐藏大小列"), "", "", qsTr("视图")),
-            root.command("columns-modified", qsTr("显示/隐藏修改时间列"), "", "", qsTr("视图")),
-            root.command("columns-created", qsTr("显示/隐藏创建时间列"), "", "", qsTr("视图")),
-            root.command("columns-tags", qsTr("显示/隐藏标签列"), "", "", qsTr("视图")),
-            root.command("extensions-toggle", qsTr("显示/隐藏扩展名"), "", "", qsTr("视图")),
-            root.command("clear-tags", qsTr("清除所选标签"), "", "star", qsTr("文件")),
-            root.command("hidden-files", qsTr("显示隐藏文件"),
-                         root.shortcutHint("explorer.toggleHidden", "Ctrl+H"),
-                         "", qsTr("视图")),
-            root.command("toggle-flatten", qsTr("压平视图（展开子目录）"),
-                         root.shortcutHint("explorer.toggleFlatten", "Ctrl+Shift+B"),
-                         "branch", qsTr("视图")),
-            root.command("toggle-tree-in-list", qsTr("列表树形折叠展开"),
-                         root.shortcutHint("explorer.toggleTreeInList", ""),
-                         "branch", qsTr("视图")),
-            root.command("toggle-sync-browsing", qsTr("双栏同步浏览"),
-                         root.shortcutHint("explorer.toggleSyncBrowsing", ""),
-                         "link", qsTr("视图")),
-            root.command("compare-directories", qsTr("对比左右目录差异"),
-                         root.shortcutHint("explorer.compareDirectories", ""),
-                         "check", qsTr("视图")),
-            root.command("filters-reset", qsTr("清除过滤"), "", "close", qsTr("视图"))
-        ]
+    function commandHint(entry: var): string {
+        const sid = String(entry.shortcutId || "")
+        const fallback = String(entry.fallbackShortcut || "")
+        if (sid === "app.newTab" || sid === "app.closeTab"
+                || sid === "explorer.newFolder" || sid === "app.toggleSidebar")
+            return root.chord(fallback)
+        if (sid !== "")
+            return root.shortcutHint(sid, fallback)
+        return fallback === "" ? "" : root.chord(fallback)
     }
 
     function refreshCommandCache() {
         const items = []
-        items.push.apply(items, root.navigationCommands())
-        if (root.folderActive) {
-            items.push.apply(items, root.fileCommands())
-            items.push.apply(items, root.viewCommands())
+        let entries = []
+        try {
+            entries = JSON.parse(CommandRegistry.paletteCommandsJson(root.folderActive, root.remoteLocation))
+        } catch (error) {
+            entries = []
+        }
+        for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]
+            const id = String(entry.paletteId || entry.id || "")
+            if (id === "")
+                continue
+            const ctx = String(entry.i18nContext || "CommandPalette")
+            const label = root.translateEntry(ctx, String(entry.label || id))
+            const group = root.translateEntry(ctx, String(entry.group || ""))
+            items.push(root.command(id, label, root.commandHint(entry),
+                                    String(entry.glyph || ""), group))
         }
         root.cachedCommands = items
         root.commandsDirty = false

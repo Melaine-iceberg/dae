@@ -25,80 +25,96 @@ Menu {
     signal toggleRequested(string property)
     signal actionRequested(string id)
 
-    readonly property var items: [
-        { kind: "label", label: qsTr("视图") },
-        { kind: "radio", group: "viewMode", value: "list", glyph: "list",
-          label: qsTr("列表") },
-        { kind: "radio", group: "viewMode", value: "grid", glyph: "grid",
-          label: qsTr("网格") },
-        { kind: "radio", group: "viewMode", value: "column", glyph: "column",
-          label: qsTr("分栏") },
-        { kind: "sep" },
-        // The overview lost its sidebar header row; the view menu and the
-        // command palette are now the two ways in.
-        { kind: "action", id: "overview", label: qsTr("概览") },
-        { kind: "sep" },
-        { kind: "shellToggle", property: "sidebarVisible", glyph: "panel",
-          label: qsTr("侧栏") },
-        { kind: "shellToggle", property: "inspectorVisible", glyph: "panel",
-          label: qsTr("检查器") },
-        { kind: "shellToggle", property: "terminalVisible", glyph: "terminal",
-          label: qsTr("终端") },
-        { kind: "shellToggle", property: "flattenActive", glyph: "branch",
-          label: qsTr("压平视图（展开子目录）") },
-        { kind: "toggle", property: "treeInList", glyph: "folder",
-          label: qsTr("树形展开列表（折叠三角）") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("排序") },
-        { kind: "radio", group: "sortKey", value: "name", label: qsTr("名称") },
-        { kind: "radio", group: "sortKey", value: "modified", label: qsTr("修改时间") },
-        { kind: "radio", group: "sortKey", value: "created", label: qsTr("创建时间") },
-        { kind: "radio", group: "sortKey", value: "size", label: qsTr("大小") },
-        { kind: "radio", group: "sortKey", value: "type", label: qsTr("类型") },
-        { kind: "radio", group: "sortKey", value: "path", label: qsTr("路径") },
-        { kind: "radio", group: "sortKey", value: "tag", label: qsTr("标签") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("分组") },
-        { kind: "radio", group: "groupKey", value: "", label: qsTr("不分组") },
-        { kind: "radio", group: "groupKey", value: "name", label: qsTr("按名称") },
-        { kind: "radio", group: "groupKey", value: "modified", label: qsTr("按修改时间") },
-        { kind: "radio", group: "groupKey", value: "created", label: qsTr("按创建时间") },
-        { kind: "radio", group: "groupKey", value: "size", label: qsTr("按大小") },
-        { kind: "radio", group: "groupKey", value: "type", label: qsTr("按类型") },
-        { kind: "radio", group: "groupKey", value: "tag", label: qsTr("按标签") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("文件夹") },
-        { kind: "radio", group: "folderOrder", value: "foldersFirst", label: qsTr("文件夹优先") },
-        { kind: "radio", group: "folderOrder", value: "filesFirst", label: qsTr("文件优先") },
-        { kind: "radio", group: "folderOrder", value: "mixed", label: qsTr("混合排列") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("列") },
-        { kind: "column", value: "type", label: qsTr("类型") },
-        { kind: "column", value: "size", label: qsTr("大小") },
-        { kind: "column", value: "modified", label: qsTr("修改时间") },
-        { kind: "column", value: "created", label: qsTr("创建时间") },
-        { kind: "column", value: "tags", label: qsTr("标签") },
-        { kind: "toggle", property: "showExtensions", label: qsTr("显示扩展名") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("密度") },
-        { kind: "radio", group: "density", value: "compact", label: qsTr("紧凑") },
-        { kind: "radio", group: "density", value: "comfortable", label: qsTr("舒适") },
-        { kind: "radio", group: "density", value: "spacious", label: qsTr("宽松") },
-        { kind: "sep" },
-        { kind: "label", label: qsTr("图标") },
-        { kind: "radio", group: "iconStyle", value: "themed", label: qsTr("内置图标") },
-        { kind: "radio", group: "iconStyle", value: "system", label: qsTr("系统图标") },
-        { kind: "toggle", property: "rowThumbnails", glyph: "image",
-          label: qsTr("行内显示缩略图") },
-        { kind: "sep" },
-        { kind: "toggle", property: "splitEnabled", glyph: "split",
-          label: qsTr("分屏") },
-        { kind: "sep" },
-        { kind: "toggle", property: "syncLayout", glyph: "refresh",
-          label: qsTr("所有目录使用同一布局") },
-        { kind: "toggle", property: "adaptiveLayout", glyph: "grid",
-          label: qsTr("按内容自动选择布局") }
-    ]
+    readonly property var items: {
+        const base = [
+            { kind: "label", label: qsTr("视图") },
+            { kind: "radio", group: "viewMode", value: "list", glyph: "list",
+              label: qsTr("列表") },
+            { kind: "radio", group: "viewMode", value: "grid", glyph: "grid",
+              label: qsTr("网格") },
+            { kind: "radio", group: "viewMode", value: "column", glyph: "column",
+              label: qsTr("分栏") },
+            { kind: "sep" },
+            { kind: "action", id: "overview", label: qsTr("概览") },
+            { kind: "sep" },
+            { kind: "shellToggle", property: "sidebarVisible", glyph: "panel",
+              label: qsTr("侧栏") },
+            { kind: "shellToggle", property: "inspectorVisible", glyph: "panel",
+              label: qsTr("检查器") },
+            { kind: "shellToggle", property: "terminalVisible", glyph: "terminal",
+              label: qsTr("终端") },
+            { kind: "shellToggle", property: "flattenActive", glyph: "branch",
+              label: qsTr("压平视图（展开子目录）") },
+            { kind: "toggle", property: "treeInList", glyph: "folder",
+              label: qsTr("树形展开列表（折叠三角）") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("排序") },
+            { kind: "radio", group: "sortKey", value: "name", label: qsTr("名称") },
+            { kind: "radio", group: "sortKey", value: "modified", label: qsTr("修改时间") },
+            { kind: "radio", group: "sortKey", value: "created", label: qsTr("创建时间") },
+            { kind: "radio", group: "sortKey", value: "size", label: qsTr("大小") },
+            { kind: "radio", group: "sortKey", value: "type", label: qsTr("类型") },
+            { kind: "radio", group: "sortKey", value: "path", label: qsTr("路径") },
+            { kind: "radio", group: "sortKey", value: "tag", label: qsTr("标签") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("分组") },
+            { kind: "radio", group: "groupKey", value: "", label: qsTr("不分组") },
+            { kind: "radio", group: "groupKey", value: "name", label: qsTr("按名称") },
+            { kind: "radio", group: "groupKey", value: "modified", label: qsTr("按修改时间") },
+            { kind: "radio", group: "groupKey", value: "created", label: qsTr("按创建时间") },
+            { kind: "radio", group: "groupKey", value: "size", label: qsTr("按大小") },
+            { kind: "radio", group: "groupKey", value: "type", label: qsTr("按类型") },
+            { kind: "radio", group: "groupKey", value: "tag", label: qsTr("按标签") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("文件夹") },
+            { kind: "radio", group: "folderOrder", value: "foldersFirst", label: qsTr("文件夹优先") },
+            { kind: "radio", group: "folderOrder", value: "filesFirst", label: qsTr("文件优先") },
+            { kind: "radio", group: "folderOrder", value: "mixed", label: qsTr("混合排列") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("列") },
+            { kind: "column", value: "type", label: qsTr("类型") },
+            { kind: "column", value: "size", label: qsTr("大小") },
+            { kind: "column", value: "modified", label: qsTr("修改时间") },
+            { kind: "column", value: "created", label: qsTr("创建时间") },
+            { kind: "column", value: "tags", label: qsTr("标签") }
+        ]
+        const rev = Extensions.revision
+        void rev
+        try {
+            const customCols = JSON.parse(Extensions.columnsJson || "[]")
+            if (Array.isArray(customCols)) {
+                for (let i = 0; i < customCols.length; i += 1) {
+                    const col = customCols[i]
+                    if (col && col.id)
+                        base.push({ kind: "column", value: String(col.id), label: String(col.label || col.id) })
+                }
+            }
+        } catch (error) {
+        }
+        base.push(
+            { kind: "toggle", property: "showExtensions", label: qsTr("显示扩展名") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("密度") },
+            { kind: "radio", group: "density", value: "compact", label: qsTr("紧凑") },
+            { kind: "radio", group: "density", value: "comfortable", label: qsTr("舒适") },
+            { kind: "radio", group: "density", value: "spacious", label: qsTr("宽松") },
+            { kind: "sep" },
+            { kind: "label", label: qsTr("图标") },
+            { kind: "radio", group: "iconStyle", value: "themed", label: qsTr("内置图标") },
+            { kind: "radio", group: "iconStyle", value: "system", label: qsTr("系统图标") },
+            { kind: "toggle", property: "rowThumbnails", glyph: "image",
+              label: qsTr("行内显示缩略图") },
+            { kind: "sep" },
+            { kind: "toggle", property: "splitEnabled", glyph: "split",
+              label: qsTr("分屏") },
+            { kind: "sep" },
+            { kind: "toggle", property: "syncLayout", glyph: "refresh",
+              label: qsTr("所有目录使用同一布局") },
+            { kind: "toggle", property: "adaptiveLayout", glyph: "grid",
+              label: qsTr("按内容自动选择布局") }
+        )
+        return base
+    }
 
     rows: root.everOpened ? root.normalized() : []
 

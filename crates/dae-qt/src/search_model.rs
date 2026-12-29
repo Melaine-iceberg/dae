@@ -80,6 +80,7 @@ const SEARCH_COMPARE_STATUS: i32 = 0x021D;
 /// Windows find walk, so they answer empty rather than carrying a second
 /// attribute source.
 const SEARCH_CLOUD_STATE: i32 = 0x021E;
+const SEARCH_CUSTOM_VALUES: i32 = 0x021F;
 
 const CONTENT_IS_HEADER: i32 = 0x0300;
 const CONTENT_NAME: i32 = 0x0301;
@@ -351,6 +352,7 @@ mod search_rows {
                 SEARCH_TREE_LOADING => QVariant::from(&false),
                 SEARCH_COMPARE_STATUS => QVariant::from(&QString::default()),
                 SEARCH_CLOUD_STATE => QVariant::from(&QString::default()),
+                SEARCH_CUSTOM_VALUES => QVariant::from(&QString::default()),
                 _ => QVariant::default(),
             }
         }
@@ -388,6 +390,7 @@ mod search_rows {
                 (SEARCH_TREE_LOADING, "treeLoading"),
                 (SEARCH_COMPARE_STATUS, "compareStatus"),
                 (SEARCH_CLOUD_STATE, "cloudState"),
+                (SEARCH_CUSTOM_VALUES, "customValues"),
             ])
         }
 
