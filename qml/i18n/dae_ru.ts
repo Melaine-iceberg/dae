@@ -5201,6 +5201,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>Обновлено %1 файлов · %2 замен</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>Недопустимый или повреждённый манифест пакета настроек</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>Неподдерживаемая версия пакета настроек</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>Пакет настроек содержит небезопасный путь шаблона</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>Файлы шаблонов в пакете настроек превышают лимит размера</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>Не указан путь назначения для экспорта</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>Не указан файл пакета настроек</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8656,6 +8686,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>Очистить поиск</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Увеличить значки сетки (общая настройка с Ctrl+колесо, щипком и кнопками ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Уменьшить значки сетки (общая настройка с Ctrl+колесо, щипком и кнопками ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Пакет экспортирован в %1 (клавиши %2 · действия %3 · теги %4 · области %5 · пресеты %6 · шаблоны %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Пакет импортирован (клавиши %1 · действия %2 · теги +%3/обновлено %4 · области %5 · пресеты %6 · шаблоны %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>Экспорт пакета настроек</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>Импорт пакета настроек</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>Пакет настроек</translation>
     </message>
 </context>
 <context>
@@ -12886,6 +12951,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>Последовательная очередь</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>Резервное копирование и перенос настроек</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>Экспортируйте или импортируйте горячие клавиши, пользовательские действия, определения тегов, рабочие области, пресеты пакетного переименования и шаблоны (пароли в открытом виде и учетные данные подключений исключаются).</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>Экспортировать пакет…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>Импортировать пакет…</translation>
     </message>
 </context>
 <context>

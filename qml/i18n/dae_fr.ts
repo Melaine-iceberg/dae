@@ -5193,6 +5193,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>%1 fichiers mis à jour · %2 remplacements</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>Manifeste du pack de configuration invalide ou corrompu</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>Version du pack de configuration non prise en charge</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>Le pack de configuration contient un chemin de modèle non sécurisé</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>Les fichiers de modèles du pack dépassent la limite de taille</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>Aucun chemin de destination spécifié</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>Aucun fichier de pack de configuration spécifié</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8644,6 +8674,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>Effacer la recherche</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Agrandir les icônes de la grille (partagé avec Ctrl+molette, pincement et boutons ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Réduire les icônes de la grille (partagé avec Ctrl+molette, pincement et boutons ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Pack exporté vers %1 (raccourcis %2 · actions %3 · balises %4 · espaces %5 · préréglages %6 · modèles %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Pack importé (raccourcis %1 · actions %2 · balises +%3/mises à jour %4 · espaces %5 · préréglages %6 · modèles %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>Exporter le pack de configuration</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>Importer le pack de configuration</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>Pack de configuration</translation>
     </message>
 </context>
 <context>
@@ -12842,6 +12907,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>File sérielle</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>Sauvegarde et migration de la configuration</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>Exportez ou importez les raccourcis, actions personnalisées, définitions de balises, espaces de travail, préréglages de renommage par lot et modèles (les mots de passe en clair et identifiants de connexion sont exclus).</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>Exporter le pack…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>Importer le pack…</translation>
     </message>
 </context>
 <context>

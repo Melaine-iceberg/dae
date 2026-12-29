@@ -837,8 +837,7 @@ Item {
 
     /// A column header holding keyboard focus. Alt+←/→ resizes there, so the
     /// window keeps its history chords out of the way while one is focused.
-    property var headerFocusCell: null
-    readonly property bool headerFocused: headerFocusCell !== null
+    readonly property bool headerFocused: columnHeader.focusedCell !== null
 
     Timer {
         id: springTimer
@@ -2284,362 +2283,37 @@ Item {
         }
     }
 
-    component SortCaret: Shape {
-        id: caret
-
-        property bool ascending: true
-        property color tint: Theme.ink
-
-        width: 7
-        height: 4
-        preferredRendererType: Shape.CurveRenderer
-
-        ShapePath {
-            strokeWidth: -1
-            fillColor: caret.tint
-            startX: 0
-            startY: caret.ascending ? 4 : 0
-            PathLine { x: 7; y: caret.ascending ? 4 : 0 }
-            PathLine { x: 3.5; y: caret.ascending ? 0 : 4 }
-        }
-    }
-
-    component SortHeader: Item {
-        id: cell
-
-        property string label: ""
-        property string sortKey: ""
-        property string columnId: ""
-        property bool alignRight: false
-        /// How far the label sits inside a left-aligned cell. The name header
-        /// uses it to line its label up with the row's name text while its hit
-        /// area still starts over the icon column, the way Explorer's does.
-        property int labelInset: 0
-        /// The air on the cell's trailing edge, matching the values below.
-        property int gutter: 0
-        readonly property bool active: ExplorerPrefs.sortKey === cell.sortKey
-
-        signal clicked()
-
-        /// §6.2: a header is a keyboard stop of its own. Hover is no longer
-        /// the only way to reach the resize strip — focus paints the same
-        /// divider the pointer does, and Alt+←/→ moves it by a step. The
-        /// window keeps its history chords away while one is focused.
-        activeFocusOnTab: true
-        onActiveFocusChanged: {
-            if (cell.activeFocus)
-                root.headerFocusCell = cell
-            else if (root.headerFocusCell === cell)
-                root.headerFocusCell = null
-        }
-
-        Accessible.role: Accessible.Button
-        Accessible.name: qsTr("按%1排序").arg(cell.label)
-        Accessible.description: cell.columnId !== ""
-            ? qsTr("Alt+左右方向键调整列宽") : ""
-        Accessible.onPressAction: cell.clicked()
-
-        Keys.onPressed: function (event) {
-            if ((event.modifiers & Qt.AltModifier) !== 0
-                    && cell.columnId !== ""
-                    && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
-                const step = event.key === Qt.Key_Right ? 8 : -8
-                root.setColumnWidth(cell.columnId,
-                                    root.effectiveColumnWidth(cell.columnId) + step,
-                                    false)
-                event.accepted = true
-                return
-            }
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                    || event.key === Qt.Key_Space) {
-                cell.clicked()
-                event.accepted = true
-            }
-        }
-
-        /// The keyboard cursor's ring. The pointer has the hover wash; focus
-        /// needs a mark of its own or Alt+←/→ would resize an unmarked column.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: 1
-            radius: Theme.radiusSm
-            color: "transparent"
-            border.width: 2
-            border.color: Theme.accent
-            visible: cell.activeFocus
-            Accessible.ignored: true
-        }
-
-        /// The divider on the trailing edge. The label's own click area is
-        /// inset so a drag to resize never also sorts.
-        Rectangle {
-            id: divider
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: Theme.ruleWidth(root.dpr)
-            /// A column rule inside a 32 dp header is a second edge next to the
-            /// one the header already has; the resize strip's cursor is the
-            /// affordance. Painted while the strip is under the pointer or the
-            /// header holds keyboard focus — hover is not the only entrance.
-            visible: (dividerMouse.containsMouse || cell.activeFocus)
-                && cell.columnId !== ""
-            color: Theme.hairline
-        }
-
-        MouseArea {
-            id: dividerMouse
-            /// A drag strip between two columns. Resizing is a pointer gesture with
-            /// no keyboard path, so a name here would announce a button that cannot
-            /// be pressed from the keyboard.
-            Accessible.ignored: true
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: 7
-            cursorShape: Qt.SplitHCursor
-            hoverEnabled: true
-            preventStealing: true
-            property real pressX: 0
-            property real pressWidth: 0
-            onPressed: function (mouse) {
-                dividerMouse.pressWidth = cell.width
-                dividerMouse.pressX = cell.mapToItem(null, mouse.x, mouse.y).x
-            }
-            onPositionChanged: function (mouse) {
-                if (!pressed || cell.columnId === "")
-                    return
-                const x = cell.mapToItem(null, mouse.x, mouse.y).x
-                root.setColumnWidth(cell.columnId,
-                                    dividerMouse.pressWidth + (x - dividerMouse.pressX),
-                                    true)
-            }
-            onReleased: {
-                if (cell.columnId !== "" && root.columnOverrides[cell.columnId] !== undefined)
-                    root.setColumnWidth(cell.columnId,
-                                        root.columnOverrides[cell.columnId], false)
-            }
-            onCanceled: {
-                if (cell.columnId !== "" && root.columnOverrides[cell.columnId] !== undefined)
-                    root.setColumnWidth(cell.columnId,
-                                        root.columnOverrides[cell.columnId], false)
-            }
-            onDoubleClicked: {
-                if (cell.columnId !== "")
-                    root.autoFitColumn(cell.columnId)
-            }
-        }
-
-        Row {
-            anchors.left: cell.alignRight ? undefined : parent.left
-            anchors.right: cell.alignRight ? parent.right : undefined
-            anchors.leftMargin: cell.alignRight ? 0 : cell.labelInset
-            anchors.rightMargin: cell.alignRight ? cell.gutter : 0
-            anchors.verticalCenter: parent.verticalCenter
-            /// Right-aligned columns keep their label's right edge on the same
-            /// rule as the values below; the caret hangs to its left instead
-            /// of pushing the label off that rule.
-            layoutDirection: cell.alignRight ? Qt.RightToLeft : Qt.LeftToRight
-            spacing: 5
-
-            Text {
-                text: cell.label
-                color: cell.active ? Theme.ink
-                    : (headerMouse.containsMouse ? Theme.inkSecondary : Theme.inkTertiary)
-                font.pixelSize: Theme.typeCaption
-                font.weight: Font.Medium
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-            }
-
-            SortCaret {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: cell.active
-                ascending: ExplorerPrefs.sortOrder === "asc"
-                tint: Theme.ink
-            }
-        }
-
-        MouseArea {
-            id: headerMouse
-            /// The cell itself is the accessible button now — it is what takes
-            /// keyboard focus — so this surface is only its pointer half.
-            Accessible.ignored: true
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: cell.clicked()
-        }
-    }
-
     Rectangle {
         anchors.fill: parent
         color: root.contentColor
     }
 
-    Rectangle {
+    FileListHeader {
         id: columnHeader
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         height: root.headerHeight
         visible: root.listHeaderVisible
-        /// The head band is one tonal step below the rows: the labels are the
-        /// table's legend, and a band separates them from the first row without
-        /// a second rule.
-        color: Theme.surfaceContainerLow
+        tableWidth: root.tableWidth
+        dpr: root.dpr
+        hairline: root.hairline
+        totalRows: list.count
+        selectionCount: root.selectionCount
+        detailsLeft: root.detailsLeft
+        shownColumns: root.shownColumns
+        columnGutter: root.columnGutter
+        columnOverrides: root.columnOverrides
+        columnLabelFn: root.columnLabel
+        effectiveColumnWidthFn: root.effectiveColumnWidth
 
-        /// The column track shares the row cap, so a heading never floats
-        /// over blank background to the right of the rows it labels.
-        Item {
-            id: headerTrack
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: root.tableWidth
-
-            HoverHandler {
-                id: headerHover
-            }
-
-            readonly property int totalRows: list.count
-            readonly property bool allSelected: headerTrack.totalRows > 0
-                && root.selectionCount >= headerTrack.totalRows
-            readonly property bool someSelected: root.selectionCount > 0
-                && !headerTrack.allSelected
-
-            // Progressive-disclosure select-all checkbox: quiet until the
-            // pointer hovers the header, the box is focused, or a selection
-            // is active, so idle listings stay clean and uncluttered.
-            Rectangle {
-                id: headerSelectAll
-                x: 16
-                anchors.verticalCenter: parent.verticalCenter
-                width: 16
-                height: 16
-                radius: Theme.radiusXs
-                z: 4
-                visible: headerHover.hovered || headerSelectAll.activeFocus
-                    || root.selectionCount > 0 || selectAllMouse.containsMouse
-                opacity: headerTrack.allSelected || headerTrack.someSelected
-                    || selectAllMouse.containsMouse || headerSelectAll.activeFocus
-                    ? 1 : 0.72
-                color: (headerTrack.allSelected || headerTrack.someSelected)
-                    ? Theme.accent : "transparent"
-                border.width: headerSelectAll.activeFocus ? 2 : 1
-                border.color: (headerTrack.allSelected || headerTrack.someSelected
-                    || headerSelectAll.activeFocus)
-                    ? Theme.accent : Theme.outline
-
-                Behavior on color {
-                    enabled: Theme.motion
-                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                }
-
-                activeFocusOnTab: headerTrack.totalRows > 0 || activeFocus
-                Accessible.role: Accessible.CheckBox
-                Accessible.name: qsTr("全选")
-                Accessible.checkable: true
-                Accessible.checked: headerTrack.allSelected
-                Accessible.onPressAction: {
-                    if (headerTrack.allSelected)
-                        root.clearSelection()
-                    else
-                        root.selectAll()
-                }
-                Keys.onSpacePressed: {
-                    if (headerTrack.allSelected)
-                        root.clearSelection()
-                    else
-                        root.selectAll()
-                }
-                Keys.onReturnPressed: {
-                    if (headerTrack.allSelected)
-                        root.clearSelection()
-                    else
-                        root.selectAll()
-                }
-
-                Glyph {
-                    anchors.centerIn: parent
-                    width: 10
-                    height: 10
-                    visible: headerTrack.allSelected || headerTrack.someSelected
-                    kind: headerTrack.allSelected ? "check" : "minus"
-                    dpr: root.dpr
-                    tint: Theme.inkOnAccent
-                }
-
-                ToolTip {
-                    text: headerTrack.allSelected ? qsTr("取消全选") : qsTr("全选 (Ctrl+A)")
-                }
-
-                MouseArea {
-                    id: selectAllMouse
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (headerTrack.allSelected)
-                            root.clearSelection()
-                        else
-                            root.selectAll()
-                    }
-                }
-            }
-
-            SortHeader {
-                id: nameHeader
-                anchors.left: parent.left
-                anchors.leftMargin: 16
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: Math.max(0, detailsHeader.x - 8 - x)
-                label: qsTr("名称")
-                labelInset: 26
-                sortKey: "name"
-                onClicked: root.applySort("name")
-            }
-
-            /// The details columns are one right-anchored row, so their
-            /// order, widths and visibility come from the directory's layout
-            /// instead of four anchor rules that have to be edited together.
-            Row {
-                id: detailsHeader
-                x: root.detailsLeft
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                spacing: 0
-
-                Repeater {
-                    model: root.shownColumns
-
-                    SortHeader {
-                        required property string modelData
-                        width: root.effectiveColumnWidth(modelData)
-                        height: detailsHeader.height
-                        label: root.columnLabel(modelData)
-                        sortKey: modelData
-                        alignRight: modelData !== "type"
-                        gutter: root.columnGutter
-                        columnId: modelData
-                        onClicked: root.applySort(modelData)
-                    }
-                }
-            }
+        onSelectAllRequested: root.selectAll()
+        onClearSelectionRequested: root.clearSelection()
+        onSortRequested: function (key) { root.applySort(key) }
+        onColumnWidthChanged: function (id, width, live) {
+            root.setColumnWidth(id, width, live)
         }
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: Theme.ruleWidth(root.dpr)
-            color: root.hairline
-        }
+        onAutoFitColumnRequested: function (id) { root.autoFitColumn(id) }
     }
 
     Item {
@@ -3793,114 +3467,20 @@ Item {
                     && list.currentItem !== null
                 visible: active
 
-                sourceComponent: Item {
-                    id: renameBox
+                sourceComponent: FileListInlineRename {
                     anchors.fill: parent
+                    renamePath: root.renamePath
+                    renameOriginalName: root.renameOriginalName
+                    renameExtension: root.renameExtension
+                    renameIsDir: root.renameIsDir
+                    renameError: root.renameError
 
-                    /// The selection the field opens with: the stem only, so
-                    /// typing replaces the name but keeps `.qml`/`.rs`/`.png`.
-                    function openField(): void {
-                        if (root.renamePath === "")
-                            return
-                        const fileName = root.renameOriginalName
-                        renameInput.text = fileName
-                        root.renameDraft = fileName
-                        root.checkRename(fileName)
-                        const shown = ExplorerPrefs.showExtensions
-                            && root.renameExtension !== "" && !root.renameIsDir
-                        const stemLength = shown
-                            ? fileName.length - root.renameExtension.length - 1
-                            : fileName.length
-                        renameInput.forceActiveFocus()
-                        renameInput.select(0, Math.max(1, stemLength))
+                    onDraftEdited: function (text) {
+                        root.renameDraft = text
+                        root.checkRename(text)
                     }
-
-                    Component.onCompleted: Qt.callLater(renameBox.openField)
-
-                    Connections {
-                        target: root
-                        function onRenamePathChanged() {
-                            if (root.renamePath !== "")
-                                Qt.callLater(renameBox.openField)
-                        }
-                    }
-
-                    Rectangle {
-                        id: renameWell
-                        x: 0
-                        /// The conflict hint sits to the right of the field, so
-                        /// the field yields it the same room a warning suffix
-                        /// would take. Otherwise the z:4 well paints over the
-                        /// text and the red border is all the user sees.
-                        width: Math.max(0, parent.width
-                            - (renameErrorText.visible ? renameErrorText.width + 8 : 0))
-                        height: Theme.controlSm
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Theme.radiusSm
-                        color: Theme.field
-                        border.width: 2
-                        border.color: root.renameError !== "" ? Theme.danger : Theme.accent
-
-                        TextInput {
-                            id: renameInput
-
-                            anchors.fill: parent
-                            anchors.leftMargin: 5
-                            anchors.rightMargin: 5
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: Theme.ink
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.family: Theme.uiFamily
-                            font.pixelSize: Theme.typeBody
-                            selectByMouse: true
-                            clip: true
-                            text: ""
-
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("重命名 %1").arg(root.renameOriginalName)
-
-                            onTextEdited: {
-                                root.renameDraft = text
-                                root.checkRename(text)
-                            }
-                            onAccepted: root.commitRename()
-                            /// A click outside the field confirms what is typed,
-                            /// the way a file manager's rename always has; Escape
-                            /// is the one gesture that discards it.
-                            onActiveFocusChanged: {
-                                if (!activeFocus && root.renamePath !== "")
-                                    root.commitRename()
-                            }
-
-                            Keys.onEscapePressed: root.cancelRename()
-                            Keys.onReturnPressed: root.commitRename()
-                            Keys.onEnterPressed: root.commitRename()
-                        }
-                    }
-
-                    /// §10.4: the conflict is reported before Enter, in the row's
-                    /// own trailing gap. It replaces the warning suffix, which the
-                    /// rename is about to change anyway.
-                    Text {
-                        id: renameErrorText
-                        visible: root.renameError !== ""
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.renameError
-                        color: Theme.danger
-                        font.pixelSize: Theme.typeMicro
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        /// Never take more than the trailing half of the name cell:
-                        /// the field the user is typing in has to stay usable.
-                        width: Math.min(implicitWidth, Math.max(0, parent.width * 0.45))
-                        /// The hint is the explanation for the field's red border;
-                        /// it has to paint above that border rather than under it.
-                        z: 5
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                    }
+                    onCommitRequested: root.commitRename()
+                    onCancelRequested: root.cancelRename()
                 }
             }
         }

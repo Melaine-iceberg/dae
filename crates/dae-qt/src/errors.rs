@@ -198,6 +198,14 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("File is too large for quick edit (limit 2 MiB)")
     } else if code.starts_with("fs.edit_binary_file") {
         Some("Binary files cannot be edited as text")
+    } else if code.starts_with("config_bundle.invalid_manifest") {
+        Some("Invalid configuration bundle manifest")
+    } else if code.starts_with("config_bundle.unsupported_version") {
+        Some("Unsupported configuration bundle version")
+    } else if code.starts_with("config_bundle.unsafe_template_path") {
+        Some("Unsafe template path in configuration bundle")
+    } else if code.starts_with("config_bundle.template_too_large") {
+        Some("Template files in configuration bundle exceed the size limit")
     } else if code.starts_with("default_manager.set_failed") {
         Some("Could not set the default file manager")
     } else if code.starts_with("default_manager.status_failed") {

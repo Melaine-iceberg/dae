@@ -212,6 +212,14 @@ impl BulkRenameBridge {
     }
 
     #[qslot]
+    fn reload(&mut self) {
+        self.presets = load_presets();
+        self.presets_json =
+            serde_json::to_string(&self.presets).unwrap_or_else(|_| "[]".to_owned());
+        self.presets_json_changed();
+    }
+
+    #[qslot]
     fn delete_preset(&mut self, id: String) {
         let before = self.presets.len();
         self.presets.retain(|p| p.id != id);

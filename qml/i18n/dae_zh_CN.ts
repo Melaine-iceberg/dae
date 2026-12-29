@@ -5187,6 +5187,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>已更新 %1 个文件 · %2 处替换</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>配置包清单无效或已损坏</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>不支持的配置包版本</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>配置包中包含不安全的模板路径</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>配置包中的模板文件超出大小限制</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>未指定导出目标路径</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>未指定配置包文件</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8634,6 +8664,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>清除搜索</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>导出配置包</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>导入配置包</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>配置包</translation>
     </message>
 </context>
 <context>
@@ -12800,6 +12865,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>顺序排队</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>配置备份与迁移</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>导出配置包…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>导入配置包…</translation>
     </message>
 </context>
 <context>

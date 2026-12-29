@@ -10,12 +10,16 @@ Flickable {
     property bool defaultManagerCanUnset: false
     property string defaultManagerState: ""
     property color defaultManagerStateColor: Theme.inkSecondary
+    property string configBundleStatus: ""
+    property bool configBundleFailed: false
     property var backendErrorFn: null
     property var localizeDetailFn: null
     property var hasToolbarExtraFn: null
     property var toggleToolbarExtraFn: null
 
     signal resetMenuRequested(var rowItem, var sourceItem, real localX, real localY)
+    signal exportConfigBundleRequested()
+    signal importConfigBundleRequested()
 
 
     contentWidth: width
@@ -419,6 +423,49 @@ Flickable {
                                                 "search,trash,view,more")
                         ExplorerPrefs.setString("toolbarExtras", "")
                     }
+                }
+            }
+        }
+
+
+        SettingsSectionHeader {
+            text: qsTr("配置备份与迁移")
+        }
+
+        SettingsCard {
+            SettingsBlock {
+                Text {
+                    width: Math.min(parent.width, 620)
+                    text: qsTr("打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。")
+                    color: Theme.inkOnSurfaceVariant
+                    font.pixelSize: Theme.typeCaption
+                    wrapMode: Text.WordWrap
+                }
+
+                Row {
+                    spacing: 8
+
+                    M3Button {
+                        variant: "tonal"
+                        size: "lg"
+                        label: qsTr("导出配置包…")
+                        onClicked: generalPage.exportConfigBundleRequested()
+                    }
+                    M3Button {
+                        variant: "tonal"
+                        size: "lg"
+                        label: qsTr("导入配置包…")
+                        onClicked: generalPage.importConfigBundleRequested()
+                    }
+                }
+
+                Text {
+                    width: Math.min(parent.width, 620)
+                    visible: text !== ""
+                    text: generalPage.configBundleStatus
+                    color: generalPage.configBundleFailed ? Theme.danger : Theme.inkOnSurfaceVariant
+                    font.pixelSize: Theme.typeCaption
+                    wrapMode: Text.WordWrap
                 }
             }
         }

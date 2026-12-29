@@ -557,22 +557,71 @@ Window {
     }
 
     readonly property var config: configLoader.item
-    readonly property bool modalOpen: menu.shown || namePrompt.shown
-        || commandPalette.shown
-        || passwordDialog.shown || confirmDialog.shown
-        || connectDialog.shown || cloudDialog.shown || openWithDialog.shown
-        || updateDialog.shown || transferConflict.shown || transferQueue.shown
-        || statusCenter.shown || gitPanel.shown || quickPreview.open
-        || propertiesDialog.shown || bulkRenameDialog.shown || moveToDialog.shown
-        || filePickerLayer.shown
-        || locksmithDialog.shown || duplicateFinderDialog.shown || checksumDialog.shown
-        || spaceAnalyzerDialog.shown || workspaceManagerDialog.shown
-        || diffViewerDialog.shown || touchDialog.shown || createLinkDialog.shown
-        || imageToolsDialog.shown || splitCombineDialog.shown || compressDialog.shown
+    readonly property bool modalOpen: dialogs.anyShown || menu.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown
         || tagsMenu.shown || searchHistoryMenu.shown || searchTypeMenu.shown
+
+    function extraToolbarRepeater() {
+        return pathBar.extraToolbarRepeater
+    }
+
+    function clearConfirmState(): void {
+        root.confirmMode = ""
+        root.confirmTrashIds = []
+    }
+
+    function clearCloudPending(): void {
+        root.cloudPending = false
+    }
+
+    function reloadActiveTab(): void {
+        if (root.activeTab !== null)
+            root.activeTab.listing.reload()
+    }
+
+    function reloadVisiblePanes(): void {
+        if (root.activeTab !== null && root.activeTab.listing !== null)
+            root.activeTab.listing.reload()
+        if (root.splitTab !== null && root.splitTab.listing !== null)
+            root.splitTab.listing.reload()
+    }
+
+    function reloadAfterSpaceRemoval(): void {
+        if (root.activeTab !== null && root.activeTab.listing !== null && root.folderActive)
+            root.activeTab.listing.reload()
+        if (root.splitTab !== null && root.splitTab.listing !== null && root.splitActive)
+            root.splitTab.listing.reload()
+        trashModel.refresh()
+    }
+
+    function openSelectedProperties(): void {
+        const list = root.splitActive && root.splitFocused && root.splitList !== null
+            ? root.splitList : fileList
+        const path = list.currentPath()
+        if (path !== "")
+            root.openProperties(path)
+    }
+
+    function dismissTopMenu(): void {
+        if (menu.shown)
+            menu.close()
+        else if (displayMenu.shown)
+            displayMenu.close()
+        else if (filterMenu.shown)
+            filterMenu.close()
+        else if (moreMenu.shown)
+            moreMenu.close()
+        else if (newMenu.shown)
+            newMenu.close()
+        else if (tagsMenu.shown)
+            tagsMenu.close()
+        else if (searchHistoryMenu.shown)
+            searchHistoryMenu.close()
+        else if (searchTypeMenu.shown)
+            searchTypeMenu.close()
+    }
 
     Timer {
         id: searchTimer
@@ -813,8 +862,8 @@ Window {
             if (tab.listing.finished && tab.listing.status === ""
                     && root.archivePendingTab === tab
                     && root.archiveMode === "browse"
-                    && passwordDialog.shown) {
-                passwordDialog.close()
+                    && dialogs.passwordDialogShown) {
+                dialogs.closePassword()
                 root.resetArchiveState()
                 root.modalClosed()
             }
@@ -1010,7 +1059,7 @@ Window {
     function servePortalRequest(): void {
         if (!root.activationReady || ShellState.activationTarget() !== root)
             return
-        if (root.portalPickerId !== "" || filePickerLayer.shown)
+        if (root.portalPickerId !== "" || dialogs.filePickerShown)
             return
         const raw = FileChooser.takeRequest()
         if (!raw)
@@ -1036,7 +1085,7 @@ Window {
             root.raise()
             root.requestActivate()
         }
-        filePickerLayer.pick({
+        dialogs.pick({
             title: String(request.title || ""),
             mode: mode,
             multiple: request.multiple === true,
@@ -1940,9 +1989,9 @@ Window {
             return
         root.confirmMode = "purge"
         root.confirmTrashIds = ids.slice(0)
-        confirmDialog.open(qsTr("永久删除这些项目？"),
-                           ids.length + qsTr(" 个项目将被永久删除，无法恢复。"),
-                           qsTr("永久删除"), true)
+        dialogs.openConfirm(qsTr("永久删除这些项目？"),
+                            ids.length + qsTr(" 个项目将被永久删除，无法恢复。"),
+                            qsTr("永久删除"), true)
     }
 
     /// A network entry has no path through the local recycle bin, so Delete
@@ -1952,9 +2001,9 @@ Window {
             return
         root.confirmMode = "remoteDelete"
         root.confirmTrashIds = paths.slice(0)
-        confirmDialog.open(qsTr("永久删除这些项目？"),
-                           paths.length + qsTr(" 个远程项目无法移入回收站，将被永久删除。"),
-                           qsTr("永久删除"), true)
+        dialogs.openConfirm(qsTr("永久删除这些项目？"),
+                            paths.length + qsTr(" 个远程项目无法移入回收站，将被永久删除。"),
+                            qsTr("永久删除"), true)
     }
 
     function requestTrash(paths: list<string>): void {
@@ -1967,9 +2016,9 @@ Window {
         if (ExplorerPrefs.confirmTrash) {
             root.confirmMode = "trash"
             root.confirmTrashIds = paths.slice(0)
-            confirmDialog.open(qsTr("移到回收站？"),
-                               qsTr("确定要将选中的 %n 个项目移到回收站吗？", "", paths.length),
-                               qsTr("移到回收站"), false)
+            dialogs.openConfirm(qsTr("移到回收站？"),
+                                qsTr("确定要将选中的 %n 个项目移到回收站吗？", "", paths.length),
+                                qsTr("移到回收站"), false)
             return
         }
         Workspace.trashEntries(paths)
@@ -1984,9 +2033,9 @@ Window {
         if (ExplorerPrefs.confirmDelete) {
             root.confirmMode = "permanentDelete"
             root.confirmTrashIds = paths.slice(0)
-            confirmDialog.open(qsTr("永久删除这些项目？"),
-                               paths.length + qsTr(" 个项目将被永久删除，无法恢复。"),
-                               qsTr("永久删除"), true)
+            dialogs.openConfirm(qsTr("永久删除这些项目？"),
+                                paths.length + qsTr(" 个项目将被永久删除，无法恢复。"),
+                                qsTr("永久删除"), true)
             return
         }
         Workspace.deleteEntries(paths)
@@ -1997,9 +2046,9 @@ Window {
             return
         root.confirmMode = "empty"
         root.confirmTrashIds = []
-        confirmDialog.open(qsTr("清空回收站？"),
-                           qsTr("回收站中的 ") + trashModel.count + qsTr(" 个项目将被永久删除，无法恢复。"),
-                           qsTr("清空回收站"), true)
+        dialogs.openConfirm(qsTr("清空回收站？"),
+                            qsTr("回收站中的 ") + trashModel.count + qsTr(" 个项目将被永久删除，无法恢复。"),
+                            qsTr("清空回收站"), true)
     }
 
     function acceptConfirm(): void {
@@ -2364,7 +2413,7 @@ Window {
             return
         root.promptMode = "saveSearch"
         const suggestion = query.length > 40 ? query.substring(0, 40) : query
-        namePrompt.open(qsTr("保存搜索"), suggestion, qsTr("名称"))
+        dialogs.openNamePrompt(qsTr("保存搜索"), suggestion, qsTr("名称"))
     }
 
     /// Re-runs a stored search. The mode, scope, type and the listing's own
@@ -2592,19 +2641,19 @@ Window {
     function openConnectDialog() {
         if (root.modalOpen)
             return
-        connectDialog.open()
+        dialogs.openConnect()
     }
 
     function openCloudDialog() {
         if (root.modalOpen)
             return
-        cloudDialog.open()
+        dialogs.openCloud()
     }
 
     function startConnectionTest(protocol, host, port, username, password,
                                  identityFile, region, bucket, useTls, pathStyle,
                                  previousId, keepExistingPassword) {
-        connectDialog.setTesting(true)
+        dialogs.setConnectTesting(true)
         Workspace.testConnection(
             protocol, host, port, username, password,
             identityFile || "", region || "", bucket || "",
@@ -2615,7 +2664,7 @@ Window {
     function startConnectionSave(protocol, host, port, username, password, remember,
                                  identityFile, region, bucket, useTls, pathStyle,
                                  previousId, keepExistingPassword) {
-        connectDialog.setSaving(true)
+        dialogs.setConnectSaving(true)
         Workspace.saveConnection(
             protocol, host, port, username, password, remember,
             identityFile || "", region || "", bucket || "",
@@ -2625,13 +2674,13 @@ Window {
 
     function browseRcloneConfig(): void {
         if (Qt.platform.os === "linux") {
-            filePickerLayer.pick({
+            dialogs.pick({
                 mode: "open",
                 title: qsTr("选择 rclone.conf 配置文件"),
                 startDir: Workspace.homePath(),
                 onAccepted: function (paths) {
                     if (paths && paths.length > 0)
-                        connectDialog.loadRcloneRemotes(String(paths[0]))
+                        dialogs.loadConnectRcloneRemotes(String(paths[0]))
                 }
             })
         } else {
@@ -2647,21 +2696,21 @@ Window {
             return
         try {
             const details = JSON.parse(raw)
-            connectDialog.openEdit(details)
+            dialogs.openConnectEdit(details)
         } catch (error) {
         }
     }
 
     function browseSshIdentityFile(currentPath: string): void {
         if (Qt.platform.os === "linux") {
-            filePickerLayer.pick({
+            dialogs.pick({
                 mode: "open",
                 title: qsTr("选择 SSH 私钥文件"),
                 startFolder: currentPath !== "" ? root.parentOf(currentPath) : "~/.ssh",
                 showHidden: true
             }, function (path) {
                 if (path !== "")
-                    connectDialog.setIdentityFile(path)
+                    dialogs.setConnectIdentityFile(path)
             })
             return
         }
@@ -2670,7 +2719,7 @@ Window {
 
     function startCloudAuthorize(provider, clientId, clientSecret) {
         root.cloudPending = true
-        cloudDialog.setAuthorizing(true)
+        dialogs.setCloudAuthorizing(true)
         Workspace.authorizeCloudAccount(provider, clientId, clientSecret)
     }
 
@@ -2856,7 +2905,7 @@ Window {
         try {
             const pair = JSON.parse(raw)
             if (pair && pair.leftPath && pair.rightPath) {
-                diffViewerDialog.open(pair.leftPath, pair.rightPath)
+                dialogs.openDiff(pair.leftPath, pair.rightPath)
                 return true
             }
         } catch (err) {
@@ -2867,7 +2916,7 @@ Window {
     function openCompareFiles(paths): void {
         const list = (paths && paths.length > 0) ? paths : root.currentSelection()
         if (list.length === 2) {
-            diffViewerDialog.open(list[0], list[1])
+            dialogs.openDiff(list[0], list[1])
             return
         }
         if (list.length === 1 && CompareBridge.active) {
@@ -2918,7 +2967,7 @@ Window {
     /// that ship a system file manager.
     function chooseTemplatesFolder(): void {
         if (Qt.platform.os === "linux") {
-            filePickerLayer.pick({
+            dialogs.pick({
                 title: qsTr("选择模板文件夹"),
                 mode: "folder"
             }, function (path) {
@@ -2940,7 +2989,7 @@ Window {
             root.archiveTarget = ""
             root.archiveDestination = destination
             root.archiveFormat = format
-            passwordDialog.open("compress", "", "")
+            dialogs.openPassword("compress", "", "")
             return
         }
         Workspace.compressEntries(paths, destination, format, "")
@@ -2963,7 +3012,7 @@ Window {
         root.archiveMode = "extract"
         root.archiveTarget = path
         root.archiveDestination = ""
-        moveToDialog.openExtract(root.contextDirectory(), path)
+        dialogs.openMoveToExtract(root.contextDirectory(), path)
     }
 
     function requestArchivePassword(target, message) {
@@ -2971,11 +3020,11 @@ Window {
         root.archiveTarget = target
         root.archiveDestination = ""
         root.archivePendingTab = null
-        if (passwordDialog.shown) {
-            passwordDialog.showError(message)
+        if (dialogs.passwordDialogShown) {
+            dialogs.showPasswordError(message)
             return
         }
-        passwordDialog.open("extract", root.displayNameOfPath(target), "")
+        dialogs.openPassword("extract", root.displayNameOfPath(target), "")
     }
 
     function requestArchiveBrowsePassword(target, message, tab) {
@@ -2983,11 +3032,11 @@ Window {
         root.archiveTarget = target
         root.archiveDestination = ""
         root.archivePendingTab = tab
-        if (passwordDialog.shown) {
-            passwordDialog.showError(message)
+        if (dialogs.passwordDialogShown) {
+            dialogs.showPasswordError(message)
             return
         }
-        passwordDialog.open("browse", root.displayNameOfPath(target), message)
+        dialogs.openPassword("browse", root.displayNameOfPath(target), message)
     }
 
     function acceptArchivePassword(password) {
@@ -3044,10 +3093,10 @@ Window {
         root.promptPath = root.contextTab !== null
             ? root.contextTab.listing.path : root.activePath
         if (folder) {
-            namePrompt.open(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
+            dialogs.openNamePrompt(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
             return
         }
-        namePrompt.openWithOptions(
+        dialogs.openNamePromptWithOptions(
             qsTr("新建文件"),
             qsTr("新建文件.txt"),
             "",
@@ -3061,10 +3110,10 @@ Window {
         root.promptMode = folder ? "folder" : "file"
         root.promptPath = path
         if (folder) {
-            namePrompt.open(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
+            dialogs.openNamePrompt(qsTr("新建文件夹"), qsTr("新建文件夹"), "")
             return
         }
-        namePrompt.openWithOptions(
+        dialogs.openNamePromptWithOptions(
             qsTr("新建文件"),
             qsTr("新建文件.txt"),
             "",
@@ -3111,7 +3160,7 @@ Window {
         root.promptMode = "builtinTemplate"
         root.promptPath = directory
         root.promptTemplate = builtinId
-        namePrompt.openWithOptions(
+        dialogs.openNamePromptWithOptions(
             qsTr("从模板新建"),
             suggested,
             qsTr("模板：%1").arg(label),
@@ -3136,7 +3185,7 @@ Window {
         root.promptMode = "template"
         root.promptPath = directory
         root.promptTemplate = templatePath
-        namePrompt.open(qsTr("从模板新建"), name, qsTr("模板：%1").arg(name))
+        dialogs.openNamePrompt(qsTr("从模板新建"), name, qsTr("模板：%1").arg(name))
     }
 
     function promptRename(path, name) {
@@ -3144,7 +3193,7 @@ Window {
             return
         root.promptMode = "rename"
         root.promptPath = path
-        namePrompt.open(qsTr("重命名"), name, "")
+        dialogs.openNamePrompt(qsTr("重命名"), name, "")
     }
 
     /// The mount a path lives on, spelled the way a user would say it:
@@ -3180,7 +3229,7 @@ Window {
             return
         root.promptMode = "selectPattern"
         root.promptPath = ""
-        namePrompt.openWithOptions(
+        dialogs.openNamePromptWithOptions(
             qsTr("按通配符选中"),
             "",
             qsTr("例如 *.png; *.jpg 或 report*"),
@@ -3440,168 +3489,31 @@ Window {
         } else if (id === "touch-entries") {
             const sel = root.shortcutSelection()
             if (sel.length > 0 && !root.remoteLocation)
-                touchDialog.open(sel, root.selectionHasDirectory())
+                dialogs.openTouch(sel, root.selectionHasDirectory())
         } else if (id === "create-link") {
             const sel = root.shortcutSelection()
-            createLinkDialog.open(sel.length === 1 ? sel[0] : "", root.activePath)
+            dialogs.openCreateLink(sel.length === 1 ? sel[0] : "", root.activePath)
         } else if (id === "compress-advanced") {
             const sel = root.shortcutSelection()
             if (sel.length > 0 && !root.remoteLocation)
-                compressDialog.open(sel, root.activePath, sel.length === 1 && !root.selectionHasDirectory())
+                dialogs.openCompress(sel, root.activePath, sel.length === 1 && !root.selectionHasDirectory())
         } else if (id === "image-tools") {
             const sel = root.shortcutSelection()
             if (root.selectionAllImages(sel))
-                imageToolsDialog.open(sel)
+                dialogs.openImageTools(sel)
             else
                 toast.show(qsTr("请先选择本地图片文件"), false)
         } else if (id === "split-file") {
             const sel = root.shortcutSelection()
             if (sel.length === 1 && !root.remoteLocation && !root.selectionHasDirectory())
-                splitCombineDialog.openSplit(sel[0], root.activePath)
+                dialogs.openSplit(sel[0], root.activePath)
         }
     }
 
-
-    /// §A3: while the search field is open — or the window is too narrow for
-    /// them (§B1) — the trailing extras are folded in here, so the field can
-    /// take the room they used. The rows are read from the live delegates: an
-    /// action that is hidden or cannot run right now would be a row that does
-    /// nothing. `hidden` is left out because this menu already carries its
-    /// toggle.
-    function foldedExtraItems() {
-        if (!root.searchOpen && !root.narrowWindow)
-            return []
-        const items = []
-        for (let index = 0; index < pathBar.extraToolbarRepeater.count; index += 1) {
-            const loader = pathBar.extraToolbarRepeater.itemAt(index)
-            if (loader === null || loader.modelData === "hidden")
-                continue
-            // qmllint disable missing-property
-            const item = loader.item
-            if (item === null || !item.present)
-                continue
-            items.push({ id: "extra:" + loader.modelData,
-                         glyph: item.glyph,
-                         label: item.tip,
-                         checked: item.active,
-                         enabled: item.available })
-            // qmllint enable missing-property
-        }
-        return items
-    }
-
-    /// The nav bar's overflow menu: the actions that used to sit as text in the
-    /// status strip, plus the visibility toggles the hamburger used to own and
-    /// the sort keys that kept the view menu too tall.
-    function moreMenuItems() {
-        const items = [
-            { id: "toggleHidden",
-              glyph: "eye",
-              label: qsTr("显示隐藏文件"),
-              checked: ExplorerPrefs.showHiddenFiles,
-              shortcut: root.shortcutDisplay("explorer.toggleHidden") },
-            { id: "filters", glyph: "filter", label: qsTr("筛选…") },
-            { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
-              enabled: root.folderActive && !root.remoteLocation,
-              shortcut: root.shortcutDisplay("explorer.findDuplicates") },
-            { id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…"),
-              enabled: root.folderActive && !root.remoteLocation,
-              shortcut: root.shortcutDisplay("explorer.analyzeSpace") },
-            { separator: true },
-            { id: "toggleTreeInList", glyph: "branch", label: qsTr("列表树形折叠展开"),
-              checked: ExplorerPrefs.treeInList,
-              enabled: root.folderActive && ExplorerPrefs.viewMode === "list" && !root.searchActive,
-              shortcut: root.shortcutDisplay("explorer.toggleTreeInList") },
-            { id: "toggleSyncBrowsing", glyph: "link", label: qsTr("双栏同步浏览"),
-              checked: ExplorerPrefs.syncBrowsing,
-              enabled: root.splitActive,
-              shortcut: root.shortcutDisplay("explorer.toggleSyncBrowsing") },
-            { id: "compareDirectories", glyph: "split", label: qsTr("对比左右目录"),
-              checked: CompareBridge.active,
-              enabled: root.splitActive,
-              shortcut: root.shortcutDisplay("explorer.compareDirectories") },
-            { id: "manageWorkspaces", glyph: "window", label: qsTr("命名工作区…"),
-              shortcut: root.shortcutDisplay("explorer.manageWorkspaces") },
-            { separator: true },
-            { id: "settings", glyph: "gear", label: qsTr("设置"),
-              shortcut: root.shortcutDisplay("app.openSettings") }
-        ]
-        if (Updater.supported)
-            items.push({ id: "checkUpdates", glyph: "downloads",
-                         label: Updater.available ? qsTr("更新可用") : qsTr("检查更新") })
-        else if (Updater.packaged)
-            // A packaged install cannot replace itself, but hiding the entry
-            // leaves the user with no way to learn that. The dialog it opens
-            // says where updates come from instead.
-            items.push({ id: "checkUpdates", glyph: "downloads",
-                         label: qsTr("由安装包更新") })
-        const folded = root.foldedExtraItems()
-        if (folded.length > 0) {
-            items.unshift({ separator: true })
-            for (let index = folded.length - 1; index >= 0; index -= 1)
-                items.unshift(folded[index])
-        }
-        return items
-    }
-
-    function sortMenuItems() {
-        function key(id, label) {
-            return { id: "sort:" + id, label: label,
-                     checked: ExplorerPrefs.sortKey === id }
-        }
-        function order(id, label) {
-            return { id: "order:" + id, label: label,
-                     checked: ExplorerPrefs.sortOrder === id }
-        }
-        return [
-            key("name", qsTr("名称")),
-            key("size", qsTr("大小")),
-            key("modified", qsTr("修改时间")),
-            key("created", qsTr("创建时间")),
-            key("type", qsTr("类型")),
-            key("path", qsTr("路径")),
-            key("tag", qsTr("标签")),
-            { separator: true },
-            order("asc", qsTr("升序")),
-            order("desc", qsTr("降序")),
-            { separator: true },
-            { id: "folderOrder:foldersFirst", label: qsTr("文件夹优先"),
-              checked: ExplorerPrefs.folderOrder === "foldersFirst" },
-            { id: "folderOrder:filesFirst", label: qsTr("文件优先"),
-              checked: ExplorerPrefs.folderOrder === "filesFirst" },
-            { id: "folderOrder:mixed", label: qsTr("混合排列"),
-              checked: ExplorerPrefs.folderOrder === "mixed" }
-        ]
-    }
-
-    /// The grouping submenu: one key at a time, and the two date keys carry a
-    /// precision. `group:` with nothing after it turns grouping off.
-    function groupMenuItems() {
-        function key(id, label) {
-            return { id: "group:" + id, label: label,
-                     checked: ExplorerPrefs.groupKey === id }
-        }
-        function date(id, label) {
-            return { id: "groupDate:" + id, label: label,
-                     checked: ExplorerPrefs.groupDate === id }
-        }
-        const items = [
-            key("", qsTr("不分组")),
-            key("name", qsTr("按名称")),
-            key("modified", qsTr("按修改时间")),
-            key("created", qsTr("按创建时间")),
-            key("size", qsTr("按大小")),
-            key("type", qsTr("按类型")),
-            key("tag", qsTr("按标签"))
-        ]
-        if (ExplorerPrefs.groupKey === "modified" || ExplorerPrefs.groupKey === "created") {
-            items.push({ separator: true })
-            items.push(date("year", qsTr("按年")))
-            items.push(date("month", qsTr("按月")))
-            items.push(date("day", qsTr("按日")))
-        }
-        return items
-    }
+    function foldedExtraItems() { return menuBuilder.foldedExtraItems() }
+    function moreMenuItems() { return menuBuilder.moreMenuItems() }
+    function sortMenuItems() { return menuBuilder.sortMenuItems() }
+    function groupMenuItems() { return menuBuilder.groupMenuItems() }
 
     /// A folded row runs the live delegate rather than a second copy of the
     /// action, so the bar and the menu cannot drift apart.
@@ -3660,7 +3572,7 @@ Window {
         } else if (id === "settings") {
             root.openSettingsTab()
         } else if (id === "checkUpdates") {
-            updateDialog.open()
+            dialogs.openUpdate()
         }
     }
 
@@ -3739,644 +3651,13 @@ Window {
         menu.openAt(x, y, root.rowMenuItems(), root.rowQuickMenuItems())
     }
 
-    /// Whether the right-clicked row lives on a remote listing.
-    function rowMenuRemote() {
-        return root.contextTab !== null
-            ? (root.contextTab.listing.remote || root.isRemotePath(root.contextTab.listing.path))
-            : root.remoteLocation
-    }
-
-    function compressSubmenu() {
-        return [
-            { id: "compressZip", label: qsTr("ZIP 压缩包") },
-            { id: "compressZipEncrypted", label: qsTr("ZIP 压缩包（加密）") },
-            { id: "compressTarZst", label: qsTr("TAR.ZST 压缩包") },
-            { id: "compressTarXz", label: qsTr("TAR.XZ 压缩包") },
-            { id: "compressTarGz", label: qsTr("TAR.GZ 压缩包") },
-            { id: "compressTarBz2", label: qsTr("TAR.BZ2 压缩包") },
-            { id: "compress7z", label: qsTr("7Z 压缩包") },
-            { id: "compress7zEncrypted", label: qsTr("7Z 压缩包（加密）") },
-            { id: "compressTar", label: qsTr("TAR 归档") },
-            { separator: true },
-            { id: "compressAdvanced", glyph: "gear", label: qsTr("高级压缩选项…") }
-        ]
-    }
-
-    function imageToolsSubmenu() {
-        return [
-            { id: "imgRotateCw", label: qsTr("顺时针旋转 90°") },
-            { id: "imgRotateCcw", label: qsTr("逆时针旋转 90°") },
-            { id: "imgRotate180", label: qsTr("旋转 180°") },
-            { separator: true },
-            { id: "imgBatchConvert", label: qsTr("批量缩图与格式转换…") },
-            { id: "imgStripExif", label: qsTr("清除 EXIF 隐私信息") }
-        ]
-    }
-
-    function contextActionLabel(id, count) {
-        switch (id) {
-        case "installFontUser":
-            return count > 1
-                ? qsTr("安装字体（当前用户，%1 个）").arg(count)
-                : qsTr("安装字体（当前用户）")
-        case "installFontSystem":
-            return count > 1
-                ? qsTr("为所有用户安装字体（%1 个）").arg(count)
-                : qsTr("为所有用户安装字体")
-        case "mountImage":
-            return qsTr("挂载")
-        case "setWallpaper":
-            return qsTr("设为桌面背景")
-        case "installPackage":
-        case "installInf":
-            return qsTr("安装")
-        case "uninstallMsi":
-            return qsTr("卸载程序")
-        case "runAsAdmin":
-            return qsTr("以管理员身份运行")
-        case "runScript":
-            return qsTr("使用 PowerShell 运行")
-        case "mergeRegistry":
-            return qsTr("合并到注册表")
-        case "runApp":
-            return qsTr("运行")
-        case "makeExecutableAndRun":
-            return qsTr("允许作为程序运行")
-        case "runInTerminal":
-            return qsTr("在终端中运行")
-        case "openTargetLocation":
-            return qsTr("打开目标所在位置")
-        default:
-            return ""
-        }
-    }
-
-    function contextActionsForSelection(path, isDir) {
-        if (path === "" || root.rowMenuRemote())
-            return { primary: [], secondary: [] }
-        let entries = []
-        try {
-            entries = JSON.parse(Workspace.contextActionsFor(root.currentSelection(), path, isDir))
-        } catch (error) {
-            entries = []
-        }
-        const primary = []
-        const secondary = []
-        for (let index = 0; index < entries.length; index += 1) {
-            const entry = entries[index]
-            const label = root.contextActionLabel(entry.id, entry.count || 1)
-            if (label === "")
-                continue
-            const item = {
-                id: "context:" + entry.id,
-                glyph: entry.glyph || "exe",
-                label: label
-            }
-            if (entry.placement === "primary")
-                primary.push(item)
-            else
-                secondary.push(item)
-        }
-        return { primary: primary, secondary: secondary }
-    }
-
-    function selectionHasDirectory() {
-        if (root.contextIsDir)
-            return true
-        const list = root.contextList !== null ? root.contextList : fileList
-        const paths = root.currentSelection()
-        for (let index = 0; index < paths.length; index += 1) {
-            if (list !== null && typeof list.selectionIsDirectory === "function"
-                    && list.selectionIsDirectory(paths[index]))
-                return true
-        }
-        return false
-    }
-
-    /// Removes unavailable entries (`enabled === false`) and collapses leading,
-    /// trailing, or duplicate separators so the context menu stays compact.
-    function compactMenuItems(items) {
-        const result = []
-        for (let index = 0; index < items.length; index += 1) {
-            const entry = items[index]
-            if (entry === undefined || entry === null)
-                continue
-            if (entry.separator === true) {
-                if (result.length > 0 && result[result.length - 1].separator !== true)
-                    result.push(entry)
-                continue
-            }
-            if (entry.enabled === false && entry.keepDisabled !== true)
-                continue
-            result.push(entry)
-        }
-        while (result.length > 0 && result[result.length - 1].separator === true)
-            result.pop()
-        return result
-    }
-
-    /// The horizontal quick-action strip at the top of the row context menu:
-    /// cut / copy / (paste when targeting a folder with clipboard data) /
-    /// rename / (share for local files only) / delete. Unavailable actions are
-    /// omitted rather than greyed out.
-    function rowQuickMenuItems() {
-        const path = root.contextPath
-        if (path === "")
-            return []
-        const isDir = root.contextIsDir
-        const many = root.manySelection()
-        const remote = root.rowMenuRemote()
-        const ctxPath = root.contextTab !== null ? root.contextTab.listing.path : root.activePath
-        const isArchiveCtx = /^archive:/i.test(ctxPath)
-        const readOnlyCtx = (remote && !isArchiveCtx)
-            || (isArchiveCtx && !Workspace.isWritableArchive(ctxPath))
-            || (!remote && !isArchiveCtx && Workspace.isReadOnlyPath(path))
-        const hasClipboard = Workspace.clipboardMode !== ""
-            || (!remote && Workspace.clipboardPastable)
-        const canShare = !isDir && !remote && Workspace.shareSupported
-            && !root.selectionHasDirectory()
-        const items = []
-        if (!readOnlyCtx) {
-            items.push({ id: "cut", glyph: "cut", label: qsTr("剪切"),
-                         shortcut: root.shortcutDisplay("explorer.cut") })
-        }
-        items.push({ id: "copy", glyph: "copy", label: qsTr("复制"),
-                     shortcut: root.shortcutDisplay("explorer.copy") })
-        if (hasClipboard && isDir && !readOnlyCtx) {
-            items.push({
-                id: "paste",
-                glyph: "paste",
-                label: qsTr("粘贴"),
-                tooltip: qsTr("粘贴到此处"),
-                shortcut: root.shortcutDisplay("explorer.paste")
-            })
-        }
-        if (!readOnlyCtx) {
-            items.push({
-                id: many ? "bulkRename" : "rename",
-                glyph: "pencil",
-                label: many ? qsTr("批量重命名") : qsTr("重命名"),
-                shortcut: many ? "" : root.shortcutDisplay("explorer.rename")
-            })
-        }
-        if (canShare) {
-            items.push({
-                id: "share",
-                glyph: "external",
-                label: qsTr("共享")
-            })
-        }
-        if (!remote && !readOnlyCtx) {
-            items.push({
-                id: "trash",
-                glyph: "trash",
-                label: qsTr("删除"),
-                tooltip: qsTr("移到回收站"),
-                shortcut: root.shortcutDisplay("explorer.trash"),
-                danger: true
-            })
-        } else if (!readOnlyCtx || !isArchiveCtx) {
-            items.push({
-                id: "remoteDelete",
-                glyph: "trash",
-                label: qsTr("删除"),
-                tooltip: qsTr("永久删除"),
-                shortcut: root.shortcutDisplay("explorer.deletePermanent"),
-                danger: true
-            })
-        }
-        return items
-    }
-
-    /// The row menu's first page, with unavailable verbs omitted and high-
-    /// frequency file operations moved into `rowQuickMenuItems()`. Everything
-    /// rarer sits on page 2 behind "更多…", which stays last.
-    function rowMenuItems() {
-        const path = root.contextPath
-        const isDir = root.contextIsDir
-        const many = (root.contextList !== null
-            ? root.contextList.selectionCount : fileList.selectionCount) > 1
-        const hasPath = path !== ""
-        const remote = root.rowMenuRemote()
-        const browsableArchive = hasPath && !isDir && !remote && Workspace.isBrowsableArchive(path)
-        const canExtract = hasPath && !isDir && !remote && !many && root.isArchivePath(path)
-        const contextActions = root.contextActionsForSelection(path, isDir)
-        const customActions = root.partitionedCustomActions()
-        const shellGroups = root.partitionedShellCommands()
-        const topItems = contextActions.primary.concat(customActions.top)
-        const inlineItems = contextActions.secondary.concat(customActions.inline)
-        const items = []
-        for (let index = 0; index < topItems.length; index += 1)
-            items.push(topItems[index])
-        if (topItems.length > 0)
-            items.push({ separator: true })
-        items.push(
-            { id: "open", glyph: isDir ? "folder" : (browsableArchive ? "archive" : "external"),
-              label: isDir ? qsTr("打开")
-                  : (browsableArchive ? qsTr("打开压缩包") : qsTr("用默认应用打开")),
-              icon: isDir || browsableArchive || !hasPath || remote
-                  ? "" : Workspace.defaultOpenIcon(path),
-              enabled: hasPath && (!remote || isDir), shortcut: root.chord("Enter") },
-            { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开"),
-              enabled: hasPath && (isDir || browsableArchive) },
-            { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开"),
-              enabled: hasPath && (isDir || browsableArchive) }
-        )
-        if (canExtract) {
-            items.push(
-                { id: "extractHere", glyph: "extract", label: qsTr("解压到此处") },
-                { id: "extractTo", glyph: "folder", label: qsTr("解压到新文件夹…") }
-            )
-        }
-        // Folders have no "open with": like Explorer, only files offer it.
-        if (!isDir)
-            items.push(Qt.platform.os === "windows"
-                ? { id: "openWith", glyph: "exe", label: qsTr("打开方式"),
-                    enabled: hasPath && !remote, submenu: root.openWithSubmenu() }
-                : { id: "openWith", glyph: "exe", label: qsTr("选择打开方式…"),
-                    enabled: hasPath && !remote })
-        if (inlineItems.length > 0) {
-            items.push({ separator: true })
-            for (let index = 0; index < inlineItems.length; index += 1)
-                items.push(inlineItems[index])
-        }
-        items.push(
-            { separator: true },
-            { id: "addToShelf", glyph: "plus", label: qsTr("加入暂存篮"),
-              enabled: hasPath && !remote },
-            { id: "moveTo", glyph: "arrowRight", label: qsTr("移动到…"),
-              enabled: hasPath },
-            { separator: true },
-            { id: "tags", glyph: "star", label: qsTr("标签"),
-              enabled: hasPath, submenu: root.tagSubmenu() }
-        )
-        if (!canExtract) {
-            items.push({ id: "compress", glyph: "archive", label: qsTr("压缩为…"),
-                         enabled: hasPath && !remote, submenu: root.compressSubmenu() })
-        }
-        items.push(
-            { separator: true },
-            { id: "fileLocksmith", glyph: "exe", label: qsTr("查看占用进程"),
-              enabled: hasPath && !remote },
-            { id: "properties", glyph: "info", label: qsTr("属性"),
-              shortcut: root.shortcutDisplay("explorer.properties"),
-              enabled: hasPath && !many }
-        )
-        if (shellGroups.promoted.length > 0) {
-            items.push({ separator: true })
-            for (let index = 0; index < shellGroups.promoted.length; index += 1)
-                items.push(shellGroups.promoted[index])
-        }
-        if (shellGroups.submenu.length > 0)
-            items.push({ id: "shellCommands", glyph: "external",
-                         label: qsTr("应用扩展"), submenu: shellGroups.submenu })
-        items.push({ id: "moreMenu", glyph: "more", label: qsTr("更多…") })
-        return root.compactMenuItems(items)
-    }
-
-    /// The templates submenu, rebuilt every time the menu opens so a template
-    /// just dropped into the folder is already there. Rows carry the template
-    /// path in the id; the menu itself has no state once it is open.
-    function templateSubmenu() {
-        let templates = []
-        try {
-            templates = JSON.parse(Workspace.templatesJson())
-        } catch (error) {
-            templates = []
-        }
-
-        const entries = []
-        for (let index = 0; index < templates.length; index += 1) {
-            const template = templates[index]
-            entries.push({
-                id: "template:" + template.path,
-                glyph: template.isDir ? "folder" : "file",
-                label: template.name
-            })
-        }
-        let builtins = []
-        try {
-            builtins = JSON.parse(Workspace.builtinTemplatesJson())
-        } catch (error) {
-            builtins = []
-        }
-        const builtinEntries = []
-        for (let index = 0; index < builtins.length; index += 1) {
-            const item = builtins[index]
-            builtinEntries.push({
-                id: "builtinTemplate:" + item.id,
-                glyph: "file",
-                label: root.builtinTemplateLabel(item)
-            })
-        }
-        if (entries.length === 0) {
-            for (let index = 0; index < builtinEntries.length; index += 1)
-                entries.push(builtinEntries[index])
-        } else if (builtinEntries.length > 0) {
-            entries.push({ separator: true })
-            entries.push({
-                id: "builtinTemplatesMenu",
-                glyph: "file",
-                label: qsTr("内置起步模板"),
-                submenu: builtinEntries
-            })
-        }
-        entries.push({ separator: true })
-        entries.push({ id: "openTemplates", glyph: "folder", label: qsTr("打开模板文件夹") })
-        entries.push({ id: "chooseTemplates", glyph: "gear",
-                       label: qsTr("选择模板文件夹…") })
-        return entries
-    }
-
-    /// The tag rows, rebuilt from the singleton every time the menu opens so a
-    /// definition created a moment ago is already there. Clicking toggles the
-    /// tag on the whole selection.
-    function tagSubmenu() {
-        let tags = []
-        try {
-            tags = JSON.parse(TagStore.tagsJson)
-        } catch (error) {
-            tags = []
-        }
-        const entries = []
-        for (let index = 0; index < tags.length; index += 1)
-            entries.push({ id: "tag:" + tags[index].id, label: tags[index].name })
-        if (entries.length === 0)
-            entries.push({ id: "tag:none", label: qsTr("尚无标签"), enabled: false })
-        entries.push({ separator: true })
-        entries.push({ id: "tag:__clear", label: qsTr("清除标签") })
-        return entries
-    }
-
-    /// Partitions matching `[[actions]]` entries by `placement` (`top`, `inline`,
-    /// or default `submenu`) so page 1 and `更多…` share one source of truth.
-    function partitionedCustomActions() {
-        let entries = []
-        try {
-            entries = JSON.parse(Workspace.customActionsFor(root.currentSelection(),
-                                                           root.contextDirectory()))
-        } catch (error) {
-            entries = []
-        }
-        const top = []
-        const inline = []
-        const submenu = []
-        for (let index = 0; index < entries.length; index += 1) {
-            const entry = entries[index]
-            const glyph = (entry.glyph && entry.glyph !== "") ? entry.glyph : "exe"
-            const item = {
-                id: "customAction:" + entry.id,
-                glyph: glyph,
-                label: Localize.message(entry.name)
-            }
-            if (entry.placement === "top")
-                top.push(item)
-            else if (entry.placement === "inline")
-                inline.push(item)
-            else
-                submenu.push(item)
-        }
-        return { top: top, inline: inline, submenu: submenu }
-    }
-
-    /// The user's `[[actions]]` rows that remain in `更多… -> 自定义动作`.
-    /// Availability (platform, program on PATH, selection kind, categories,
-    /// extensions) is decided in Rust; the menu only paints what it gets.
-    function customActionSubmenu() {
-        return root.partitionedCustomActions().submenu
-    }
-
-    /// The row menu's second page. It swaps the panel's rows in place instead
-    /// of opening a flyout, so the submenus here — installed apps, archive
-    /// formats, spaces — stay one level deep, which is what the menu overlay
-    /// supports.
-    function rowMoreMenuItems() {
-        const path = root.contextPath
-        const isDir = root.contextIsDir
-        const hasPath = path !== ""
-        const remote = root.rowMenuRemote()
-        const hasClipboard = Workspace.clipboardMode !== ""
-            || (!remote && Workspace.clipboardPastable)
-        // Archiving streams remote sources into a local container, so the
-        // sources may be remote but the destination (here) may not.
-        const canExtract = hasPath && !isDir && !remote && !manySelection() && root.isArchivePath(path)
-        const items = [
-            { id: "menuBack", glyph: "chevronLeft", label: qsTr("返回") },
-            { separator: true },
-            { id: "reveal", glyph: "folder", label: qsTr("在资源管理器中显示"),
-              enabled: hasPath && !remote },
-            { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
-              enabled: hasPath && isDir && !remote },
-            { id: "preview", glyph: "eye",
-              label: root.inspectorShows(path) ? qsTr("隐藏预览") : qsTr("预览"),
-              enabled: hasPath && !manySelection(), shortcut: root.shortcutDisplay("explorer.preview") },
-            { id: "copyPath", glyph: "copy", label: qsTr("复制路径"), enabled: hasPath },
-            { id: "selectSameExtension", glyph: "file", label: qsTr("选中同扩展名"),
-              shortcut: root.shortcutDisplay("explorer.selectSameExtension"),
-              enabled: hasPath },
-            { id: "measureSize", glyph: "info", label: qsTr("计算大小"),
-              enabled: hasPath && !remote && root.selectionHasDirectory() },
-            { id: "compareHashes", glyph: "check", label: qsTr("比较 SHA-256"),
-              enabled: root.currentSelection().length === 2 && !remote
-                  && !root.selectionHasDirectory() },
-            { id: "compareFiles", glyph: "split", label: qsTr("对比文件 (Diff)"),
-              shortcut: root.shortcutDisplay("explorer.compareFiles"),
-              enabled: (root.currentSelection().length === 2 && !root.selectionHasDirectory())
-                  || (hasPath && !isDir && !manySelection() && CompareBridge.active
-                      && CompareBridge.counterpartPairJson(path) !== "") },
-            { id: "touchEntries", glyph: "clock", label: qsTr("修改时间戳 (Touch)…"),
-              enabled: hasPath && !remote },
-            { id: "createLink", glyph: "link", label: qsTr("创建链接…"),
-              enabled: hasPath && !isDir && !manySelection() ? !remote : (hasPath && !remote) },
-            { id: "generateChecksums", glyph: "check",
-              label: qsTr("生成校验清单 (.sha256 / .md5)…"),
-              enabled: hasPath && !remote },
-            { id: "verifyChecksum", glyph: "check",
-              label: qsTr("校验当前清单"),
-              enabled: hasPath && !isDir && !manySelection() && !remote
-                  && Workspace.isChecksumManifest(path) },
-            { id: "splitFile", glyph: "split", label: qsTr("分割大文件…"),
-              enabled: hasPath && !isDir && !manySelection() && !remote },
-            { id: "combineFile", glyph: "archive", label: qsTr("合并分卷文件…"),
-              enabled: hasPath && !isDir && !manySelection() && !remote
-                  && FileToolsBridge.isSplitPart(path) }
-        ]
-
-        if (!remote && root.selectionAllImages(root.currentSelection())) {
-            items.push({ id: "imageTools", glyph: "image", label: qsTr("图片工具"),
-                         submenu: root.imageToolsSubmenu() })
-        }
-
-        // 打开方式、压缩、移动到 and the applications' verbs are on the first
-        // page now (the §7.5 group order); what remains here is what a
-        // right-click should not carry.
-        const custom = root.customActionSubmenu()
-        if (custom.length > 0) {
-            items.push({ id: "customActions", glyph: "exe",
-                         label: qsTr("自定义动作"), submenu: custom })
-        }
-
-        items.push({ separator: true })
-        items.push({ id: "pasteShortcut", glyph: "paste", label: qsTr("粘贴快捷方式"),
-                     enabled: hasClipboard && isDir && !remote })
-        items.push({ id: "duplicate", glyph: "copy", label: qsTr("创建副本"), enabled: hasPath })
-        items.push({ id: "createShortcut", glyph: "link", label: qsTr("创建快捷方式"),
-                     enabled: hasPath && !remote })
-        if (canExtract) {
-            items.push({ id: "compress", glyph: "archive", label: qsTr("压缩为…"),
-                         submenu: root.compressSubmenu() })
-        }
-        items.push({ separator: true })
-        items.push({ id: "favorite", glyph: "star", label: qsTr("固定到侧边栏"),
-                     enabled: hasPath && isDir })
-        items.push({ separator: true })
-        items.push({ id: "delete", glyph: "trash", label: qsTr("永久删除"),
-                     shortcut: root.shortcutDisplay("explorer.deletePermanent"),
-                     enabled: hasPath, danger: true })
-        return root.compactMenuItems(items)
-    }
-
-    /// The row menu opens on the right-clicked selection; the second page can
-    /// be reached with a multi-selection too, so it asks the same question.
-    function manySelection() {
-        return (root.contextList !== null
-            ? root.contextList.selectionCount : fileList.selectionCount) > 1
-    }
-
-    /// Splits `shellCommands` into up to three type-specific commands promoted to
-    /// page 1 and the remaining commands kept under `应用扩展` (with headers
-    /// rebuilt from the unpromoted rows so no empty group header remains).
-    ///
-    /// A header carries the app's own icon — the first command in the group
-    /// that has one, which is always after the backend's app-logo fallback.
-    function partitionedShellCommands() {
-        const promoted = []
-        const promotedIndices = ({})
-        const groupIcons = ({})
-        for (let index = 0; index < shellCommands.count; index += 1) {
-            const name = shellCommands.groupAt(index)
-            if (name !== "" && groupIcons[name] === undefined) {
-                const groupIcon = shellCommands.iconAt(index)
-                if (groupIcon !== "")
-                    groupIcons[name] = groupIcon
-            }
-            if (promoted.length < 3
-                    && shellCommands.specificAt(index)
-                    && !shellCommands.disabledAt(index)) {
-                promotedIndices[index] = true
-                promoted.push(root.shellCommandEntry(index))
-            }
-        }
-        const submenu = []
-        let group = ""
-        for (let index = 0; index < shellCommands.count; index += 1) {
-            if (promotedIndices[index] || shellCommands.disabledAt(index))
-                continue
-            const next = shellCommands.groupAt(index)
-            if (next !== group) {
-                group = next
-                if (group !== "")
-                    submenu.push({ header: true, label: group, icon: groupIcons[group] || "" })
-            }
-            root.appendShellCommand(submenu, index)
-        }
-        return { promoted: promoted, submenu: submenu }
-    }
-
-    /// One installed app's command as a menu entry. The provider's own flyout,
-    /// when it has one, becomes the entry's `submenu`.
-    function shellCommandEntry(index) {
-        const icon = shellCommands.iconAt(index)
-        const entry = {
-            id: "shell:" + shellCommands.idAt(index),
-            label: shellCommands.labelAt(index),
-            enabled: !shellCommands.disabledAt(index)
-        }
-        if (icon !== "")
-            entry.icon = icon
-        else
-            entry.glyph = "external"
-        const children = root.shellFlyout(index)
-        if (children.length > 0)
-            entry.submenu = children
-        return entry
-    }
-
-    /// Appends one command, with Explorer's separator above it when the
-    /// provider asked for one.
-    function appendShellCommand(items, index) {
-        if (shellCommands.separatorBeforeAt(index) && items.length > 0
-                && items[items.length - 1].separator !== true)
-            items.push({ separator: true })
-        items.push(root.shellCommandEntry(index))
-    }
-
-    /// The provider flyout behind one row, as menu entries.
-    ///
-    /// The model hands it over as JSON because a flyout is a tree and the model
-    /// is flat. `Menu.qml` renders one flyout level, so a provider that nests
-    /// deeper is flattened here: the nested parent becomes a header row and its
-    /// commands follow it, keeping every command clickable.
-    function shellFlyout(index) {
-        const encoded = shellCommands.submenuAt(index)
-        if (encoded === "")
-            return []
-        let children = []
-        try {
-            children = JSON.parse(encoded)
-        } catch (error) {
-            return []
-        }
-        return root.flattenShellFlyout(children)
-    }
-
-    function flattenShellFlyout(entries) {
-        const items = []
-        for (let index = 0; index < entries.length; index += 1) {
-            const entry = entries[index]
-            if (entry.submenu !== undefined && Array.isArray(entry.submenu)
-                    && entry.submenu.length > 0) {
-                items.push({ header: true, label: entry.label })
-                const nested = root.flattenShellFlyout(entry.submenu)
-                for (let child = 0; child < nested.length; child += 1)
-                    items.push(nested[child])
-            } else {
-                items.push(entry)
-            }
-        }
-        return items
-    }
-
-    /// The installed apps' commands as a submenu: unpromoted rows grouped per app.
-    function shellCommandSubmenu() {
-        return root.partitionedShellCommands().submenu
-    }
-
-    /// Windows' Explorer-style "Open with" submenu: the shell's recommended
-    /// handlers, then the native dialog behind "choose another app". The rows
-    /// arrive off the Qt thread; `onOpenWithAppsLoadedChanged` rebuilds the
-    /// menu in place when they land.
-    function openWithSubmenu() {
-        const items = []
-        for (let index = 0; index < openWithApps.count; index += 1) {
-            const appId = openWithApps.appIdAt(index)
-            if (appId === "")
-                continue
-            items.push({
-                id: "openWithApp:" + appId,
-                label: openWithApps.labelAt(index),
-                icon: openWithApps.iconAt(index)
-            })
-        }
-        if (items.length === 0 && openWithApps.loading)
-            items.push({ id: "openWithLoading", label: qsTr("正在查找应用…"), enabled: false })
-        // No recommended apps: the dialog row stands alone, without a
-        // separator band above it.
-        if (items.length > 0)
-            items.push({ separator: true })
-        items.push({ id: "openWithMore", label: qsTr("选择其他应用") })
-        return items
-    }
+    function rowMenuRemote() { return menuBuilder.rowMenuRemote() }
+    function selectionHasDirectory() { return menuBuilder.selectionHasDirectory() }
+    function compactMenuItems(items) { return menuBuilder.compactMenuItems(items) }
+    function rowQuickMenuItems() { return menuBuilder.rowQuickMenuItems() }
+    function rowMenuItems() { return menuBuilder.rowMenuItems() }
+    function templateSubmenu() { return menuBuilder.templateSubmenu() }
+    function rowMoreMenuItems() { return menuBuilder.rowMoreMenuItems() }
 
     /// True when the inspector is already showing exactly this entry.
     function inspectorShows(path) {
@@ -4577,7 +3858,7 @@ Window {
             toast.show(qsTr("查找重复文件仅支持本地目录"), true)
             return
         }
-        duplicateFinderDialog.open(targetDir)
+        dialogs.openDuplicateFinder(targetDir)
     }
 
     function openSpaceAnalyzer(directory) {
@@ -4587,11 +3868,11 @@ Window {
             toast.show(qsTr("空间占用分析仅支持本地磁盘或文件夹"), true)
             return
         }
-        spaceAnalyzerDialog.open(targetDir)
+        dialogs.openSpaceAnalyzer(targetDir)
     }
 
     function openWorkspaceManager() {
-        workspaceManagerDialog.open()
+        dialogs.openWorkspaceManager()
     }
 
     function captureWorkspaceSnapshotJson(): string {
@@ -4680,7 +3961,7 @@ Window {
             return
         if (ExplorerPrefs.nativeProperties && Workspace.showNativeProperties(path))
             return
-        propertiesDialog.open(path)
+        dialogs.openProperties(path)
     }
 
     function openGenerateChecksums(paths, directory) {
@@ -4695,7 +3976,7 @@ Window {
             toast.show(qsTr("校验清单仅支持本地文件"), true)
             return
         }
-        checksumDialog.openGenerate(list, dir)
+        dialogs.openChecksumGenerate(list, dir)
     }
 
     function openVerifyChecksum(path) {
@@ -4706,7 +3987,7 @@ Window {
             toast.show(qsTr("请选择一个本地 .sha256 / .md5 / .sha1 清单文件"), true)
             return
         }
-        checksumDialog.openVerify(sel)
+        dialogs.openChecksumVerify(sel)
     }
 
     /// Applies a measured folder total to whichever listing shows that path.
@@ -4737,9 +4018,9 @@ Window {
     }
 
     function stepQuickPreview(delta: int): void {
-        if (!quickPreview.open || quickPreview.paths.length !== 1)
+        if (!dialogs.quickPreviewOpen || dialogs.quickPreviewPaths.length !== 1)
             return
-        const current = String(quickPreview.paths[0])
+        const current = String(dialogs.quickPreviewPaths[0])
         const ctx = root.previewContext(current)
         if (ctx.model === null || ctx.index < 0 || ctx.count <= 1)
             return
@@ -4751,8 +4032,8 @@ Window {
             return
         if (typeof ctx.model.selectOnly === "function")
             ctx.model.selectOnly(nextIndex)
-        quickPreview.show([nextPath], nextIndex, ctx.count,
-                          root.neighborPaths(nextPath, ctx.model))
+        dialogs.showQuickPreview([nextPath], nextIndex, ctx.count,
+                                 root.neighborPaths(nextPath, ctx.model))
     }
 
     function togglePreview(path) {
@@ -4768,7 +4049,7 @@ Window {
         if (!root.inspectorVisible || !root.folderActive
                 || root.width < Theme.bpExpanded) {
             const ctx = root.previewContext(path)
-            quickPreview.show([path], ctx.index, ctx.count, ctx.neighbors)
+            dialogs.showQuickPreview([path], ctx.index, ctx.count, ctx.neighbors)
             return
         }
         root.inspectorVisible = true
@@ -4845,18 +4126,7 @@ Window {
         root.contextName = names.length > 0 ? names[names.length - 1] : path
         root.contextIsDir = true
         const remote = tab.listing.remote || root.isRemotePath(path)
-        const items = [
-            { id: "copyPath", glyph: "copy", label: qsTr("复制路径") },
-            { id: "copyName", glyph: "text", label: qsTr("复制名称") },
-            { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"), enabled: !remote }
-        ]
-        if (!split) {
-            items.push({ separator: true })
-            items.push({ id: "editPath", glyph: "pencil", label: qsTr("编辑路径") })
-        }
-        // A short menu keeps the hairline between its groups (§A4): with three
-        // rows on one side and one on the other, a gap reads as nothing.
-        menu.openAt(x, y, root.compactMenuItems(items), [], true)
+        menu.openAt(x, y, menuBuilder.breadcrumbBarMenuItems(remote, split), [], true)
     }
 
     property var pendingTrashRestoreIds: []
@@ -4866,7 +4136,7 @@ Window {
             return
         root.pendingTrashRestoreIds = ids.slice(0)
         if (Qt.platform.os === "linux") {
-            filePickerLayer.pick({
+            dialogs.pick({
                 mode: "folder",
                 title: qsTr("选择还原目标文件夹"),
                 startFolder: Workspace.homeDirectory
@@ -4885,16 +4155,7 @@ Window {
         root.contextKind = "trash"
         root.contextTrashId = id
         root.contextTrashParent = originalParent
-        menu.openAt(x, y, root.compactMenuItems([
-            { id: "trashRestore", glyph: "undo", label: qsTr("恢复"),
-              shortcut: root.chord("Enter") },
-            { id: "trashRestoreTo", glyph: "folder", label: qsTr("还原到…") },
-            { id: "trashOpenOriginal", glyph: "external", label: qsTr("打开原位置"),
-              enabled: originalParent !== "" },
-            { separator: true },
-            { id: "trashPurge", glyph: "trash", label: qsTr("永久删除"),
-              shortcut: root.chord("Delete"), danger: true }
-        ]), [], true)
+        menu.openAt(x, y, menuBuilder.trashRowMenuItems(originalParent), [], true)
     }
 
     function showEmptyMenu(x, y) {
@@ -4932,62 +4193,7 @@ Window {
     }
 
     function emptyMenuItems(readOnlyPane) {
-        const panePath = root.contextBackgroundPath
-        const remote = root.contextBackgroundReadOnly || root.isRemotePath(panePath)
-        const items = [
-            { id: "newFolder", glyph: "folder", label: qsTr("新建文件夹"),
-              enabled: !readOnlyPane, shortcut: root.chord("Mod+Shift+N") },
-            { id: "newFile", glyph: "file", label: qsTr("新建文件"),
-              enabled: !readOnlyPane },
-            { id: "newFromTemplate", glyph: "file", label: qsTr("从模板新建"),
-              enabled: !remote, submenu: root.templateSubmenu() },
-            { id: "createLink", glyph: "link", label: qsTr("创建链接…"),
-              enabled: !remote },
-            { separator: true },
-            { id: "paste", glyph: "paste", label: qsTr("粘贴"),
-              shortcut: root.shortcutDisplay("explorer.paste"),
-              enabled: (!readOnlyPane && Workspace.clipboardMode !== "")
-                  || (!remote && Workspace.clipboardPastable) },
-            { id: "pasteShortcut", glyph: "link", label: qsTr("粘贴快捷方式"),
-              enabled: Workspace.clipboardMode !== "" && !remote && !readOnlyPane },
-            { id: "selectAll", glyph: "check", label: qsTr("全选"),
-              shortcut: root.shortcutDisplay("explorer.selectAll") },
-            { id: "selectMenu", glyph: "check", label: qsTr("选择"),
-              submenu: [
-                  { id: "invertSelection", glyph: "check", label: qsTr("反选") },
-                  { id: "selectPattern", glyph: "search", label: qsTr("按通配符选中…"),
-                    shortcut: root.shortcutDisplay("explorer.selectPattern") },
-                  { separator: true },
-                  { id: "selectFilesOnly", glyph: "file", label: qsTr("仅选中文件"),
-                    shortcut: root.shortcutDisplay("explorer.selectFilesOnly") },
-                  { id: "selectDirsOnly", glyph: "folder", label: qsTr("仅选中文件夹"),
-                    shortcut: root.shortcutDisplay("explorer.selectDirsOnly") }
-              ] },
-            { id: "refresh", glyph: "refresh", label: qsTr("刷新"),
-              shortcut: root.shortcutDisplay("explorer.refresh") },
-            { id: "toggleFlatten", glyph: "branch", label: qsTr("压平视图（展开子目录）"),
-              checked: root.flattenActive,
-              enabled: !remote,
-              shortcut: root.shortcutDisplay("explorer.toggleFlatten") },
-            { id: "findDuplicates", glyph: "copy", label: qsTr("查找重复文件…"),
-              enabled: !remote,
-              shortcut: root.shortcutDisplay("explorer.findDuplicates") },
-            { id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…"),
-              enabled: !remote,
-              shortcut: root.shortcutDisplay("explorer.analyzeSpace") },
-            { separator: true },
-            { id: "terminal", glyph: "terminal", label: qsTr("在终端中打开"),
-              enabled: !remote }
-        ]
-        // The applications' own background verbs, grouped per app. Absent when
-        // nothing is registered, rather than an empty flyout.
-        const extensions = root.shellCommandSubmenu()
-        if (extensions.length > 0) {
-            items.push({ separator: true })
-            items.push({ id: "shellExtensions", label: qsTr("应用扩展"),
-                         submenu: extensions })
-        }
-        return root.compactMenuItems(items)
+        return menuBuilder.emptyMenuItems(readOnlyPane)
     }
 
     /// What the drive menu may offer, read once from the shell. Eject and
@@ -5004,41 +4210,7 @@ Window {
     function showSidebarMenu(kind, path, device, mounted, removable, x, y) {
         root.contextBackgroundPath = ""
         if (kind === "volume") {
-            const caps = root.driveCapabilities
-            const items = []
-            if (mounted) {
-                items.push({ id: "open", glyph: "drive", label: qsTr("打开") })
-                items.push({ id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") })
-                items.push({ id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") })
-            } else {
-                // An unmounted row has no path to open; mounting it is the
-                // action, and the shell navigates once the mount point is known.
-                items.push({ id: "mountDrive", glyph: "drive",
-                             label: qsTr("挂载并打开") })
-            }
-            if (mounted)
-                items.push({ separator: true })
-            if (mounted && caps.eject && removable === true)
-                items.push({ id: "ejectDrive", glyph: "drive", label: qsTr("弹出") })
-            if (mounted && caps.unmount && path !== "/")
-                items.push({ id: "unmountDrive", glyph: "drive", label: qsTr("卸载") })
-            if (mounted && caps.format && removable === true)
-                items.push({ id: "formatDrive", glyph: "archive", label: qsTr("格式化…"),
-                             danger: true })
-            if (caps.cleanup)
-                items.push({ id: "cleanupDrive", glyph: "refresh", label: qsTr("存储清理…") })
-            if (mounted && caps.encryption)
-                items.push({ id: "encryptionDrive", glyph: "info", label: qsTr("磁盘加密状态") })
-            if (mounted && caps.previousVersions)
-                items.push({ id: "previousVersionsDrive", glyph: "clock",
-                             label: qsTr("以前的版本…") })
-            if (mounted && path !== "" && !root.isRemotePath(path))
-                items.push({ id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…") })
-            if (path !== "") {
-                items.push({ separator: true })
-                items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
-            }
-            menu.openAt(x, y, items)
+            menu.openAt(x, y, menuBuilder.sidebarVolumeMenuItems(path, mounted, removable))
             root.contextPath = path
             root.contextDevice = device !== undefined ? device : ""
             root.contextIsDir = true
@@ -5054,22 +4226,7 @@ Window {
         root.contextDevice = ""
         root.contextIsDir = true
         if (kind === "connection" || kind === "cloud") {
-            const items = [
-                { id: "open", glyph: kind === "connection" ? "network" : "cloud",
-                  label: qsTr("打开") },
-                { id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") },
-                { id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") },
-                { id: "copyPath", glyph: "copy", label: qsTr("复制路径") },
-                { separator: true }
-            ]
-            if (kind === "connection") {
-                items.push({ id: "editConnection", glyph: "edit", label: qsTr("编辑连接…") })
-            }
-            items.push({ id: kind === "connection" ? "removeConnection" : "removeCloud",
-                         glyph: "trash",
-                         label: kind === "connection" ? qsTr("移除连接") : qsTr("移除云盘账户"),
-                         danger: true })
-            menu.openAt(x, y, items)
+            menu.openAt(x, y, menuBuilder.sidebarConnectionMenuItems(kind))
             return
         }
         // Place rows carry their icon name after `place:`; the menu needs the
@@ -5077,26 +4234,7 @@ Window {
         const placeKind = kind.indexOf("place:") === 0
             ? kind.substring("place:".length) : ""
         const rowKind = placeKind !== "" ? "place" : kind
-        const items = []
-        if (rowKind === "favorite")
-            items.push({ id: "removeFavorite", glyph: "star", label: qsTr("取消固定"),
-                         danger: true })
-        if (rowKind === "recent" && !root.isRemotePath(path))
-            items.push({ id: "reveal", glyph: "folder", label: qsTr("在资源管理器中显示") })
-        items.push({ id: "openTab", glyph: "plus", label: qsTr("在新标签页打开") })
-        items.push({ id: "openWindow", glyph: "window", label: qsTr("在新窗口打开") })
-        if (rowKind !== "favorite")
-            items.push({ id: "favorite", glyph: "star", label: qsTr("固定到侧边栏") })
-        if (!root.isRemotePath(path))
-            items.push({ id: "analyzeSpace", glyph: "drive", label: qsTr("空间占用分析…") })
-        items.push({ separator: true })
-        items.push({ id: "copyPath", glyph: "copy", label: qsTr("复制路径") })
-        if (placeKind !== "") {
-            items.push({ separator: true })
-            items.push({ id: "hidePlace:" + placeKind, glyph: "eye",
-                         label: qsTr("从侧栏隐藏"), danger: true })
-        }
-        menu.openAt(x, y, items)
+        menu.openAt(x, y, menuBuilder.sidebarPlaceMenuItems(rowKind, placeKind, path))
     }
 
     /// Forgets which entry the menu was opened on. Every action that reaches
@@ -5158,7 +4296,7 @@ Window {
             break
         case "rename":
             if (many)
-                bulkRenameDialog.open(paths)
+                dialogs.openBulkRename(paths)
             else
                 root.renameInList(list, first)
             break
@@ -5166,7 +4304,7 @@ Window {
             root.requestTrash(paths)
             break
         case "moveTo":
-            moveToDialog.open(!many && firstIsDir ? first : directory, paths)
+            dialogs.openMoveTo(!many && firstIsDir ? first : directory, paths)
             break
         case "compress":
             // The format picker lives in the menu; the bar's one verb is the
@@ -5212,7 +4350,7 @@ Window {
         root.contextBackgroundPath = ""
         root.rowMenuMore = false
         if (kind === "tags") {
-            menu.openAt(x, y, root.tagSubmenu())
+            menu.openAt(x, y, menuBuilder.tagSubmenu())
             return
         }
         shellCommands.load(root.currentSelection(), paths[0])
@@ -5386,7 +4524,7 @@ Window {
             break
         case "openWith":
             if (Workspace.openWithPickerSupported) {
-                openWithDialog.open(path)
+                dialogs.openOpenWith(path)
             } else {
                 // Windows: the native dialog also owns the association UI.
                 Workspace.openWith(path)
@@ -5420,7 +4558,7 @@ Window {
             root.beginPathEditing()
             break
         case "moveTo":
-            moveToDialog.open(root.contextDirectory(), root.currentSelection())
+            dialogs.openMoveTo(root.contextDirectory(), root.currentSelection())
             break
         case "addToShelf":
             if (!root.rowMenuRemote()) {
@@ -5437,10 +4575,10 @@ Window {
             root.toggleFlatten()
             break
         case "bulkRename":
-            bulkRenameDialog.open(root.currentSelection())
+            dialogs.openBulkRename(root.currentSelection())
             break
         case "fileLocksmith":
-            locksmithDialog.open(root.currentSelection())
+            dialogs.openLocksmith(root.currentSelection())
             break
         case "properties":
             root.openProperties(path)
@@ -5485,18 +4623,18 @@ Window {
             root.startCompress("tar.bz2", false)
             break
         case "compressAdvanced":
-            compressDialog.open(root.currentSelection(), root.contextDirectory(),
-                                root.currentSelection().length === 1 && !root.selectionHasDirectory())
+            dialogs.openCompress(root.currentSelection(), root.contextDirectory(),
+                                 root.currentSelection().length === 1 && !root.selectionHasDirectory())
             break
         case "compareFiles":
             root.openCompareFiles(root.currentSelection())
             break
         case "touchEntries":
-            touchDialog.open(root.currentSelection(), root.selectionHasDirectory())
+            dialogs.openTouch(root.currentSelection(), root.selectionHasDirectory())
             break
         case "createLink":
-            createLinkDialog.open(root.contextPath !== "" ? root.contextPath : "",
-                                  root.contextDirectory())
+            dialogs.openCreateLink(root.contextPath !== "" ? root.contextPath : "",
+                                   root.contextDirectory())
             break
         case "imgRotateCw":
             FileToolsBridge.rotateImages(root.currentSelection(), 90)
@@ -5508,16 +4646,16 @@ Window {
             FileToolsBridge.rotateImages(root.currentSelection(), 180)
             break
         case "imgBatchConvert":
-            imageToolsDialog.open(root.currentSelection())
+            dialogs.openImageTools(root.currentSelection())
             break
         case "imgStripExif":
             FileToolsBridge.stripExif(root.currentSelection())
             break
         case "splitFile":
-            splitCombineDialog.openSplit(path, root.contextDirectory())
+            dialogs.openSplit(path, root.contextDirectory())
             break
         case "combineFile":
-            splitCombineDialog.openCombine(path)
+            dialogs.openCombine(path)
             break
         case "compress7z":
             root.startCompress("7z", false)
@@ -5801,25 +4939,25 @@ Window {
         }
 
         function onDriveEncryptionReady(status) {
-            confirmDialog.open(qsTr("磁盘加密状态"), status, qsTr("关闭"), false)
+            dialogs.openConfirm(qsTr("磁盘加密状态"), status, qsTr("关闭"), false)
             root.confirmMode = ""
         }
 
         function onChecksumVerifyRequested(path) {
-            checksumDialog.openVerify(path)
+            dialogs.openChecksumVerify(path)
         }
 
         function onOperationFinished(kind, focus) {
             if (ShelfStore.count > 0)
                 ShelfStore.refresh()
-            if (kind === "openWith" && openWithDialog.shown) {
-                openWithDialog.close()
+            if (kind === "openWith" && dialogs.openWithDialogShown) {
+                dialogs.closeOpenWith()
                 root.modalClosed()
             }
             if (kind === "compress" || kind === "extract") {
                 root.resetArchiveState()
-                if (passwordDialog.shown) {
-                    passwordDialog.close()
+                if (dialogs.passwordDialogShown) {
+                    dialogs.closePassword()
                     root.modalClosed()
                 }
             }
@@ -5884,12 +5022,12 @@ Window {
         }
 
         function onOperationFailed(kind, message) {
-            if (kind === "openWith" && openWithDialog.shown) {
-                openWithDialog.showError(message)
+            if (kind === "openWith" && dialogs.openWithDialogShown) {
+                dialogs.showOpenWithError(message)
                 return
             }
-            if (passwordDialog.shown && kind === root.archiveMode) {
-                passwordDialog.showError(message)
+            if (dialogs.passwordDialogShown && kind === root.archiveMode) {
+                dialogs.showPasswordError(message)
                 return
             }
             if (kind === "compress" || kind === "extract")
@@ -5900,13 +5038,13 @@ Window {
         function onOperationInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable) {
             if (kind === "compress" || kind === "extract")
                 root.resetArchiveState()
-            if (passwordDialog.shown && kind === root.archiveMode) {
-                passwordDialog.close()
+            if (dialogs.passwordDialogShown && kind === root.archiveMode) {
+                dialogs.closePassword()
                 root.modalClosed()
             }
             // Clear any optimistic trash banner before presenting the blocking lock.
             toast.dismissAll()
-            locksmithDialog.openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
+            dialogs.openLocksmithInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
 
         function onArchivePasswordRequired(target, message) {
@@ -5914,20 +5052,20 @@ Window {
         }
 
         function onConnectionTestFinished(ok, message) {
-            if (connectDialog.shown)
-                connectDialog.applyTestResult(ok, message)
+            if (dialogs.connectDialogShown)
+                dialogs.applyConnectTestResult(ok, message)
         }
 
         function onConnectionSaveFinished(ok, id, message) {
             if (!ok) {
-                if (connectDialog.shown)
-                    connectDialog.applySaveError(message)
+                if (dialogs.connectDialogShown)
+                    dialogs.applyConnectSaveError(message)
                 else
                     toast.show(root.localizeBackend(message), true)
                 return
             }
-            if (connectDialog.shown) {
-                connectDialog.close()
+            if (dialogs.connectDialogShown) {
+                dialogs.closeConnect()
                 root.modalClosed()
             }
             toast.show(qsTr("连接已保存"), false)
@@ -5939,14 +5077,14 @@ Window {
             const pending = root.cloudPending
             root.cloudPending = false
             if (!ok) {
-                if (cloudDialog.shown)
-                    cloudDialog.applyError(message)
+                if (dialogs.cloudDialogShown)
+                    dialogs.applyCloudError(message)
                 else
                     toast.show(root.localizeBackend(message), true)
                 return
             }
-            if (cloudDialog.shown) {
-                cloudDialog.close()
+            if (dialogs.cloudDialogShown) {
+                dialogs.closeCloud()
                 root.modalClosed()
             }
             toast.show(qsTr("云盘账户已连接"), false)
@@ -5962,7 +5100,7 @@ Window {
         target: root.gitListing
 
         function onGitOperationFailed(operation, message) {
-            if (operation === "create" && gitPanel.shown && gitPanel.creating)
+            if (operation === "create" && dialogs.gitPanelShown && dialogs.gitPanelCreating)
                 return
             toast.show(root.localizeBackend(message), true)
         }
@@ -6311,7 +5449,7 @@ Window {
                 }
                 onShelfBulkRenameRequested: function (paths) {
                     if (paths.length > 0)
-                        bulkRenameDialog.open(paths)
+                        dialogs.openBulkRename(paths)
                 }
                 onTrashRequested: root.openTrash()
                 onTagActivated: function (name) {
@@ -6351,7 +5489,7 @@ Window {
                     root.runMenuAction(id)
                 }
                 onDiscoveredActivated: function (protocol, host, port) {
-                    connectDialog.openWith(protocol, host, port)
+                    dialogs.openConnectWith(protocol, host, port)
                 }
                 onErrorRequested: function (message) {
                     toast.show(root.localizeBackend(message), true)
@@ -6817,7 +5955,7 @@ Window {
                                 isMac: root.isMac
                                 shortcutMap: root.shortcutMap
                                 blurSupported: chrome.blurSupported
-                                filePicker: filePickerLayer
+                                filePicker: dialogs
                             }
                         }
 
@@ -6863,7 +6001,7 @@ Window {
                                     else
                                         root.navigate(path)
                                 }
-                                onCommandPaletteRequested: commandPalette.openPalette()
+                                onCommandPaletteRequested: dialogs.openCommandPalette()
                             }
                         }
 
@@ -7096,7 +6234,7 @@ Window {
                                 ? Theme.floatingBarClearance : 12))
                 z: 26
                 availableWidth: contentColumn.width
-                onOpenQueueRequested: function (qx, qy) { transferQueue.openAbove(qx, qy) }
+                onOpenQueueRequested: function (qx, qy) { dialogs.openTransferQueueAbove(qx, qy) }
             }
         }
 
@@ -7107,8 +6245,8 @@ Window {
             windowWidth: root.width
             taskCardShown: taskProgressCard.shown
             taskCardCollapsed: taskProgressCard.userCollapsed
-            statusCenterShown: statusCenter.shown
-            gitPanelShown: gitPanel.shown
+            statusCenterShown: dialogs.statusCenterShown
+            gitPanelShown: dialogs.gitPanelShown
             gitVisible: root.gitVisible
             gitBranch: root.gitListing !== null ? root.gitListing.gitBranch : ""
             gitDetached: root.gitListing !== null && root.gitListing.gitDetached
@@ -7155,9 +6293,9 @@ Window {
             }
             onTaskCardExpandRequested: taskProgressCard.expand()
             onClearClipboardRequested: root.clearClipboard()
-            onTransferQueueRequested: function (x, y) { transferQueue.openAbove(x, y) }
-            onStatusCenterRequested: function (x, y) { statusCenter.openAbove(x, y) }
-            onGitPanelRequested: function (x, y) { gitPanel.openAbove(x, y) }
+            onTransferQueueRequested: function (x, y) { dialogs.openTransferQueueAbove(x, y) }
+            onStatusCenterRequested: function (x, y) { dialogs.openStatusCenterAbove(x, y) }
+            onGitPanelRequested: function (x, y) { dialogs.openGitPanelAbove(x, y) }
             onFilterMenuRequested: function (x, y) { filterMenu.openAbove(x, y) }
             onToggleFlattenRequested: root.toggleFlatten()
             onToggleShelfRequested: root.toggleShelf()
@@ -7325,7 +6463,7 @@ Window {
             if (id === "newTab")
                 root.addTabHere()
             else if (id === "connectNetwork")
-                connectDialog.open()
+                dialogs.openConnect()
             else
                 root.runMenuAction(id)
         }
@@ -7338,109 +6476,6 @@ Window {
 
         onActionTriggered: function (id) {
             root.setSearchType(id)
-        }
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.viewList")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "list")
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.viewGrid")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "grid")
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.viewColumn")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setString("viewMode", "column")
-    }
-
-    // History comes before the pane switch: it is the gesture a file manager
-    // is used most, and it has to work from the listing, the split pane and the
-    // path bar alike, so it is a window-level Shortcut rather than a Key
-    // handler inside one of them.
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.goBack")
-        enabled: !root.modalOpen && sequence !== "" && root.canGoBack && !root.headerResizeFocused
-        onActivated: root.goBack()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.goForward")
-        enabled: !root.modalOpen && sequence !== "" && root.canGoForward && !root.headerResizeFocused
-        onActivated: root.goForward()
-    }
-
-    Shortcut {
-        /// §8.3 / §10.2: F6 cycles the window's regions — sidebar, listing,
-        /// the second pane, inspector, terminal — and Shift+F6 walks the same
-        /// ring backwards. The old behaviour (toggle the split panes) only
-        /// worked while split view was on; the ring includes the second pane,
-        /// so both panes are still one key apart.
-        sequence: root.shortcutSequence("explorer.switchPane")
-        enabled: !root.modalOpen && !root.pathEditing && !root.splitPathEditing
-            && sequence !== ""
-        onActivated: root.cycleFocus(false)
-    }
-
-    Shortcut {
-        sequence: "Shift+F6"
-        enabled: !root.modalOpen && !root.pathEditing && !root.splitPathEditing
-        onActivated: root.cycleFocus(true)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.displayOptions")
-        enabled: sequence !== ""
-        onActivated: root.openDisplayMenu()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.filters")
-        enabled: sequence !== ""
-        onActivated: {
-            // The filter menu lost its status-bar button; it now opens under
-            // the nav bar's overflow button, where the rest of the listing
-            // switches live.
-            root.openFiltersMenu()
-        }
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleSplit")
-        enabled: sequence !== ""
-        onActivated: ExplorerPrefs.setBool("splitEnabled", !ExplorerPrefs.splitEnabled)
-    }
-
-    Shortcut {
-        sequence: "F5"
-        enabled: root.splitTransferActive
-        onActivated: root.transferToOtherPane("copy")
-    }
-
-    // F6 belongs to the focus ring above (§10.2). The old "move to the other
-    // pane" gesture moves to Ctrl+F5, which keeps the verb reachable without
-    // fighting the cycle.
-    Shortcut {
-        sequence: "Ctrl+F5"
-        enabled: root.splitTransferActive
-        onActivated: root.transferToOtherPane("cut")
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.properties")
-        enabled: !root.modalOpen && !root.pathEditing && !root.trashActive
-                  && sequence !== ""
-        onActivated: {
-            const list = root.splitActive && root.splitFocused && root.splitList !== null
-                ? root.splitList : fileList
-            const path = list.currentPath()
-            if (path !== "")
-                root.openProperties(path)
         }
     }
 
@@ -7509,876 +6544,39 @@ Window {
         id: openWithApps
     }
 
-    LazySurface {
-        id: propertiesDialog
+    ShellContextMenus {
+        id: menuBuilder
+        shell: root
+        shellCommands: shellCommands
+        openWithApps: openWithApps
+        fileList: fileList
+    }
+
+    ShellDialogs {
+        id: dialogs
         anchors.fill: parent
-        z: 1005
-        surface: Component {
-            PropertiesDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onChanged: root.reloadAfterOperation("properties", "")
-                onClosed: root.modalClosed()
-                onBrowseRequested: function (path) {
-                    propertiesDialog.close()
-                    root.navigate(path)
-                }
-            }
-        }
-        function open(path: string): void {
-            instantiate().open(path);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: bulkRenameDialog
-        anchors.fill: parent
-        z: 1006
-        surface: Component {
-            BulkRenameDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(paths: list<string>): void {
-            instantiate().open(paths);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: moveToDialog
-        anchors.fill: parent
-        z: 1007
-        surface: Component {
-            MoveToDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(destination: string, moving: list<string>): void {
-            instantiate().open(destination, moving);
-        }
-        function openExtract(destination: string, source: string): void {
-            instantiate().openExtract(destination, source);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: filePickerLayer
-        anchors.fill: parent
-        z: 1008
-        surface: Component {
-            FilePicker {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onClosed: root.onFilePickerClosed()
-            }
-        }
-        function pick(options: var, onAccepted: var): void {
-            const picker = instantiate()
-            if (picker !== null)
-                picker.pick(options, onAccepted)
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: locksmithDialog
-        anchors.fill: parent
-        z: 1008
-        surface: Component {
-            LocksmithDialog {
-                anchors.fill: parent
-                dark: root.dark
-
-                onRetried: function (recordId) {
-                    Workspace.retryOperation(recordId)
-                    root.modalClosed()
-                }
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(paths: list<string>): void {
-            instantiate().open(paths);
-        }
-        function openInUse(
-            recordId: string,
-            kind: string,
-            targetName: string,
-            paths: list<string>,
-            detail: string,
-            holdersJson: string,
-            retryable: bool
-        ): void {
-            instantiate().openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: duplicateFinderDialog
-        anchors.fill: parent
-        z: 1009
-        surface: Component {
-            DuplicateFinderDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(path: string): void {
-            instantiate().open(path);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: checksumDialog
-        anchors.fill: parent
-        z: 1010
-        surface: Component {
-            ChecksumDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onClosed: root.modalClosed()
-            }
-        }
-        function openVerify(path: string): void {
-            instantiate().openVerify(path);
-        }
-        function openGenerate(paths: list<string>, directory: string): void {
-            instantiate().openGenerate(paths, directory);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: spaceAnalyzerDialog
-        anchors.fill: parent
-        z: 1011
-        surface: Component {
-            SpaceAnalyzerDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onNavigateExplorerRequested: function (path, isDir) {
-                    if (isDir) {
-                        root.navigate(path)
-                    } else {
-                        const parent = root.parentOf(path)
-                        if (parent !== "")
-                            root.navigate(parent)
-                        root.revealSelection(path)
-                    }
-                    spaceAnalyzerDialog.close()
-                }
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(path: string): void {
-            instantiate().open(path);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: workspaceManagerDialog
-        anchors.fill: parent
-        z: 1012
-        surface: Component {
-            WorkspaceManagerDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                captureSnapshot: root.captureWorkspaceSnapshotJson
-
-                onApplyLayoutRequested: function (id, name, layoutJson) {
-                    root.applyWorkspaceLayout(id, name, layoutJson)
-                }
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(): void {
-            instantiate().open();
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: diffViewerDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            DiffViewerDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(leftPath: string, rightPath: string): void {
-            instantiate().open(leftPath, rightPath);
-        }
-        function openGitDiff(repoPath: string, relativePath: string, staged: bool): void {
-            instantiate().openGitDiff(repoPath, relativePath, staged);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: touchDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            TouchDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(paths: list<string>, hasDir: bool): void {
-            instantiate().open(paths, hasDir);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: createLinkDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            CreateLinkDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(targetPath: string, dir: string): void {
-            instantiate().open(targetPath, dir);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: imageToolsDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            ImageToolsDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(paths: list<string>): void {
-            instantiate().open(paths);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: splitCombineDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            SplitCombineDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function openSplit(path: string, dir: string): void {
-            instantiate().openSplit(path, dir);
-        }
-        function openCombine(partPath: string): void {
-            instantiate().openCombine(partPath);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: compressDialog
-        anchors.fill: parent
-        z: 1013
-        surface: Component {
-            CompressDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                onClosed: root.modalClosed()
-            }
-        }
-        function open(paths: list<string>, destDir: string, singleFile: bool): void {
-            instantiate().open(paths, destDir, singleFile);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    Connections {
-        target: FileToolsBridge
-
-        function onOperationFinished(kind, message, outputs) {
-            if (root.activeTab !== null && root.activeTab.listing !== null)
-                root.activeTab.listing.reload()
-            if (root.splitTab !== null && root.splitTab.listing !== null)
-                root.splitTab.listing.reload()
-            if (message !== "")
-                toast.show(Localize.message(message), false)
-        }
-
-        function onOperationFailed(kind, message) {
-            if (message !== "")
-                toast.show(Localize.message(message), true)
-        }
-    }
-
-    Connections {
-        target: CompareBridge
-
-        function onActiveChanged() {
-            root.syncCompareToModels()
-        }
-
-        function onDiffOnlyChanged() {
-            root.syncCompareToModels()
-        }
-
-        function onStatusesChanged() {
-            root.syncCompareToModels()
-        }
-
-        function onSyncPlanReady(direction, copyToRight, copyToLeft) {
-            if (copyToRight.length === 0 && copyToLeft.length === 0) {
-                toast.show(qsTr("当前目录在此同步方向上没有需要复制的差异"), false)
-                return
-            }
-            if (copyToRight.length > 0 && CompareBridge.rightRoot !== "")
-                Workspace.transferEntries(copyToRight, CompareBridge.rightRoot, false)
-            if (copyToLeft.length > 0 && CompareBridge.leftRoot !== "")
-                Workspace.transferEntries(copyToLeft, CompareBridge.leftRoot, false)
-            toast.show(qsTr("已提交 %n 个同步复制任务", "", copyToRight.length + copyToLeft.length), false)
-        }
-    }
-
-    Connections {
-        target: SpaceAnalyzerBridge
-
-        function onEntryRemoved(path) {
-            if (root.activeTab !== null && root.activeTab.listing !== null && root.folderActive)
-                root.activeTab.listing.reload()
-            if (root.splitTab !== null && root.splitTab.listing !== null && root.splitActive)
-                root.splitTab.listing.reload()
-            trashModel.refresh()
-        }
-    }
-
-    LazySurface {
-        id: namePrompt
-        anchors.fill: parent
-        z: 1001
-        surface: Component {
-            NamePrompt {
-                anchors.fill: parent
-                dark: root.dark
-
-                onAccepted: function (text) {
-                    root.acceptName(text)
-                    root.modalClosed()
-                }
-                onCanceled: root.modalClosed()
-            }
-        }
-        function open(title: string, initial: string, placeholder: string): void {
-            instantiate().open(title, initial, placeholder);
-        }
-        function openWithOptions(title: string, initial: string, placeholder: string,
-                                 chips: var, confirmLabel: string): void {
-            instantiate().openWithOptions(title, initial, placeholder, chips, confirmLabel);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: confirmDialog
-        anchors.fill: parent
-        z: 1002
-        surface: Component {
-            ConfirmDialog {
-                anchors.fill: parent
-                dark: root.dark
-
-                onAccepted: root.acceptConfirm()
-                onCanceled: {
-                    root.confirmMode = ""
-                    root.confirmTrashIds = []
-                    root.modalClosed()
-                }
-            }
-        }
-        function open(title: string, text: string, label: string, isDanger: bool): void {
-            instantiate().open(title, text, label, isDanger);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-    }
-
-    LazySurface {
-        id: passwordDialog
-        anchors.fill: parent
-        z: 1003
-        surface: Component {
-            ArchivePasswordDialog {
-                anchors.fill: parent
-                dark: root.dark
-
-                onAccepted: function (password) {
-                    root.acceptArchivePassword(password)
-                }
-                onCanceled: {
-                    root.resetArchiveState()
-                    root.modalClosed()
-                }
-            }
-        }
-        function open(mode: string, archiveName: string, error: string): void {
-            instantiate().open(mode, archiveName, error);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-        // A failed open arrives while the dialog is up, so the surface exists.
-        function showError(message: string): void {
-            if (content !== null)
-                content.showError(message);
-        }
-    }
-
-
-    LazySurface {
-        id: commandPalette
-        anchors.fill: parent
-        z: 1200
-        surface: Component {
-            CommandPalette {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-                textColor: root.textColor
-                mutedColor: root.mutedColor
-                hairline: root.hairline
-                overviewModel: overviewModelInstance
-                folderActive: root.folderActive
-                remoteLocation: root.remoteLocation
-                scopePath: root.folderActive ? root.activePath : Workspace.homeDirectory
-                shortcutMap: root.shortcutMap
-                isMac: root.isMac
-
-                onActivated: function (kind, value) {
-                    commandPalette.closePalette()
-                    root.handlePaletteActivation(kind, value)
-                }
-                onClosed: root.modalClosed()
-            }
-        }
-        function openPalette(): void {
-            instantiate().openPalette();
-        }
-        function closePalette(): void {
-            if (content !== null)
-                content.closePalette();
-        }
-        function rebuild(): void {
-            if (content !== null)
-                content.rebuild();
-        }
-    }
-
-    LazySurface {
-        id: connectDialog
-        anchors.fill: parent
-        z: 1001
-        surface: Component {
-            ConnectDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onTestRequested: function (protocol, host, port, username, password,
-                                           identityFile, region, bucket, useTls, pathStyle,
-                                           previousId, keepExistingPassword) {
-                    root.startConnectionTest(protocol, host, port, username, password,
-                                             identityFile, region, bucket, useTls, pathStyle,
-                                             previousId, keepExistingPassword)
-                }
-                onSaveRequested: function (protocol, host, port, username, password, remember,
-                                           identityFile, region, bucket, useTls, pathStyle,
-                                           previousId, keepExistingPassword) {
-                    root.startConnectionSave(protocol, host, port, username, password, remember,
-                                             identityFile, region, bucket, useTls, pathStyle,
-                                             previousId, keepExistingPassword)
-                }
-                onBrowseIdentityFileRequested: function (currentPath) {
-                    root.browseSshIdentityFile(currentPath)
-                }
-                onBrowseRcloneConfigRequested: root.browseRcloneConfig()
-                onCanceled: root.modalClosed()
-            }
-        }
-        function open(): void {
-            instantiate().open();
-        }
-        /// A discovered server opens the dialog with protocol, host and port
-        /// already filled; the surface is created on this first use.
-        function openWith(protocol, host, port) {
-            instantiate().openWith(protocol, host, port);
-        }
-        function openEdit(details): void {
-            instantiate().openEdit(details);
-        }
-        function setIdentityFile(path: string): void {
-            if (content !== null)
-                content.setIdentityFile(path);
-        }
-        function loadRcloneRemotes(path: string): void {
-            if (content !== null)
-                content.loadRcloneRemotes(path);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-        function dismiss(): void {
-            if (content !== null)
-                content.dismiss();
-        }
-        // Replies from the connection test land after `open()`, so the surface
-        // already exists; the guards cover a reply racing the first open.
-        function setTesting(busy: bool): void {
-            if (content !== null)
-                content.setTesting(busy);
-        }
-        function setSaving(busy: bool): void {
-            if (content !== null)
-                content.setSaving(busy);
-        }
-        function applyTestResult(ok: bool, message: string): void {
-            if (content !== null)
-                content.applyTestResult(ok, message);
-        }
-        function applySaveError(message: string): void {
-            if (content !== null)
-                content.applySaveError(message);
-        }
-    }
-
-    LazySurface {
-        id: cloudDialog
-        anchors.fill: parent
-        z: 1005
-        surface: Component {
-            CloudAccountDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onAuthorizeRequested: function (provider, clientId, clientSecret) {
-                    root.startCloudAuthorize(provider, clientId, clientSecret)
-                }
-                onCanceled: {
-                    root.cloudPending = false
-                    root.modalClosed()
-                }
-            }
-        }
-        function open(): void {
-            instantiate().open();
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-        function dismiss(): void {
-            if (content !== null)
-                content.dismiss();
-        }
-        function setAuthorizing(busy: bool): void {
-            if (content !== null)
-                content.setAuthorizing(busy);
-        }
-        function applyError(message: string): void {
-            if (content !== null)
-                content.applyError(message);
-        }
-    }
-
-    LazySurface {
-        id: openWithDialog
-        anchors.fill: parent
-        z: 1004
-        surface: Component {
-            OpenWithDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onCanceled: root.modalClosed()
-            }
-        }
-        function open(targetPath: string): void {
-            instantiate().open(targetPath);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-        function dismiss(): void {
-            if (content !== null)
-                content.dismiss();
-        }
-        function showError(message: string): void {
-            if (content !== null)
-                content.showError(message);
-        }
-    }
-
-    LazySurface {
-        id: updateDialog
-        anchors.fill: parent
-        z: 1005
-        surface: Component {
-            UpdateDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onCanceled: root.modalClosed()
-            }
-        }
-        function open(): void {
-            instantiate().open();
-        }
-        function close(): void {
-            if (content !== null)
-                content.close();
-        }
-        function dismiss(): void {
-            if (content !== null)
-                content.dismiss();
-        }
-    }
-
-    // Both are bound to `Workspace` rather than opened by a function: the
-    // pending batch and the queue live in the command surface, so a dialog that
-    // also kept its own open flag could disagree with them.
-    LazySurface {
-        id: transferConflict
-        anchors.fill: parent
-        z: 1003
-        visible: Workspace.conflictIndex > 0
-        loadWhenShown: visible
-        surface: Component {
-            TransferConflictDialog {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onModalClosed: root.modalClosed()
-            }
-        }
-    }
-
-    QuickPreview {
-        id: quickPreview
-        anchors.fill: parent
+        z: 1000
+        shell: root
         dark: root.dark
         accent: root.accent
-        onOpenRequested: function (path, isDir) {
-            root.acceptPreview(path, isDir)
-        }
-        onStepRequested: function (delta) {
-            root.stepQuickPreview(delta)
-        }
-    }
-
-    LazySurface {
-        id: statusCenter
-
-        anchors.fill: parent
-        z: 1003
-        surface: Component {
-            StatusCenter {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onVisibleChanged: {
-                    if (!visible)
-                        root.modalClosed()
-                }
-            }
-        }
-
-        function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y)
-        }
-
-        function close(): void {
-            if (content !== null)
-                content.close()
-        }
-    }
-
-    LazySurface {
-        id: transferQueue
-        anchors.fill: parent
-        z: 1002
-        surface: Component {
-            TransferQueue {
-                anchors.fill: parent
-                dark: root.dark
-                accent: root.accent
-
-                onVisibleChanged: {
-                    if (!visible)
-                        root.modalClosed()
-                }
-            }
-        }
-
-        function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y)
-        }
-
-        function close(): void {
-            if (content !== null)
-                content.close()
-        }
-    }
-
-    LazySurface {
-        id: gitPanel
-        anchors.fill: parent
-        z: 1002
-        surface: Component {
-            GitPanel {
-                anchors.fill: parent
-                repo: root.gitListing
-                dark: root.dark
-                accent: root.accent
-
-                onVisibleChanged: {
-                    if (!visible)
-                        root.modalClosed()
-                }
-                onDiffRequested: function (repoRoot, relPath, staged) {
-                    diffViewerDialog.openGitDiff(repoRoot, relPath, staged)
-                }
-                onToastRequested: function (message, isError) {
-                    toast.show(message, isError)
-                }
-            }
-        }
-        readonly property bool creating: content !== null && content.creating
-        function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y);
-        }
-        function close(): void {
-            if (content !== null)
-                content.close()
-        }
-    }
-
-    // The detached installer is already waiting for this process to exit; the
-    // quit is what lets it replace the mapped Qt libraries and relaunch.
-    Connections {
-        target: Updater
-        enabled: root.firstWindow
-
-        function onRestartRequested() {
-            Qt.quit()
-        }
-
-        function onAvailableChanged() {
-            if (Updater.available && !updateDialog.shown)
-                toast.show(qsTr("发现新版本 v") + Updater.latestVersion, false)
-        }
+        textColor: root.textColor
+        mutedColor: root.mutedColor
+        hairline: root.hairline
+        isMac: root.isMac
+        firstWindow: root.firstWindow
+        folderActive: root.folderActive
+        remoteLocation: root.remoteLocation
+        scopePath: root.folderActive ? root.activePath : Workspace.homeDirectory
+        shortcutMap: root.shortcutMap
+        overviewModel: overviewModelInstance
+        gitListing: root.gitListing
+        captureWorkspaceSnapshot: root.captureWorkspaceSnapshotJson
+        toast: toast
     }
 
     Toast {
         id: toast
+        z: 1300
         // §7.5: centred on the content area — not the window — so a wide
         // sidebar or the inspector does not pull the bubble off the listing.
         x: contentColumn.mapToItem(parent, 0, 0).x
@@ -8392,361 +6590,12 @@ Window {
         onUndoRequested: Workspace.undo()
     }
 
-    Shortcut {
-        sequence: root.shortcutSequence("app.newTab")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.addTabHere()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.newWindow")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.newWindowAt(root.activePath)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.commandBar")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: commandPalette.openPalette()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.closeTab")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.closeTab(root.activeIndex)
-    }
-
-    /// The browser gesture for a tab closed by mistake. It is in the action
-    /// table like every other binding, so the settings panel can change it.
-    Shortcut {
-        sequence: root.shortcutSequence("app.reopenTab")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.reopenClosedTab()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.nextTab")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.cycleTab(1)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.previousTab")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.cycleTab(-1)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.pathJump")
-        enabled: !root.modalOpen && root.folderActive && sequence !== ""
-        onActivated: root.beginPathEditing()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.toggleTerminal")
-        enabled: !root.modalOpen && root.folderActive && !root.remoteLocation
-            && sequence !== ""
-        onActivated: root.toggleTerminal()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.focusSearch")
-        enabled: !root.modalOpen && root.folderActive
-            && !root.remoteLocation && sequence !== ""
-        onActivated: root.openSearch()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.toggleSidebar")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.toggleSidebar()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.toggleInspector")
-        enabled: !root.modalOpen && (root.folderActive || root.trashActive)
-            && sequence !== ""
-        onActivated: root.toggleInspector()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("app.openSettings")
-        enabled: !root.modalOpen && !settingsView.capturing && sequence !== ""
-        onActivated: root.openSettingsTab()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.newFolder")
-        enabled: !root.modalOpen && root.folderActive && sequence !== ""
-        onActivated: root.promptCreate(true)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.refresh")
-        /// In split view F5 and F6 belong to the pane transfer (§11.4), so a
-        /// refresh binding on either key yields to it instead of leaving Qt
-        /// with an ambiguous shortcut that fires neither.
-        enabled: !root.modalOpen && sequence !== ""
-                 && !(root.splitTransferActive
-                      && (sequence === "F5" || sequence === "F6"))
-        onActivated: {
-            if (root.activeTab !== null)
-                root.activeTab.listing.reload()
-        }
-    }
-
-
-    // Rows that used to be menu-only. The dispatchers reuse the same bridge
-    // calls the context menu makes; the guards keep a shortcut from acting on
-    // an empty selection or a modal.
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.copyPath")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: {
-            const path = root.shortcutPath()
-            if (path === "")
-                return
-            if (Workspace.copyText(path))
-                toast.show(qsTr("已复制路径"), false)
-            else
-                toast.show(qsTr("无法写入剪贴板"), true)
-        }
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.copyName")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: {
-            const path = root.shortcutPath()
-            if (path === "")
-                return
-            const name = path.split(/[\\/]/).pop()
-            if (Workspace.copyText(name))
-                toast.show(qsTr("已复制名称"), false)
-            else
-                toast.show(qsTr("无法写入剪贴板"), true)
-        }
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.openWith")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length === 1
-        onActivated: {
-            const path = root.shortcutPath()
-            if (Workspace.openWithPickerSupported)
-                openWithDialog.open(path)
-            else
-                Workspace.openWith(path)
-        }
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.compressZip")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: root.startCompress("zip", false)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.extractHere")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length === 1
-        onActivated: root.startExtract(root.shortcutPath())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.measureSize")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: Workspace.measureFolders(root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.compareHashes")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length === 2
-        onActivated: Workspace.compareHashes(root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.duplicate")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: Workspace.duplicateEntries(root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.createShortcut")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: Workspace.createShortcuts(root.shortcutSelection(),
-                                                root.shortcutDirectory())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.moveTo")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: moveToDialog.open(root.shortcutDirectory(), root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.bulkRename")
-        enabled: !root.modalOpen && sequence !== "" && root.shortcutSelection().length > 0
-        onActivated: bulkRenameDialog.open(root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.cycleView")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.cycleViewMode()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleSizeUnits")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.toggleSizeUnits()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleFlatten")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
-        onActivated: root.toggleFlatten()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleShelf")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.toggleShelf()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.findDuplicates")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
-        onActivated: root.openFindDuplicates("")
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.analyzeSpace")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive && !root.remoteLocation
-        onActivated: root.openSpaceAnalyzer("")
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.compareDirectories")
-        enabled: !root.modalOpen && sequence !== "" && root.splitActive
-        onActivated: root.toggleCompareDirectories()
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.compareFiles")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive
-        onActivated: root.openCompareFiles(root.shortcutSelection())
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleSyncBrowsing")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: ExplorerPrefs.setBool("syncBrowsing", !ExplorerPrefs.syncBrowsing)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleTreeInList")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive
-            && ExplorerPrefs.viewMode === "list" && !root.searchActive
-        onActivated: ExplorerPrefs.setBool("treeInList", !ExplorerPrefs.treeInList)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.toggleTabLock")
-        enabled: !root.modalOpen && sequence !== "" && root.folderActive
-        onActivated: root.toggleTabLock(root.activeIndex)
-    }
-
-    Shortcut {
-        sequence: root.shortcutSequence("explorer.manageWorkspaces")
-        enabled: !root.modalOpen && sequence !== ""
-        onActivated: root.openWorkspaceManager()
-    }
-
-    /// One Escape handler for whichever overlay is on top. Per-overlay
-    /// shortcuts would race each other when two are visible.
-    Shortcut {
-        sequence: "Escape"
-        enabled: root.modalOpen && !settingsView.capturing
-        onActivated: {
-            // Dialogs first: a question that needs an answer owns Escape while
-            // it is up. Menus come last, because they are the least modal
-            // surface and the one most likely to be open on top of another.
-            if (quickPreview.open)
-                quickPreview.close()
-            else if (commandPalette.shown)
-                commandPalette.closePalette()
-            else if (updateDialog.shown)
-                updateDialog.dismiss()
-            else if (propertiesDialog.shown)
-                propertiesDialog.close()
-            else if (bulkRenameDialog.shown)
-                bulkRenameDialog.close()
-            else if (moveToDialog.shown)
-                moveToDialog.close()
-            else if (filePickerLayer.shown)
-                filePickerLayer.close()
-            else if (locksmithDialog.shown)
-                locksmithDialog.close()
-            else if (duplicateFinderDialog.shown)
-                duplicateFinderDialog.close()
-            else if (checksumDialog.shown)
-                checksumDialog.close()
-            else if (spaceAnalyzerDialog.shown)
-                spaceAnalyzerDialog.close()
-            else if (workspaceManagerDialog.shown)
-                workspaceManagerDialog.close()
-            else if (diffViewerDialog.shown)
-                diffViewerDialog.close()
-            else if (touchDialog.shown)
-                touchDialog.close()
-            else if (createLinkDialog.shown)
-                createLinkDialog.close()
-            else if (imageToolsDialog.shown)
-                imageToolsDialog.close()
-            else if (splitCombineDialog.shown)
-                splitCombineDialog.close()
-            else if (compressDialog.shown)
-                compressDialog.close()
-            else if (openWithDialog.shown)
-                openWithDialog.dismiss()
-            else if (namePrompt.shown)
-                namePrompt.close()
-            else if (passwordDialog.shown) {
-                passwordDialog.close()
-                root.resetArchiveState()
-            } else if (transferConflict.shown)
-                Workspace.cancelConflict(Workspace.conflictJobId)
-            else if (cloudDialog.shown)
-                cloudDialog.dismiss()
-            else if (connectDialog.shown)
-                connectDialog.dismiss()
-            else if (confirmDialog.shown) {
-                confirmDialog.close()
-                root.confirmMode = ""
-                root.confirmTrashIds = []
-            } else if (statusCenter.shown)
-                statusCenter.close()
-            else if (transferQueue.shown)
-                transferQueue.close()
-            else if (gitPanel.shown)
-                gitPanel.close()
-            else if (menu.shown)
-                menu.close()
-            else if (displayMenu.shown)
-                displayMenu.close()
-            else if (filterMenu.shown)
-                filterMenu.close()
-            else if (moreMenu.shown)
-                moreMenu.close()
-            else if (newMenu.shown)
-                newMenu.close()
-            else if (tagsMenu.shown)
-                tagsMenu.close()
-            else if (searchHistoryMenu.shown)
-                searchHistoryMenu.close()
-            else if (searchTypeMenu.shown)
-                searchTypeMenu.close()
-        }
+    ShellShortcuts {
+        id: shellShortcuts
+        shell: root
+        dialogs: dialogs
+        toast: toast
+        settingsCapturing: settingsView.capturing
     }
 
     Component.onCompleted: {
@@ -8883,8 +6732,8 @@ Window {
                 return
             root.portalPickerId = ""
             root.portalPickerAccepted = false
-            if (filePickerLayer.shown)
-                filePickerLayer.close()
+            if (dialogs.filePickerShown)
+                dialogs.closeFilePicker()
         }
     }
 
@@ -8917,7 +6766,7 @@ Window {
         onAccepted: {
             const path = root.localPath(selectedFile)
             if (path !== "")
-                connectDialog.setIdentityFile(path)
+                dialogs.setConnectIdentityFile(path)
         }
     }
 
@@ -8929,7 +6778,7 @@ Window {
         onAccepted: {
             const path = root.localPath(selectedFile)
             if (path !== "")
-                connectDialog.loadRcloneRemotes(path)
+                dialogs.loadConnectRcloneRemotes(path)
         }
     }
 

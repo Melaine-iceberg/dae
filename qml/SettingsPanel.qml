@@ -51,6 +51,8 @@ FocusScope {
     /// definitions an import refused.
     property string tagTaskStatus: ""
     property bool tagTaskFailed: false
+    property string configBundleStatus: ""
+    property bool configBundleFailed: false
     /// Bumped by the tag store; the definitions page reads it so a write made
     /// in another window shows up here too.
     property int tagRevision: 0
@@ -113,6 +115,44 @@ FocusScope {
                     + (skipped.length > 3 ? "…" : "")
         }
         root.tagTaskStatus = text
+    }
+
+    function exportConfigBundle(path: string): void {
+        const reply = root.tagReply(Workspace.exportConfigBundle(path))
+        root.configBundleFailed = !reply.ok
+        if (!reply.ok) {
+            root.configBundleStatus = root.backendError(String(reply.error))
+            return
+        }
+        root.configBundleStatus = qsTr("已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）")
+            .arg(path)
+            .arg(reply.shortcuts)
+            .arg(reply.actions)
+            .arg(reply.tags)
+            .arg(reply.workspaces)
+            .arg(reply.presets)
+            .arg(reply.templates)
+    }
+
+    function importConfigBundle(path: string): void {
+        const reply = root.tagReply(Workspace.importConfigBundle(path))
+        root.configBundleFailed = !reply.ok
+        if (!reply.ok) {
+            root.configBundleStatus = root.backendError(String(reply.error))
+            return
+        }
+        TagStore.reload()
+        WorkspaceStore.reload()
+        BulkRenameBridge.reload()
+        root.refreshActions()
+        root.configBundleStatus = qsTr("已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）")
+            .arg(reply.shortcuts)
+            .arg(reply.actions)
+            .arg(reply.tagsAdded)
+            .arg(reply.tagsUpdated)
+            .arg(reply.workspaces)
+            .arg(reply.presets)
+            .arg(reply.templates)
     }
 
     function rebuildTagIndex(): void {
@@ -1106,11 +1146,15 @@ FocusScope {
                 defaultManagerCanUnset: root.defaultManagerCanUnset
                 defaultManagerState: root.defaultManagerState
                 defaultManagerStateColor: root.defaultManagerStateColor
+                configBundleStatus: root.configBundleStatus
+                configBundleFailed: root.configBundleFailed
                 backendErrorFn: root.backendError
                 localizeDetailFn: root.localizeDetail
                 hasToolbarExtraFn: root.hasToolbarExtra
                 toggleToolbarExtraFn: root.toggleToolbarExtra
                 onResetMenuRequested: function (r, s, x, y) { root.openRowResetMenu(r, s, x, y) }
+                onExportConfigBundleRequested: root.chooseConfigBundleExport()
+                onImportConfigBundleRequested: root.chooseConfigBundleImport()
             }
 
             ScrollBar {
@@ -1565,6 +1609,35 @@ FocusScope {
         })
     }
 
+    function chooseConfigBundleExport(): void {
+        if (!root.customFilePicker) {
+            configExportDialog.open()
+            return
+        }
+        root.filePicker.pick({
+            title: qsTr("导出配置包"),
+            mode: "save",
+            defaultSuffix: "zip",
+            nameFilters: [qsTr("配置包") + " (*.zip)"]
+        }, function (path) {
+            root.exportConfigBundle(path)
+        })
+    }
+
+    function chooseConfigBundleImport(): void {
+        if (!root.customFilePicker) {
+            configImportDialog.open()
+            return
+        }
+        root.filePicker.pick({
+            title: qsTr("导入配置包"),
+            mode: "open",
+            nameFilters: [qsTr("配置包") + " (*.zip)"]
+        }, function (path) {
+            root.importConfigBundle(path)
+        })
+    }
+
     FileDialog {
         id: backgroundDialog
         title: qsTr("选择背景图片")
@@ -1589,5 +1662,21 @@ FocusScope {
         defaultSuffix: "toml"
         nameFilters: [qsTr("标签定义") + " (*.toml)"]
         onAccepted: root.exportTags(root.localPath(selectedFile))
+    }
+
+    FileDialog {
+        id: configExportDialog
+        title: qsTr("导出配置包")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "zip"
+        nameFilters: [qsTr("配置包") + " (*.zip)"]
+        onAccepted: root.exportConfigBundle(root.localPath(selectedFile))
+    }
+
+    FileDialog {
+        id: configImportDialog
+        title: qsTr("导入配置包")
+        nameFilters: [qsTr("配置包") + " (*.zip)"]
+        onAccepted: root.importConfigBundle(root.localPath(selectedFile))
     }
 }

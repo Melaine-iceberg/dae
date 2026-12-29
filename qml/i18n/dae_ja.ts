@@ -5185,6 +5185,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>%1 ファイルを更新 · %2 箇所を置換</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>設定パックのマニフェストが無効または破損しています</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>サポートされていない設定パックのバージョンです</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>設定パックに安全でないテンプレートパスが含まれています</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>設定パックのテンプレートファイルがサイズ上限を超えています</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>エクスポート先のパスが指定されていません</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>設定パックファイルが指定されていません</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8632,6 +8662,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>検索をクリア</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>グリッドアイコンを大きくする（Ctrl+ホイール、ピンチ、± ボタンと共通設定）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>グリッドアイコンを小さくする（Ctrl+ホイール、ピンチ、± ボタンと共通設定）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>%1 に設定パックをエクスポートしました（ショートカット %2 · アクション %3 · タグ %4 · ワークスペース %5 · リネームプリセット %6 · テンプレート %7）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>設定パックをインポートしました（ショートカット %1 · アクション %2 · タグ +%3/更新 %4 · ワークスペース %5 · リネームプリセット %6 · テンプレート %7）</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>設定パックをエクスポート</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>設定パックをインポート</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>設定パック</translation>
     </message>
 </context>
 <context>
@@ -12798,6 +12863,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>順次実行</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>設定のバックアップと移行</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>ショートカット、カスタムアクション、タグ定義、ワークスペース、一括リネームプリセット、テンプレートをまとめてエクスポート/インポートします（平文のパスワードや接続資格情報は含まれません）。</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>設定パックをエクスポート…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>設定パックをインポート…</translation>
     </message>
 </context>
 <context>

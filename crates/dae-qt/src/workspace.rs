@@ -1646,6 +1646,74 @@ mod workspace_impl {
 
         #[qslot]
 
+        fn export_config_bundle(&mut self, path: String) -> String {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                return serde_json::json!({
+                    "ok": false,
+                    "error": "No destination path specified"
+                })
+                .to_string();
+            }
+            match dae_core::config_bundle::export_bundle(Path::new(trimmed)) {
+                Ok(report) => serde_json::json!({
+                    "ok": true,
+                    "shortcuts": report.shortcuts,
+                    "actions": report.actions,
+                    "tags": report.tags,
+                    "workspaces": report.workspaces,
+                    "presets": report.presets,
+                    "templates": report.templates,
+                })
+                .to_string(),
+                Err(error) => serde_json::json!({
+                    "ok": false,
+                    "error": friendly_error(&error.to_string()),
+                })
+                .to_string(),
+            }
+        }
+
+        #[qslot]
+
+        fn import_config_bundle(&mut self, path: String) -> String {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                return serde_json::json!({
+                    "ok": false,
+                    "error": "No bundle file specified"
+                })
+                .to_string();
+            }
+            match dae_core::config_bundle::import_bundle(Path::new(trimmed)) {
+                Ok(report) => {
+                    if let Ok(settings) = dae_core::settings::load_settings() {
+                        self.set_shortcuts_json(shortcuts_json(&settings.shortcuts));
+                        let actions = custom_actions_json();
+                        self.set_custom_actions_json(actions);
+                    }
+                    serde_json::json!({
+                        "ok": true,
+                        "shortcuts": report.shortcuts,
+                        "actions": report.actions,
+                        "tagsAdded": report.tags_added,
+                        "tagsUpdated": report.tags_updated,
+                        "workspaces": report.workspaces,
+                        "presets": report.presets,
+                        "templates": report.templates,
+                    })
+                    .to_string()
+                }
+                Err(error) => serde_json::json!({
+                    "ok": false,
+                    "error": friendly_error(&error.to_string()),
+                })
+                .to_string(),
+            }
+        }
+
+        #[qslot]
+
         fn file_holders(&mut self, paths: Vec<String>) {
             let requested: Vec<String> = paths
                 .into_iter()

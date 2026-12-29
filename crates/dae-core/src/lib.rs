@@ -21,6 +21,7 @@
 //! modules with no Tauri references beyond injected handles, then the ones that
 //! actually emit events — those need [`host`] to exist before they can move,
 //! because emitting is the one thing that is genuinely engine-specific.
+pub mod config_bundle;
 pub mod error;
 pub mod fs;
 pub mod ghostty_vt;

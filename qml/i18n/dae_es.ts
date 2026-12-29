@@ -5193,6 +5193,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>%1 archivos actualizados · %2 reemplazos</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>El manifiesto del paquete de configuración no es válido o está dañado</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>Versión del paquete de configuración no compatible</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>El paquete de configuración contiene una ruta de plantilla no segura</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>Los archivos de plantilla del paquete superan el límite de tamaño</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>No se especificó la ruta de destino de exportación</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>No se especificó el archivo del paquete de configuración</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8644,6 +8674,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>Limpiar búsqueda</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Aumentar el tamaño de los iconos de la cuadrícula (compartido con Ctrl+rueda, pellizco y botones ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>Reducir el tamaño de los iconos de la cuadrícula (compartido con Ctrl+rueda, pellizco y botones ±)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Paquete exportado a %1 (atajos %2 · acciones %3 · etiquetas %4 · espacios %5 · preajustes %6 · plantillas %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Paquete importado (atajos %1 · acciones %2 · etiquetas +%3/actualizadas %4 · espacios %5 · preajustes %6 · plantillas %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>Exportar paquete de configuración</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>Importar paquete de configuración</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>Paquete de configuración</translation>
     </message>
 </context>
 <context>
@@ -12842,6 +12907,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>Cola en serie</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>Copia de seguridad y migración de configuración</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>Exporta o importa atajos, acciones personalizadas, definiciones de etiquetas, espacios de trabajo, preajustes de renombrado por lotes y plantillas en un paquete (se excluyen contraseñas en texto plano y credenciales).</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>Exportar paquete…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>Importar paquete…</translation>
     </message>
 </context>
 <context>

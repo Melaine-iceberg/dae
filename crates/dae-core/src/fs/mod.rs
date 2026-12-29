@@ -7,11 +7,9 @@
 //! things to move, and the module-relative spelling (`super::types::…`) that the
 //! rest of the tree already uses keeps working.
 //!
-//! `entry_codec` is a deliberate half-way house: [`entry_codec::ListingRow`],
-//! `into_entry` and `base_of` are the enumerator's row model and stay here,
-//! while the packet writer (`pack_with_header_flags`, `HEADER_FLAG_FINAL`) only
-//! serves the Tauri webview. When the Qt shell lands, the packing half and the
-//! shell's `listing_packets` channel target go away together.
+//! `entry_codec` carries the enumerators' shared row model:
+//! [`entry_codec::ListingRow`], [`entry_codec::RowMetadata`], `into_entry`,
+//! and [`entry_codec::base_of`].
 
 pub use crate::{error, types};
 

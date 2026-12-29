@@ -105,6 +105,7 @@ impl TagStore {
     fn reload(&mut self) {
         self.tags_json = snapshot();
         self.tags_json_changed();
+        self.definitions_changed();
     }
 
     /// Creates a definition and returns its id, or an empty string with

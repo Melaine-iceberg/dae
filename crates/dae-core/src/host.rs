@@ -11,9 +11,9 @@
 //! `tauri_specta::Event` on its own struct and generated `src/bindings.ts` from
 //! it; the Qt shell turns the same variant into a queued signal. Deriving
 //! serialization here would let one shell's transport leak back into the
-//! domain — which is exactly how this tree ended up with a columnar IPC codec
-//! sitting inside the directory-listing pipeline
-//! (`file_system/entry_codec.rs`, 1,510 lines, tuned for a JS consumer).
+//! domain — which is how the retired Tauri shell ended up with a columnar
+//! IPC codec sitting inside the directory-listing pipeline before it was
+//! trimmed down to the shared row model in `fs::entry_codec`.
 //!
 //! # Why [`Host::emit`] is synchronous and returns nothing
 //!

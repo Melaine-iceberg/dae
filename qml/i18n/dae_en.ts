@@ -5236,6 +5236,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>Updated %1 files · %2 replacements</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>Invalid or corrupted configuration bundle manifest</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>Unsupported configuration bundle version</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>Configuration bundle contains an unsafe template path</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>Template files in configuration bundle exceed the size limit</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>No export destination path specified</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>No configuration bundle file specified</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8711,6 +8741,31 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>Clear search</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Exported bundle to %1 (shortcuts %2 · actions %3 · tags %4 · workspaces %5 · rename presets %6 · templates %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>Imported bundle (shortcuts %1 · actions %2 · tags +%3/updated %4 · workspaces %5 · rename presets %6 · templates %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>Export configuration bundle</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>Import configuration bundle</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>Configuration bundle</translation>
     </message>
 </context>
 <context>
@@ -12953,6 +13008,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>Serial queue</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>Configuration backup and migration</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>Export or import shortcuts, custom actions, tag definitions, workspaces, bulk rename presets, and templates as a bundle (plaintext passwords and connection credentials are excluded).</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>Export bundle…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>Import bundle…</translation>
     </message>
 </context>
 <context>

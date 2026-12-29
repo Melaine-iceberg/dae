@@ -5185,6 +5185,36 @@
         <source>已更新 %1 个文件 · %2 处替换</source>
         <translation>%1개 파일 업데이트 · %2개 바꿈</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包清单无效或已损坏</source>
+        <translation>설정 번들 매니페스트가 잘못되었거나 손상되었습니다</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>不支持的配置包版本</source>
+        <translation>지원되지 않는 설정 번들 버전입니다</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中包含不安全的模板路径</source>
+        <translation>설정 번들에 안전하지 않은 템플릿 경로가 포함되어 있습니다</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>配置包中的模板文件超出大小限制</source>
+        <translation>설정 번들의 템플릿 파일이 크기 제한을 초과했습니다</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定导出目标路径</source>
+        <translation>내보낼 대상 경로가 지정되지 않았습니다</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>未指定配置包文件</source>
+        <translation>설정 번들 파일이 지정되지 않았습니다</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -8632,6 +8662,41 @@
         <location filename="../SettingsPanel.qml"/>
         <source>清除搜索</source>
         <translation>검색 지우기</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调大网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>그리드 아이콘을 크게 합니다 (Ctrl+휠, 핀치, ± 버튼과 동일 설정)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>调小网格图标（与 Ctrl+滚轮、捏合、± 按钮同一设置）</source>
+        <translation>그리드 아이콘을 작게 합니다 (Ctrl+휠, 핀치, ± 버튼과 동일 설정)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导出配置包到 %1（快捷键 %2 · 动作 %3 · 标签 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>%1에 설정 번들을 내보냈습니다 (단축키 %2 · 작업 %3 · 태그 %4 · 작업 공간 %5 · 이름 변경 프리셋 %6 · 템플릿 %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>已导入配置包（快捷键 %1 · 动作 %2 · 标签 +%3/更新 %4 · 工作区 %5 · 重命名预设 %6 · 模板 %7）</source>
+        <translation>설정 번들을 가져왔습니다 (단축키 %1 · 작업 %2 · 태그 +%3/업데이트 %4 · 작업 공간 %5 · 이름 변경 프리셋 %6 · 템플릿 %7)</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导出配置包</source>
+        <translation>설정 번들 내보내기</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>导入配置包</source>
+        <translation>설정 번들 가져오기</translation>
+    </message>
+    <message>
+        <location filename="../SettingsPanel.qml"/>
+        <source>配置包</source>
+        <translation>설정 번들</translation>
     </message>
 </context>
 <context>
@@ -12798,6 +12863,26 @@
         <location filename="../SettingsGeneralPage.qml"/>
         <source>顺序排队</source>
         <translation>순차 대기열</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>配置备份与迁移</source>
+        <translation>설정 백업 및 마이그레이션</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>打包导出或导入快捷键、自定义动作、标签定义、工作区、批量重命名预设与模板（不包含明文密码与连接凭据）。</source>
+        <translation>단축키, 사용자 지정 작업, 태그 정의, 작업 공간, 일괄 이름 변경 프리셋 및 템플릿을 번들로 내보내거나 가져옵니다(평문 비밀번호 및 연결 자격 증명은 제외됩니다).</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导出配置包…</source>
+        <translation>설정 번들 내보내기…</translation>
+    </message>
+    <message>
+        <location filename="../SettingsGeneralPage.qml"/>
+        <source>导入配置包…</source>
+        <translation>설정 번들 가져오기…</translation>
     </message>
 </context>
 <context>

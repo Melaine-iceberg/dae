@@ -200,6 +200,12 @@ function line(value) {
     case "Could not save tag definitions": return qsTr("无法保存标签定义")
     case "Could not export tag definitions": return qsTr("无法导出标签定义")
     case "Invalid tag definitions file": return qsTr("标签定义文件格式无效")
+    case "Invalid configuration bundle manifest": return qsTr("配置包清单无效或已损坏")
+    case "Unsupported configuration bundle version": return qsTr("不支持的配置包版本")
+    case "Unsafe template path in configuration bundle": return qsTr("配置包中包含不安全的模板路径")
+    case "Template files in configuration bundle exceed the size limit": return qsTr("配置包中的模板文件超出大小限制")
+    case "No destination path specified": return qsTr("未指定导出目标路径")
+    case "No bundle file specified": return qsTr("未指定配置包文件")
     case "Open in IDE":
     case "在 IDE 中打开":
         return qsTr("在 IDE 中打开")
