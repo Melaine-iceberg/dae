@@ -1,12 +1,14 @@
 #include "drag.h"
 
 #include <QCursor>
+#include <QDataStream>
 #include <QDrag>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QIODevice>
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
@@ -380,6 +382,62 @@ int dae_qt_start_tab_drag(const QString& source_token, const QString& title,
 bool dae_qt_last_tab_drag_cancelled()
 {
     return s_last_tab_drag_cancelled;
+}
+
+int dae_qt_start_window_tab_drag(const QString& source_token, int tab_index,
+                                 int window_grab_x, int window_grab_y)
+{
+    s_last_tab_drag_cancelled = false;
+    if (s_drag_in_progress)
+        return Qt::IgnoreAction;
+
+    QWindow* source = find_window_by_token(source_token);
+    if (!source)
+        return Qt::IgnoreAction;
+
+    auto* mime = new QMimeData;
+    const QString payload =
+        source_token + QLatin1Char('\t') + QString::number(tab_index);
+    const QByteArray mime_type(kTabDragMimeType);
+    mime->setData(QString::fromLatin1(mime_type), payload.toUtf8());
+
+    // Qt 6.12 QWaylandDataDevice::startDrag recognizes these internal MIME
+    // entries and attaches the live xdg_toplevel to xdg_toplevel_drag_v1.
+    const auto serialize = [](const auto& value) {
+        QByteArray data;
+        QDataStream stream(&data, QIODevice::WriteOnly);
+        stream << value;
+        return data;
+    };
+    const QPoint grab(qBound(0, window_grab_x, qMax(0, source->width() - 1)),
+                      qBound(0, window_grab_y, qMax(0, source->height() - 1)));
+    mime->setData(QStringLiteral("application/x-qt-mainwindowdrag-window"),
+                  serialize(reinterpret_cast<qintptr>(source)));
+    mime->setData(QStringLiteral("application/x-qt-mainwindowdrag-position"),
+                  serialize(grab));
+
+    auto* drag = new QDrag(source);
+    drag->setMimeData(mime);
+
+    TabDragEscapeFilter escape_filter;
+    qGuiApp->installEventFilter(&escape_filter);
+    s_drag_in_progress = true;
+    const Qt::DropAction action = drag->exec(Qt::MoveAction);
+    s_drag_in_progress = false;
+    qGuiApp->removeEventFilter(&escape_filter);
+
+    if (action == Qt::IgnoreAction) {
+        bool cancelled = escape_filter.escape_pressed;
+#if defined(Q_OS_WIN)
+        if (!cancelled
+            && ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)) {
+            cancelled = true;
+        }
+#endif
+        s_last_tab_drag_cancelled = cancelled;
+    }
+    return int(action);
 }
 
 int dae_qt_cursor_logical_x()

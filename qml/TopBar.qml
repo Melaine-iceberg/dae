@@ -46,7 +46,17 @@ Item {
     /// loop starts, so a stray move after the loop cannot begin a second one.
     property bool dragArmed: false
     property bool dragging: false
+    property bool draggingWindow: false
+    property bool closing: false
+    property bool tornDown: false
     property int dragIndex: -1
+
+    Component.onDestruction: {
+        tornDown = true
+        layoutHoldTimer.stop()
+        landingSettle.stop()
+        stripScroll.stop()
+    }
     property real dragStartX: 0
     property real dragStartY: 0
     /// A native drag ran and ended somewhere; the release it consumed must not
@@ -491,8 +501,11 @@ Item {
     /// Flickable's JS methods are gone by the time the callback runs; check the
     /// target instead of assuming the tree still exists.
     function revealTabLater(): void {
+        if (root.tornDown || root.closing)
+            return
         Qt.callLater(function () {
-            if (tabFlick && typeof tabFlick.slideToTab === "function")
+            if (root && root.tornDown === false && root.closing === false
+                    && tabFlick && typeof tabFlick.slideToTab === "function")
                 tabFlick.slideToTab(root.activeIndex)
         })
     }
@@ -516,6 +529,7 @@ Item {
     /// keeping the layout Behavior armed long enough for the settle to paint.
     function endDragState(): void {
         dragging = false
+        draggingWindow = false
         dragIndex = -1
         dragWidth = 0
         dragGrabX = 0
@@ -534,8 +548,74 @@ Item {
         const title = tabs[index] ? tabs[index].title : ""
         const token = hostWindow.objectName
         const chipW = Math.round(tabWidthFor(tabs[index], index))
+        const singleTab = tabs.length === 1
+        const tabItemX = tabViewportLeft - tabFlick.contentX + tabX(index)
+        const windowGrab = root.mapToItem(null, tabItemX + grabX, tabTop + grabY)
+
+        if (singleTab && !Shell.supportsToplevelDrag() && ShellState.count() <= 1) {
+            dragArmed = false
+            dragSuppressClick = true
+            if (window !== null)
+                window.startSystemMove()
+            return
+        }
+
+        if (singleTab) {
+            const useToplevelDrag = Shell.supportsToplevelDrag()
+            dragArmed = false
+            dragging = true
+            draggingWindow = useToplevelDrag
+            dragIndex = useToplevelDrag ? -1 : index
+            dragWidth = chipW
+            dragGrabX = grabX
+            dropX = -1
+            dropSlot = -1
+            dropWidth = 0
+            dropGrabX = 0
+            dragSuppressClick = true
+            landingSettle.stop()
+            landingIndex = -1
+            landingShift = 0
+            layoutHoldTimer.stop()
+            layoutHold = false
+            ShellState.clearTabDrop()
+            ShellState.recordTabDrag(token, chipW, grabX)
+
+            const action = useToplevelDrag
+                ? Shell.startWindowTabDrag(token, index,
+                                           Math.round(windowGrab.x),
+                                           Math.round(windowGrab.y))
+                : Shell.startTabDrag(token, title, index,
+                                     Math.round(grabX), Math.round(grabY),
+                                     chipW, tabHeightValue,
+                                     String(Theme.toolbar), String(accent),
+                                     String(textColor))
+
+            const drop = ShellState.takeTabDrop()
+            const globalX = Shell.cursorLogicalX()
+            const globalY = Shell.cursorLogicalY()
+            const cancelled = Shell.lastTabDragCancelled()
+            endDragState()
+            ShellState.clearTabDrag()
+
+            if (drop !== null && drop.sourceToken === token
+                    && drop.sourceIndex === index
+                    && drop.targetToken !== ""
+                    && drop.targetToken !== token) {
+                tabDroppedOnWindow(index, drop.targetToken, drop.x,
+                                   drop.slot !== undefined ? drop.slot : -1)
+            } else if (!useToplevelDrag && !Shell.isWayland()
+                    && action === Qt.IgnoreAction && !cancelled
+                    && window !== null) {
+                window.x = Math.round(globalX - windowGrab.x)
+                window.y = Math.round(globalY - windowGrab.y)
+            }
+            return
+        }
+
         dragArmed = false
         dragging = true
+        draggingWindow = false
         dragIndex = index
         dragWidth = chipW
         dragGrabX = grabX
@@ -907,11 +987,16 @@ Item {
             stripScroll.stop()
             revealTab(root.activeIndex)
         }
-        onContentWidthChanged: Qt.callLater(function () {
-            if (typeof revealTab === "function" && root && !root.dragging
-                    && !root.externalDropActive)
-                revealTab(root.activeIndex)
-        })
+        onContentWidthChanged: {
+            if (root.tornDown || root.closing)
+                return
+            Qt.callLater(function () {
+                if (root && root.tornDown === false && root.closing === false
+                        && !root.dragging && !root.externalDropActive
+                        && typeof revealTab === "function")
+                    revealTab(root.activeIndex)
+            })
+        }
         Component.onCompleted: revealTab(root.activeIndex)
 
         Item {
@@ -961,7 +1046,7 @@ Item {
                     width: root.tabWidthFor(tabItem.modelData, tabItem.index)
                     height: root.tabHeightValue
                     x: root.tabVisualX(tabItem.index)
-                    visible: !(root.dragging && root.dragIndex === tabItem.index)
+                    visible: !(root.dragging && !root.draggingWindow && root.dragIndex === tabItem.index)
                     z: root.landingIndex === tabItem.index ? 4
                         : (tabItem.isActive ? 3 : (tabHover.hovered ? 2 : 1))
 

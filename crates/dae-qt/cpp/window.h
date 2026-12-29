@@ -1287,6 +1287,7 @@ struct WaylandBackgroundEffect
     wl_compositor* compositor = nullptr;
     ext_background_effect_manager_v1* manager = nullptr;
     bool blur = false;
+    bool toplevel_drag = false;
     bool initialized = false;
 
     bool supported() const { return manager && blur; }
@@ -1301,6 +1302,10 @@ inline void wayland_global(void* data, wl_registry* registry, uint32_t name,
                            const char* interface, uint32_t version)
 {
     auto* state = static_cast<WaylandRegistryState*>(data);
+    if (std::strcmp(interface, "xdg_toplevel_drag_manager_v1") == 0) {
+        state->effect->toplevel_drag = true;
+        return;
+    }
     if (std::strcmp(interface, ext_background_effect_manager_v1_interface.name) != 0)
         return;
     if (state->effect->manager)
@@ -1801,6 +1806,25 @@ inline double dae_qt_native_handle(const QString&)
 }
 
 #endif // Q_OS_WIN
+
+inline bool dae_qt_is_wayland()
+{
+#if defined(Q_OS_LINUX)
+    return QGuiApplication::instance()
+        && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+#else
+    return false;
+#endif
+}
+
+inline bool dae_qt_supports_toplevel_drag()
+{
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
+    return wayland_background_effect().toplevel_drag;
+#else
+    return false;
+#endif
+}
 
 /// Builds the light or dark multi-size QIcon from embedded QRC assets.
 inline QIcon build_app_icon(bool dark)

@@ -37,6 +37,15 @@ pub mod ffi {
         ) -> i32;
 
         #[namespace = "dae_qt"]
+        #[rust_name = "start_window_tab_drag"]
+        fn dae_qt_start_window_tab_drag_rs(
+            source_token: &str,
+            tab_index: i32,
+            window_grab_x: i32,
+            window_grab_y: i32,
+        ) -> i32;
+
+        #[namespace = "dae_qt"]
         #[rust_name = "cursor_logical_x"]
         fn dae_qt_cursor_logical_x() -> i32;
 
@@ -49,6 +58,14 @@ pub mod ffi {
         fn dae_qt_last_tab_drag_cancelled() -> bool;
 
         include!("window.h");
+        #[namespace = "dae_qt"]
+        #[rust_name = "is_wayland"]
+        fn dae_qt_is_wayland() -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "supports_toplevel_drag"]
+        fn dae_qt_supports_toplevel_drag() -> bool;
+
         #[namespace = "dae_qt"]
         #[rust_name = "focus_window"]
         fn dae_qt_focus_window_rs(token: &str) -> bool;
@@ -164,6 +181,30 @@ mod shell_impl {
 
         fn last_tab_drag_cancelled(&self) -> bool {
             ffi::last_tab_drag_cancelled()
+        }
+
+        #[qslot]
+
+        fn is_wayland(&self) -> bool {
+            ffi::is_wayland()
+        }
+
+        #[qslot]
+
+        fn supports_toplevel_drag(&self) -> bool {
+            ffi::supports_toplevel_drag()
+        }
+
+        #[qslot]
+
+        fn start_window_tab_drag(
+            &self,
+            source_token: String,
+            tab_index: i32,
+            window_grab_x: i32,
+            window_grab_y: i32,
+        ) -> i32 {
+            ffi::start_window_tab_drag(&source_token, tab_index, window_grab_x, window_grab_y)
         }
 
         #[qslot]

@@ -54,6 +54,12 @@ int dae_qt_start_tab_drag(const QString& source_token, const QString& title,
                           int height, const QString& background,
                           const QString& border, const QString& text);
 
+/// Hands a single-tab window drag to Wayland's `xdg_toplevel_drag_v1` via Qt's
+/// `application/x-qt-mainwindowdrag-window` MIME payload while keeping
+/// `application/x-dae-tab` so dropping onto another window's strip still merges.
+int dae_qt_start_window_tab_drag(const QString& source_token, int tab_index,
+                                 int window_grab_x, int window_grab_y);
+
 /// Whether the most recent `dae_qt_start_tab_drag` returned `Qt::IgnoreAction`
 /// because the user cancelled the gesture (e.g. Escape) rather than releasing.
 bool dae_qt_last_tab_drag_cancelled();
@@ -99,6 +105,14 @@ inline int dae_qt_start_tab_drag_rs(
         QString::fromUtf8(background.data(), static_cast<qsizetype>(background.size())),
         QString::fromUtf8(border.data(), static_cast<qsizetype>(border.size())),
         QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())));
+}
+
+inline int dae_qt_start_window_tab_drag_rs(
+    rust::Str source_token, int tab_index, int window_grab_x, int window_grab_y)
+{
+    return dae_qt_start_window_tab_drag(
+        QString::fromUtf8(source_token.data(), static_cast<qsizetype>(source_token.size())),
+        tab_index, window_grab_x, window_grab_y);
 }
 
 inline rust::Vec<rust::String> dae_qt_local_drop_paths(rust::Slice<const rust::String> urls)

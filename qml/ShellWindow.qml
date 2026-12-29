@@ -754,7 +754,8 @@ Window {
         function onSystemTitlebarChanged() {
             if (root.isLinux && chrome && chrome.attached) {
                 Qt.callLater(function () {
-                    if (chrome && chrome.attached)
+                    if (root && root.closingDisposed === false && root.visible
+                            && chrome && chrome.attached)
                         chrome.applySystemTitlebar(root.useSystemTitlebar)
                 })
             }
@@ -851,6 +852,9 @@ Window {
     // `createObject` below returning a live window, which is what makes the
     // "close the source only after the new window exists" ordering work.
     function createWindow(properties) {
+        const created = ShellState.createWindowObject(properties)
+        if (created !== null)
+            return created
         const component = Qt.createComponent("qrc:/qt/qml/dae/qml/TearOffWindow.qml",
                                              Component.PreferSynchronous)
         if (component === null || component.status !== Component.Ready) {
@@ -862,22 +866,10 @@ Window {
     }
 
     function createTab(path) {
-        const tab = tabComponent.createObject(null) as Tab
+        const raw = ShellState.createTabObject()
+        const tab = (raw !== null ? raw : tabComponent.createObject(null)) as Tab
         if (tab === null)
             return null
-        tab.listing.archivePasswordRequired.connect(function (target, message) {
-            root.requestArchiveBrowsePassword(target, message, tab)
-        })
-        tab.listing.finishedChanged.connect(function () {
-            if (tab.listing.finished && tab.listing.status === ""
-                    && root.archivePendingTab === tab
-                    && root.archiveMode === "browse"
-                    && dialogs.passwordDialogShown) {
-                dialogs.closePassword()
-                root.resetArchiveState()
-                root.modalClosed()
-            }
-        })
         if (path && path.length > 0)
             tab.navigate(path)
         return tab
@@ -1566,7 +1558,7 @@ Window {
     /// closes only after the new one exists, so quitting on the last window
     /// closed cannot race the tear-off.
     function detachTab(index, globalX, globalY) {
-        if (index < 0 || index >= root.tabs.length)
+        if (root.tabs.length <= 1 || index < 0 || index >= root.tabs.length)
             return
         const tab = root.tabs[index]
         const next = root.tabs.slice()
@@ -1576,16 +1568,19 @@ Window {
         if (!sourceEmpty)
             root.activeIndex = Math.min(index, next.length - 1)
 
-        const window = root.createWindow({
+        const props = {
             "token": Shell.newToken(),
             "firstWindow": false,
             "initialTabs": [tab],
             "initialActive": 0,
-            "x": Math.round(globalX - 90),
-            "y": Math.round(globalY - 18),
             "width": root.width,
             "height": root.height
-        })
+        }
+        if (!Shell.isWayland()) {
+            props["x"] = Math.round(globalX - 90)
+            props["y"] = Math.round(globalY - 18)
+        }
+        const window = root.createWindow(props)
         if (window === null) {
             const restored = root.tabs.slice()
             restored.splice(index, 0, tab)
@@ -1601,21 +1596,30 @@ Window {
         if (index < 0 || index >= root.tabs.length)
             return
         const target = ShellState.windowFor(token)
-        if (target === null) {
-            root.detachTab(index, Shell.cursorLogicalX(), Shell.cursorLogicalY())
+        if (target === null || target === root || target.closingDisposed !== false) {
+            if (root.tabs.length > 1)
+                root.detachTab(index, Shell.cursorLogicalX(), Shell.cursorLogicalY())
             return
         }
         const tab = root.tabs[index]
         const next = root.tabs.slice()
         next.splice(index, 1)
         const sourceEmpty = next.length === 0
+        if (sourceEmpty) {
+            root.tabs = []
+            try {
+                target.adoptTab(tab, targetLocalX,
+                                typeof slot === "number" ? slot : -1)
+            } finally {
+                root.hide()
+                root.close()
+            }
+            return
+        }
         root.tabs = next
-        if (!sourceEmpty)
-            root.activeIndex = Math.min(index, next.length - 1)
+        root.activeIndex = Math.min(index, next.length - 1)
         target.adoptTab(tab, targetLocalX,
                         typeof slot === "number" ? slot : -1)
-        if (sourceEmpty)
-            root.close()
     }
 
     function newWindowAt(path) {
@@ -5024,7 +5028,10 @@ Window {
             if (CompareBridge.active
                     && (kind === "copy" || kind === "move" || kind === "trash"
                         || kind === "delete" || kind === "rename" || kind === "create"))
-                Qt.callLater(function () { root.refreshCompareIfActive(true) })
+                Qt.callLater(function () {
+                    if (root && root.closingDisposed === false && typeof root.refreshCompareIfActive === "function")
+                        root.refreshCompareIfActive(true)
+                })
             // The completion message replaces whatever the action announced
             // optimistically, so it has to carry the undo offer too —
             // otherwise the verb appears and then vanishes half a second
@@ -5139,6 +5146,31 @@ Window {
         }
     }
 
+    Connections {
+        target: root.activeTab !== null ? root.activeTab.listing : null
+
+        function onArchivePasswordRequired(target, message) {
+            if (!root.closingDisposed && root.activeTab !== null)
+                root.requestArchiveBrowsePassword(target, message, root.activeTab)
+        }
+    }
+
+    Connections {
+        target: root.archivePendingTab !== null ? root.archivePendingTab.listing : null
+
+        function onFinishedChanged() {
+            const pending = root.archivePendingTab
+            if (!root.closingDisposed && pending !== null
+                    && pending.listing.finished && pending.listing.status === ""
+                    && root.archiveMode === "browse"
+                    && dialogs.passwordDialogShown) {
+                dialogs.closePassword()
+                root.resetArchiveState()
+                root.modalClosed()
+            }
+        }
+    }
+
     // Everything in the main window scene below overlays (wallpaper, chrome,
     // and content columns). Floating popups, tooltips, and dialogs run in their
     // own OS-level windows with native behind-window blur above this window.
@@ -5224,6 +5256,7 @@ Window {
                 tabs: root.tabs
                 activeIndex: root.activeIndex
                 hostWindow: root
+                closing: root.closingDisposed
                 accent: root.accent
 
                 // Native hit test input. Without this the chips sit inside the
@@ -6374,7 +6407,7 @@ Window {
                 "token": token,
                 "index": parseInt(payload.substring(split + 1), 10),
                 "onStrip": onStrip,
-                "acceptable": token !== root.token || onStrip,
+                "acceptable": token !== root.token || (onStrip && root.tabs.length > 1),
                 "width": metrics !== null ? metrics.width : 0,
                 "grabX": metrics !== null ? metrics.grabX : 0
             }
@@ -6641,6 +6674,22 @@ Window {
         // is the startup work this mark splits from it. See startup.rs.
         Startup.mark("qml-root-completed")
         ShellState.register(root.token, root)
+        if (root.firstWindow) {
+            ShellState.registerTabFactory(function () {
+                return tabComponent.createObject(null)
+            })
+            const tearOffComponent = Qt.createComponent(
+                "qrc:/qt/qml/dae/qml/TearOffWindow.qml",
+                Component.PreferSynchronous)
+            ShellState.registerWindowFactory(function (properties) {
+                if (tearOffComponent === null || tearOffComponent.status !== Component.Ready) {
+                    console.warn("dae: could not create a tab window: "
+                                 + (tearOffComponent ? tearOffComponent.errorString() : "no component"))
+                    return null
+                }
+                return tearOffComponent.createObject(null, properties)
+            })
+        }
 
         if (root.isLinux)
             chrome.applySystemTitlebar(root.useSystemTitlebar)
@@ -6739,7 +6788,10 @@ Window {
         // The record is built while the tabs still exist: `disposeTabs` below
         // kills their models, and a closed tab in the record would restore an
         // empty folder.
-        Session.saveWindow(root.token, JSON.stringify(root.sessionRecord()))
+        if (root.tabs.length > 0)
+            Session.saveWindow(root.token, JSON.stringify(root.sessionRecord()))
+        else
+            Session.removeWindow(root.token)
         if (ShellState.count() <= 1)
             Session.markClean()
         ShellState.unregister(root.token)
@@ -6826,6 +6878,8 @@ Window {
         target: root
 
         function onActivePathChanged() {
+            if (root.closingDisposed)
+                return
             // A path that changed under the editor (a tab switch, a navigate
             // from anywhere else) ends the edit: the text in it belongs to the
             // directory the user was on, not to the one now shown.
@@ -6834,23 +6888,38 @@ Window {
         }
 
         function onSplitActiveIndexChanged() {
+            if (root.closingDisposed)
+                return
             root.splitPathEditing = false
             root.syncCompareToModels()
-            Qt.callLater(function () { root.refreshCompareIfActive(false) })
+            Qt.callLater(function () {
+                if (root && root.closingDisposed === false && typeof root.refreshCompareIfActive === "function")
+                    root.refreshCompareIfActive(false)
+            })
         }
 
         function onActiveTabChanged() {
+            if (root.closingDisposed)
+                return
             root.syncCompareToModels()
-            Qt.callLater(function () { root.refreshCompareIfActive(false) })
+            Qt.callLater(function () {
+                if (root && root.closingDisposed === false && typeof root.refreshCompareIfActive === "function")
+                    root.refreshCompareIfActive(false)
+            })
         }
 
         function onSplitActiveChanged() {
+            if (root.closingDisposed)
+                return
             if (!root.splitActive) {
                 root.splitPathEditing = false
                 if (CompareBridge.active)
                     CompareBridge.clear()
             } else {
-                Qt.callLater(function () { root.refreshCompareIfActive(false) })
+                Qt.callLater(function () {
+                    if (root && root.closingDisposed === false && typeof root.refreshCompareIfActive === "function")
+                        root.refreshCompareIfActive(false)
+                })
             }
         }
 

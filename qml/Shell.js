@@ -9,6 +9,32 @@ var windows = ({})
 // a torn-off window, not always the original one, receives the new tab.
 var lastActiveToken = ""
 
+// Tab factory registered by the root (firstWindow) so every Tab object lives
+// in a QQmlContext that outlives any TearOffWindow it may later move out of.
+var tabFactory = null
+
+function registerTabFactory(factory) {
+    if (!tabFactory && factory)
+        tabFactory = factory
+}
+
+function createTabObject() {
+    return tabFactory ? tabFactory() : null
+}
+
+// Window factory registered by the root (firstWindow) so every TearOffWindow
+// lives in a QQmlContext that outlives whichever TearOffWindow tore it off.
+var windowFactory = null
+
+function registerWindowFactory(factory) {
+    if (!windowFactory && factory)
+        windowFactory = factory
+}
+
+function createWindowObject(properties) {
+    return windowFactory ? windowFactory(properties) : null
+}
+
 function register(token, window) {
     windows[token] = window
 }
