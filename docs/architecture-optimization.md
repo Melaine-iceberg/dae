@@ -1,0 +1,150 @@
+# 架构短板分析与演进优化路线图
+
+> 日期：2026-12-29 · 状态：规划稿（阶段一实施中）
+> 基线：`da55967c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
+> 关联文档：[`docs/architecture.md`](architecture.md)、[`docs/roadmap-next.md`](roadmap-next.md)、[`docs/decisions/README.md`](decisions/README.md)
+
+本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：当前优先完成**阶段一（拆分三大巨型模块）**，阶段二至阶段四在阶段一落地后再按收益与复杂度评估排期。
+
+---
+
+## §1 现状与架构优势
+
+`dae` 当前采用**四层结构**（早期的 Tauri + React 壳已于 2026-11-01 退役）：
+
+1. **`apps/dae/`** — 宿主入口。负责 `mimalloc` 全局分配器、单实例激活、`--elevated-job` 提权子进程分支、`shellFirst` 占位窗抢首帧、QML AOT（`qmlcachegen`）与可选 LLVM PGO / Linux BOLT 构建优化。
+2. **`crates/dae-core/`** — 零 Qt / 零 UI 依赖的领域核心层。包含统一 VFS（`local` / `smb` / `sftp` / `ftp` / `webdav` / `s3` / `cloud` / `rclone` / `archive_view`）、传输引擎与调度器、平台原生目录枚举（`NtQueryDirectoryFileEx` / `getdents64`+`statx`）、SQLite FTS5 trigram 文件索引、Git、标签（ADS/xattr + 分片索引）、`portable-pty` + `libghostty-vt` 终端与各类文件工具。
+3. **`crates/dae-qt/`** — 唯一允许依赖 Qt 的桥接与平台层。Rust 侧通过官方 `qtbridge 0.4.1` 暴露 `QAbstractItemModel` 与单例控制器，并拆分双 Tokio 运行时（交互 I/O `dae-io` 与投机预加载 `dae-preload`）；C++ 侧通过纯 `#[cxx::bridge]` 承担 QRhi 终端渲染、DAE1 `mmap` 零拷贝缩略图与光栅图标提供器、M3 RHI 控件、无边框/Mica/Wayland 背景模糊、IME `CPS_CANCEL` 防护以及 Win32 `IPreviewHandler` / OLE 虚拟拖放。
+4. **`qml/`** — QML 视图层（`Theme.qml` 为设计 Token 真相源，支持 9 语种 `.ts` 国际化与自定义 `.frag` Shader）。
+
+核心优势：
+- **引擎隔离边界严格**：`dae-core` 不依赖任何 UI 框架，只通过穷举单向同步 `Host::emit(Event)` 与流式 `BatchTarget` 向外壳汇报。
+- **面向大目录的模型下沉**：10 万+ 行目录的排序、筛选、分组、选区、树形展开均下沉到 Rust 侧 `DirectoryListModel`，耗时操作放 worker 线程执行，配合 QML delegate 复用与差量通知避免主线程阻塞。
+- **实测驱动的性能工程**：`docs/decisions/` 沉淀了大量基于 `bench/` 的 A/B 实测决策，在开源文件管理器中属于第一梯队。
+
+---
+
+## §2 核心架构短板诊断
+
+### 2.1 三大核心模块出现“上帝文件”膨胀（当前最高优先级）
+
+尽管 `docs/roadmap-next.md` §4 已完成一轮 QML 拆分，但按行数与函数数统计（基线 `da55967c`），三个中枢模块依然高度臃肿：
+
+| 文件 | 行数 | 函数数 | 职责混杂情况 |
+| --- | ---: | ---: | --- |
+| `crates/dae-qt/src/model.rs` | 8,702 | 381 | 同时承载行数据结构、分类/图标/缩略图键、自然排序与 worker 排序、分组、筛选与有界未过滤缓存、树形展开、双窗格对比、Git 状态与分支操作、标签异步补全、流式列举与 watcher 差量补丁、选区/框选/快照，以及约 2,111 行单元测试 |
+| `qml/ShellWindow.qml` | 6,934 | 244 | 同时承担窗口生命周期与会话恢复、多标签创建/撕出/拖拽、双栏同步与目录对比、搜索与保存搜索、命令行/菜单/动作栏分发、压缩/删除/模板弹窗流转、焦点路由与主视图布局 |
+| `crates/dae-qt/src/workspace.rs` | 6,136 | 339 | 同时承担 Tokio 异步派发、操作历史与状态中心持久化、传输队列/冲突队列/暂停恢复/限速、系统剪贴板镜像与载荷粘贴、驱动器与自定义动作、模板与配置包、回收站、网络连接/SSH 配置/rclone/云账号、收藏夹与默认文件管理器集成 |
+
+此外，次级大文件还包括 `qml/FileList.qml`（4,290 行）与 `qml/Inspector.qml`（3,973 行），可在后续阶段继续治理。
+
+### 2.2 VFS 抽象偏“同步、薄原语、进程内”
+
+`crates/dae-core/src/fs/vfs.rs` 中的 `FileSystemBackend` 存在以下限制：
+- 全部方法为阻塞同步接口，外层依赖 `tokio::task::spawn_blocking` 兜底；远程后端无法流式输出目录条目，只能一次性返回。
+- 缺少显式的 `Capabilities` 能力声明，上层与传输引擎需分散调用 `is_local_path` 或依赖 `Unsupported` 错误回退。
+- 缺少统一的 `CancellationToken`、批量 `stat` 与服务端拷贝原语。
+- 限速、重试、超时、错误标注等横切逻辑侵入具体协议实现或 `transfer.rs`。
+- 所有网络协议与解析器均在主进程内运行，遇到卡死的挂载点或异常协议实现缺少进程外隔离。
+
+### 2.3 后台异步调度分散且缺少跨标签共享目录缓存
+
+- 缩略图、预览、Git 状态、目录大小、标签加载、文件索引更新分别在 `model.rs`、`workspace.rs`、`preview.rs` 与 `runtime.rs` 中管理并发额度与取消逻辑，缺少统一的优先级车道与目录切换批量取消机制。
+- 多标签或双窗格同时打开同一目录时，各自维护独立行集与观察者，元数据与 watcher 复用度有限。
+
+### 2.4 缺少正式的插件与扩展边界
+
+当前仅支持基于外部 `argv` 的自定义动作，没有正式的预览器、VFS、自定义元数据列或版本控制扩展契约。
+
+### 2.5 四层跨语言胶水与构建工具链约束
+
+`dae-core` → `dae-qt`（`qtbridge` beta）→ `cxx` / C++ → QML 链路较长；`apps/dae/build.rs` 中的 `ported_qml_elements()` 仅扫描 `crates/dae-qt/src/*.rs` 顶层文件来合成 `qmltypes` 供 `qmllint`/AOT 使用。这要求重构时保持顶层入口文件与 `impl QmlElement` / `#[qobject]` 声明的位置不变。
+
+---
+
+## §3 开源项目架构对标与取舍
+
+不需要推倒重来或更换 UI 框架；更有价值的是按子系统借鉴各领域标杆项目：
+
+| 借鉴项目 | 技术栈 | 最值得借鉴的架构设计 | 对应解决的短板 |
+| --- | --- | --- | --- |
+| **[Yazi](https://github.com/sxyazi/yazi)** | Rust + Tokio + Lua | 统一异步任务调度器（`yazi-scheduler`）、DDS 轻量发布/订阅总线、Fetcher/Preloader/Previewer 三段式扩展管线 | 后台调度分散、中枢状态耦合、预览/元数据扩展 |
+| **[KDE Dolphin](https://invent.kde.org/system/dolphin) + [KIO](https://invent.kde.org/frameworks/kio)** | C++ / Qt | 模型与角色异步补全器分离（`KFileItemModelRolesUpdater`）；KIO Worker 进程外 VFS 隔离（可复用现有 `--elevated-job` 同二进制多模式机制） | `model.rs` 膨胀、远程/压缩包/缩略图进程内风险 |
+| **[Apache OpenDAL](https://github.com/apache/opendal)** | Rust | `Capability` 能力协商、`Accessor` 抽象与可组合 `Layer` 中间件（限速/重试/超时/缓存/指标）；评估直接复用其 S3/WebDAV 等远端适配 | `vfs.rs` 抽象偏薄、横切逻辑分散 |
+| **[Files](https://github.com/files-community/Files)** | C# / WinUI 3 | 统一 `CommandManager` / `IRichCommand` 命令注册中心，由快捷键、命令面板、工具栏、右键菜单共享 | `ShellWindow.qml` 与 `workspace.rs` 动作/状态分发重复 |
+| **[GNOME Nautilus](https://gitlab.gnome.org/GNOME/nautilus) + GVfs** | C / GTK4 | `NautilusDirectory` / `NautilusFile` 共享目录模型缓存与按需异步属性加载 | 多标签/双窗格重复 stat 与 watcher、懒元数据编排 |
+| **[Double Commander](https://github.com/doublecmd/doublecmd)** | Object Pascal | WCX（压缩包）/ WFX（文件系统）/ WLX（预览）/ WDX（元数据列）四象限插件模型 | 克制的扩展边界规划 |
+| **[Spacedrive](https://github.com/spacedriveapp/spacedrive)** | Rust + TypeScript | VDFS（虚拟分布式文件系统）与内容寻址索引思路 | 跨盘/跨云标签、去重与离线资产检索参考 |
+| **[COSMIC Files](https://github.com/pop-os/cosmic-files)** | Rust + `iced` | 纯 Rust MVU（`Message` + `Task`）单向数据流思路 | 仅参考状态流拆解，**不建议因此替换 Qt Quick** |
+
+---
+
+## §4 分阶段演进路线
+
+### 阶段一（当前立即实施）：拆分三大巨型模块
+
+目标：**零行为变更**地把 `model.rs`、`workspace.rs`、`ShellWindow.qml` 拆解为职责单一、可读可测的子模块，同时严格遵守 `qtbridge`、`apps/dae/build.rs` 与 9 语种 i18n 上下文约束。
+
+#### 1.1 硬约束
+- **`apps/dae/build.rs` 扫描限制**：`ported_qml_elements()` 仅扫描 `crates/dae-qt/src/*.rs`（非递归）。因此保留 `crates/dae-qt/src/model.rs` 与 `crates/dae-qt/src/workspace.rs` 作为顶层入口（采用 Rust 2018+ `foo.rs` + `foo/*.rs` 布局，不改为 `foo/mod.rs`）。
+- **`qtbridge` 元对象与 `qmltypes` 兼容**：`impl QmlElement`、`#[qobject]` 模块、`struct` 中被 `qproperty!(..., Member = ...)` 引用的字段、`#[qsignal]` 与 `#[qslot]` 签名保留在顶层 `model.rs` / `workspace.rs` 中；重逻辑下沉至同级子模块的函数、结构体或 `impl` 块，顶层 `#[qslot]` 退化为薄转发层。
+- **外部路径兼容**：保持 `crate::model::{DirectoryListModel, category_of, extension_of, icon_version_of, thumbnail_for, type_label, natural_cmp}` 与 `crate::workspace::{Workspace, ffi}` 不变。
+- **QML 注册与 i18n 兼容**：所有新建 `qml/Shell*.qml` 必须加入 `apps/dae/build.rs` 的 `QML_FILES`；新文件内**禁止使用 `qsTr(...)`**，统一使用 **`qsTranslate("ShellWindow", ...)`** 以无损复用 9 份 `qml/i18n/dae_*.ts` 既有词条；既有对外调用的函数在 `ShellWindow.qml` 保留薄转发函数（沿用 `menuBuilder` 既有模式）。
+
+#### 1.2 目标拆分布局
+- **`crates/dae-qt/src/model.rs` + `crates/dae-qt/src/model/`**：
+  - `row.rs`：行结构体 `StoredRow`、标签挂载、分类/扩展名/类型标签/图标版本/缩略图 URL、摘要与折叠名称工具。
+  - `sorting.rs`：`SortKey`、`FolderOrder`、`ViewOrder`、自然排序、树层级保持排序、worker 排序置换与校验。
+  - `grouping.rs`：`GroupKey`、`GroupDate`、`Grouping` 与日期/分组计算。
+  - `filtering.rs`：`RowFilter`、过滤缓存预算与构建票据、通配符/即时过滤与前缀定位。
+  - `patch.rs`：`Change`、`RefreshStage`、`RefreshSort`、`RowPatch`、元数据合并与 watcher 差量补丁规划。
+  - `stream.rs`：`ListingHost`、`QtBatchTarget`、流/观察者 ID、标签加载路径与 Git 徽章辅助。
+  - `git.rs` / `tags.rs` / `tree_compare.rs` / `selection_ops.rs` / `listing_ops.rs`：若 `qtbridge` 允许同级固有 `impl`，直接下沉非宏方法体；否则抽离纯函数与子状态辅助。
+  - `tests.rs`：独立承载单元测试。
+- **`crates/dae-qt/src/workspace.rs` + `crates/dae-qt/src/workspace/`**：
+  - `transfers.rs`：传输行/摘要/冲突队列、速率/ETA 格式化及传输队列控制逻辑。
+  - `operations.rs`：`QtHost`、异步派发、操作记录持久化、重试与 `Event` 应用逻辑。
+  - `clipboard.rs`：系统剪贴板镜像、载荷落盘与剪贴板读写逻辑。
+  - `connections.rs`：连接/SSH/rclone/云账号参数解析与侧栏收藏/位置辅助。
+  - `actions.rs`：归档格式、驱动器能力、自定义动作、快捷键 JSON、模板/工具/路径展开辅助。
+  - `tests.rs`：独立承载单元测试。
+- **`qml/ShellWindow.qml` + 新建控制器**：
+  - `qml/ShellTabController.qml`：标签增删改查、跨窗口拖拽/撕出、会话与命名工作区持久化、双栏同步与目录对比。
+  - `qml/ShellSearchController.qml`：搜索生命周期、模式/类型/历史/保存搜索、标签搜索与内容搜索。
+  - `qml/ShellActionRouter.qml`：命令面板、工具栏溢出、动作栏、右键菜单分发，以及回收站/删除/压缩/模板/选择弹窗流转。
+  - （按耦合度可选）`qml/ShellMenus.qml`：弹出菜单实例与打开入口。
+
+### 阶段二（待阶段一完成后再评估）：VFS 演进
+
+借鉴 Apache OpenDAL 与 KIO：
+- 在 `dae-core/src/fs/vfs.rs` 引入 `Capabilities` 能力表、流式 `list_stream`、`CancellationToken` 与 `server_side_copy` 原语。
+- 将限速、重试、超时、错误包装抽离为可组合中间件 `Layer`。
+- 评估将易卡死或高风险的远端协议/压缩包/外部解析器迁入同二进制 worker 子进程（复用 `--elevated-job` 启动机制）。
+
+### 阶段三（待议）：统一异步任务调度器与共享目录缓存
+
+借鉴 Yazi `yazi-scheduler` 与 Nautilus `NautilusDirectory`：
+- 统一托管缩略图、预览、Git、目录大小、标签与索引更新的并发额度、优先级车道与目录切换批量取消。
+- 评估多标签/双窗格打开同一目录时的共享目录快照与 watcher 复用。
+
+### 阶段四（待议）：扩展边界与次级大文件拆分
+
+- 优先规划低耦合的 **预览器（WLX）** 与 **自定义列/元数据（WDX）** 扩展接口，再视生态需求评估外部 VFS（WFX）。
+- 引入统一命令注册中心（借鉴 Files v4 `CommandManager`），并按需拆分 `qml/FileList.qml`（4,290 行）与 `qml/Inspector.qml`（3,973 行）。
+
+---
+
+## §5 阶段一验收门槛
+
+每个模块拆分提交前均须通过：
+1. `cargo test -p dae-qt --lib` — 全部单元测试通过。
+2. `cargo check -p dae-app` — 应用二进制与 AOT 资源正常编译，无新增编译器警告。
+3. `node scripts/lint-qml.mjs` — `qmllint` 零错误、无新增警告。
+4. `node scripts/a11y-audit.mjs --baseline` — 保持 0 已知负债。
+5. 新增 QML 文件检查 `qsTr(` 为 0 命中（全部使用 `qsTranslate("ShellWindow", ...)`）。
+
+---
+
+## §6 阶段一落地记录
+
+> 待各模块拆分完成后回填最终行数对比与验证结果。

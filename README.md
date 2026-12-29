@@ -72,6 +72,7 @@ live in [`docs/development.md`](docs/development.md).
 | [`docs/features.md`](docs/features.md) | Complete feature guide across views, remote/cloud, transfers, tools, previews, Git, terminal, and config |
 | [`docs/development.md`](docs/development.md) | Prerequisites, build commands, scripts, testing, CI/releases, Linux GStreamer, and app icon pipeline |
 | [`docs/architecture.md`](docs/architecture.md) | Repository layout, performance notes, appearance defaults, and decision log overview |
+| [`docs/architecture-optimization.md`](docs/architecture-optimization.md) | Architecture audit, open-source references, and staged refactoring roadmap (Chinese) |
 | [`docs/packaging.md`](docs/packaging.md) | MSIX, `.deb`, `.rpm`, and portable zip packaging and verification checklists |
 | [`docs/qml-aot.md`](docs/qml-aot.md) | Build-time QML AOT (`qmlcachegen`), `qmltc`, and `qmllint` setup and startup measurements |
 | [`docs/pgo-bolt.md`](docs/pgo-bolt.md) | LLVM IR PGO and Linux BOLT post-link optimisation guide |

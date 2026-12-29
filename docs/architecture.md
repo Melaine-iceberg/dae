@@ -104,6 +104,9 @@ consistent across platforms rather than mimicking whichever desktop it runs on.
   directory enumeration, SFTP TOFU, thumbnail/icon pipelines, and platform
   performance rounds. Records describing only the retired WebView shell are
   archived on the `tauri` branch.
+- [`architecture-optimization.md`](architecture-optimization.md) — architecture
+  bottleneck audit, open-source references (Yazi, Dolphin/KIO, OpenDAL, Files,
+  Nautilus), and staged modularization roadmap (Chinese).
 - [`roadmap-next.md`](roadmap-next.md) — recent feature and structure roadmap
   (§1–§4 completed).
 - [`product-audit-and-roadmap.md`](product-audit-and-roadmap.md) — prior P0–P2
