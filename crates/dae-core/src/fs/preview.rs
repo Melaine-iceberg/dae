@@ -102,6 +102,54 @@ pub async fn read_text_preview(
     .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }
 
+/// Reads at most `max_bytes` of a local file for light in-place editing (capped at 2 MiB).
+pub async fn read_editable_text(
+    path: String,
+    max_bytes: u32,
+) -> Result<TextPreview, FileSystemError> {
+    if !vfs::is_local_path(&path) {
+        return Err(FileSystemError::InvalidInput("fs.edit_local_only".into()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let limit = max_bytes.clamp(1, 2 * 1024 * 1024) as u64;
+        let metadata = fs::metadata(&path).map_err(FileSystemError::from)?;
+        if metadata.is_dir() {
+            return Err(FileSystemError::InvalidInput(path));
+        }
+        if metadata.len() > limit {
+            return Err(FileSystemError::InvalidInput("fs.edit_too_large".into()));
+        }
+        let mut buffer = Vec::new();
+        fs::File::open(&path)?
+            .take(limit)
+            .read_to_end(&mut buffer)
+            .map_err(FileSystemError::from)?;
+        let content = decode_text(&buffer)
+            .ok_or_else(|| FileSystemError::InvalidInput("fs.edit_binary_file".into()))?;
+        Ok(TextPreview {
+            content,
+            truncated: false,
+        })
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+/// Saves UTF-8 text safely to a local file via a unique sibling temp file,
+/// preserving permissions, and returns the number of bytes written.
+pub async fn save_text_file(path: String, content: String) -> Result<u64, FileSystemError> {
+    if !vfs::is_local_path(&path) {
+        return Err(FileSystemError::InvalidInput("fs.edit_local_only".into()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let target = Path::new(&path);
+        super::local::write_text_file_safe(target, &content)?;
+        Ok(content.len() as u64)
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
 /// Whether the name is worth a read at all. A file outside the fast-reject
 /// list is *probably* text; [`read_text_preview`] has the last word.
 pub fn may_have_text_preview(path: &str) -> bool {
@@ -348,5 +396,25 @@ mod tests {
 
         fs::remove_dir_all(utf16.parent().unwrap()).expect("remove fixture");
         fs::remove_dir_all(gbk.parent().unwrap()).expect("remove fixture");
+    }
+
+    #[tokio::test]
+    async fn editable_text_round_trips_and_saves_safely() {
+        let path = temp_path("editable", "note.md");
+        fs::write(&path, "hello old\n").expect("write fixture");
+        let path_str = path.to_string_lossy().into_owned();
+
+        let loaded = read_editable_text(path_str.clone(), 64 * 1024)
+            .await
+            .expect("load editable text");
+        assert_eq!(loaded.content, "hello old\n");
+
+        let written = save_text_file(path_str.clone(), "hello new\nline 2\n".to_owned())
+            .await
+            .expect("save editable text");
+        assert_eq!(written, 17);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello new\nline 2\n");
+
+        fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }

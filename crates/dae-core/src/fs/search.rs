@@ -171,14 +171,69 @@ fn search_local(
     request: SearchRequest,
     is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<SearchResponse, FileSystemError> {
-    for root in &request.roots {
-        if !vfs::is_local_path(root) {
-            return Err(FileSystemError::InvalidInput("fs.search_local_only".into()));
-        }
-    }
+    let (local_roots, non_local_roots): (Vec<String>, Vec<String>) = request
+        .roots
+        .iter()
+        .cloned()
+        .partition(|root| vfs::is_local_path(root));
 
     let (plain_text, typed_tags) = split_tag_tokens(&request.text);
     let parsed = SearchQuery::parse(&request.text);
+
+    // Pure non-local roots (archive views, SFTP, SMB, WebDAV, FTP, S3, cloud):
+    // dispatch straight to each backend's `search` implementation.
+    if local_roots.is_empty() && !non_local_roots.is_empty() {
+        let mut combined = Vec::new();
+        let mut truncated = false;
+        for root in &non_local_roots {
+            if !is_current() {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            }
+            let backend = vfs::resolve(root)?;
+            let response = backend.search(root, &request.text, &request.filters, is_current)?;
+            truncated |= response.truncated;
+            combined.extend(response.entries);
+        }
+        truncated |= combined.len() > MAX_RESULTS;
+        let entries = if parsed.has_syntax {
+            rank_and_truncate_needles(combined, &parsed.ranking_needles())
+        } else {
+            rank_and_truncate(combined, &plain_text.to_lowercase())
+        };
+        return Ok(SearchResponse { entries, truncated });
+    }
+
+    // Mixed roots: run local search on local roots and merge remote/archive hits.
+    if !non_local_roots.is_empty() {
+        let mut local_req = request.clone();
+        local_req.roots = local_roots;
+        let mut resp = search_local(local_req, is_current)?;
+        for root in &non_local_roots {
+            if !is_current() {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            }
+            if let Ok(backend) = vfs::resolve(root)
+                && let Ok(remote_resp) =
+                    backend.search(root, &request.text, &request.filters, is_current)
+            {
+                resp.truncated |= remote_resp.truncated;
+                resp.entries.extend(remote_resp.entries);
+            }
+        }
+        resp.truncated |= resp.entries.len() > MAX_RESULTS;
+        resp.entries = if parsed.has_syntax {
+            rank_and_truncate_needles(resp.entries, &parsed.ranking_needles())
+        } else {
+            rank_and_truncate(resp.entries, &plain_text.to_lowercase())
+        };
+        return Ok(resp);
+    }
 
     // Pure `tag:...` + optional clicked sidebar tag without other advanced operators:
     // keep the fast index-backed tag path.
@@ -797,6 +852,144 @@ pub fn cancel_search() {
     state().cancel();
 }
 
+/// Bounded breadth-first name search shared by remote VFS backends (SFTP, SMB,
+/// WebDAV, FTP, Cloud). Caps depth, directories visited, and result count so
+/// searching a network share cannot hang or run unbounded round trips.
+pub(crate) fn search_vfs_tree(
+    backend: &dyn vfs::FileSystemBackend,
+    root: &str,
+    query: &str,
+    filters: &SearchFilters,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<SearchResponse, FileSystemError> {
+    use std::collections::VecDeque;
+
+    const MAX_REMOTE_DEPTH: usize = 6;
+    const MAX_REMOTE_DIRS: usize = 150;
+
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(SearchResponse {
+            entries: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    let parsed = SearchQuery::parse(query);
+    if parsed.has_syntax && parsed.is_empty() {
+        return Ok(SearchResponse {
+            entries: Vec::new(),
+            truncated: false,
+        });
+    }
+    let folded_query = query.to_lowercase();
+    let max_depth = filters
+        .max_depth
+        .map_or(MAX_REMOTE_DEPTH, |d| d.min(MAX_REMOTE_DEPTH));
+    let root_norm = root.trim_end_matches(['/', '\\']);
+
+    let mut queue = VecDeque::new();
+    queue.push_back((root.to_owned(), 0usize));
+    let mut visited_dirs = 0usize;
+    let mut candidates = Vec::new();
+    let mut truncated = false;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if !is_current() {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+        if visited_dirs >= MAX_REMOTE_DIRS {
+            truncated = true;
+            break;
+        }
+        visited_dirs += 1;
+
+        let view = match backend.read_dir(&dir) {
+            Ok(view) => view,
+            Err(_) if depth > 0 => continue,
+            Err(err) => return Err(err),
+        };
+
+        for entry in view.entries {
+            if !is_current() {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            }
+            if local::is_always_ignored_name(entry.name.as_bytes()) {
+                continue;
+            }
+            let relative = relative_to(&entry.path, root_norm);
+            let is_dir = entry.kind == EntryKind::Directory;
+            let matched = if parsed.has_syntax {
+                let cand = SearchCandidate {
+                    name: &entry.name,
+                    path: &entry.path,
+                    relative_path: &relative,
+                    is_dir,
+                    size: entry.size,
+                    modified_at: entry.modified_at,
+                };
+                parsed.matches(&cand, None)
+            } else {
+                entry.name.to_lowercase().contains(&folded_query)
+            };
+
+            if matched {
+                let hit = SearchEntry {
+                    name: entry.name.clone(),
+                    path: entry.path.clone(),
+                    relative_path: relative,
+                    kind: entry.kind,
+                    modified_at: entry.modified_at,
+                    size: entry.size,
+                    hidden: entry.hidden,
+                    read_only: entry.read_only,
+                };
+                if filters.keeps(&hit) {
+                    candidates.push(hit);
+                    if candidates.len() >= 5 * MAX_RESULTS {
+                        truncated = true;
+                        break;
+                    }
+                }
+            }
+
+            if is_dir && depth + 1 < max_depth {
+                queue.push_back((entry.path, depth + 1));
+            }
+        }
+        if candidates.len() >= 5 * MAX_RESULTS {
+            break;
+        }
+    }
+
+    truncated |= candidates.len() > MAX_RESULTS;
+    let entries = if parsed.has_syntax {
+        rank_and_truncate_needles(candidates, &parsed.ranking_needles())
+    } else {
+        rank_and_truncate(candidates, &folded_query)
+    };
+    Ok(SearchResponse { entries, truncated })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ContentSearchRequest {
+    pub path: String,
+    pub query: String,
+    pub is_regex: bool,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub file_filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub max_files: usize,
+    pub max_matches_per_file: usize,
+}
+
 /// See `commands::search_file_contents` for the contract; this half is engine-free.
 pub async fn search_file_contents(
     path: String,
@@ -805,7 +998,24 @@ pub async fn search_file_contents(
     case_sensitive: bool,
     file_filter: Option<String>,
 ) -> Result<ContentSearchResponse, FileSystemError> {
-    if !vfs::is_local_path(&path) {
+    search_file_contents_with_options(ContentSearchRequest {
+        path,
+        query,
+        is_regex,
+        case_sensitive,
+        whole_word: false,
+        file_filter,
+        exclude_filter: None,
+        max_files: 0,
+        max_matches_per_file: 0,
+    })
+    .await
+}
+
+pub async fn search_file_contents_with_options(
+    request: ContentSearchRequest,
+) -> Result<ContentSearchResponse, FileSystemError> {
+    if !vfs::is_local_path(&request.path) {
         return Err(FileSystemError::InvalidInput(
             "fs.content_search_local_only".into(),
         ));
@@ -816,14 +1026,83 @@ pub async fn search_file_contents(
     tokio::task::spawn_blocking(move || {
         let is_current = move || state().is_current(generation);
         local::search_file_contents_sync(
-            PathBuf::from(path),
+            PathBuf::from(request.path),
             &local::ContentSearchParams {
-                query: &query,
-                is_regex,
-                case_sensitive,
-                file_filter: file_filter.as_deref(),
+                query: &request.query,
+                is_regex: request.is_regex,
+                case_sensitive: request.case_sensitive,
+                whole_word: request.whole_word,
+                file_filter: request.file_filter.as_deref(),
+                exclude_filter: request.exclude_filter.as_deref(),
+                max_files: request.max_files,
+                max_matches_per_file: request.max_matches_per_file,
             },
             &is_current,
+        )
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn preview_replace_contents(
+    request: ContentSearchRequest,
+    replacement: String,
+) -> Result<crate::types::ContentReplacePreview, FileSystemError> {
+    if !vfs::is_local_path(&request.path) {
+        return Err(FileSystemError::InvalidInput(
+            "fs.content_search_local_only".into(),
+        ));
+    }
+
+    let generation = state().begin();
+    tokio::task::spawn_blocking(move || {
+        let is_current = move || state().is_current(generation);
+        local::preview_replace_in_files_sync(
+            PathBuf::from(request.path),
+            &local::ContentSearchParams {
+                query: &request.query,
+                is_regex: request.is_regex,
+                case_sensitive: request.case_sensitive,
+                whole_word: request.whole_word,
+                file_filter: request.file_filter.as_deref(),
+                exclude_filter: request.exclude_filter.as_deref(),
+                max_files: request.max_files,
+                max_matches_per_file: request.max_matches_per_file,
+            },
+            &replacement,
+            &is_current,
+        )
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn apply_replace_contents(
+    request: ContentSearchRequest,
+    replacement: String,
+    target_files: Vec<String>,
+) -> Result<crate::types::ContentReplaceResult, FileSystemError> {
+    for path in &target_files {
+        if !vfs::is_local_path(path) {
+            return Err(FileSystemError::InvalidInput(
+                "fs.content_search_local_only".into(),
+            ));
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        local::apply_replace_in_files_sync(
+            &local::ContentSearchParams {
+                query: &request.query,
+                is_regex: request.is_regex,
+                case_sensitive: request.case_sensitive,
+                whole_word: request.whole_word,
+                file_filter: request.file_filter.as_deref(),
+                exclude_filter: request.exclude_filter.as_deref(),
+                max_files: request.max_files,
+                max_matches_per_file: request.max_matches_per_file,
+            },
+            &replacement,
+            &target_files,
         )
     })
     .await
@@ -834,31 +1113,135 @@ pub async fn search_file_contents(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn name_search_rejects_network_paths() {
-        for path in [
-            "smb://nas/media",
-            "sftp://user@nas:22/home",
-            "cloud://google_drive:me@example.com/folder-id",
-            "ftp://nas/share",
-            "webdavs://cloud.example/dav",
-        ] {
-            let error = search(SearchRequest {
-                text: "resize".to_owned(),
-                roots: vec![path.to_owned()],
-                ..SearchRequest::default()
-            })
-            .await
-            .expect_err("remote name search must be rejected");
-            assert!(
-                matches!(
-                    &error,
-                    FileSystemError::InvalidInput(message)
-                        if message == "fs.search_local_only"
-                ),
-                "{path}: {error}"
-            );
+    #[test]
+    fn search_vfs_tree_respects_depth_ignores_and_syntax() {
+        use crate::fs::types::{DirectoryEntry, DirectoryView, EntryStat, NewEntryKind};
+        use std::io::{Read, Write};
+
+        struct MockBackend;
+        impl vfs::FileSystemBackend for MockBackend {
+            fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
+                let entries = match path {
+                    "mock://host" => vec![
+                        DirectoryEntry {
+                            name: "src".into(),
+                            path: "mock://host/src".into(),
+                            kind: EntryKind::Directory,
+                            modified_at: None,
+                            created_at: None,
+                            created_fallback: false,
+                            size: None,
+                            hidden: false,
+                            read_only: false,
+                            broken_link: None,
+                            attributes: 0,
+                        },
+                        DirectoryEntry {
+                            name: "node_modules".into(),
+                            path: "mock://host/node_modules".into(),
+                            kind: EntryKind::Directory,
+                            modified_at: None,
+                            created_at: None,
+                            created_fallback: false,
+                            size: None,
+                            hidden: false,
+                            read_only: false,
+                            broken_link: None,
+                            attributes: 0,
+                        },
+                        DirectoryEntry {
+                            name: "readme.md".into(),
+                            path: "mock://host/readme.md".into(),
+                            kind: EntryKind::File,
+                            modified_at: None,
+                            created_at: None,
+                            created_fallback: false,
+                            size: Some(12),
+                            hidden: false,
+                            read_only: false,
+                            broken_link: None,
+                            attributes: 0,
+                        },
+                    ],
+                    "mock://host/src" => vec![DirectoryEntry {
+                        name: "main.rs".into(),
+                        path: "mock://host/src/main.rs".into(),
+                        kind: EntryKind::File,
+                        modified_at: None,
+                        created_at: None,
+                        created_fallback: false,
+                        size: Some(256),
+                        hidden: false,
+                        read_only: false,
+                        broken_link: None,
+                        attributes: 0,
+                    }],
+                    "mock://host/node_modules" => vec![DirectoryEntry {
+                        name: "ignored.rs".into(),
+                        path: "mock://host/node_modules/ignored.rs".into(),
+                        kind: EntryKind::File,
+                        modified_at: None,
+                        created_at: None,
+                        created_fallback: false,
+                        size: Some(64),
+                        hidden: false,
+                        read_only: false,
+                        broken_link: None,
+                        attributes: 0,
+                    }],
+                    _ => Vec::new(),
+                };
+                Ok(DirectoryView {
+                    path: path.into(),
+                    breadcrumbs: Vec::new(),
+                    entries,
+                    stream_id: None,
+                })
+            }
+            fn create_entry(&self, _: &str, _: &str, _: NewEntryKind) -> Result<String, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_entry(&self, _: &str, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn stat(&self, _: &str) -> Result<EntryStat, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn mkdir(&self, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_read(&self, _: &str) -> Result<Box<dyn Read + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_write(&self, _: &str) -> Result<Box<dyn Write + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn remove(&self, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_to(&self, _: &str, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
         }
+
+        let backend = MockBackend;
+        let res = search_vfs_tree(&backend, "mock://host", "*.rs", &SearchFilters::default(), &|| true)
+            .expect("vfs tree search");
+        let names: Vec<&str> = res.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["main.rs"]);
+
+        let shallow = search_vfs_tree(
+            &backend,
+            "mock://host",
+            "*.rs",
+            &SearchFilters {
+                max_depth: Some(1),
+                ..SearchFilters::default()
+            },
+            &|| true,
+        )
+        .expect("shallow vfs search");
+        assert!(shallow.entries.is_empty());
     }
 
     #[tokio::test]

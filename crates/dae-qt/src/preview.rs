@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use qtbridge::{QmlElement, QmlObject, qobject};
 use dae_core::fs::archive_view::{self, ArchivePreview};
+use dae_core::fs::font_meta::{self, FontPreviewInfo};
 use dae_core::fs::media_meta;
+use dae_core::fs::structured_preview;
 use dae_core::fs::url::Scheme;
 use dae_core::fs::vfs;
 use dae_core::fs::{document, office, preview, service};
@@ -139,6 +141,12 @@ struct Snapshot {
     archive_truncated: bool,
     archive_error: String,
     archive_entries_json: String,
+    structured_kind: String,
+    structured_json: String,
+    has_font: bool,
+    font_url: String,
+    font_info_json: String,
+    can_edit: bool,
     remote: bool,
 }
 
@@ -198,6 +206,14 @@ fn cache_insert(path: &str, revision: &str, snapshot: &Snapshot) {
     cache
         .entries
         .insert(path.to_owned(), (revision.to_owned(), snapshot.clone()));
+}
+
+fn cache_remove(path: &str) {
+    let mut cache = snapshot_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.entries.remove(path);
+    cache.order.retain(|item| item != path);
 }
 
 fn cache_update_document(
@@ -295,6 +311,16 @@ mod preview_impl {
         archive_truncated: bool,
         archive_error: String,
         archive_entries_json: String,
+        structured_kind: String,
+        structured_json: String,
+        has_font: bool,
+        font_url: String,
+        font_info_json: String,
+        can_edit: bool,
+        edit_content: String,
+        edit_loading: bool,
+        edit_saving: bool,
+        edit_error: String,
         loading: bool,
         error: String,
         remote: bool,
@@ -364,6 +390,16 @@ mod preview_impl {
         qproperty!("archiveTruncated", Member = archive_truncated, Notify = archive_truncated_changed);
         qproperty!("archiveError", Member = archive_error, Notify = archive_error_changed);
         qproperty!("archiveEntriesJson", Member = archive_entries_json, Notify = archive_entries_json_changed);
+        qproperty!("structuredKind", Member = structured_kind, Notify = structured_kind_changed);
+        qproperty!("structuredJson", Member = structured_json, Notify = structured_json_changed);
+        qproperty!("hasFont", Member = has_font, Notify = has_font_changed);
+        qproperty!("fontUrl", Member = font_url, Notify = font_url_changed);
+        qproperty!("fontInfoJson", Member = font_info_json, Notify = font_info_json_changed);
+        qproperty!("canEdit", Member = can_edit, Notify = can_edit_changed);
+        qproperty!("editContent", Member = edit_content, Notify = edit_content_changed);
+        qproperty!("editLoading", Member = edit_loading, Notify = edit_loading_changed);
+        qproperty!("editSaving", Member = edit_saving, Notify = edit_saving_changed);
+        qproperty!("editError", Member = edit_error, Notify = edit_error_changed);
         qproperty!("loading", Member = loading, Notify = loading_changed);
         qproperty!("error", Member = error, Notify = error_changed);
         qproperty!("remote", Member = remote, Notify = remote_changed);
@@ -463,6 +499,28 @@ mod preview_impl {
         #[qsignal]
         fn archive_entries_json_changed(&mut self);
         #[qsignal]
+        fn structured_kind_changed(&mut self);
+        #[qsignal]
+        fn structured_json_changed(&mut self);
+        #[qsignal]
+        fn has_font_changed(&mut self);
+        #[qsignal]
+        fn font_url_changed(&mut self);
+        #[qsignal]
+        fn font_info_json_changed(&mut self);
+        #[qsignal]
+        fn can_edit_changed(&mut self);
+        #[qsignal]
+        fn edit_content_changed(&mut self);
+        #[qsignal]
+        fn edit_loading_changed(&mut self);
+        #[qsignal]
+        fn edit_saving_changed(&mut self);
+        #[qsignal]
+        fn edit_error_changed(&mut self);
+        #[qsignal]
+        fn edit_saved(&mut self, ok: bool, message: String);
+        #[qsignal]
         fn loading_changed(&mut self);
         #[qsignal]
         fn error_changed(&mut self);
@@ -516,6 +574,16 @@ mod preview_impl {
             set_archive_truncated(bool) => archive_truncated, archive_truncated_changed;
             set_archive_error(String) => archive_error, archive_error_changed;
             set_archive_entries_json(String) => archive_entries_json, archive_entries_json_changed;
+            set_structured_kind(String) => structured_kind, structured_kind_changed;
+            set_structured_json(String) => structured_json, structured_json_changed;
+            set_has_font(bool) => has_font, has_font_changed;
+            set_font_url(String) => font_url, font_url_changed;
+            set_font_info_json(String) => font_info_json, font_info_json_changed;
+            set_can_edit(bool) => can_edit, can_edit_changed;
+            set_edit_content(String) => edit_content, edit_content_changed;
+            set_edit_loading(bool) => edit_loading, edit_loading_changed;
+            set_edit_saving(bool) => edit_saving, edit_saving_changed;
+            set_edit_error(String) => edit_error, edit_error_changed;
             set_loading(bool) => loading, loading_changed;
             set_error(String) => error, error_changed;
             set_remote(bool) => remote, remote_changed;
@@ -641,6 +709,16 @@ mod preview_impl {
             self.set_archive_truncated(false);
             self.set_archive_error(String::new());
             self.set_archive_entries_json(String::new());
+            self.set_structured_kind(String::new());
+            self.set_structured_json(String::new());
+            self.set_has_font(false);
+            self.set_font_url(String::new());
+            self.set_font_info_json(String::new());
+            self.set_can_edit(false);
+            self.set_edit_content(String::new());
+            self.set_edit_loading(false);
+            self.set_edit_saving(false);
+            self.set_edit_error(String::new());
             self.set_loading(false);
             self.set_error(String::new());
             self.set_remote(false);
@@ -770,6 +848,16 @@ mod preview_impl {
                     self.set_archive_truncated(snapshot.archive_truncated);
                     self.set_archive_error(snapshot.archive_error.to_owned());
                     self.set_archive_entries_json(snapshot.archive_entries_json.to_owned());
+                    self.set_structured_kind(snapshot.structured_kind.to_owned());
+                    self.set_structured_json(snapshot.structured_json.to_owned());
+                    self.set_has_font(snapshot.has_font);
+                    self.set_font_url(snapshot.font_url.to_owned());
+                    self.set_font_info_json(snapshot.font_info_json.to_owned());
+                    self.set_can_edit(snapshot.can_edit);
+                    self.set_edit_content(String::new());
+                    self.set_edit_loading(false);
+                    self.set_edit_saving(false);
+                    self.set_edit_error(String::new());
                     self.set_remote(snapshot.remote);
                     self.set_error(String::new());
 
@@ -838,6 +926,16 @@ mod preview_impl {
                     self.set_archive_truncated(false);
                     self.set_archive_error(String::new());
                     self.set_archive_entries_json(String::new());
+                    self.set_structured_kind(String::new());
+                    self.set_structured_json(String::new());
+                    self.set_has_font(false);
+                    self.set_font_url(String::new());
+                    self.set_font_info_json(String::new());
+                    self.set_can_edit(false);
+                    self.set_edit_content(String::new());
+                    self.set_edit_loading(false);
+                    self.set_edit_saving(false);
+                    self.set_edit_error(String::new());
                     self.set_remote(!vfs::is_local_path(&path));
                     self.set_error(message.to_owned());
 
@@ -856,6 +954,69 @@ mod preview_impl {
         /// Starts an Office-to-PDF conversion that was deferred because a
         /// native OS `IPreviewHandler` was expected to render the file. Called
         /// when the native handler fails or cannot initialize.
+        #[qslot]
+        fn load_for_edit(&mut self) {
+            if !self.can_edit || self.path.is_empty() || self.edit_loading {
+                return;
+            }
+            let path = self.path.clone();
+            let generation = self.generation;
+            self.set_edit_loading(true);
+            self.set_edit_error(String::new());
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let result = preview::read_editable_text(path, 2 * 1024 * 1024).await;
+                thread.invoke_mut(move |ctrl| {
+                    if ctrl.generation != generation {
+                        return;
+                    }
+                    ctrl.set_edit_loading(false);
+                    match result {
+                        Ok(loaded) => {
+                            ctrl.set_edit_content(loaded.content);
+                        }
+                        Err(err) => {
+                            ctrl.set_edit_error(errors::friendly_error(&err.to_string()));
+                        }
+                    }
+                });
+            });
+        }
+
+        #[qslot]
+        fn save_edit(&mut self, text: String) {
+            if !self.can_edit || self.path.is_empty() || self.edit_saving {
+                return;
+            }
+            let path = self.path.clone();
+            let generation = self.generation;
+            self.set_edit_saving(true);
+            self.set_edit_error(String::new());
+            let thread = self.get_thread_handle();
+            runtime::spawn(async move {
+                let result = preview::save_text_file(path.clone(), text.clone()).await;
+                thread.invoke_mut(move |ctrl| {
+                    if ctrl.generation != generation {
+                        return;
+                    }
+                    ctrl.set_edit_saving(false);
+                    match result {
+                        Ok(_) => {
+                            cache_remove(&path);
+                            ctrl.set_edit_content(text);
+                            ctrl.edit_saved(true, "Saved".to_owned());
+                            ctrl.open(path);
+                        }
+                        Err(err) => {
+                            let msg = errors::friendly_error(&err.to_string());
+                            ctrl.set_edit_error(msg.clone());
+                            ctrl.edit_saved(false, msg);
+                        }
+                    }
+                });
+            });
+        }
+
         #[qslot]
         fn request_document_conversion(&mut self) {
             if self.path.is_empty()
@@ -1139,11 +1300,23 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         None
     };
 
+    let font = if !is_directory
+        && vfs::is_local_path(path)
+        && font_meta::is_font_path(properties.name.as_str())
+    {
+        let font_path = std::path::PathBuf::from(path);
+        tokio::task::spawn_blocking(move || font_meta::read_font_preview(&font_path))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
     // The one honest preview of an unknown binary: its first bytes as a hex
     // view. Only when nothing else answered — an image keeps its picture,
-    // media its tags, an Office container its sections, an archive its tree —
-    // and only for a local file. The code card renders it: mono, no line
-    // numbers, horizontally scrollable, exactly what a byte listing wants.
+    // media its tags, an Office container its sections, an archive its tree,
+    // a font its specimen — and only for a local file.
     let hex = if is_directory || !vfs::is_local_path(path) {
         None
     } else {
@@ -1155,6 +1328,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
             || doc_probe.is_some()
             || !office_error.is_empty()
             || archive.is_some()
+            || font.is_some()
             || preview::is_thumbnail_path(name)
             || is_media_path(name);
         if claimed {
@@ -1167,6 +1341,7 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         }
     };
 
+    let is_hex = text.is_none() && matches!(hex, Some(Ok(_)));
     let (text, forced_kind) = match (text, hex) {
         // A decodeable text always wins; the hex view is the fallback, not
         // a second opinion.
@@ -1185,6 +1360,8 @@ async fn snapshot_body(properties: FileProperties, path: &str, dark: bool) -> Sn
         office_error,
         doc_probe,
         archive,
+        font,
+        is_hex,
         dark,
         forced_kind,
     )
@@ -1365,6 +1542,8 @@ fn snapshot_from(
         Option<Result<document::DocumentInfo, document::DocumentError>>,
     )>,
     archive: Option<ArchivePreview>,
+    font: Option<FontPreviewInfo>,
+    is_hex: bool,
     dark: bool,
     forced_kind: Option<SourceKind>,
 ) -> Snapshot {
@@ -1442,6 +1621,27 @@ fn snapshot_from(
             false,
         ),
     };
+    let (structured_kind, structured_json) = if !is_hex && !is_directory {
+        text.as_ref()
+            .and_then(|t| structured_preview::parse_structured(&properties.name, &t.content))
+            .map(|parsed| (parsed.kind_str().to_owned(), parsed.to_json()))
+            .unwrap_or_default()
+    } else {
+        (String::new(), String::new())
+    };
+    let (has_font, font_url, font_info_json) = match &font {
+        Some(info) => (
+            true,
+            info.loadable_url.clone().unwrap_or_default(),
+            serde_json::to_string(info).unwrap_or_default(),
+        ),
+        None => (false, String::new(), String::new()),
+    };
+    let can_edit = is_local
+        && !is_directory
+        && !is_hex
+        && text.is_some()
+        && properties.size.unwrap_or(0) <= 2 * 1024 * 1024;
     let (content, truncated, has_text, source_kind, content_html, markdown_blocks) = match text {
         Some(text) => {
             let kind =
@@ -1591,6 +1791,12 @@ fn snapshot_from(
         archive_truncated,
         archive_error,
         archive_entries_json,
+        structured_kind,
+        structured_json,
+        has_font,
+        font_url,
+        font_info_json,
+        can_edit,
         remote: !vfs::is_local_path(&properties.path),
     }
 }

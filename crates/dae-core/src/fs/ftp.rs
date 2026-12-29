@@ -1004,6 +1004,16 @@ impl FtpBackend {
 }
 
 impl FileSystemBackend for FtpBackend {
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &super::search::SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<super::types::SearchResponse, FileSystemError> {
+        super::search::search_vfs_tree(self, root, query, filters, is_current)
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let parsed = parse_dir(path)?;
         let remote_dir = self.remote(&parsed);

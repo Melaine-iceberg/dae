@@ -1459,6 +1459,56 @@
         <source>保存</source>
         <translation>저장</translation>
     </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>Endpoint 地址</source>
+        <translation>엔드포인트 호스트</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>Path-Style (MinIO / R2)</source>
+        <translation>Path-Style (MinIO / R2)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>rclone 配置</source>
+        <translation>rclone 설정</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>rclone.conf 中的密码已混淆，请手动重新输入密码。</source>
+        <translation>rclone.conf의 비밀번호가 난독화되어 있습니다. 직접 다시 입력하세요.</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>从 rclone.conf 填入</source>
+        <translation>rclone.conf에서 채우기</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>例如 s3.amazonaws.com 或 &lt;id&gt;.r2.cloudflarestorage.com</source>
+        <translation>예: s3.amazonaws.com 또는 &lt;id&gt;.r2.cloudflarestorage.com</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>区域 (Region)</source>
+        <translation>리전</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>存储桶（可选）</source>
+        <translation>버킷(선택)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>导入 rclone.conf…</source>
+        <translation>rclone.conf 가져오기…</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>留空则列出全部桶</source>
+        <translation>비워두면 모든 버킷 나열</translation>
+    </message>
 </context>
 <context>
     <name>ContentResults</name>
@@ -1488,6 +1538,76 @@
         <location filename="../ContentResults.qml" line="194"/>
         <source>定位</source>
         <translation>위치 표시</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>加载更多</source>
+        <translation>더 불러오기</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含</source>
+        <translation>포함</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含此文件</source>
+        <translation>이 파일 포함</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含通配符</source>
+        <translation>포함 패턴</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>如 *.min.js, dist</source>
+        <translation>예: *.min.js, dist</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>如 *.rs, src/**/*.ts</source>
+        <translation>예: *.rs, src/**/*.ts</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>执行替换 (%1)</source>
+        <translation>바꾸기 적용 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>排除</source>
+        <translation>제외</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>排除通配符</source>
+        <translation>제외 패턴</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>替换文本</source>
+        <translation>바꿀 텍스트</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>替换预览</source>
+        <translation>바꾸기 미리보기</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>输入替换文本</source>
+        <translation>바꿀 텍스트 입력</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>返回匹配</source>
+        <translation>일치 목록으로</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>预览替换</source>
+        <translation>미리보기</translation>
     </message>
 </context>
 <context>
@@ -2777,6 +2897,96 @@
         <source>创建后切换</source>
         <translation>만든 후 전환</translation>
     </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>Amend 上一次提交</source>
+        <translation>이전 커밋 수정</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>修正</source>
+        <translation>수정</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>全部暂存</source>
+        <translation>모두 스테이지</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>分支</source>
+        <translation>브랜치</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>删</source>
+        <translation>삭제</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>取消暂存</source>
+        <translation>스테이지 해제</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>变更</source>
+        <translation>변경</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>变更 (%1)</source>
+        <translation>변경 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>含未跟踪文件</source>
+        <translation>추적 안 된 파일 포함</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>工作区干净，没有未提交变更</source>
+        <translation>작업 트리가 깨끗합니다</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>已暂存 (%1)</source>
+        <translation>스테이지됨 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>提交</source>
+        <translation>커밋</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>提交说明</source>
+        <translation>커밋 메시지</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存 (%1)</source>
+        <translation>스태시 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存备注</source>
+        <translation>스태시 메모</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存备注（可选）</source>
+        <translation>스태시 메모(선택)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂无暂存记录</source>
+        <translation>스태시 없음</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>未暂存 (%1)</source>
+        <translation>스테이지 안 됨 (%1)</translation>
+    </message>
 </context>
 <context>
     <name>Inspector</name>
@@ -3192,6 +3402,71 @@
         <location filename="../Inspector.qml" line="797"/>
         <source>实际占用</source>
         <translation>할당된 크기</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 字形</source>
+        <translation>%1 글리프</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 行 · %2 列</source>
+        <translation>%1 행 · %2 열</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>字体示例文本</source>
+        <translation>글꼴 샘플 텍스트</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>当前格式仅显示字体元数据（未检测到 woff2_decompress）</source>
+        <translation>메타데이터만 표시됨 (woff2_decompress 없음)</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>快速编辑文本</source>
+        <translation>빠른 텍스트 편집</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>未保存</source>
+        <translation>저장 안 됨</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>正在加载完整文件…</source>
+        <translation>전체 파일 불러오는 중…</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>源码</source>
+        <translation>소스</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>筛选结构树</source>
+        <translation>트리 필터</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>筛选键或值</source>
+        <translation>키 또는 값 필터</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>结构树</source>
+        <translation>트리</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>编辑</source>
+        <translation>편집</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>输入预览示例文本</source>
+        <translation>미리보기 샘플 입력</translation>
     </message>
 </context>
 <context>
@@ -4900,6 +5175,16 @@
         <source>硬链接不支持指向文件夹。</source>
         <translation>하드 링크는 폴더를 가리킬 수 없습니다.</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已提交 %1</source>
+        <translation>커밋됨 %1</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已更新 %1 个文件 · %2 处替换</source>
+        <translation>%1개 파일 업데이트 · %2개 바꿈</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4979,6 +5264,11 @@
     <message>
         <source>退出搜索</source>
         <translation>검색 종료</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>远程/压缩包仅支持按名搜索</source>
+        <translation>원격/압축 파일은 이름 검색만 지원</translation>
     </message>
 </context>
 <context>
@@ -6088,6 +6378,26 @@
         <location filename="../SearchFilterBar.qml"/>
         <source>语法：*.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -排除 · a|b</source>
         <translation>구문: *.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -exclude · a|b</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>全词匹配</source>
+        <translation>단어 단위</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>自定义包含 / 排除通配符</source>
+        <translation>사용자 지정 포함/제외 패턴</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>跨文件查找与替换预览</source>
+        <translation>다중 파일 찾기 및 바꾸기 미리보기</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>路径过滤</source>
+        <translation>경로 필터</translation>
     </message>
 </context>
 <context>
@@ -10358,6 +10668,21 @@
         <location filename="../ShellWindow.qml"/>
         <source>高级压缩选项…</source>
         <translation>고급 압축 옵션…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已替换 %1 个文件（%2 处），部分失败：%3</source>
+        <translation>%1개 파일(%2곳) 바꿈, 일부 실패: %3</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已替换 %1 个文件，共 %2 处</source>
+        <translation>%1개 파일, 총 %2곳 바꿈</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择 rclone.conf 配置文件</source>
+        <translation>rclone.conf 파일 선택</translation>
     </message>
 </context>
 <context>

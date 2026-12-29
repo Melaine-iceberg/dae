@@ -45,9 +45,12 @@ pub struct QueryKey {
     pub query: Box<str>,
     pub is_regex: bool,
     pub case_sensitive: bool,
+    pub whole_word: bool,
     /// The raw filter string, so `"rs"` and `".rs"` stay different keys even
     /// though they build the same types.
     pub file_filter: Option<Box<str>>,
+    pub exclude_filter: Option<Box<str>>,
+    pub max_matches_per_file: usize,
 }
 
 /// One file's verdict to persist: the key it was searched under and the
@@ -111,17 +114,20 @@ fn open(dir: &Path) -> rusqlite::Result<Store> {
     let conn = Connection::open(dir.join("content-search-cache.db"))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS matches (
-             path       TEXT NOT NULL,
-             mtime_ms   INTEGER NOT NULL,
-             size       INTEGER NOT NULL,
-             query      TEXT NOT NULL,
-             is_regex   INTEGER NOT NULL,
-             case_sensitive INTEGER NOT NULL,
-             file_filter TEXT NOT NULL,
-             created_ms INTEGER NOT NULL,
-             matches    TEXT NOT NULL,
-             PRIMARY KEY (path, mtime_ms, size, query, is_regex, case_sensitive, file_filter)
+        "CREATE TABLE IF NOT EXISTS matches_v2 (
+             path                 TEXT NOT NULL,
+             mtime_ms             INTEGER NOT NULL,
+             size                 INTEGER NOT NULL,
+             query                TEXT NOT NULL,
+             is_regex             INTEGER NOT NULL,
+             case_sensitive       INTEGER NOT NULL,
+             whole_word           INTEGER NOT NULL,
+             file_filter          TEXT NOT NULL,
+             exclude_filter       TEXT NOT NULL,
+             max_matches_per_file INTEGER NOT NULL,
+             created_ms           INTEGER NOT NULL,
+             matches              TEXT NOT NULL,
+             PRIMARY KEY (path, mtime_ms, size, query, is_regex, case_sensitive, whole_word, file_filter, exclude_filter, max_matches_per_file)
          );",
     )?;
     let cutoff = (SystemTime::now()
@@ -129,7 +135,7 @@ fn open(dir: &Path) -> rusqlite::Result<Store> {
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or(0))
         - MAX_ROW_AGE_DAYS * 24 * 60 * 60 * 1000;
-    conn.execute("DELETE FROM matches WHERE created_ms < ?1", params![cutoff])?;
+    conn.execute("DELETE FROM matches_v2 WHERE created_ms < ?1", params![cutoff])?;
     Ok(Store {
         conn: Arc::new(Mutex::new(conn)),
     })
@@ -181,10 +187,11 @@ pub fn load(root: &Path, key: &QueryKey) -> Lookups {
         return lookups;
     };
     let Ok(mut statement) = conn.prepare_cached(
-        "SELECT path, mtime_ms, size, matches FROM matches
-         WHERE query = ?1 AND is_regex = ?2 AND case_sensitive = ?3 AND file_filter = ?4
-           AND path >= ?5 AND path < ?6
-         LIMIT ?7",
+        "SELECT path, mtime_ms, size, matches FROM matches_v2
+         WHERE query = ?1 AND is_regex = ?2 AND case_sensitive = ?3 AND whole_word = ?4
+           AND file_filter = ?5 AND exclude_filter = ?6 AND max_matches_per_file = ?7
+           AND path >= ?8 AND path < ?9
+         LIMIT ?10",
     ) else {
         return lookups;
     };
@@ -195,7 +202,10 @@ pub fn load(root: &Path, key: &QueryKey) -> Lookups {
         key.query.as_ref(),
         key.is_regex as i64,
         key.case_sensitive as i64,
+        key.whole_word as i64,
         key.file_filter.as_deref().unwrap_or(""),
+        key.exclude_filter.as_deref().unwrap_or(""),
+        key.max_matches_per_file as i64,
         prefix,
         upper,
         MAX_LOADED_ROWS as i64,
@@ -257,9 +267,9 @@ pub fn store_rows(rows: &[CacheRow<'_>]) {
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or(0);
     let Ok(mut statement) = transaction.prepare_cached(
-        "INSERT OR IGNORE INTO matches
-             (path, mtime_ms, size, query, is_regex, case_sensitive, file_filter, created_ms, matches)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT OR IGNORE INTO matches_v2
+             (path, mtime_ms, size, query, is_regex, case_sensitive, whole_word, file_filter, exclude_filter, max_matches_per_file, created_ms, matches)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     ) else {
         return;
     };
@@ -275,7 +285,10 @@ pub fn store_rows(rows: &[CacheRow<'_>]) {
             row.key.query.as_ref(),
             row.key.is_regex as i64,
             row.key.case_sensitive as i64,
+            row.key.whole_word as i64,
             row.key.file_filter.as_deref().unwrap_or(""),
+            row.key.exclude_filter.as_deref().unwrap_or(""),
+            row.key.max_matches_per_file as i64,
             now,
             encoded,
         ]);
@@ -293,7 +306,10 @@ mod tests {
             query: query.into(),
             is_regex: false,
             case_sensitive: false,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_matches_per_file: 100,
         }
     }
 

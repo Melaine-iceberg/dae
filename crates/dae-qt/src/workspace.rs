@@ -4140,6 +4140,10 @@ mod workspace_impl {
             username: String,
             password: String,
             identity_file: String,
+            region: String,
+            bucket: String,
+            use_tls: bool,
+            path_style: bool,
             previous_id: String,
             keep_existing_password: bool,
         ) {
@@ -4151,6 +4155,10 @@ mod workspace_impl {
                 &password,
                 false,
                 &identity_file,
+                &region,
+                &bucket,
+                use_tls,
+                path_style,
                 &previous_id,
                 keep_existing_password,
             ) {
@@ -4189,6 +4197,10 @@ mod workspace_impl {
             password: String,
             remember_password: bool,
             identity_file: String,
+            region: String,
+            bucket: String,
+            use_tls: bool,
+            path_style: bool,
             previous_id: String,
             keep_existing_password: bool,
         ) {
@@ -4200,6 +4212,10 @@ mod workspace_impl {
                 &password,
                 remember_password,
                 &identity_file,
+                &region,
+                &bucket,
+                use_tls,
+                path_style,
                 &previous_id,
                 keep_existing_password,
             ) {
@@ -4255,6 +4271,10 @@ mod workspace_impl {
                 "port": connection.port.map(|p| p.to_string()).unwrap_or_default(),
                 "username": connection.username.unwrap_or_default(),
                 "identityFile": connection.identity_file.unwrap_or_default(),
+                "region": connection.region.unwrap_or_default(),
+                "bucket": connection.bucket.unwrap_or_default(),
+                "useTls": connection.use_tls.unwrap_or(true),
+                "pathStyle": connection.path_style.unwrap_or(true),
                 "hasPassword": has_password,
             });
             payload.to_string()
@@ -4264,6 +4284,20 @@ mod workspace_impl {
         fn ssh_config_hosts_json(&self) -> String {
             let hosts = dae_core::fs::sftp::list_ssh_config_hosts();
             serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".to_owned())
+        }
+
+        #[qslot]
+        fn rclone_remotes_json(&self) -> String {
+            let remotes = dae_core::fs::rclone::list_rclone_remotes(None);
+            serde_json::to_string(&remotes).unwrap_or_else(|_| "[]".to_owned())
+        }
+
+        #[qslot]
+        fn rclone_remotes_from_file_json(&self, path: String) -> String {
+            let trimmed = path.trim();
+            let custom = (!trimmed.is_empty()).then(|| std::path::Path::new(trimmed));
+            let remotes = dae_core::fs::rclone::list_rclone_remotes(custom);
+            serde_json::to_string(&remotes).unwrap_or_else(|_| "[]".to_owned())
         }
 
         #[qslot]
@@ -5055,6 +5089,7 @@ fn optional_string(value: &str) -> Option<String> {
 /// Validates the typed fields and turns them into the core's save contract.
 /// Both Test and Connect go through here so the two paths cannot disagree
 /// about what a blank port or a padded host means.
+#[allow(clippy::too_many_arguments)]
 fn connection_input(
     protocol: &str,
     host: &str,
@@ -5063,6 +5098,10 @@ fn connection_input(
     password: &str,
     remember_password: bool,
     identity_file: &str,
+    region: &str,
+    bucket: &str,
+    use_tls: bool,
+    path_style: bool,
     previous_id: &str,
     keep_existing_password: bool,
 ) -> Result<SaveConnectionInput, String> {
@@ -5073,7 +5112,10 @@ fn connection_input(
     }
     let username = username.to_string().trim().to_owned();
     let identity_file = identity_file.trim().to_owned();
+    let region = region.trim().to_owned();
+    let bucket = bucket.trim().trim_matches('/').to_owned();
     let previous_id = previous_id.trim().to_owned();
+    let is_s3 = protocol == Protocol::S3;
 
     Ok(SaveConnectionInput {
         protocol,
@@ -5083,6 +5125,10 @@ fn connection_input(
         password: optional_string(password),
         remember_password,
         identity_file: (!identity_file.is_empty()).then_some(identity_file),
+        region: (is_s3 && !region.is_empty()).then_some(region),
+        bucket: (is_s3 && !bucket.is_empty()).then_some(bucket),
+        use_tls: is_s3.then_some(use_tls),
+        path_style: is_s3.then_some(path_style),
         previous_id: (!previous_id.is_empty()).then_some(previous_id),
         keep_existing_password,
     })
@@ -5095,6 +5141,7 @@ fn protocol_from(value: &str) -> Result<Protocol, String> {
         "ftp" => Ok(Protocol::Ftp),
         "ftps" => Ok(Protocol::Ftps),
         "webdav" => Ok(Protocol::WebDav),
+        "s3" => Ok(Protocol::S3),
         other => Err(format!("Unsupported connection protocol: {other}")),
     }
 }
@@ -5762,6 +5809,10 @@ mod tests {
             true,
             "",
             "",
+            "",
+            true,
+            true,
+            "",
             false,
         )
         .expect("valid connection input");
@@ -5781,6 +5832,10 @@ mod tests {
             "secret",
             false,
             " ~/.ssh/id_ed25519 ",
+            "",
+            "",
+            true,
+            true,
             "sftp://old:22",
             true,
         )
@@ -5801,6 +5856,10 @@ mod tests {
             false,
             "",
             "",
+            "",
+            true,
+            true,
+            "",
             false,
         )
         .expect("valid FTPS input");
@@ -5809,6 +5868,28 @@ mod tests {
         assert_eq!(ftps.port, Some(2121));
         assert_eq!(ftps.username.as_deref(), Some("alice"));
         assert_eq!(ftps.password.as_deref(), Some("secret"));
+
+        let s3 = connection_input(
+            "s3",
+            "minio.local",
+            "9000",
+            "minioadmin",
+            "secret",
+            true,
+            "",
+            "us-east-1",
+            " /media/ ",
+            false,
+            true,
+            "",
+            false,
+        )
+        .expect("valid S3 input");
+        assert_eq!(s3.protocol, Protocol::S3);
+        assert_eq!(s3.region.as_deref(), Some("us-east-1"));
+        assert_eq!(s3.bucket.as_deref(), Some("media"));
+        assert_eq!(s3.use_tls, Some(false));
+        assert_eq!(s3.path_style, Some(true));
     }
     #[test]
     fn connection_validation_reports_the_offending_field() {
@@ -5820,6 +5901,10 @@ mod tests {
             "",
             false,
             "",
+            "",
+            "",
+            true,
+            true,
             "",
             false,
         )
@@ -5835,19 +5920,27 @@ mod tests {
             false,
             "",
             "",
+            "",
+            true,
+            true,
+            "",
             false,
         )
         .expect_err("port is out of range");
         assert_eq!(bad_port, "Port must be between 1 and 65535");
 
         let unknown = connection_input(
-            "s3",
+            "gopher",
             "bucket",
             "",
             "",
             "",
             false,
             "",
+            "",
+            "",
+            true,
+            true,
             "",
             false,
         )

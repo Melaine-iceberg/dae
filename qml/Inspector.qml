@@ -191,6 +191,117 @@ Item {
         : root.thumbnailSource
     property real imageZoom: 1.0
     property bool forceOfficeText: false
+    property bool editingText: false
+    property bool editDirty: false
+    property bool loadingEditContent: false
+    property string structuredViewMode: "structured"
+    property var collapsedTreeIds: ({})
+    property string treeFilterText: ""
+    property string fontSampleText: "The quick brown fox jumps over the lazy dog · 永和九年岁在癸丑 0123456789"
+    property var parsedStructured: {
+        if (!controller.structuredJson || controller.structuredJson === "")
+            return null
+        try {
+            return JSON.parse(controller.structuredJson)
+        } catch (err) {
+            return null
+        }
+    }
+    property var parsedFontInfo: {
+        if (!controller.fontInfoJson || controller.fontInfoJson === "")
+            return null
+        try {
+            return JSON.parse(controller.fontInfoJson)
+        } catch (err) {
+            return null
+        }
+    }
+    readonly property var visibleTreeNodes: {
+        if (controller.structuredKind !== "tree" || !root.parsedStructured || !Array.isArray(root.parsedStructured.nodes))
+            return []
+        const all = root.parsedStructured.nodes
+        const filter = root.treeFilterText.trim().toLowerCase()
+        if (filter !== "") {
+            return all.filter(function (n) {
+                return String(n.key || "").toLowerCase().indexOf(filter) >= 0
+                    || String(n.preview || "").toLowerCase().indexOf(filter) >= 0
+            })
+        }
+        const collapsed = root.collapsedTreeIds
+        const hiddenIds = ({})
+        const out = []
+        for (let i = 0; i < all.length; i += 1) {
+            const node = all[i]
+            if (node.parentId >= 0 && hiddenIds[node.parentId]) {
+                hiddenIds[node.id] = true
+                continue
+            }
+            out.push(node)
+            if (collapsed[node.id])
+                hiddenIds[node.id] = true
+        }
+        return out
+    }
+
+    function beginEdit(): void {
+        if (!controller.canEdit)
+            return
+        root.editingText = true
+        root.editDirty = false
+        controller.loadForEdit()
+        Qt.callLater(function () {
+            if (root.editingText)
+                editArea.forceActiveFocus()
+        })
+    }
+
+    function cancelEdit(): void {
+        root.editingText = false
+        root.editDirty = false
+    }
+
+    function saveCurrentEdit(): void {
+        if (!root.editingText || controller.editSaving)
+            return
+        controller.saveEdit(editArea.text)
+    }
+
+    function toggleTreeNode(id: int): void {
+        const next = Object.assign({}, root.collapsedTreeIds)
+        if (next[id])
+            delete next[id]
+        else
+            next[id] = true
+        root.collapsedTreeIds = next
+    }
+
+    function collapseAllTreeNodes(): void {
+        if (!root.parsedStructured || !Array.isArray(root.parsedStructured.nodes))
+            return
+        const next = ({})
+        const nodes = root.parsedStructured.nodes
+        for (let i = 0; i < nodes.length; i += 1) {
+            if (nodes[i].hasChildren && nodes[i].depth > 0)
+                next[nodes[i].id] = true
+        }
+        root.collapsedTreeIds = next
+    }
+
+    function expandAllTreeNodes(): void {
+        root.collapsedTreeIds = ({})
+    }
+
+    function treeTypeColor(valueType: string): color {
+        if (valueType === "string")
+            return Theme.success
+        if (valueType === "number")
+            return root.accent
+        if (valueType === "boolean")
+            return Theme.warning
+        if (valueType === "null")
+            return root.faintColor
+        return root.mutedColor
+    }
     /// Delayed slow-load flag so instant local files never flash a loader,
     /// while large files show a Material 2026 Wrapped loading indicator.
     property bool slowOpening: false
@@ -206,6 +317,19 @@ Item {
         function onLoadingChanged(): void {
             if (!controller.loading)
                 root.slowOpening = false
+        }
+        function onEditContentChanged(): void {
+            if (root.editingText && !root.editDirty) {
+                root.loadingEditContent = true
+                editArea.text = controller.editContent
+                root.loadingEditContent = false
+            }
+        }
+        function onEditSaved(ok, message): void {
+            if (ok) {
+                root.editingText = false
+                root.editDirty = false
+            }
         }
     }
 
@@ -257,11 +381,20 @@ Item {
     readonly property bool showsOffice: root.single && !root.showsNativePreview
         && !root.showsDocument && !root.showsDocumentError
         && (controller.hasOffice || controller.officeError !== "")
-    readonly property bool showsText: root.single && controller.hasText
+    readonly property bool showsTable: root.single && !root.editingText
+        && controller.structuredKind === "table" && root.structuredViewMode === "structured"
+        && root.parsedStructured !== null
+    readonly property bool showsTree: root.single && !root.editingText
+        && controller.structuredKind === "tree" && root.structuredViewMode === "structured"
+        && root.parsedStructured !== null
+    readonly property bool showsFont: root.single && !root.editingText && controller.hasFont
+    readonly property bool showsText: root.single && !root.editingText
+        && !root.showsTable && !root.showsTree && controller.hasText
         && !controller.isMarkdown && controller.contentHtml === ""
-    readonly property bool showsMarkdown: root.single && controller.hasText
+    readonly property bool showsMarkdown: root.single && !root.editingText && controller.hasText
         && controller.isMarkdown
-    readonly property bool showsRich: root.single && controller.hasText
+    readonly property bool showsRich: root.single && !root.editingText
+        && !root.showsTable && !root.showsTree && controller.hasText
         && !controller.isMarkdown && controller.contentHtml !== ""
     readonly property bool showsFolder: root.single && controller.isDirectory
     readonly property bool showsArchive: root.single && controller.hasArchive
@@ -275,11 +408,12 @@ Item {
             return []
         }
     }
-    readonly property bool showsFallback: root.single && !root.showsMedia
+    readonly property bool showsFallback: root.single && !root.editingText && !root.showsMedia
         && !root.showsDocument && !root.showsDocumentError
         && !root.showsThumbnail && !root.showsOffice && !root.showsText
         && !root.showsMarkdown && !root.showsRich && !root.showsFolder
-        && !root.showsArchive && controller.path !== ""
+        && !root.showsArchive && !root.showsTable && !root.showsTree
+        && !root.showsFont && controller.path !== ""
 
     /// The directory total is only measured when asked: a deep tree is a
     /// minute of I/O, so the row starts as an action instead of a number.
@@ -337,6 +471,11 @@ Item {
         root.copiedAlgorithm = ""
         root.imageZoom = 1.0
         root.forceOfficeText = false
+        root.editingText = false
+        root.editDirty = false
+        root.structuredViewMode = "structured"
+        root.collapsedTreeIds = ({})
+        root.treeFilterText = ""
         if (root.paths.length === 1) {
             root.pendingPreviewPath = root.paths[0]
             controller.preload(root.neighbors)
@@ -1543,6 +1682,517 @@ Item {
                         text: qsTr("内容过长，仅显示开头部分")
                         color: root.faintColor
                         font.pixelSize: Theme.typeCaption
+                    }
+                }
+
+                // Compact toolbar for structured preview toggle & light editing
+                Row {
+                    width: parent.width
+                    spacing: 6
+                    visible: root.single && (controller.structuredKind !== "" || controller.canEdit)
+
+                    M3Chip {
+                        visible: controller.structuredKind !== "" && !root.editingText
+                        label: controller.structuredKind === "table" ? qsTr("表格") : qsTr("结构树")
+                        active: root.structuredViewMode === "structured"
+                        checkWhenActive: false
+                        onClicked: root.structuredViewMode = "structured"
+                    }
+
+                    M3Chip {
+                        visible: controller.structuredKind !== "" && !root.editingText
+                        label: qsTr("源码")
+                        active: root.structuredViewMode === "raw"
+                        checkWhenActive: false
+                        onClicked: root.structuredViewMode = "raw"
+                    }
+
+                    Item {
+                        width: Math.max(4, parent.width - 230)
+                        height: 1
+                        visible: !root.editingText
+                    }
+
+                    M3Button {
+                        variant: "tonal"
+                        size: "sm"
+                        visible: controller.canEdit && !root.editingText
+                        label: qsTr("编辑")
+                        onClicked: root.beginEdit()
+                    }
+
+                    M3Button {
+                        variant: "filled"
+                        size: "sm"
+                        visible: root.editingText
+                        enabled: !controller.editLoading && !controller.editSaving
+                        label: controller.editSaving ? qsTr("保存中…") : qsTr("保存")
+                        onClicked: root.saveCurrentEdit()
+                    }
+
+                    M3Button {
+                        variant: "text"
+                        size: "sm"
+                        visible: root.editingText
+                        enabled: !controller.editSaving
+                        label: qsTr("取消")
+                        onClicked: root.cancelEdit()
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.editingText && (root.editDirty || controller.editError !== "")
+                        text: controller.editError !== ""
+                            ? Localize.message(controller.editError)
+                            : qsTr("未保存")
+                        color: controller.editError !== "" ? Theme.danger : Theme.warning
+                        font.pixelSize: Theme.typeMicro
+                        elide: Text.ElideRight
+                        width: Math.max(0, parent.width - 150)
+                    }
+                }
+
+                // In-place quick text / Markdown editor well
+                Rectangle {
+                    visible: root.editingText
+                    width: parent.width
+                    height: root.contentWellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    border.width: 1
+                    border.color: root.accent
+                    clip: true
+
+                    Flickable {
+                        id: editScroller
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        contentWidth: width
+                        contentHeight: Math.max(height, editArea.contentHeight + 16)
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        TextEdit {
+                            id: editArea
+                            width: editScroller.width
+                            height: Math.max(editScroller.height, contentHeight)
+                            color: root.textColor
+                            selectionColor: root.accent
+                            selectedTextColor: Theme.inkOnAccent
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.typeCaption
+                            wrapMode: TextEdit.Wrap
+                            readOnly: controller.editLoading || controller.editSaving
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: qsTr("快速编辑文本")
+                            onTextChanged: {
+                                if (!root.loadingEditContent && root.editingText && !controller.editLoading)
+                                    root.editDirty = true
+                            }
+                            Keys.onPressed: function (event) {
+                                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_S) {
+                                    root.saveCurrentEdit()
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_Escape) {
+                                    root.cancelEdit()
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: controller.editLoading
+                        text: qsTr("正在加载完整文件…")
+                        color: root.faintColor
+                        font.pixelSize: Theme.typeCaption
+                    }
+                }
+
+                // CSV / TSV structured table well
+                Rectangle {
+                    visible: root.showsTable
+                    width: parent.width
+                    height: root.contentWellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    clip: true
+
+                    readonly property var headers: root.parsedStructured ? (root.parsedStructured.headers || []) : []
+                    readonly property var rows: root.parsedStructured ? (root.parsedStructured.rows || []) : []
+                    readonly property int colWidth: 108
+
+                    Flickable {
+                        id: structuredTableFlick
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: tableFooter.top
+                        contentWidth: Math.max(width, 36 + (root.parsedStructured && root.parsedStructured.headers ? root.parsedStructured.headers.length * 108 : 0))
+                        contentHeight: headerRowItem.height + tableRowsList.contentHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.HorizontalAndVerticalFlick
+
+                        Rectangle {
+                            id: headerRowItem
+                            width: Math.max(structuredTableFlick.width, structuredTableFlick.contentWidth)
+                            height: 28
+                            color: Theme.inset
+                            z: 2
+
+                            Row {
+                                anchors.fill: parent
+
+                                Text {
+                                    width: 36
+                                    height: parent.height
+                                    verticalAlignment: Text.AlignVCenter
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: "#"
+                                    color: root.faintColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                }
+
+                                Repeater {
+                                    model: root.parsedStructured ? (root.parsedStructured.headers || []) : []
+                                    delegate: Text {
+                                        required property string modelData
+                                        width: 108
+                                        height: 28
+                                        leftPadding: 6
+                                        rightPadding: 6
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: modelData
+                                        color: root.textColor
+                                        font.pixelSize: Theme.typeMicro
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+                        }
+
+                        ListView {
+                            id: tableRowsList
+                            anchors.top: headerRowItem.bottom
+                            anchors.left: parent.left
+                            width: headerRowItem.width
+                            height: structuredTableFlick.height - headerRowItem.height
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: root.parsedStructured ? (root.parsedStructured.rows || []) : []
+
+                            delegate: Rectangle {
+                                id: tableRowItem
+                                required property int index
+                                required property var modelData
+                                width: tableRowsList.width
+                                height: 24
+                                color: tableRowItem.index % 2 === 1 ? Theme.inset : "transparent"
+
+                                Row {
+                                    anchors.fill: parent
+
+                                    Text {
+                                        width: 36
+                                        height: parent.height
+                                        verticalAlignment: Text.AlignVCenter
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: String(tableRowItem.index + 1)
+                                        color: root.faintColor
+                                        font.family: Theme.monoFamily
+                                        font.pixelSize: Theme.typeMicro
+                                    }
+
+                                    Repeater {
+                                        model: tableRowItem.modelData
+                                        delegate: Text {
+                                            required property string modelData
+                                            width: 108
+                                            height: 24
+                                            leftPadding: 6
+                                            rightPadding: 6
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: modelData
+                                            color: root.textColor
+                                            font.pixelSize: Theme.typeMicro
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: tableFooter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 24
+                        color: Theme.inset
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.parsedStructured
+                                ? qsTr("%1 行 · %2 列").arg(root.parsedStructured.totalRows || 0)
+                                    .arg((root.parsedStructured.headers || []).length)
+                                    + (root.parsedStructured.truncated ? " · " + qsTr("已截断") : "")
+                                : ""
+                            color: root.faintColor
+                            font.pixelSize: Theme.typeMicro
+                        }
+                    }
+                }
+
+                // JSON / YAML collapsible tree well
+                Rectangle {
+                    visible: root.showsTree
+                    width: parent.width
+                    height: root.contentWellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    clip: true
+
+                    Row {
+                        id: treeToolbar
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 6
+                        height: Theme.controlSm
+                        spacing: 6
+
+                        M3TextField {
+                            id: treeFilterField
+                            width: Math.max(80, parent.width - 110)
+                            fieldHeight: Theme.controlSm
+                            placeholder: qsTr("筛选键或值")
+                            accessibleName: qsTr("筛选结构树")
+                            text: root.treeFilterText
+                            onEdited: root.treeFilterText = treeFilterField.text
+                        }
+
+                        M3Button {
+                            variant: "text"
+                            size: "sm"
+                            label: qsTr("展开")
+                            onClicked: root.expandAllTreeNodes()
+                        }
+
+                        M3Button {
+                            variant: "text"
+                            size: "sm"
+                            label: qsTr("折叠")
+                            onClicked: root.collapseAllTreeNodes()
+                        }
+                    }
+
+                    ListView {
+                        id: treeList
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: treeToolbar.bottom
+                        anchors.topMargin: 4
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 4
+                        clip: true
+                        reuseItems: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: root.visibleTreeNodes
+
+                        delegate: Item {
+                            id: treeNodeRow
+                            required property var modelData
+                            readonly property bool isCollapsed: !!root.collapsedTreeIds[modelData.id]
+
+                            width: treeList.width
+                            height: 22
+
+                            Row {
+                                x: 8 + treeNodeRow.modelData.depth * 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(0, parent.width - x - 8)
+                                spacing: 4
+
+                                Text {
+                                    width: 12
+                                    text: treeNodeRow.modelData.hasChildren
+                                        ? (treeNodeRow.isCollapsed ? "▸" : "▾") : " "
+                                    color: root.faintColor
+                                    font.pixelSize: Theme.typeMicro
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
+
+                                Text {
+                                    text: treeNodeRow.modelData.key + ":"
+                                    color: root.textColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.Medium
+                                    textFormat: Text.PlainText
+                                }
+
+                                Text {
+                                    text: treeNodeRow.modelData.preview
+                                    color: root.treeTypeColor(treeNodeRow.modelData.valueType)
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    width: Math.max(0, parent.width - 100)
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: treeNodeRow.modelData.hasChildren
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                Accessible.role: Accessible.Button
+                                Accessible.name: treeNodeRow.modelData.key
+                                Accessible.onPressAction: root.toggleTreeNode(treeNodeRow.modelData.id)
+                                onClicked: root.toggleTreeNode(treeNodeRow.modelData.id)
+                            }
+                        }
+                    }
+                }
+
+                // Font specimen preview well (.ttf / .otf / .ttc / .woff / .woff2)
+                Rectangle {
+                    id: fontWell
+                    visible: root.showsFont
+                    width: parent.width
+                    height: root.contentWellHeight
+                    radius: Theme.radiusMd
+                    color: root.wellColor
+                    clip: true
+
+                    FontLoader {
+                        id: previewFontLoader
+                        source: root.showsFont && controller.fontUrl !== "" ? controller.fontUrl : ""
+                    }
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        contentWidth: width
+                        contentHeight: fontCol.implicitHeight + 12
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: fontCol
+                            width: parent.width
+                            spacing: 10
+
+                            Text {
+                                width: parent.width
+                                text: {
+                                    const info = root.parsedFontInfo
+                                    if (!info)
+                                        return controller.name
+                                    return (info.family || controller.name)
+                                        + (info.subfamily ? " · " + info.subfamily : "")
+                                }
+                                color: root.textColor
+                                font.pixelSize: Theme.typeTitle
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: root.parsedFontInfo !== null
+                                text: {
+                                    const info = root.parsedFontInfo
+                                    if (!info)
+                                        return ""
+                                    const parts = [info.format]
+                                    if (info.glyphCount > 0)
+                                        parts.push(qsTr("%1 字形").arg(info.glyphCount))
+                                    if (info.weightClass > 0)
+                                        parts.push("w" + info.weightClass)
+                                    if (info.unitsPerEm > 0)
+                                        parts.push(info.unitsPerEm + " upm")
+                                    if (info.version)
+                                        parts.push(info.version)
+                                    return parts.join(" · ")
+                                }
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                            }
+
+                            M3TextField {
+                                id: fontSampleField
+                                width: parent.width
+                                fieldHeight: Theme.controlSm
+                                text: root.fontSampleText
+                                placeholder: qsTr("输入预览示例文本")
+                                accessibleName: qsTr("字体示例文本")
+                                onEdited: root.fontSampleText = fontSampleField.text
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: previewFontLoader.status !== FontLoader.Ready
+                                    && controller.fontUrl === ""
+                                text: qsTr("当前格式仅显示字体元数据（未检测到 woff2_decompress）")
+                                color: root.faintColor
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: [14, 20, 28, 40]
+
+                                delegate: Column {
+                                    id: fontSizeSample
+                                    required property int modelData
+                                    width: fontCol.width
+                                    spacing: 2
+
+                                    Text {
+                                        text: fontSizeSample.modelData + " px"
+                                        color: root.faintColor
+                                        font.family: Theme.monoFamily
+                                        font.pixelSize: Theme.typeMicro
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        text: root.fontSampleText
+                                        color: root.textColor
+                                        font.family: previewFontLoader.status === FontLoader.Ready
+                                            ? previewFontLoader.name : Theme.uiFamily
+                                        font.pixelSize: fontSizeSample.modelData
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789 !@#$%^&*()-+=[]{}"
+                                color: root.mutedColor
+                                font.family: previewFontLoader.status === FontLoader.Ready
+                                    ? previewFontLoader.name : Theme.uiFamily
+                                font.pixelSize: 16
+                                lineHeight: 1.4
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                            }
+                        }
                     }
                 }
 

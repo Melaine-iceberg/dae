@@ -495,10 +495,17 @@ fn connection_row(connection: StoredConnection) -> SidebarRow {
         Some(port) => format!("{protocol} · {port}"),
         None => protocol.to_owned(),
     };
+    let path = if connection.protocol == Protocol::S3
+        && let Some(bucket) = connection.bucket.as_deref().filter(|b| !b.is_empty())
+    {
+        format!("{}/{}", connection.id, bucket.trim_matches('/'))
+    } else {
+        connection.id
+    };
     SidebarRow {
         section: SECTION_NETWORK.to_owned(),
         name: connection.host,
-        path: connection.id,
+        path,
         kind: "connection".to_owned(),
         detail,
         icon: "server".to_owned(),
@@ -558,6 +565,7 @@ fn protocol_label(protocol: Protocol) -> &'static str {
         Protocol::Ftp => "FTP",
         Protocol::Ftps => "FTPS",
         Protocol::WebDav => "WebDAV",
+        Protocol::S3 => "S3",
     }
 }
 
@@ -655,6 +663,10 @@ mod tests {
             port: Some(2222),
             username: Some("alice".into()),
             identity_file: None,
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
         });
 
         assert_eq!(row.section, SECTION_NETWORK);
@@ -674,6 +686,10 @@ mod tests {
             port: Some(2121),
             username: Some("alice".into()),
             identity_file: None,
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
         });
 
         assert_eq!(row.path, "ftps://nas.local:2121");

@@ -3,6 +3,7 @@ use super::error::FileSystemError;
 use super::ftp;
 use super::local::LocalBackend;
 use super::progress::FileOperationProgressReporterTrait;
+use super::s3;
 use super::sftp;
 use super::smb;
 use super::types::{
@@ -35,6 +36,7 @@ pub fn resolve(path: &str) -> Result<SharedBackend, FileSystemError> {
         Scheme::Ftp | Scheme::Ftps => ftp::open_backend(&url),
         Scheme::WebDav | Scheme::WebDavS => webdav::open_backend(&url),
         Scheme::Cloud => cloud::open_backend(&url),
+        Scheme::S3 => s3::open_backend(&url),
         // A read-only view inside one archive file on the local disk.
         Scheme::Archive => super::archive_view::open_backend(&url),
     }
@@ -216,7 +218,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_and_unregistered_schemes() {
-        let unknown = resolve("s3://bucket/data").err().expect("unknown scheme");
+        let unknown = resolve("gopher://host/data").err().expect("unknown scheme");
         assert!(matches!(unknown, FileSystemError::InvalidInput(_)));
 
         // Every scheme now has a backend: smb, sftp, ftp and webdav resolve to

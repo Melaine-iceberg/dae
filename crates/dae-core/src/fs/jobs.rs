@@ -163,7 +163,7 @@ fn path_group(path: &str) -> Option<String> {
                 Scheme::Sftp => 22,
                 Scheme::Ftp | Scheme::Ftps => 21,
                 Scheme::WebDav => 80,
-                Scheme::WebDavS => 443,
+                Scheme::WebDavS | Scheme::S3 => 443,
                 _ => return None,
             };
             let port = server.port.unwrap_or(default_port);

@@ -13,13 +13,67 @@ Item {
     property var model: null
     property color headerColor: Theme.canvas
     property int currentIndex: -1
+    property bool globBarOpen: false
+    property bool replaceBarOpen: false
+    property string includeGlob: ""
+    property string excludeGlob: ""
+    property var replaceFiles: []
+    property var excludedReplacePaths: ({})
 
     readonly property color contentColor: Theme.content
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
     readonly property color hairline: Theme.hairline
+    readonly property real controlsHeight: (root.globBarOpen ? 40 : 0)
+        + (root.replaceBarOpen ? 42 : 0)
+    readonly property var selectedReplacePaths: {
+        const out = []
+        for (let i = 0; i < root.replaceFiles.length; i += 1) {
+            const p = root.replaceFiles[i].path
+            if (!root.excludedReplacePaths[p])
+                out.push(p)
+        }
+        return out
+    }
+    readonly property bool replacePreviewShown: root.replaceBarOpen && root.replaceFiles.length > 0
 
     signal previewRequested(string path)
+    signal includeGlobEdited(string value)
+    signal excludeGlobEdited(string value)
+    signal replaceAppliedNotice(int filesUpdated, int replacements, string error)
+
+    function syncReplacePreview(): void {
+        root.excludedReplacePaths = ({})
+        if (root.model === null || !root.model.replacePreviewJson) {
+            root.replaceFiles = []
+            return
+        }
+        try {
+            const parsed = JSON.parse(root.model.replacePreviewJson)
+            root.replaceFiles = Array.isArray(parsed.files) ? parsed.files : []
+        } catch (err) {
+            root.replaceFiles = []
+        }
+    }
+
+    function toggleReplaceFile(path: string): void {
+        const next = Object.assign({}, root.excludedReplacePaths)
+        if (next[path])
+            delete next[path]
+        else
+            next[path] = true
+        root.excludedReplacePaths = next
+    }
+
+    onModelChanged: root.syncReplacePreview()
+
+    Connections {
+        target: root.model
+        function onReplacePreviewJsonChanged(): void { root.syncReplacePreview() }
+        function onReplaceApplied(filesUpdated, replacements, error): void {
+            root.replaceAppliedNotice(filesUpdated, replacements, error)
+        }
+    }
 
     function openCurrent() {
         if (model === null || currentIndex < 0)
@@ -38,32 +92,305 @@ Item {
         color: root.contentColor
     }
 
+    Column {
+        id: topBars
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+
+        // Optional custom include / exclude glob bar
+        Rectangle {
+            width: parent.width
+            height: root.globBarOpen ? 40 : 0
+            visible: root.globBarOpen
+            color: Theme.chrome
+            clip: true
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("包含")
+                    color: root.mutedColor
+                    font.pixelSize: Theme.typeMicro
+                }
+
+                M3TextField {
+                    id: includeField
+                    width: Math.max(110, Math.min(240, (parent.width - 140) * 0.5))
+                    fieldHeight: Theme.controlSm
+                    mono: true
+                    text: root.includeGlob
+                    placeholder: qsTr("如 *.rs, src/**/*.ts")
+                    accessibleName: qsTr("包含通配符")
+                    onEdited: root.includeGlobEdited(includeField.text)
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("排除")
+                    color: root.mutedColor
+                    font.pixelSize: Theme.typeMicro
+                }
+
+                M3TextField {
+                    id: excludeField
+                    width: Math.max(110, Math.min(240, (parent.width - 140) * 0.5))
+                    fieldHeight: Theme.controlSm
+                    mono: true
+                    text: root.excludeGlob
+                    placeholder: qsTr("如 *.min.js, dist")
+                    accessibleName: qsTr("排除通配符")
+                    onEdited: root.excludeGlobEdited(excludeField.text)
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                color: root.hairline
+            }
+        }
+
+        // Optional cross-file find & replace bar
+        Rectangle {
+            width: parent.width
+            height: root.replaceBarOpen ? 42 : 0
+            visible: root.replaceBarOpen
+            color: Theme.chrome
+            clip: true
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("替换为")
+                    color: root.mutedColor
+                    font.pixelSize: Theme.typeMicro
+                }
+
+                M3TextField {
+                    id: replaceField
+                    width: Math.max(120, Math.min(280, parent.width - 330))
+                    fieldHeight: Theme.controlSm
+                    mono: true
+                    placeholder: qsTr("输入替换文本")
+                    accessibleName: qsTr("替换文本")
+                    onAccepted: {
+                        if (root.model !== null)
+                            root.model.previewReplace(replaceField.text)
+                    }
+                }
+
+                M3Button {
+                    variant: "tonal"
+                    size: "sm"
+                    label: qsTr("预览替换")
+                    enabled: root.model !== null && !root.model.replaceBusy
+                    onClicked: {
+                        if (root.model !== null)
+                            root.model.previewReplace(replaceField.text)
+                    }
+                }
+
+                M3Button {
+                    variant: "filled"
+                    size: "sm"
+                    label: qsTr("执行替换 (%1)").arg(root.selectedReplacePaths.length)
+                    enabled: root.model !== null && !root.model.replaceBusy
+                        && root.selectedReplacePaths.length > 0
+                    onClicked: {
+                        if (root.model !== null)
+                            root.model.applyReplace(replaceField.text, root.selectedReplacePaths)
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.model !== null ? Localize.message(root.model.replaceStatus) : ""
+                    color: root.mutedColor
+                    font.pixelSize: Theme.typeMicro
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    width: Math.max(0, parent.width - 520)
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                color: root.hairline
+            }
+        }
+    }
+
     Rectangle {
         id: columnHeader
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
+        anchors.top: topBars.bottom
         height: Theme.controlXl
         color: root.headerColor
 
         Text {
             x: 16
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("内容匹配")
+            text: root.replacePreviewShown ? qsTr("替换预览") : qsTr("内容匹配")
             color: Theme.inkTertiary
             font.pixelSize: Theme.typeMicro
             font.weight: Font.Medium
             textFormat: Text.PlainText
         }
 
-        Text {
+        Row {
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            text: root.model !== null ? Localize.message(root.model.status) : ""
-            color: root.mutedColor
-            font.pixelSize: Theme.typeMicro
-            textFormat: Text.PlainText
+            spacing: 8
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.model !== null ? Localize.message(root.model.status) : ""
+                color: root.mutedColor
+                font.pixelSize: Theme.typeMicro
+                textFormat: Text.PlainText
+            }
+
+            M3Button {
+                variant: "text"
+                size: "sm"
+                visible: !root.replacePreviewShown && root.model !== null
+                    && root.model.truncated && !root.model.busy && root.model.maxFiles < 2000
+                label: qsTr("加载更多")
+                onClicked: {
+                    if (root.model !== null)
+                        root.model.loadMore()
+                }
+            }
+
+            M3Button {
+                variant: "text"
+                size: "sm"
+                visible: root.replacePreviewShown
+                label: qsTr("返回匹配")
+                onClicked: {
+                    if (root.model !== null)
+                        root.model.clearReplacePreview()
+                }
+            }
+        }
+    }
+
+    // Inline replace preview list (shown after clicking "预览替换")
+    ListView {
+        id: replaceList
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: columnHeader.bottom
+        anchors.bottom: parent.bottom
+        visible: root.replacePreviewShown
+        model: root.replaceFiles
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        spacing: 6
+
+        delegate: Rectangle {
+            id: previewFileCard
+            required property var modelData
+            readonly property bool checked: !root.excludedReplacePaths[modelData.path]
+
+            width: replaceList.width
+            height: previewCardCol.implicitHeight + 12
+            color: Theme.inset
+
+            Column {
+                id: previewCardCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 4
+
+                Row {
+                    width: parent.width
+                    spacing: 8
+
+                    M3Chip {
+                        square: true
+                        label: previewFileCard.checked ? "✓" : ""
+                        tip: qsTr("包含此文件")
+                        active: previewFileCard.checked
+                        checkWhenActive: false
+                        onClicked: root.toggleReplaceFile(previewFileCard.modelData.path)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: previewFileCard.modelData.relativePath
+                        color: root.textColor
+                        font.pixelSize: Theme.typeCaption
+                        font.weight: Font.Medium
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        width: Math.max(0, parent.width - 110)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: previewFileCard.modelData.matchCount + qsTr(" 处")
+                        color: root.mutedColor
+                        font.pixelSize: Theme.typeMicro
+                        textFormat: Text.PlainText
+                    }
+                }
+
+                Repeater {
+                    model: previewFileCard.modelData.lines
+
+                    delegate: Column {
+                        id: diffLineCol
+                        required property var modelData
+                        width: previewCardCol.width
+                        spacing: 1
+
+                        Text {
+                            width: parent.width
+                            text: diffLineCol.modelData.lineNumber + " −  " + diffLineCol.modelData.before
+                            color: Theme.danger
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.typeMicro
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: diffLineCol.modelData.lineNumber + " +  " + diffLineCol.modelData.after
+                            color: Theme.success
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.typeMicro
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -72,7 +399,7 @@ Item {
         anchors.top: columnHeader.bottom
         anchors.topMargin: 24
         width: Math.min(parent.width - 48, 420)
-        visible: root.model !== null && root.model.finished && root.model.loaded === 0
+        visible: !root.replacePreviewShown && root.model !== null && root.model.finished && root.model.loaded === 0
         text: root.model !== null && root.model.status !== ""
             ? Localize.message(root.model.status) : qsTr("没有匹配内容")
         color: Theme.inkSecondary
@@ -88,6 +415,7 @@ Item {
         anchors.right: parent.right
         anchors.top: columnHeader.bottom
         anchors.bottom: parent.bottom
+        visible: !root.replacePreviewShown
         model: root.model
         reuseItems: true
         cacheBuffer: 1200

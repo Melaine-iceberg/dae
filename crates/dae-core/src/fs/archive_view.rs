@@ -1592,6 +1592,131 @@ impl Drop for ZipSpoolWriter {
 }
 
 impl FileSystemBackend for ArchiveBackend {
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<SearchResponse, FileSystemError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+        let parsed = super::search_query::SearchQuery::parse(query);
+        if parsed.has_syntax && parsed.is_empty() {
+            return Ok(SearchResponse {
+                entries: Vec::new(),
+                truncated: false,
+            });
+        }
+        let folded_query = query.to_lowercase();
+        let base_url = EntryUrl::parse(root)?;
+        let base = self.split(root)?;
+        let members = self.members()?;
+
+        const MAX_ARCHIVE_RESULTS: usize = 200;
+        let mut seen_dirs: HashSet<Vec<String>> = HashSet::new();
+        let mut candidates = Vec::new();
+        let mut truncated = false;
+
+        let push_candidate = |candidates: &mut Vec<super::types::SearchEntry>,
+                              rel_segs: &[String],
+                              is_dir: bool,
+                              size: u64,
+                              modified_at: Option<u64>| {
+            if let Some(max_depth) = filters.max_depth
+                && rel_segs.len() > max_depth
+            {
+                return;
+            }
+            let Some(name) = rel_segs.last() else {
+                return;
+            };
+            let rel_path = rel_segs.join("/");
+            let mut full_segs = base.clone();
+            full_segs.extend(rel_segs.iter().cloned());
+            let full_path = base_url.with_segments(full_segs).to_string();
+            let matched = if parsed.has_syntax {
+                let cand = super::search_query::SearchCandidate {
+                    name,
+                    path: &full_path,
+                    relative_path: &rel_path,
+                    is_dir,
+                    size: (!is_dir).then_some(size),
+                    modified_at,
+                };
+                parsed.matches(&cand, None)
+            } else {
+                name.to_lowercase().contains(&folded_query)
+            };
+            if !matched {
+                return;
+            }
+            let hit = super::types::SearchEntry {
+                name: name.clone(),
+                path: full_path,
+                relative_path: rel_path,
+                kind: if is_dir {
+                    EntryKind::Directory
+                } else {
+                    EntryKind::File
+                },
+                modified_at,
+                size: (!is_dir).then_some(size),
+                hidden: name.starts_with('.'),
+                read_only: self.format != BrowsedFormat::Zip,
+            };
+            if filters.keeps(&hit) {
+                candidates.push(hit);
+            }
+        };
+
+        for member in members.iter() {
+            if !is_current() {
+                return Ok(SearchResponse {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            }
+            let Some(rest) = member.segments.strip_prefix(base.as_slice()) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            for depth in 1..rest.len() {
+                let dir_segs = rest[..depth].to_vec();
+                if seen_dirs.insert(dir_segs.clone()) {
+                    push_candidate(&mut candidates, &dir_segs, true, 0, None);
+                }
+            }
+            if member.is_dir {
+                let dir_segs = rest.to_vec();
+                if seen_dirs.insert(dir_segs.clone()) {
+                    push_candidate(&mut candidates, &dir_segs, true, 0, member.modified_ms);
+                }
+            } else {
+                push_candidate(&mut candidates, rest, false, member.size, member.modified_ms);
+            }
+            if candidates.len() >= 5 * MAX_ARCHIVE_RESULTS {
+                truncated = true;
+                break;
+            }
+        }
+
+        truncated |= candidates.len() > MAX_ARCHIVE_RESULTS;
+        let entries = if parsed.has_syntax {
+            super::local::search::rank_and_truncate_needles(candidates, &parsed.ranking_needles())
+        } else {
+            super::local::search::rank_and_truncate(candidates, &folded_query)
+        };
+        Ok(SearchResponse { entries, truncated })
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let url = EntryUrl::parse(path)?;
         let inner = self.split(path)?;
@@ -2037,16 +2162,6 @@ impl FileSystemBackend for ArchiveBackend {
         let stat = self.stat(path)?;
         Ok(FileProperties::basic(path, stat))
     }
-
-    fn search(
-        &self,
-        _root: &str,
-        _query: &str,
-        _filters: &SearchFilters,
-        _is_current: &(dyn Fn() -> bool + Send + Sync),
-    ) -> Result<SearchResponse, FileSystemError> {
-        Err(FileSystemError::InvalidInput("fs.search_local_only".into()))
-    }
 }
 
 #[cfg(test)]
@@ -2326,6 +2441,68 @@ mod tests {
             .read_to_string(&mut readme)
             .unwrap();
         assert_eq!(readme, "the quick brown fox");
+    }
+
+    #[test]
+    fn archive_search_supports_plain_wildcard_depth_and_subdir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let zip_path = dir.path().join("sample.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file("readme.md", opts).unwrap();
+            zip.write_all(b"hi").unwrap();
+            zip.start_file("src/main.rs", opts).unwrap();
+            zip.write_all(b"fn main() {}").unwrap();
+            zip.start_file("src/nested/lib.rs", opts).unwrap();
+            zip.write_all(b"pub fn lib() {}").unwrap();
+            zip.finish().unwrap();
+        }
+        let zip_str = super::super::types::path_to_string(&zip_path);
+        let root_url = format!("archive:{zip_str}!");
+        let backend = open_backend(&EntryUrl::parse(&root_url).unwrap()).unwrap();
+
+        let all_rs = backend
+            .search(&root_url, "*.rs", &SearchFilters::default(), &|| true)
+            .expect("wildcard archive search");
+        let mut names: Vec<&str> = all_rs.entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["lib.rs", "main.rs"]);
+
+        let depth1 = backend
+            .search(
+                &root_url,
+                "readme",
+                &SearchFilters {
+                    max_depth: Some(1),
+                    ..SearchFilters::default()
+                },
+                &|| true,
+            )
+            .expect("depth 1 search");
+        assert_eq!(depth1.entries.len(), 1);
+        assert_eq!(depth1.entries[0].name, "readme.md");
+
+        let depth1_rs = backend
+            .search(
+                &root_url,
+                "*.rs",
+                &SearchFilters {
+                    max_depth: Some(1),
+                    ..SearchFilters::default()
+                },
+                &|| true,
+            )
+            .expect("depth 1 wildcard");
+        assert!(depth1_rs.entries.is_empty());
+
+        let sub_url = format!("archive:{zip_str}!/src");
+        let sub_res = backend
+            .search(&sub_url, "lib", &SearchFilters::default(), &|| true)
+            .expect("subdir archive search");
+        assert_eq!(sub_res.entries.len(), 1);
+        assert_eq!(sub_res.entries[0].relative_path, "nested/lib.rs");
     }
 
     #[test]

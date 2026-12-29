@@ -102,8 +102,20 @@ Item {
         animateIn: true
 
         onScrimCanceled: root.close()
-        onEscapePressed: root.close()
+        onEscapePressed: {
+            // qmllint disable missing-property
+            if (plateLoader.item !== null && plateLoader.item.editingText) {
+                plateLoader.item.cancelEditing()
+                return
+            }
+            // qmllint enable missing-property
+            root.close()
+        }
         onKeyPressed: function (event) {
+            // qmllint disable missing-property
+            if (plateLoader.item !== null && plateLoader.item.editingText)
+                return
+            // qmllint enable missing-property
             if (event.key === Qt.Key_Up) {
                 root.scrollPreview(-40)
                 event.accepted = true
@@ -152,6 +164,10 @@ Item {
                     anchors.fill: parent
                     focus: true
 
+                    readonly property bool editingText: panelContent.editingText
+                    function cancelEditing() {
+                        panelContent.cancelEdit()
+                    }
                     function takeFocus() {
                         previewContainer.forceActiveFocus()
                     }

@@ -129,6 +129,10 @@ fn save_session(
         password,
         remember_password: false,
         identity_file: None,
+        region: None,
+        bucket: None,
+        use_tls: None,
+        path_style: None,
         previous_id: None,
         keep_existing_password: false,
     })

@@ -70,6 +70,103 @@ pub struct FileDiffResult {
     pub right_hex: String,
 }
 
+/// Compares two in-memory buffers (used by Git staged/unstaged/untracked diffs).
+pub fn compare_buffers(
+    left_name: &str,
+    left_bytes: &[u8],
+    right_name: &str,
+    right_bytes: &[u8],
+) -> FileDiffResult {
+    let left_len = left_bytes.len().min(MAX_DIFF_BYTES);
+    let right_len = right_bytes.len().min(MAX_DIFF_BYTES);
+    let truncated = left_bytes.len() > MAX_DIFF_BYTES || right_bytes.len() > MAX_DIFF_BYTES;
+    let left_slice = &left_bytes[..left_len];
+    let right_slice = &right_bytes[..right_len];
+
+    let left_sha = sha256_hex(left_bytes);
+    let right_sha = sha256_hex(right_bytes);
+    let identical = left_sha == right_sha;
+
+    if looks_binary(left_slice) || looks_binary(right_slice) {
+        let first_diff_offset = find_first_diff(left_slice, right_slice).map(|o| o as u64);
+        let window_start = first_diff_offset
+            .map(|off| (off as usize).saturating_sub(32) & !0x0f)
+            .unwrap_or(0);
+        return FileDiffResult {
+            kind: FileDiffKind::Binary,
+            left: FileSideInfo {
+                path: String::new(),
+                name: left_name.to_owned(),
+                size: Some(left_bytes.len() as u64),
+                modified_at: None,
+                sha256: left_sha,
+                dimensions: None,
+                encoding: None,
+            },
+            right: FileSideInfo {
+                path: String::new(),
+                name: right_name.to_owned(),
+                size: Some(right_bytes.len() as u64),
+                modified_at: None,
+                sha256: right_sha,
+                dimensions: None,
+                encoding: None,
+            },
+            identical,
+            truncated,
+            added_count: 0,
+            removed_count: 0,
+            modified_count: 0,
+            unchanged_count: 0,
+            rows: Vec::new(),
+            hunk_rows: Vec::new(),
+            first_diff_offset,
+            left_hex: format_hex_dump(left_slice, window_start, HEX_WINDOW_BYTES),
+            right_hex: format_hex_dump(right_slice, window_start, HEX_WINDOW_BYTES),
+        };
+    }
+
+    let (left_text, left_enc) = decode_text(left_slice);
+    let (right_text, right_enc) = decode_text(right_slice);
+    let left_lines = split_lines(&left_text);
+    let right_lines = split_lines(&right_text);
+    let (rows, hunk_rows, added_count, removed_count, modified_count, unchanged_count) =
+        build_side_by_side_diff(&left_lines, &right_lines);
+
+    FileDiffResult {
+        kind: FileDiffKind::Text,
+        left: FileSideInfo {
+            path: String::new(),
+            name: left_name.to_owned(),
+            size: Some(left_bytes.len() as u64),
+            modified_at: None,
+            sha256: left_sha,
+            dimensions: None,
+            encoding: Some(left_enc),
+        },
+        right: FileSideInfo {
+            path: String::new(),
+            name: right_name.to_owned(),
+            size: Some(right_bytes.len() as u64),
+            modified_at: None,
+            sha256: right_sha,
+            dimensions: None,
+            encoding: Some(right_enc),
+        },
+        identical,
+        truncated,
+        added_count,
+        removed_count,
+        modified_count,
+        unchanged_count,
+        rows,
+        hunk_rows,
+        first_diff_offset: None,
+        left_hex: String::new(),
+        right_hex: String::new(),
+    }
+}
+
 /// Compares two files and returns a structured text, image, or binary diff.
 pub fn compare_files(left_path: &str, right_path: &str) -> Result<FileDiffResult, FileSystemError> {
     let left_backend = vfs::resolve(left_path)?;

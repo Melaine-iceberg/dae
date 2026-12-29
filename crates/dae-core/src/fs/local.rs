@@ -26,7 +26,10 @@ pub(crate) mod windows_find;
 #[cfg(windows)]
 pub(crate) mod windows_relative;
 
-pub use content_search::{ContentSearchParams, search_file_contents_sync};
+pub use content_search::{
+    ContentSearchParams, apply_replace_in_files_sync, preview_replace_in_files_sync,
+    search_file_contents_sync, write_text_file_safe,
+};
 #[cfg(not(target_os = "linux"))]
 pub use directory::create_directory_watcher;
 pub use directory::{

@@ -39,6 +39,7 @@ pub enum Scheme {
     WebDav,
     WebDavS,
     Cloud,
+    S3,
     /// A read-only view inside an archive: `archive:<target>!/<inner>`.
     /// The target is itself an [`EntryUrl`]; browsing inside it is backed by
     /// the archive's own index (see `archive_view.rs`).
@@ -57,6 +58,7 @@ impl Scheme {
             Scheme::WebDav => "webdav",
             Scheme::WebDavS => "webdavs",
             Scheme::Cloud => "cloud",
+            Scheme::S3 => "s3",
             Scheme::Archive => "archive",
         }
     }
@@ -82,6 +84,7 @@ impl Scheme {
             "webdavs" => Ok(Scheme::WebDavS),
             "archive" => Ok(Scheme::Archive),
             "cloud" => Ok(Scheme::Cloud),
+            "s3" => Ok(Scheme::S3),
             other => Err(FileSystemError::InvalidInput(format!(
                 "Unsupported storage protocol: {other}"
             ))),
@@ -580,11 +583,14 @@ mod tests {
         // `FileSystemError`'s Display adds its own lead-in; the parse error
         // carries the spelling after it.
         assert!(
-            EntryUrl::parse("s3://bucket/key")
+            EntryUrl::parse("gopher://host/data")
                 .unwrap_err()
                 .to_string()
-                .ends_with("Unsupported storage protocol: s3")
+                .ends_with("Unsupported storage protocol: gopher")
         );
+        let s3 = parse("S3://r2.example.com/my-bucket/docs/a.txt");
+        assert_eq!(s3.scheme(), Scheme::S3);
+        assert_eq!(s3.to_string(), "s3://r2.example.com/my-bucket/docs/a.txt");
     }
 
     #[test]

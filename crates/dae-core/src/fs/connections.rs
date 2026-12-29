@@ -19,6 +19,7 @@ pub enum Protocol {
     Ftp,
     Ftps,
     WebDav,
+    S3,
 }
 
 impl Protocol {
@@ -29,6 +30,7 @@ impl Protocol {
             Protocol::Ftp => "ftp",
             Protocol::Ftps => "ftps",
             Protocol::WebDav => "webdav",
+            Protocol::S3 => "s3",
         }
     }
 }
@@ -46,6 +48,23 @@ pub struct StoredConnection {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_tls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_style: Option<bool>,
+}
+
+/// Resolved S3/R2/MinIO connection settings.
+#[derive(Debug, Clone, Default)]
+pub struct S3ConnectionConfig {
+    pub region: String,
+    pub bucket: Option<String>,
+    pub use_tls: bool,
+    pub path_style: bool,
 }
 
 /// Input for creating or updating a connection. `id` is derived from
@@ -62,6 +81,14 @@ pub struct SaveConnectionInput {
     pub remember_password: bool,
     #[serde(default)]
     pub identity_file: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub use_tls: Option<bool>,
+    #[serde(default)]
+    pub path_style: Option<bool>,
     #[serde(default)]
     pub previous_id: Option<String>,
     #[serde(default)]
@@ -157,6 +184,16 @@ pub fn save_connection(input: SaveConnectionInput) -> Result<StoredConnection, F
             .map(|username| username.trim().to_owned())
             .filter(|username| !username.is_empty()),
         identity_file,
+        region: input
+            .region
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty()),
+        bucket: input
+            .bucket
+            .map(|v| v.trim().trim_matches('/').to_owned())
+            .filter(|v| !v.is_empty()),
+        use_tls: input.use_tls,
+        path_style: input.path_style,
     };
 
     let migrated_password = if let Some(ref old_id) = previous_id
@@ -276,6 +313,31 @@ pub fn resolve_sftp_credentials(
 
     let password = password_for(&id);
     (username, password, identity_file)
+}
+
+/// Resolves the saved S3/R2/MinIO options for `host` and `port`.
+pub fn resolve_s3_config(host: &str, port: Option<u16>) -> S3ConnectionConfig {
+    let id = session_key(Protocol::S3, host, port);
+    let registry = REGISTRY.lock().expect("connection registry poisoned");
+    if let Some(conn) = registry.saved.iter().find(|existing| existing.id == id) {
+        S3ConnectionConfig {
+            region: conn
+                .region
+                .clone()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "auto".to_owned()),
+            bucket: conn.bucket.clone(),
+            use_tls: conn.use_tls.unwrap_or(true),
+            path_style: conn.path_style.unwrap_or(true),
+        }
+    } else {
+        S3ConnectionConfig {
+            region: "auto".to_owned(),
+            bucket: None,
+            use_tls: true,
+            path_style: true,
+        }
+    }
 }
 
 /// Returns the cached live session for a server, if one is open.
@@ -403,6 +465,10 @@ mod tests {
             // Session memory instead of the OS keychain keeps the test hermetic.
             remember_password: false,
             identity_file: None,
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
             previous_id: None,
             keep_existing_password: false,
         })
@@ -437,6 +503,10 @@ mod tests {
             password: None,
             remember_password: false,
             identity_file: None,
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
             previous_id: None,
             keep_existing_password: true,
         })
@@ -466,6 +536,10 @@ mod tests {
             password: Some("tls-secret".into()),
             remember_password: false,
             identity_file: None,
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
             previous_id: None,
             keep_existing_password: false,
         })
@@ -492,6 +566,10 @@ mod tests {
             password: Some("sftp-secret".into()),
             remember_password: false,
             identity_file: Some("  ~/.ssh/id_work  ".into()),
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
             previous_id: None,
             keep_existing_password: false,
         })
@@ -509,6 +587,10 @@ mod tests {
             password: None,
             remember_password: false,
             identity_file: Some("~/.ssh/id_work".into()),
+            region: None,
+            bucket: None,
+            use_tls: None,
+            path_style: None,
             previous_id: Some(sftp.id.clone()),
             keep_existing_password: true,
         })

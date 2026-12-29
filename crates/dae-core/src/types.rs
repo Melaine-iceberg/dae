@@ -127,6 +127,40 @@ pub struct ContentSearchResponse {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentReplaceLine {
+    pub line_number: u64,
+    pub before: String,
+    pub after: String,
+    pub match_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentReplaceFilePreview {
+    pub path: String,
+    pub relative_path: String,
+    pub match_count: usize,
+    pub lines: Vec<ContentReplaceLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentReplacePreview {
+    pub files: Vec<ContentReplaceFilePreview>,
+    pub total_matches: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentReplaceResult {
+    pub files_updated: usize,
+    pub replacements_made: usize,
+    pub failed: Vec<(String, String)>,
+}
+
 /// Cross-platform file properties for the properties dialog.
 ///
 /// The common fields every backend can report live here; the

@@ -1165,9 +1165,15 @@ Item {
         height: 24
         visible: bar.searching
         label: bar.searchMode === "content" ? qsTr("内容") : qsTr("文件名")
-        tip: bar.searchMode === "content"
-            ? qsTr("切换到文件名搜索") : qsTr("切换到内容搜索")
-        onClicked: bar.modeRequested(bar.searchMode === "content" ? "name" : "content")
+        tip: bar.isRemote
+            ? qsTr("远程/压缩包仅支持按名搜索")
+            : (bar.searchMode === "content"
+                ? qsTr("切换到文件名搜索") : qsTr("切换到内容搜索"))
+        opacity: bar.isRemote ? 0.6 : 1
+        onClicked: {
+            if (!bar.isRemote)
+                bar.modeRequested(bar.searchMode === "content" ? "name" : "content")
+        }
     }
 
     Item {

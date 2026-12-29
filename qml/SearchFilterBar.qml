@@ -24,6 +24,11 @@ Item {
     property string mode: "name"
     property bool caseSensitive: false
     property bool regex: false
+    property bool wholeWord: false
+    property bool remoteLocation: false
+    property bool globBarOpen: false
+    property bool replaceBarOpen: false
+    property bool hasCustomGlobs: false
     /// One of `typeOptions`' ids.
     property string typeId: "all"
     /// Where the name search looks: `here` (this folder only), `subfolders`
@@ -43,6 +48,9 @@ Item {
 
     signal caseToggled()
     signal regexToggled()
+    signal wholeWordToggled()
+    signal globBarToggled()
+    signal replaceBarToggled()
     /// The chip's own top-left corner, in window coordinates.
     signal typeMenuRequested(real x, real y)
     signal scopeRequested(string scope)
@@ -173,11 +181,16 @@ Item {
                     return "all"
                 return "subfolders"
             }
-            model: [
-                { id: "here", label: qsTr("此文件夹") },
-                { id: "subfolders", label: qsTr("子文件夹") },
-                { id: "all", label: qsTr("所有位置") }
-            ]
+            model: root.remoteLocation
+                ? [
+                    { id: "here", label: qsTr("此文件夹") },
+                    { id: "subfolders", label: qsTr("子文件夹") }
+                ]
+                : [
+                    { id: "here", label: qsTr("此文件夹") },
+                    { id: "subfolders", label: qsTr("子文件夹") },
+                    { id: "all", label: qsTr("所有位置") }
+                ]
             onSelected: function (id) { root.scopeRequested(id) }
         }
 
@@ -236,6 +249,36 @@ Item {
             active: root.caseSensitive
             checkWhenActive: false
             onClicked: root.caseToggled()
+        }
+
+        Chip {
+            square: true
+            visible: root.contentMode
+            label: "W"
+            tip: qsTr("全词匹配")
+            active: root.wholeWord
+            checkWhenActive: false
+            onClicked: root.wholeWordToggled()
+        }
+
+        Chip {
+            visible: root.contentMode
+            glyph: "filter"
+            label: qsTr("路径过滤")
+            tip: qsTr("自定义包含 / 排除通配符")
+            active: root.globBarOpen || root.hasCustomGlobs
+            checkWhenActive: false
+            onClicked: root.globBarToggled()
+        }
+
+        Chip {
+            visible: root.contentMode
+            glyph: "edit"
+            label: qsTr("替换")
+            tip: qsTr("跨文件查找与替换预览")
+            active: root.replaceBarOpen
+            checkWhenActive: false
+            onClicked: root.replaceBarToggled()
         }
 
         /// The type menu opens from a chip rather than a toggle, so it keeps

@@ -382,6 +382,16 @@ impl CloudInner {
 }
 
 impl FileSystemBackend for CloudBackend {
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &super::search::SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<super::types::SearchResponse, FileSystemError> {
+        super::search::search_vfs_tree(self, root, query, filters, is_current)
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let parsed = self.0.parse_and_verify(path)?;
         let folder_id = parsed.segments().last().cloned().unwrap_or_default();

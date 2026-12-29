@@ -1459,6 +1459,56 @@
         <source>保存</source>
         <translation>儲存</translation>
     </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>Endpoint 地址</source>
+        <translation>Endpoint 位址</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>Path-Style (MinIO / R2)</source>
+        <translation>Path-Style (MinIO / R2)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>rclone 配置</source>
+        <translation>rclone 設定</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>rclone.conf 中的密码已混淆，请手动重新输入密码。</source>
+        <translation>rclone.conf 中的密碼已混淆，請手動重新輸入密碼。</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>从 rclone.conf 填入</source>
+        <translation>從 rclone.conf 填入</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>例如 s3.amazonaws.com 或 &lt;id&gt;.r2.cloudflarestorage.com</source>
+        <translation>例如 s3.amazonaws.com 或 &lt;id&gt;.r2.cloudflarestorage.com</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>区域 (Region)</source>
+        <translation>區域 (Region)</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>存储桶（可选）</source>
+        <translation>貯體（選填）</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>导入 rclone.conf…</source>
+        <translation>匯入 rclone.conf…</translation>
+    </message>
+    <message>
+        <location filename="../ConnectDialog.qml"/>
+        <source>留空则列出全部桶</source>
+        <translation>留空則列出全部貯體</translation>
+    </message>
 </context>
 <context>
     <name>ContentResults</name>
@@ -1488,6 +1538,76 @@
         <location filename="../ContentResults.qml" line="194"/>
         <source>定位</source>
         <translation>定位</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>加载更多</source>
+        <translation>載入更多</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含</source>
+        <translation>包含</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含此文件</source>
+        <translation>包含此檔案</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>包含通配符</source>
+        <translation>包含萬用字元</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>如 *.min.js, dist</source>
+        <translation>如 *.min.js, dist</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>如 *.rs, src/**/*.ts</source>
+        <translation>如 *.rs, src/**/*.ts</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>执行替换 (%1)</source>
+        <translation>執行取代 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>排除</source>
+        <translation>排除</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>排除通配符</source>
+        <translation>排除萬用字元</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>替换文本</source>
+        <translation>取代文字</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>替换预览</source>
+        <translation>取代預覽</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>输入替换文本</source>
+        <translation>輸入取代文字</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>返回匹配</source>
+        <translation>返回符合</translation>
+    </message>
+    <message>
+        <location filename="../ContentResults.qml"/>
+        <source>预览替换</source>
+        <translation>預覽取代</translation>
     </message>
 </context>
 <context>
@@ -2777,6 +2897,96 @@
         <source>创建后切换</source>
         <translation>建立後切換</translation>
     </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>Amend 上一次提交</source>
+        <translation>Amend 上一次提交</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>修正</source>
+        <translation>修正</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>全部暂存</source>
+        <translation>全部暫存</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>分支</source>
+        <translation>分支</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>删</source>
+        <translation>刪</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>取消暂存</source>
+        <translation>取消暫存</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>变更</source>
+        <translation>變更</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>变更 (%1)</source>
+        <translation>變更 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>含未跟踪文件</source>
+        <translation>含未追蹤檔案</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>工作区干净，没有未提交变更</source>
+        <translation>工作區乾淨，沒有未提交變更</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>已暂存 (%1)</source>
+        <translation>已暫存 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>提交</source>
+        <translation>提交</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>提交说明</source>
+        <translation>提交說明</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存 (%1)</source>
+        <translation>暫存 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存备注</source>
+        <translation>暫存備註</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂存备注（可选）</source>
+        <translation>暫存備註（選填）</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>暂无暂存记录</source>
+        <translation>暫無暫存記錄</translation>
+    </message>
+    <message>
+        <location filename="../GitPanel.qml"/>
+        <source>未暂存 (%1)</source>
+        <translation>未暫存 (%1)</translation>
+    </message>
 </context>
 <context>
     <name>Inspector</name>
@@ -3192,6 +3402,71 @@
         <location filename="../Inspector.qml" line="797"/>
         <source>实际占用</source>
         <translation>實際佔用</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 字形</source>
+        <translation>%1 字形</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>%1 行 · %2 列</source>
+        <translation>%1 列 · %2 欄</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>字体示例文本</source>
+        <translation>字型範例文字</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>当前格式仅显示字体元数据（未检测到 woff2_decompress）</source>
+        <translation>目前格式僅顯示字型中繼資料（未偵測到 woff2_decompress）</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>快速编辑文本</source>
+        <translation>快速編輯文字</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>未保存</source>
+        <translation>未儲存</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>正在加载完整文件…</source>
+        <translation>正在載入完整檔案…</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>源码</source>
+        <translation>原始碼</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>筛选结构树</source>
+        <translation>篩選結構樹</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>筛选键或值</source>
+        <translation>篩選鍵或值</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>结构树</source>
+        <translation>結構樹</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>编辑</source>
+        <translation>編輯</translation>
+    </message>
+    <message>
+        <location filename="../Inspector.qml"/>
+        <source>输入预览示例文本</source>
+        <translation>輸入預覽範例文字</translation>
     </message>
 </context>
 <context>
@@ -4900,6 +5175,16 @@
         <source>硬链接不支持指向文件夹。</source>
         <translation>硬連結不支援指向資料夾。</translation>
     </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已提交 %1</source>
+        <translation>已提交 %1</translation>
+    </message>
+    <message>
+        <location filename="../Localize.js"/>
+        <source>已更新 %1 个文件 · %2 处替换</source>
+        <translation>已更新 %1 個檔案 · %2 處取代</translation>
+    </message>
 </context>
 <context>
     <name>Locator</name>
@@ -4979,6 +5264,11 @@
     <message>
         <source>退出搜索</source>
         <translation>結束搜尋</translation>
+    </message>
+    <message>
+        <location filename="../Locator.qml"/>
+        <source>远程/压缩包仅支持按名搜索</source>
+        <translation>遠端/壓縮檔僅支援依名稱搜尋</translation>
     </message>
 </context>
 <context>
@@ -6088,6 +6378,26 @@
         <location filename="../SearchFilterBar.qml"/>
         <source>语法：*.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -排除 · a|b</source>
         <translation>語法：*.rs · ext:pdf;docx · size:&gt;50mb · dm:7d · -排除 · a|b</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>全词匹配</source>
+        <translation>全字符合</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>自定义包含 / 排除通配符</source>
+        <translation>自訂包含 / 排除萬用字元</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>跨文件查找与替换预览</source>
+        <translation>跨檔案尋找與取代預覽</translation>
+    </message>
+    <message>
+        <location filename="../SearchFilterBar.qml"/>
+        <source>路径过滤</source>
+        <translation>路徑篩選</translation>
     </message>
 </context>
 <context>
@@ -10358,6 +10668,21 @@
         <location filename="../ShellWindow.qml"/>
         <source>高级压缩选项…</source>
         <translation>進階壓縮選項…</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已替换 %1 个文件（%2 处），部分失败：%3</source>
+        <translation>已取代 %1 個檔案（%2 處），部分失敗：%3</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>已替换 %1 个文件，共 %2 处</source>
+        <translation>已取代 %1 個檔案，共 %2 處</translation>
+    </message>
+    <message>
+        <location filename="../ShellWindow.qml"/>
+        <source>选择 rclone.conf 配置文件</source>
+        <translation>選擇 rclone.conf 設定檔</translation>
     </message>
 </context>
 <context>

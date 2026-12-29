@@ -198,6 +198,46 @@ impl DiffBridge {
     }
 
     #[qslot]
+    fn compare_git_file(&mut self, repo_path: String, relative_path: String, staged: bool) {
+        if repo_path.trim().is_empty() || relative_path.trim().is_empty() {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+
+        self.left_path.clear();
+        self.right_path.clear();
+        self.left_name = if staged {
+            format!("HEAD:{relative_path}")
+        } else {
+            format!("INDEX:{relative_path}")
+        };
+        self.right_name = if staged {
+            format!("INDEX:{relative_path}")
+        } else {
+            relative_path.clone()
+        };
+        self.error.clear();
+        self.busy = true;
+        self.rows_json = "[]".to_owned();
+        self.hunk_rows_json = "[]".to_owned();
+        self.state_changed();
+        self.result_changed();
+
+        let thread = self.get_thread_handle();
+        crate::runtime::spawn(async move {
+            let result = dae_core::fs::git::git_file_diff(repo_path, relative_path, staged).await;
+            let _ = thread.invoke_mut(move |bridge| match result {
+                Ok(res) => bridge.apply_result(generation, Some(res), String::new()),
+                Err(err) => {
+                    let msg = crate::errors::friendly_error(&err.to_string());
+                    bridge.apply_result(generation, None, msg);
+                }
+            });
+        });
+    }
+
+    #[qslot]
     fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.busy = false;

@@ -931,6 +931,7 @@ dependencies = [
  "quick-xml",
  "rand",
  "rayon",
+ "regex",
  "reqwest",
  "rusqlite",
  "russh",

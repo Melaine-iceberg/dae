@@ -143,6 +143,7 @@ pub fn init() {
     open_with_model::OpenWithModel::register();
     overview_model::OverviewModel::register();
     git_branch_model::GitBranchModel::register();
+    git_branch_model::GitPanelController::register();
     operation_model::OperationModel::register();
     sidebar_tree_model::SidebarTreeModel::register();
     search_model::SearchModel::register();

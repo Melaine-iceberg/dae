@@ -787,6 +787,7 @@ fn build_request(args: &SearchArgs) -> Result<search::SearchRequest, String> {
     // from before the redesign spell, and it meant the recursive walk the
     // 子文件夹 chip now names.
     let mut max_depth = None;
+    let is_local_scope = matches!(args.scope.as_str(), "favorites" | "recent" | "all" | "volumes");
     let mut roots: Vec<String> = match args.scope.as_str() {
         "favorites" => dae_core::fs::sidebar::load_favorites()
             .unwrap_or_default()
@@ -818,11 +819,15 @@ fn build_request(args: &SearchArgs) -> Result<search::SearchRequest, String> {
         _ => vec![args.path.clone()],
     };
 
-    roots.retain(|root| !root.is_empty() && vfs::is_local_path(root));
+    if is_local_scope {
+        roots.retain(|root| !root.is_empty() && vfs::is_local_path(root));
+    } else {
+        roots.retain(|root| !root.is_empty());
+    }
     roots.sort_unstable();
     roots.dedup();
     if roots.is_empty() {
-        return Err("No searchable local location".to_owned());
+        return Err("No searchable location".to_owned());
     }
 
     let (size_min, size_max) = match args.size.as_str() {
@@ -901,12 +906,16 @@ mod content_rows {
         truncated: bool,
         file_count: i32,
         match_count: i32,
+        max_files: i32,
         status: String,
         query: String,
         path: String,
+        replace_preview_json: String,
+        replace_busy: bool,
+        replace_status: String,
         rows: Vec<ContentRow>,
         generation: u64,
-        reload_args: Option<(String, String, bool, bool, Option<String>)>,
+        reload_args: Option<search::ContentSearchRequest>,
     }
 
     impl QAbstractItemModel for ContentSearchModel {
@@ -1002,9 +1011,13 @@ mod content_rows {
         qproperty!("truncated", Member = truncated, Notify = truncated_changed);
         qproperty!("fileCount", Member = file_count, Notify = file_count_changed);
         qproperty!("matchCount", Member = match_count, Notify = match_count_changed);
+        qproperty!("maxFiles", Member = max_files, Notify = max_files_changed);
         qproperty!("status", Member = status, Notify = status_changed);
         qproperty!("query", Member = query, Notify = query_changed);
         qproperty!("path", Member = path, Notify = path_changed);
+        qproperty!("replacePreviewJson", Member = replace_preview_json, Notify = replace_preview_json_changed);
+        qproperty!("replaceBusy", Member = replace_busy, Notify = replace_busy_changed);
+        qproperty!("replaceStatus", Member = replace_status, Notify = replace_status_changed);
 
         #[qsignal]
         fn loaded_changed(&mut self);
@@ -1019,11 +1032,21 @@ mod content_rows {
         #[qsignal]
         fn match_count_changed(&mut self);
         #[qsignal]
+        fn max_files_changed(&mut self);
+        #[qsignal]
         fn status_changed(&mut self);
         #[qsignal]
         fn query_changed(&mut self);
         #[qsignal]
         fn path_changed(&mut self);
+        #[qsignal]
+        fn replace_preview_json_changed(&mut self);
+        #[qsignal]
+        fn replace_busy_changed(&mut self);
+        #[qsignal]
+        fn replace_status_changed(&mut self);
+        #[qsignal]
+        fn replace_applied(&mut self, files_updated: i32, replacements: i32, error: String);
 
         notifying_setters! {
             set_loaded(i32) => loaded, loaded_changed;
@@ -1032,7 +1055,11 @@ mod content_rows {
             set_truncated(bool) => truncated, truncated_changed;
             set_file_count(i32) => file_count, file_count_changed;
             set_match_count(i32) => match_count, match_count_changed;
+            set_max_files(i32) => max_files, max_files_changed;
             set_status(String) => status, status_changed;
+            set_replace_preview_json(String) => replace_preview_json, replace_preview_json_changed;
+            set_replace_busy(bool) => replace_busy, replace_busy_changed;
+            set_replace_status(String) => replace_status, replace_status_changed;
         }
 
         #[qslot]
@@ -1042,26 +1069,38 @@ mod content_rows {
             requested_query: String,
             is_regex: bool,
             case_sensitive: bool,
+            whole_word: bool,
             file_filter: String,
+            exclude_filter: String,
         ) {
-            let filter = (!file_filter.trim().is_empty()).then_some(file_filter);
-            let generation = self.generation.wrapping_add(1);
-
-            self.generation = generation;
-            self.path = requested_path.clone();
-            self.path_changed();
-            self.query = requested_query.clone();
-            self.query_changed();
-            self.reload_args = Some((
-                requested_path.clone(),
-                requested_query.clone(),
+            let max_files = 200usize;
+            self.run_content_search(search::ContentSearchRequest {
+                path: requested_path,
+                query: requested_query,
                 is_regex,
                 case_sensitive,
-                filter.clone(),
-            ));
+                whole_word,
+                file_filter: (!file_filter.trim().is_empty()).then_some(file_filter),
+                exclude_filter: (!exclude_filter.trim().is_empty()).then_some(exclude_filter),
+                max_files,
+                max_matches_per_file: 100,
+            });
+        }
+
+        fn run_content_search(&mut self, request: search::ContentSearchRequest) {
+            let generation = self.generation.wrapping_add(1);
+            self.generation = generation;
+            self.path = request.path.clone();
+            self.path_changed();
+            self.query = request.query.clone();
+            self.query_changed();
+            self.set_max_files(request.max_files as i32);
+            self.reload_args = Some(request.clone());
+            self.set_replace_preview_json(String::new());
+            self.set_replace_status(String::new());
 
             self.reset_rows();
-            if requested_query.trim().is_empty() {
+            if request.query.trim().is_empty() {
                 search::cancel_search();
                 self.set_loaded(0);
                 self.set_busy(false);
@@ -1082,15 +1121,120 @@ mod content_rows {
 
             let handle = self.get_thread_handle();
             runtime::spawn(async move {
-                let result = search::search_file_contents(
-                    requested_path,
-                    requested_query,
-                    is_regex,
-                    case_sensitive,
-                    filter,
-                )
-                .await;
+                let result = search::search_file_contents_with_options(request).await;
                 handle.invoke_mut(move |model| model.apply_search(generation, result));
+            });
+        }
+
+        #[qslot]
+        fn load_more(&mut self) {
+            let Some(mut req) = self.reload_args.clone() else {
+                return;
+            };
+            if self.busy || req.max_files >= 2_000 {
+                return;
+            }
+            req.max_files = (req.max_files + 200).min(2_000);
+            self.run_content_search(req);
+        }
+
+        #[qslot]
+        fn clear_replace_preview(&mut self) {
+            self.set_replace_preview_json(String::new());
+            self.set_replace_status(String::new());
+        }
+
+        #[qslot]
+        fn preview_replace(&mut self, replacement: String) {
+            let Some(req) = self.reload_args.clone() else {
+                return;
+            };
+            if req.query.trim().is_empty() || self.replace_busy {
+                return;
+            }
+            self.set_replace_busy(true);
+            self.set_replace_preview_json(String::new());
+            self.set_replace_status("Previewing replacements…".to_owned());
+
+            let generation = self.generation;
+            let handle = self.get_thread_handle();
+            runtime::spawn(async move {
+                let result = search::preview_replace_contents(req, replacement).await;
+                handle.invoke_mut(move |model| {
+                    if model.generation != generation {
+                        return;
+                    }
+                    model.set_replace_busy(false);
+                    match result {
+                        Ok(preview) => {
+                            let files = preview.files.len();
+                            let matches = preview.total_matches;
+                            let json = serde_json::to_string(&preview).unwrap_or_default();
+                            model.set_replace_preview_json(json);
+                            let mut status = if files == 0 {
+                                "No replacements found".to_owned()
+                            } else {
+                                format!("Files: {files} · Matches: {matches}")
+                            };
+                            if preview.truncated {
+                                status.push_str(" · Truncated");
+                            }
+                            model.set_replace_status(status);
+                        }
+                        Err(err) => {
+                            model.set_replace_status(friendly_search_error(&err.to_string()));
+                        }
+                    }
+                });
+            });
+        }
+
+        #[qslot]
+        fn apply_replace(&mut self, replacement: String, target_paths: Vec<String>) {
+            let Some(req) = self.reload_args.clone() else {
+                return;
+            };
+            if target_paths.is_empty() || self.replace_busy {
+                return;
+            }
+            self.set_replace_busy(true);
+            self.set_replace_status("Applying replacements…".to_owned());
+
+            let generation = self.generation;
+            let handle = self.get_thread_handle();
+            runtime::spawn(async move {
+                let result = search::apply_replace_contents(req, replacement, target_paths).await;
+                handle.invoke_mut(move |model| {
+                    if model.generation != generation {
+                        return;
+                    }
+                    model.set_replace_busy(false);
+                    match result {
+                        Ok(res) => {
+                            let err_text = if res.failed.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{} file(s) failed", res.failed.len())
+                            };
+                            model.set_replace_preview_json(String::new());
+                            model.set_replace_status(format!(
+                                "Updated {} file(s) · {} replacement(s)",
+                                res.files_updated, res.replacements_made
+                            ));
+                            model.replace_applied(
+                                res.files_updated as i32,
+                                res.replacements_made as i32,
+                                err_text,
+                            );
+                            model.reload();
+                        }
+                        Err(err) => {
+                            let msg = friendly_search_error(&err.to_string());
+                            model.set_replace_status(msg.clone());
+                            model.replace_applied(0, 0, msg);
+                        }
+                    }
+                });
             });
         }
 
@@ -1106,22 +1250,19 @@ mod content_rows {
             self.set_truncated(false);
             self.set_file_count(0);
             self.set_match_count(0);
+            self.set_max_files(200);
+            self.set_replace_preview_json(String::new());
+            self.set_replace_busy(false);
+            self.set_replace_status(String::new());
             self.set_status(String::new());
         }
 
         #[qslot]
         fn reload(&mut self) {
-            let Some((path, query, is_regex, case_sensitive, filter)) = self.reload_args.clone()
-            else {
+            let Some(args) = self.reload_args.clone() else {
                 return;
             };
-            self.search(
-                path,
-                query,
-                is_regex,
-                case_sensitive,
-                filter.unwrap_or_default(),
-            );
+            self.run_content_search(args);
         }
 
         #[qslot]

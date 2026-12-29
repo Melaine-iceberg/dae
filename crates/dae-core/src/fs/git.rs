@@ -880,6 +880,528 @@ fn relative_segments(workdir: &str, dir: &str) -> Option<Vec<String>> {
     Some(dir_segments[workdir_segments.len()..].to_vec())
 }
 
+// ---------------------------------------------------------------------------
+// Working-tree changes, staging, commit, stash, and per-file diff
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileChange {
+    pub path: String,
+    /// Single-letter status badge: `"M"`, `"A"`, `"D"`, `"R"`, `"U"`, `"T"`, `"C"`.
+    pub status: String,
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorkingTreeChanges {
+    pub root: String,
+    pub branch: String,
+    pub staged: Vec<GitFileChange>,
+    pub unstaged: Vec<GitFileChange>,
+    pub untracked: Vec<GitFileChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStashEntry {
+    pub index: usize,
+    pub message: String,
+    pub oid: String,
+}
+
+pub async fn list_git_changes(
+    path: String,
+) -> Result<Option<GitWorkingTreeChanges>, FileSystemError> {
+    tokio::task::spawn_blocking(move || working_tree_changes(&path))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_stage_paths(path: String, files: Vec<String>) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        stage_paths_sync(&path, &files)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_stage_all(path: String) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        stage_all_sync(&path)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_unstage_paths(path: String, files: Vec<String>) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        unstage_paths_sync(&path, &files)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_unstage_all(path: String) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        unstage_all_sync(&path)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_commit(
+    path: String,
+    message: String,
+    amend: bool,
+) -> Result<String, FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        let oid = commit_sync(&path, &message, amend)?;
+        status_cache().note_change();
+        Ok(oid)
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn list_git_stashes(path: String) -> Result<Vec<GitStashEntry>, FileSystemError> {
+    tokio::task::spawn_blocking(move || list_stashes_sync(&path))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_stash_push(
+    path: String,
+    message: String,
+    include_untracked: bool,
+) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        stash_push_sync(&path, &message, include_untracked)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_stash_apply(
+    path: String,
+    index: usize,
+    pop: bool,
+) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || {
+        stash_apply_sync(&path, index, pop)?;
+        status_cache().note_change();
+        Ok(())
+    })
+    .await
+    .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_stash_drop(path: String, index: usize) -> Result<(), FileSystemError> {
+    tokio::task::spawn_blocking(move || stash_drop_sync(&path, index))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+pub async fn git_file_diff(
+    path: String,
+    relative_path: String,
+    staged: bool,
+) -> Result<super::diff::FileDiffResult, FileSystemError> {
+    tokio::task::spawn_blocking(move || file_diff_sync(&path, &relative_path, staged))
+        .await
+        .map_err(|error| FileSystemError::Internal(error.to_string()))?
+}
+
+fn working_tree_changes(dir: &str) -> Result<Option<GitWorkingTreeChanges>, FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Ok(None);
+    };
+    let root = path_to_string(repo.workdir().expect("workdir verified above"));
+    let branch = branch_name(&repo);
+
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true);
+
+    let statuses = repo
+        .statuses(Some(&mut options))
+        .map_err(|e| FileSystemError::Internal(e.to_string()))?;
+
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut untracked = Vec::new();
+
+    for entry in statuses.iter() {
+        let Some(rel_path) = entry.path().ok() else {
+            continue;
+        };
+        let st = entry.status();
+        if st.contains(Status::CONFLICTED) {
+            unstaged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "C".to_owned(),
+                staged: false,
+            });
+            continue;
+        }
+        if st.contains(Status::INDEX_NEW) {
+            staged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "A".to_owned(),
+                staged: true,
+            });
+        } else if st.contains(Status::INDEX_DELETED) {
+            staged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "D".to_owned(),
+                staged: true,
+            });
+        } else if st.contains(Status::INDEX_RENAMED) {
+            staged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "R".to_owned(),
+                staged: true,
+            });
+        } else if st.contains(Status::INDEX_MODIFIED) {
+            staged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "M".to_owned(),
+                staged: true,
+            });
+        } else if st.contains(Status::INDEX_TYPECHANGE) {
+            staged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "T".to_owned(),
+                staged: true,
+            });
+        }
+
+        if st.contains(Status::WT_NEW) {
+            untracked.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "U".to_owned(),
+                staged: false,
+            });
+        } else if st.contains(Status::WT_DELETED) {
+            unstaged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "D".to_owned(),
+                staged: false,
+            });
+        } else if st.contains(Status::WT_RENAMED) {
+            unstaged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "R".to_owned(),
+                staged: false,
+            });
+        } else if st.contains(Status::WT_MODIFIED) {
+            unstaged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "M".to_owned(),
+                staged: false,
+            });
+        } else if st.contains(Status::WT_TYPECHANGE) {
+            unstaged.push(GitFileChange {
+                path: rel_path.to_owned(),
+                status: "T".to_owned(),
+                staged: false,
+            });
+        }
+    }
+
+    staged.sort_by(|a, b| a.path.cmp(&b.path));
+    unstaged.sort_by(|a, b| a.path.cmp(&b.path));
+    untracked.sort_by(|a, b| a.path.cmp(&b.path));
+
+    Ok(Some(GitWorkingTreeChanges {
+        root,
+        branch,
+        staged,
+        unstaged,
+        untracked,
+    }))
+}
+
+fn stage_paths_sync(dir: &str, files: &[String]) -> Result<(), FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let workdir = repo.workdir().expect("workdir verified above").to_path_buf();
+    let mut index = repo
+        .index()
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    for rel in files {
+        let norm = rel.replace('\\', "/");
+        let full = workdir.join(&norm);
+        if full.exists() {
+            index
+                .add_path(std::path::Path::new(&norm))
+                .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+        } else {
+            index
+                .remove_path(std::path::Path::new(&norm))
+                .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+        }
+    }
+    index
+        .write()
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))
+}
+
+fn stage_all_sync(dir: &str) -> Result<(), FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let mut index = repo
+        .index()
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    index
+        .update_all(["*"].iter(), None)
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    index
+        .write()
+        .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))
+}
+
+fn unstage_paths_sync(dir: &str, files: &[String]) -> Result<(), FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let head_obj = repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel(git2::ObjectType::Commit).ok());
+    if let Some(target) = head_obj {
+        let paths: Vec<String> = files.iter().map(|p| p.replace('\\', "/")).collect();
+        repo.reset_default(Some(&target), paths.iter().map(String::as_str))
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    } else {
+        let mut index = repo
+            .index()
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+        for rel in files {
+            let _ = index.remove_path(std::path::Path::new(&rel.replace('\\', "/")));
+        }
+        index
+            .write()
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    }
+    Ok(())
+}
+
+fn unstage_all_sync(dir: &str) -> Result<(), FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let head_obj = repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel(git2::ObjectType::Commit).ok());
+    if let Some(target) = head_obj {
+        repo.reset_default(Some(&target), ["*"].iter())
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    } else {
+        let mut index = repo
+            .index()
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+        index
+            .clear()
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+        index
+            .write()
+            .map_err(|e| FileSystemError::Internal(format!("git.stage_failed: {e}")))?;
+    }
+    Ok(())
+}
+
+fn commit_sync(dir: &str, message: &str, amend: bool) -> Result<String, FileSystemError> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(FileSystemError::InvalidInput(
+            "git.empty_commit_message".into(),
+        ));
+    }
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let signature = repo
+        .signature()
+        .map_err(|_| FileSystemError::InvalidInput("git.missing_identity".into()))?;
+    let mut index = repo
+        .index()
+        .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?;
+
+    let head_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    if !amend {
+        let head_tree = head_commit.as_ref().and_then(|c| c.tree().ok());
+        let diff = repo
+            .diff_tree_to_index(head_tree.as_ref(), Some(&index), None)
+            .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?;
+        if diff.deltas().len() == 0 {
+            return Err(FileSystemError::InvalidInput(
+                "git.nothing_to_commit".into(),
+            ));
+        }
+    }
+
+    let tree_oid = index
+        .write_tree()
+        .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?;
+    let tree = repo
+        .find_tree(tree_oid)
+        .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?;
+
+    let oid = if amend {
+        let Some(head) = head_commit else {
+            return Err(FileSystemError::InvalidInput("git.empty_repo".into()));
+        };
+        head.amend(Some("HEAD"), None, Some(&signature), None, Some(message), Some(&tree))
+            .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?
+    } else {
+        let parents: Vec<git2::Commit<'_>> = head_commit.into_iter().collect();
+        let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+        repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &parent_refs)
+            .map_err(|e| FileSystemError::Internal(format!("git.commit_failed: {e}")))?
+    };
+    let s = oid.to_string();
+    Ok(s[..7.min(s.len())].to_owned())
+}
+
+fn list_stashes_sync(dir: &str) -> Result<Vec<GitStashEntry>, FileSystemError> {
+    let Some(mut repo) = discover_worktree(dir)? else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::new();
+    let _ = repo.stash_foreach(|index, message, oid| {
+        let s = oid.to_string();
+        entries.push(GitStashEntry {
+            index,
+            message: message.to_owned(),
+            oid: s[..7.min(s.len())].to_owned(),
+        });
+        true
+    });
+    Ok(entries)
+}
+
+fn stash_push_sync(
+    dir: &str,
+    message: &str,
+    include_untracked: bool,
+) -> Result<(), FileSystemError> {
+    let Some(mut repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let sig = repo
+        .signature()
+        .map_err(|_| FileSystemError::InvalidInput("git.missing_identity".into()))?;
+    let mut flags = git2::StashFlags::DEFAULT;
+    if include_untracked {
+        flags |= git2::StashFlags::INCLUDE_UNTRACKED;
+    }
+    let msg = message.trim();
+    let msg_opt = (!msg.is_empty()).then_some(msg);
+    repo.stash_save(&sig, msg_opt.unwrap_or("WIP"), Some(flags))
+        .map_err(|e| {
+            if e.code() == ErrorCode::NotFound {
+                FileSystemError::InvalidInput("git.nothing_to_stash".into())
+            } else {
+                FileSystemError::Internal(format!("git.stash_failed: {e}"))
+            }
+        })?;
+    Ok(())
+}
+
+fn stash_apply_sync(dir: &str, index: usize, pop: bool) -> Result<(), FileSystemError> {
+    let Some(mut repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    if pop {
+        repo.stash_pop(index, None)
+            .map_err(|e| FileSystemError::Internal(format!("git.stash_failed: {e}")))
+    } else {
+        repo.stash_apply(index, None)
+            .map_err(|e| FileSystemError::Internal(format!("git.stash_failed: {e}")))
+    }
+}
+
+fn stash_drop_sync(dir: &str, index: usize) -> Result<(), FileSystemError> {
+    let Some(mut repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    repo.stash_drop(index)
+        .map_err(|e| FileSystemError::Internal(format!("git.stash_failed: {e}")))
+}
+
+fn read_head_blob(repo: &Repository, rel: &str) -> Vec<u8> {
+    let Ok(head) = repo.head() else {
+        return Vec::new();
+    };
+    let Ok(tree) = head.peel_to_tree() else {
+        return Vec::new();
+    };
+    let Ok(entry) = tree.get_path(std::path::Path::new(rel)) else {
+        return Vec::new();
+    };
+    repo.find_blob(entry.id())
+        .map(|b| b.content().to_vec())
+        .unwrap_or_default()
+}
+
+fn read_index_blob(repo: &Repository, rel: &str) -> Option<Vec<u8>> {
+    let index = repo.index().ok()?;
+    let entry = index.get_path(std::path::Path::new(rel), 0)?;
+    repo.find_blob(entry.id).ok().map(|b| b.content().to_vec())
+}
+
+fn file_diff_sync(
+    dir: &str,
+    relative_path: &str,
+    staged: bool,
+) -> Result<super::diff::FileDiffResult, FileSystemError> {
+    let Some(repo) = discover_worktree(dir)? else {
+        return Err(FileSystemError::NotFound("git.not_a_worktree".into()));
+    };
+    let workdir = repo.workdir().expect("workdir verified above").to_path_buf();
+    let rel = relative_path.replace('\\', "/");
+    let wt_path = workdir.join(&rel);
+    let wt_bytes = fs::read(&wt_path).unwrap_or_default();
+
+    let (left_label, left_bytes, right_label, right_bytes) = if staged {
+        let head_bytes = read_head_blob(&repo, &rel);
+        let idx_bytes = read_index_blob(&repo, &rel).unwrap_or_default();
+        (format!("HEAD:{rel}"), head_bytes, format!("INDEX:{rel}"), idx_bytes)
+    } else {
+        let base_bytes = read_index_blob(&repo, &rel).unwrap_or_else(|| read_head_blob(&repo, &rel));
+        (format!("INDEX:{rel}"), base_bytes, rel.clone(), wt_bytes)
+    };
+
+    Ok(super::diff::compare_buffers(
+        &left_label,
+        &left_bytes,
+        &right_label,
+        &right_bytes,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1147,6 +1669,69 @@ mod tests {
         assert_eq!(reported.entries.len(), 1);
         assert_eq!(reported.entries[0].name, "new.txt");
         assert_eq!(reported.entries[0].kind, GitEntryStatusKind::Untracked);
+    }
+
+    #[test]
+    fn stage_unstage_diff_commit_and_stash_lifecycle() {
+        let temp = TempRepo::create("commit-loop");
+        let repo = temp.repo();
+        let mut cfg = repo.config().expect("repo config");
+        cfg.set_str("user.name", "Dae Test").unwrap();
+        cfg.set_str("user.email", "test@dae.local").unwrap();
+
+        let tracked = temp.path.join("hello.txt");
+        fs::write(&tracked, "line1\nline2\n").unwrap();
+        commit_all(&repo, "init");
+
+        // Edit tracked file + create untracked file
+        fs::write(&tracked, "line1\nline2 changed\n").unwrap();
+        let extra = temp.path.join("extra.txt");
+        fs::write(&extra, "brand new\n").unwrap();
+
+        let changes = working_tree_changes(&temp.path_string())
+            .unwrap()
+            .expect("changes");
+        assert!(changes.staged.is_empty());
+        assert_eq!(changes.unstaged.len(), 1);
+        assert_eq!(changes.untracked.len(), 1);
+
+        // Unstaged diff shows modification
+        let wt_diff = file_diff_sync(&temp.path_string(), "hello.txt", false).unwrap();
+        assert!(!wt_diff.identical);
+        assert_eq!(wt_diff.modified_count, 1);
+
+        // Stage hello.txt then verify staged diff & unstage
+        stage_paths_sync(&temp.path_string(), &["hello.txt".into()]).unwrap();
+        let staged_diff = file_diff_sync(&temp.path_string(), "hello.txt", true).unwrap();
+        assert_eq!(staged_diff.modified_count, 1);
+        let after_stage = working_tree_changes(&temp.path_string()).unwrap().unwrap();
+        assert_eq!(after_stage.staged.len(), 1);
+        assert!(after_stage.unstaged.is_empty());
+
+        unstage_paths_sync(&temp.path_string(), &["hello.txt".into()]).unwrap();
+        let after_unstage = working_tree_changes(&temp.path_string()).unwrap().unwrap();
+        assert!(after_unstage.staged.is_empty());
+        assert_eq!(after_unstage.unstaged.len(), 1);
+
+        // Stage all and commit
+        stage_all_sync(&temp.path_string()).unwrap();
+        let short_oid = commit_sync(&temp.path_string(), "feat: update hello", false).unwrap();
+        assert_eq!(short_oid.len(), 7);
+        let clean = working_tree_changes(&temp.path_string()).unwrap().unwrap();
+        assert!(clean.staged.is_empty() && clean.unstaged.is_empty() && clean.untracked.is_empty());
+
+        // Stash push / list / apply / drop
+        fs::write(&tracked, "stashed edit\n").unwrap();
+        stash_push_sync(&temp.path_string(), "wip change", false).unwrap();
+        assert_eq!(fs::read_to_string(&tracked).unwrap(), "line1\nline2 changed\n");
+        let stashes = list_stashes_sync(&temp.path_string()).unwrap();
+        assert_eq!(stashes.len(), 1);
+        assert!(stashes[0].message.contains("wip change"));
+
+        stash_apply_sync(&temp.path_string(), 0, false).unwrap();
+        assert_eq!(fs::read_to_string(&tracked).unwrap(), "stashed edit\n");
+        stash_drop_sync(&temp.path_string(), 0).unwrap();
+        assert!(list_stashes_sync(&temp.path_string()).unwrap().is_empty());
     }
 
     /// Operations git performs outside a watcher's view — staging, committing,

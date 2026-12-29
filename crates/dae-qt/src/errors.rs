@@ -178,6 +178,26 @@ fn friendly_code(code: &str) -> Option<&'static str> {
         Some("Could not push. Pull remote updates first.")
     } else if code.starts_with("git.git_not_found") {
         Some("Git was not found. Install Git first.")
+    } else if code.starts_with("git.empty_commit_message") {
+        Some("Commit message cannot be empty")
+    } else if code.starts_with("git.nothing_to_commit") {
+        Some("No staged changes to commit")
+    } else if code.starts_with("git.missing_identity") {
+        Some("Git user.name and user.email are not configured")
+    } else if code.starts_with("git.nothing_to_stash") {
+        Some("No local changes to stash")
+    } else if code.starts_with("git.commit_failed") {
+        Some("Could not create commit")
+    } else if code.starts_with("git.stash_failed") {
+        Some("Git stash operation failed")
+    } else if code.starts_with("git.stage_failed") {
+        Some("Could not update Git staging area")
+    } else if code.starts_with("fs.edit_local_only") {
+        Some("Quick edit is only available for local files")
+    } else if code.starts_with("fs.edit_too_large") {
+        Some("File is too large for quick edit (limit 2 MiB)")
+    } else if code.starts_with("fs.edit_binary_file") {
+        Some("Binary files cannot be edited as text")
     } else if code.starts_with("default_manager.set_failed") {
         Some("Could not set the default file manager")
     } else if code.starts_with("default_manager.status_failed") {

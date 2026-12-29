@@ -75,6 +75,9 @@ pub enum OfficeKind {
     Word,
     Workbook,
     Slides,
+    Odt,
+    Ods,
+    Odp,
 }
 
 impl OfficeKind {
@@ -84,6 +87,9 @@ impl OfficeKind {
             Self::Word => "docx",
             Self::Workbook => "xlsx",
             Self::Slides => "pptx",
+            Self::Odt => "odt",
+            Self::Ods => "ods",
+            Self::Odp => "odp",
         }
     }
 }
@@ -100,13 +106,16 @@ pub struct OfficePreview {
 const WORD_EXTENSIONS: &[&str] = &["docx", "docm", "dotx", "dotm"];
 const WORKBOOK_EXTENSIONS: &[&str] = &["xlsx", "xlsm", "xltx", "xltm"];
 const SLIDES_EXTENSIONS: &[&str] = &["pptx", "pptm", "potx", "potm", "ppsx", "ppsm"];
+const ODT_EXTENSIONS: &[&str] = &["odt", "ott"];
+const ODS_EXTENSIONS: &[&str] = &["ods", "ots"];
+const ODP_EXTENSIONS: &[&str] = &["odp", "otp"];
 /// Binary formats that need a converter before anything can be read.
 const LEGACY_EXTENSIONS: &[&str] = &[
     "doc", "dot", "xls", "xlt", "xla", "ppt", "pot", "pps", "wps", "et", "dps",
 ];
-/// ZIP/XML formats this module does not parse (yet), kept apart from the
+/// Formats this module does not parse (yet), kept apart from the
 /// legacy list so the message can be accurate.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["odt", "ods", "odp", "rtf", "pages", "numbers", "key"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["rtf", "pages", "numbers", "key"];
 
 fn extension_of(name: &str) -> String {
     name.rsplit_once('.')
@@ -123,6 +132,12 @@ pub fn office_kind(name: &str) -> Option<OfficeKind> {
         Some(OfficeKind::Workbook)
     } else if SLIDES_EXTENSIONS.contains(&extension.as_str()) {
         Some(OfficeKind::Slides)
+    } else if ODT_EXTENSIONS.contains(&extension.as_str()) {
+        Some(OfficeKind::Odt)
+    } else if ODS_EXTENSIONS.contains(&extension.as_str()) {
+        Some(OfficeKind::Ods)
+    } else if ODP_EXTENSIONS.contains(&extension.as_str()) {
+        Some(OfficeKind::Odp)
     } else {
         None
     }
@@ -210,6 +225,39 @@ fn read_blocking(path: String, max_bytes: u32) -> Result<OfficePreview, FileSyst
         OfficeKind::Slides => {
             let (sections, clipped) = read_deck(&mut archive)?;
             truncated |= clipped;
+            sections
+        }
+        OfficeKind::Odt => {
+            let xml = read_part(&mut archive, "content.xml")
+                .ok_or_else(|| FileSystemError::InvalidInput("fs.office_unreadable".to_owned()))?;
+            let (lines, clipped) = parse_odt(&xml);
+            truncated |= clipped;
+            if lines.is_empty() {
+                return Err(FileSystemError::InvalidInput("fs.office_empty".to_owned()));
+            }
+            vec![OfficeSection {
+                heading: String::new(),
+                lines,
+            }]
+        }
+        OfficeKind::Ods => {
+            let xml = read_part(&mut archive, "content.xml")
+                .ok_or_else(|| FileSystemError::InvalidInput("fs.office_unreadable".to_owned()))?;
+            let (sections, clipped) = parse_ods(&xml);
+            truncated |= clipped;
+            if sections.is_empty() {
+                return Err(FileSystemError::InvalidInput("fs.office_empty".to_owned()));
+            }
+            sections
+        }
+        OfficeKind::Odp => {
+            let xml = read_part(&mut archive, "content.xml")
+                .ok_or_else(|| FileSystemError::InvalidInput("fs.office_unreadable".to_owned()))?;
+            let (sections, clipped) = parse_odp(&xml);
+            truncated |= clipped;
+            if sections.is_empty() {
+                return Err(FileSystemError::InvalidInput("fs.office_empty".to_owned()));
+            }
             sections
         }
     };
@@ -917,6 +965,353 @@ fn parse_slide(xml: &str) -> (Vec<OfficeLine>, bool) {
     (lines, truncated)
 }
 
+// ---------------------------------------------------------------------------
+// OpenDocument (ODT / ODS / ODP)
+// ---------------------------------------------------------------------------
+
+fn parse_odt(xml: &str) -> (Vec<OfficeLine>, bool) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut lines = Vec::new();
+    let mut truncated = false;
+    let mut in_text = false;
+    let mut in_heading = false;
+    let mut in_table = false;
+    let mut in_cell = false;
+    let mut para = String::new();
+    let mut cell = String::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(element)) => {
+                let local = element.local_name();
+                match local.as_ref() {
+                    "p" => {
+                        in_text = true;
+                        in_heading = false;
+                        para.clear();
+                    }
+                    "h" => {
+                        in_text = true;
+                        in_heading = true;
+                        para.clear();
+                    }
+                    "s" if in_text => para.push(' '),
+                    "tab" if in_text => para.push(' '),
+                    "line-break" if in_text => para.push(' '),
+                    "table" => in_table = true,
+                    "table-row" if in_table => row.clear(),
+                    "table-cell" if in_table => {
+                        in_cell = true;
+                        cell.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(element)) => {
+                let local = element.local_name();
+                if in_text {
+                    match local.as_ref() {
+                        "s" => para.push(' '),
+                        "tab" => para.push(' '),
+                        "line-break" => para.push(' '),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Event::Text(text)) if in_text => {
+                para.push_str(&text);
+            }
+            Ok(Event::GeneralRef(reference)) if in_text => {
+                push_reference(&mut para, &reference);
+            }
+            Ok(Event::End(element)) => {
+                let local = element.local_name();
+                match local.as_ref() {
+                    "p" | "h" if in_text => {
+                        let text = std::mem::take(&mut para);
+                        if in_cell {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                if !cell.is_empty() {
+                                    cell.push(' ');
+                                }
+                                cell.push_str(trimmed);
+                            }
+                        } else if !text.trim().is_empty() {
+                            if lines.len() >= MAX_LINES {
+                                truncated = true;
+                                break;
+                            }
+                            lines.push(OfficeLine {
+                                text: clamp_line(&text),
+                                kind: if in_heading {
+                                    OfficeLineKind::Heading
+                                } else {
+                                    OfficeLineKind::Text
+                                },
+                            });
+                        }
+                        in_text = false;
+                        in_heading = false;
+                    }
+                    "table-cell" if in_cell => {
+                        if row.len() < MAX_TABLE_COLUMNS {
+                            row.push(std::mem::take(&mut cell));
+                        }
+                        in_cell = false;
+                    }
+                    "table-row" if in_table => {
+                        if row.iter().any(|c| !c.trim().is_empty()) {
+                            if lines.len() >= MAX_LINES {
+                                truncated = true;
+                                break;
+                            }
+                            lines.push(OfficeLine {
+                                text: clip_line(&row.join(" | ")),
+                                kind: OfficeLineKind::Table,
+                            });
+                        }
+                        row.clear();
+                    }
+                    "table" => in_table = false,
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    (lines, truncated)
+}
+
+fn parse_ods(xml: &str) -> (Vec<OfficeSection>, bool) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut sections: Vec<OfficeSection> = Vec::new();
+    let mut truncated = false;
+    let mut total_lines = 0usize;
+    let mut in_sheet = false;
+    let mut sheet_name = String::new();
+    let mut sheet_lines: Vec<OfficeLine> = Vec::new();
+    let mut in_row = false;
+    let mut row_repeat = 1usize;
+    let mut row_cells: Vec<String> = Vec::new();
+    let mut in_cell = false;
+    let mut cell_repeat = 1usize;
+    let mut cell_text = String::new();
+    let mut in_para = false;
+    let mut buf = Vec::new();
+
+    let flush_sheet = |sections: &mut Vec<OfficeSection>,
+                       name: &mut String,
+                       lines: &mut Vec<OfficeLine>| {
+        if !lines.is_empty() {
+            sections.push(OfficeSection {
+                heading: std::mem::take(name),
+                lines: std::mem::take(lines),
+            });
+        } else {
+            name.clear();
+        }
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(element)) => match element.local_name().as_ref() {
+                "table" => {
+                    if sections.len() >= MAX_SHEETS {
+                        truncated = true;
+                        break;
+                    }
+                    in_sheet = true;
+                    sheet_name = attribute(&element, "name").unwrap_or_default();
+                    sheet_lines.clear();
+                }
+                "table-row" if in_sheet => {
+                    in_row = true;
+                    row_repeat = attribute(&element, "number-rows-repeated")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, MAX_TABLE_ROWS);
+                    row_cells.clear();
+                }
+                "table-cell" if in_row => {
+                    in_cell = true;
+                    cell_repeat = attribute(&element, "number-columns-repeated")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .min(MAX_TABLE_COLUMNS);
+                    cell_text.clear();
+                }
+                "p" if in_cell => {
+                    in_para = true;
+                    if !cell_text.is_empty() {
+                        cell_text.push(' ');
+                    }
+                }
+                "s" | "tab" | "line-break" if in_para => cell_text.push(' '),
+                _ => {}
+            },
+            Ok(Event::Empty(element)) => match element.local_name().as_ref() {
+                "table-cell" if in_row => {
+                    let rep = attribute(&element, "number-columns-repeated")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .min(MAX_TABLE_COLUMNS);
+                    for _ in 0..rep {
+                        if row_cells.len() >= MAX_TABLE_COLUMNS {
+                            break;
+                        }
+                        row_cells.push(String::new());
+                    }
+                }
+                "s" | "tab" | "line-break" if in_para => cell_text.push(' '),
+                _ => {}
+            },
+            Ok(Event::Text(text)) if in_para => {
+                cell_text.push_str(&text);
+            }
+            Ok(Event::GeneralRef(reference)) if in_para => {
+                push_reference(&mut cell_text, &reference);
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                "p" if in_para => in_para = false,
+                "table-cell" if in_cell => {
+                    let val = std::mem::take(&mut cell_text).trim().to_owned();
+                    for _ in 0..cell_repeat {
+                        if row_cells.len() >= MAX_TABLE_COLUMNS {
+                            break;
+                        }
+                        row_cells.push(val.clone());
+                    }
+                    in_cell = false;
+                }
+                "table-row" if in_row => {
+                    while row_cells.last().is_some_and(|c| c.is_empty()) {
+                        row_cells.pop();
+                    }
+                    if !row_cells.is_empty() {
+                        let joined = clip_line(&row_cells.join(" | "));
+                        for _ in 0..row_repeat {
+                            if sheet_lines.len() >= MAX_TABLE_ROWS || total_lines >= MAX_LINES {
+                                truncated = true;
+                                break;
+                            }
+                            sheet_lines.push(OfficeLine {
+                                text: joined.clone(),
+                                kind: OfficeLineKind::Table,
+                            });
+                            total_lines += 1;
+                        }
+                    }
+                    row_cells.clear();
+                    in_row = false;
+                }
+                "table" if in_sheet => {
+                    flush_sheet(&mut sections, &mut sheet_name, &mut sheet_lines);
+                    in_sheet = false;
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    if in_sheet {
+        flush_sheet(&mut sections, &mut sheet_name, &mut sheet_lines);
+    }
+    (sections, truncated)
+}
+
+fn parse_odp(xml: &str) -> (Vec<OfficeSection>, bool) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut sections: Vec<OfficeSection> = Vec::new();
+    let mut truncated = false;
+    let mut total_lines = 0usize;
+    let mut in_page = false;
+    let mut page_name = String::new();
+    let mut page_lines: Vec<OfficeLine> = Vec::new();
+    let mut in_para = false;
+    let mut para = String::new();
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(element)) => match element.local_name().as_ref() {
+                "page" => {
+                    if sections.len() >= MAX_SLIDES {
+                        truncated = true;
+                        break;
+                    }
+                    in_page = true;
+                    page_name = attribute(&element, "name")
+                        .unwrap_or_else(|| format!("Slide {}", sections.len() + 1));
+                    page_lines.clear();
+                }
+                "p" if in_page => {
+                    in_para = true;
+                    para.clear();
+                }
+                "s" | "tab" | "line-break" if in_para => para.push(' '),
+                _ => {}
+            },
+            Ok(Event::Empty(element)) => {
+                if in_para && matches!(element.local_name().as_ref(), "s" | "tab" | "line-break") {
+                    para.push(' ');
+                }
+            }
+            Ok(Event::Text(text)) if in_para => {
+                para.push_str(&text);
+            }
+            Ok(Event::GeneralRef(reference)) if in_para => {
+                push_reference(&mut para, &reference);
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                "p" if in_para => {
+                    let text = std::mem::take(&mut para);
+                    if !text.trim().is_empty() {
+                        if total_lines >= MAX_LINES {
+                            truncated = true;
+                        } else {
+                            let kind = if page_lines.is_empty() {
+                                OfficeLineKind::Heading
+                            } else {
+                                OfficeLineKind::Text
+                            };
+                            page_lines.push(OfficeLine {
+                                text: clamp_line(&text),
+                                kind,
+                            });
+                            total_lines += 1;
+                        }
+                    }
+                    in_para = false;
+                }
+                "page" if in_page => {
+                    if !page_lines.is_empty() {
+                        sections.push(OfficeSection {
+                            heading: std::mem::take(&mut page_name),
+                            lines: std::mem::take(&mut page_lines),
+                        });
+                    }
+                    in_page = false;
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    (sections, truncated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,11 +1355,99 @@ mod tests {
         assert_eq!(office_kind("report.docx"), Some(OfficeKind::Word));
         assert_eq!(office_kind("budget.XLSM"), Some(OfficeKind::Workbook));
         assert_eq!(office_kind("deck.pptx"), Some(OfficeKind::Slides));
+        assert_eq!(office_kind("letter.odt"), Some(OfficeKind::Odt));
+        assert_eq!(office_kind("sheet.ods"), Some(OfficeKind::Ods));
+        assert_eq!(office_kind("slides.odp"), Some(OfficeKind::Odp));
         assert_eq!(office_kind("notes.md"), None);
         assert!(is_legacy_office_path("old.doc"));
         assert!(is_legacy_office_path("old.XLS"));
-        assert!(is_unsupported_office_path("letter.odt"));
+        assert!(is_unsupported_office_path("note.pages"));
+        assert!(!is_unsupported_office_path("letter.odt"));
         assert!(!is_unsupported_office_path("report.docx"));
+    }
+
+    #[tokio::test]
+    async fn parses_odt_ods_and_odp_containers() {
+        let odt_bytes = archive_bytes(&[(
+            "content.xml",
+            r#"<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="tb">
+                 <office:body><office:text>
+                   <text:h text:outline-level="1">ODT Title</text:h>
+                   <text:p>Hello <text:s/>from ODT &amp; Writer</text:p>
+                   <table:table>
+                     <table:table-row>
+                       <table:table-cell><text:p>Key</text:p></table:table-cell>
+                       <table:table-cell><text:p>Val</text:p></table:table-cell>
+                     </table:table-row>
+                     <table:table-row>
+                       <table:table-cell><text:p>A</text:p></table:table-cell>
+                       <table:table-cell><text:p>42</text:p></table:table-cell>
+                     </table:table-row>
+                   </table:table>
+                 </office:text></office:body>
+               </office:document-content>"#,
+        )]);
+        let odt_path = write_fixture("doc.odt", &odt_bytes);
+        let odt = read_office_preview(odt_path.to_string_lossy().into_owned(), 1024 * 1024)
+            .await
+            .expect("read odt");
+        assert_eq!(odt.kind, OfficeKind::Odt);
+        assert_eq!(odt.sections[0].lines[0].kind, OfficeLineKind::Heading);
+        assert_eq!(odt.sections[0].lines[0].text, "ODT Title");
+        assert_eq!(odt.sections[0].lines[1].text, "Hello from ODT & Writer");
+        assert_eq!(odt.sections[0].lines[2].text, "Key | Val");
+        assert_eq!(odt.sections[0].lines[3].text, "A | 42");
+        std::fs::remove_dir_all(odt_path.parent().unwrap()).ok();
+
+        let ods_bytes = archive_bytes(&[(
+            "content.xml",
+            r#"<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="tb">
+                 <office:body><office:spreadsheet>
+                   <table:table table:name="Sales">
+                     <table:table-row>
+                       <table:table-cell><text:p>Q1</text:p></table:table-cell>
+                       <table:table-cell table:number-columns-repeated="2"><text:p></text:p></table:table-cell>
+                       <table:table-cell><text:p>99</text:p></table:table-cell>
+                     </table:table-row>
+                     <table:table-row table:number-rows-repeated="50000">
+                       <table:table-cell table:number-columns-repeated="1024"/>
+                     </table:table-row>
+                   </table:table>
+                 </office:spreadsheet></office:body>
+               </office:document-content>"#,
+        )]);
+        let ods_path = write_fixture("book.ods", &ods_bytes);
+        let ods = read_office_preview(ods_path.to_string_lossy().into_owned(), 1024 * 1024)
+            .await
+            .expect("read ods");
+        assert_eq!(ods.kind, OfficeKind::Ods);
+        assert_eq!(ods.sections[0].heading, "Sales");
+        assert_eq!(ods.sections[0].lines[0].text, "Q1 |  |  | 99");
+        std::fs::remove_dir_all(ods_path.parent().unwrap()).ok();
+
+        let odp_bytes = archive_bytes(&[(
+            "content.xml",
+            r#"<office:document-content xmlns:office="o" xmlns:draw="d" xmlns:text="t">
+                 <office:body><office:presentation>
+                   <draw:page draw:name="Intro">
+                     <draw:frame><draw:text-box>
+                       <text:p>Deck Title</text:p>
+                       <text:p>Point one</text:p>
+                     </draw:text-box></draw:frame>
+                   </draw:page>
+                 </office:presentation></office:body>
+               </office:document-content>"#,
+        )]);
+        let odp_path = write_fixture("deck.odp", &odp_bytes);
+        let odp = read_office_preview(odp_path.to_string_lossy().into_owned(), 1024 * 1024)
+            .await
+            .expect("read odp");
+        assert_eq!(odp.kind, OfficeKind::Odp);
+        assert_eq!(odp.sections[0].heading, "Intro");
+        assert_eq!(odp.sections[0].lines[0].kind, OfficeLineKind::Heading);
+        assert_eq!(odp.sections[0].lines[0].text, "Deck Title");
+        assert_eq!(odp.sections[0].lines[1].text, "Point one");
+        std::fs::remove_dir_all(odp_path.parent().unwrap()).ok();
     }
 
     #[test]

@@ -25,19 +25,28 @@ Item {
     /// Parsed concrete `Host` entries from `~/.ssh/config`.
     property var sshHosts: []
     property string selectedProxyJump: ""
+    /// Parsed remotes from `rclone.conf`.
+    property var rcloneRemotes: []
+    property bool rclonePasswordObscured: false
+    property bool s3UseTls: true
+    property bool s3PathStyle: true
 
     readonly property bool isEditing: root.editingId !== ""
     readonly property bool isSftp: root.protocol === "sftp"
+    readonly property bool isS3: root.protocol === "s3"
     readonly property bool keepExistingPassword: root.isEditing
         && root.hasSavedPassword && passField.text === ""
 
     signal testRequested(string protocol, string host, string port, string username,
-                         string password, string identityFile, string previousId,
+                         string password, string identityFile, string region, string bucket,
+                         bool useTls, bool pathStyle, string previousId,
                          bool keepExistingPassword)
     signal saveRequested(string protocol, string host, string port, string username,
                          string password, bool remember, string identityFile,
+                         string region, string bucket, bool useTls, bool pathStyle,
                          string previousId, bool keepExistingPassword)
     signal browseIdentityFileRequested(string currentPath)
+    signal browseRcloneConfigRequested()
     signal canceled()
 
     visible: false
@@ -63,7 +72,39 @@ Item {
             return "21"
         if (root.protocol === "ftps")
             return "21"
+        if (root.protocol === "s3")
+            return root.s3UseTls ? "443" : "9000"
         return "445"
+    }
+
+    function loadRcloneRemotes(path: string): void {
+        try {
+            const raw = path !== undefined && path !== ""
+                ? Workspace.rcloneRemotesFromFileJson(path)
+                : Workspace.rcloneRemotesJson()
+            const parsed = JSON.parse(raw)
+            root.rcloneRemotes = Array.isArray(parsed) ? parsed : []
+        } catch (error) {
+            root.rcloneRemotes = []
+        }
+    }
+
+    function applyRcloneRemote(entry: var): void {
+        if (!entry)
+            return
+        root.protocol = String(entry.protocol || "s3")
+        hostField.text = String(entry.host || "")
+        portField.text = entry.port !== undefined && entry.port !== null ? String(entry.port) : ""
+        userField.text = String(entry.username || "")
+        passField.text = String(entry.password || "")
+        identityFileField.text = String(entry.identityFile || "")
+        s3RegionField.text = String(entry.region || "")
+        s3BucketField.text = String(entry.bucket || "")
+        root.s3UseTls = entry.useTls !== false
+        root.s3PathStyle = entry.pathStyle !== false
+        root.rclonePasswordObscured = entry.passwordObscured === true
+        root.selectedProxyJump = ""
+        root.clearStatus()
     }
 
     function loadSshHosts(): void {
@@ -102,6 +143,11 @@ Item {
         userField.text = ""
         passField.text = ""
         identityFileField.text = ""
+        s3RegionField.text = ""
+        s3BucketField.text = ""
+        root.s3UseTls = true
+        root.s3PathStyle = true
+        root.rclonePasswordObscured = false
         root.remember = true
         root.testing = false
         root.saving = false
@@ -112,6 +158,7 @@ Item {
 
     function present(): void {
         root.loadSshHosts()
+        root.loadRcloneRemotes("")
         root.visible = true
         modalFrame.activateModal()
         Qt.callLater(function () {
@@ -149,6 +196,10 @@ Item {
             portField.text = String(details.port || "")
             userField.text = String(details.username || "")
             identityFileField.text = String(details.identityFile || "")
+            s3RegionField.text = String(details.region || "")
+            s3BucketField.text = String(details.bucket || "")
+            root.s3UseTls = details.useTls !== false
+            root.s3PathStyle = details.pathStyle !== false
             root.hasSavedPassword = details.hasPassword === true
         }
         root.present()
@@ -240,6 +291,10 @@ Item {
             userField.text.trim(),
             passField.text,
             root.isSftp ? identityFileField.text.trim() : "",
+            root.isS3 ? s3RegionField.text.trim() : "",
+            root.isS3 ? s3BucketField.text.trim() : "",
+            root.s3UseTls,
+            root.s3PathStyle,
             root.editingId,
             root.keepExistingPassword)
     }
@@ -265,6 +320,10 @@ Item {
             passField.text,
             root.remember,
             root.isSftp ? identityFileField.text.trim() : "",
+            root.isS3 ? s3RegionField.text.trim() : "",
+            root.isS3 ? s3BucketField.text.trim() : "",
+            root.s3UseTls,
+            root.s3PathStyle,
             root.editingId,
             root.keepExistingPassword)
     }
@@ -321,6 +380,74 @@ Item {
                         ProtocolButton { protocol: "ftp"; label: "FTP" }
                         ProtocolButton { protocol: "ftps"; label: "FTPS" }
                         ProtocolButton { protocol: "webdav"; label: "WebDAV" }
+                        ProtocolButton { protocol: "s3"; label: "S3 / R2" }
+                    }
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: 6
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.rcloneRemotes.length > 0
+                                ? qsTr("从 rclone.conf 填入") : qsTr("rclone 配置")
+                            color: Theme.inkTertiary
+                            font.pixelSize: Theme.typeMicro
+                        }
+
+                        Item {
+                            width: Math.max(4, parent.width - 210)
+                            height: 1
+                        }
+
+                        M3Button {
+                            size: "sm"
+                            variant: "text"
+                            label: qsTr("导入 rclone.conf…")
+                            onClicked: root.browseRcloneConfigRequested()
+                        }
+                    }
+
+                    Flickable {
+                        width: parent.width
+                        height: Theme.controlSm + 4
+                        visible: root.rcloneRemotes.length > 0
+                        contentWidth: rcloneRow.implicitWidth
+                        contentHeight: height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.HorizontalFlick
+
+                        Row {
+                            id: rcloneRow
+                            spacing: 6
+
+                            Repeater {
+                                model: root.rcloneRemotes
+
+                                delegate: M3Chip {
+                                    required property var modelData
+                                    label: String(modelData.name || modelData.host || "")
+                                        + " (" + String(modelData.protocol || "").toUpperCase() + ")"
+                                    tip: String(modelData.host || "")
+                                    onClicked: root.applyRcloneRemote(modelData)
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.rclonePasswordObscured
+                        text: qsTr("rclone.conf 中的密码已混淆，请手动重新输入密码。")
+                        color: Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -406,8 +533,10 @@ Item {
                     M3TextField {
                         id: hostField
                         width: Math.max(120, contentColumn.width - 104)
-                        label: qsTr("服务器地址")
-                        placeholder: qsTr("例如 nas.local 或 192.168.1.10")
+                        label: root.isS3 ? qsTr("Endpoint 地址") : qsTr("服务器地址")
+                        placeholder: root.isS3
+                            ? qsTr("例如 s3.amazonaws.com 或 <id>.r2.cloudflarestorage.com")
+                            : qsTr("例如 nas.local 或 192.168.1.10")
                         onEdited: root.clearStatus()
                         onAccepted: root.submit()
                     }
@@ -430,7 +559,7 @@ Item {
                     M3TextField {
                         id: userField
                         width: (parent.width - 12) / 2
-                        label: qsTr("账号（可选）")
+                        label: root.isS3 ? "Access Key ID" : qsTr("账号（可选）")
                         onEdited: root.clearStatus()
                         onAccepted: root.submit()
                     }
@@ -438,12 +567,59 @@ Item {
                     M3TextField {
                         id: passField
                         width: (parent.width - 12) / 2
-                        label: root.isSftp ? qsTr("密码或密钥口令") : qsTr("密码（可选）")
+                        label: root.isS3 ? "Secret Access Key"
+                            : (root.isSftp ? qsTr("密码或密钥口令") : qsTr("密码（可选）"))
                         placeholder: (root.isEditing && root.hasSavedPassword)
                             ? qsTr("留空则保留已保存密码") : ""
                         password: true
                         onEdited: root.clearStatus()
                         onAccepted: root.submit()
+                    }
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: 10
+                    visible: root.isS3
+
+                    Row {
+                        width: parent.width
+                        spacing: 12
+
+                        M3TextField {
+                            id: s3RegionField
+                            width: (parent.width - 12) / 2
+                            label: qsTr("区域 (Region)")
+                            placeholder: "auto / us-east-1"
+                            onEdited: root.clearStatus()
+                            onAccepted: root.submit()
+                        }
+
+                        M3TextField {
+                            id: s3BucketField
+                            width: (parent.width - 12) / 2
+                            label: qsTr("存储桶（可选）")
+                            placeholder: qsTr("留空则列出全部桶")
+                            onEdited: root.clearStatus()
+                            onAccepted: root.submit()
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 10
+
+                        M3Chip {
+                            label: "HTTPS / TLS"
+                            active: root.s3UseTls
+                            onClicked: root.s3UseTls = !root.s3UseTls
+                        }
+
+                        M3Chip {
+                            label: qsTr("Path-Style (MinIO / R2)")
+                            active: root.s3PathStyle
+                            onClicked: root.s3PathStyle = !root.s3PathStyle
+                        }
                     }
                 }
 

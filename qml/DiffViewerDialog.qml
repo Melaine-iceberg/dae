@@ -44,6 +44,18 @@ FocusScope {
         DiffBridge.compareFiles(leftPath, rightPath)
     }
 
+    function openGitDiff(repoPath: string, relativePath: string, staged: bool): void {
+        root.diffOnly = false
+        root.imageMode = "side"
+        root.swipeRatio = 0.5
+        root.currentHunk = 0
+        root.allRows = []
+        root.hunkRows = []
+        root.visible = true
+        modalFrame.activateModal()
+        DiffBridge.compareGitFile(repoPath, relativePath, staged)
+    }
+
     function close(): void {
         root.visible = false
         DiffBridge.clear()

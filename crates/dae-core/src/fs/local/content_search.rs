@@ -2,6 +2,7 @@ use super::content_cache;
 use super::ignores;
 use crate::fs::error::FileSystemError;
 use crate::fs::types::{
+    ContentReplaceFilePreview, ContentReplaceLine, ContentReplacePreview, ContentReplaceResult,
     ContentSearchFile, ContentSearchMatch, ContentSearchResponse, canonical_path, path_to_string,
 };
 #[cfg(windows)]
@@ -9,7 +10,6 @@ use crate::fs::types::normalize_path_for_display;
 use grep_matcher::Matcher as _;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, MmapChoice, SearcherBuilder};
-use ignore::types::TypesBuilder;
 use ignore::{WalkBuilder, WalkState};
 use std::borrow::Cow;
 use std::fs;
@@ -22,8 +22,11 @@ use std::time::UNIX_EPOCH;
 /// Files larger than this are skipped so a single huge artifact cannot stall
 /// the traversal behind the UI's request.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_MATCHED_FILES: usize = 100;
-const MAX_MATCHES_PER_FILE: usize = 50;
+const DEFAULT_MAX_MATCHED_FILES: usize = 200;
+const HARD_MAX_MATCHED_FILES: usize = 2_000;
+const DEFAULT_MAX_MATCHES_PER_FILE: usize = 100;
+const HARD_MAX_MATCHES_PER_FILE: usize = 500;
+const MAX_REPLACE_PREVIEW_LINES_PER_FILE: usize = 30;
 const MAX_RANGES_PER_LINE: usize = 20;
 const MAX_LINE_CHARS: usize = 320;
 /// Cap on the verdicts one walk buffers for the cache, so a tree of millions
@@ -36,8 +39,34 @@ pub struct ContentSearchParams<'a> {
     /// When false the query is escaped and matched literally.
     pub is_regex: bool,
     pub case_sensitive: bool,
-    /// Comma-separated globs or bare extensions, e.g. `"*.ts, .rs"`.
+    pub whole_word: bool,
+    /// Comma/semicolon-separated include globs or bare extensions, e.g. `"*.ts, .rs"`.
     pub file_filter: Option<&'a str>,
+    /// Comma/semicolon-separated exclude globs or bare directory names, e.g. `"*.min.js, dist"`.
+    pub exclude_filter: Option<&'a str>,
+    /// Max matched files to return (`0` uses [`DEFAULT_MAX_MATCHED_FILES`], clamped to `1..=2000`).
+    pub max_files: usize,
+    /// Max matches kept per file (`0` uses [`DEFAULT_MAX_MATCHES_PER_FILE`], clamped to `1..=500`).
+    pub max_matches_per_file: usize,
+}
+
+impl<'a> ContentSearchParams<'a> {
+    fn effective_max_files(&self) -> usize {
+        if self.max_files == 0 {
+            DEFAULT_MAX_MATCHED_FILES
+        } else {
+            self.max_files.clamp(1, HARD_MAX_MATCHED_FILES)
+        }
+    }
+
+    fn effective_max_matches_per_file(&self) -> usize {
+        if self.max_matches_per_file == 0 {
+            DEFAULT_MAX_MATCHES_PER_FILE
+        } else {
+            self.max_matches_per_file
+                .clamp(1, HARD_MAX_MATCHES_PER_FILE)
+        }
+    }
 }
 
 /// The searcher one walk thread reuses across the files it visits.
@@ -100,9 +129,13 @@ pub fn search_file_contents_sync(
         return Err(FileSystemError::NotDirectory(path_to_string(&root)));
     }
 
+    let max_files = params.effective_max_files();
+    let max_matches_per_file = params.effective_max_matches_per_file();
+
     let matcher = RegexMatcherBuilder::new()
         .case_insensitive(!params.case_sensitive)
         .fixed_strings(!params.is_regex)
+        .word(params.whole_word)
         .build(query)
         .map_err(|error| {
             FileSystemError::InvalidInput(format!("fs.invalid_search_query: {error}"))
@@ -112,6 +145,7 @@ pub fn search_file_contents_sync(
         files: Mutex::new(Vec::new()),
         pending: Mutex::new(Vec::new()),
         truncated: AtomicBool::new(false),
+        max_files,
         is_current,
     });
 
@@ -121,7 +155,10 @@ pub fn search_file_contents_sync(
         query: query.into(),
         is_regex: params.is_regex,
         case_sensitive: params.case_sensitive,
+        whole_word: params.whole_word,
         file_filter: params.file_filter.map(Into::into),
+        exclude_filter: params.exclude_filter.map(Into::into),
+        max_matches_per_file,
     };
 
     // One statement for every verdict this tree can reuse: the per-file arm
@@ -132,10 +169,11 @@ pub fn search_file_contents_sync(
 
     let mut builder = WalkBuilder::new(&root);
     builder.standard_filters(true).follow_links(false);
-    builder.overrides(ignores::default_overrides(&root)?);
-    if let Some(types) = build_file_types(params.file_filter)? {
-        builder.types(types);
-    }
+    builder.overrides(ignores::build_overrides(
+        &root,
+        params.file_filter,
+        params.exclude_filter,
+    )?);
 
     builder.build_parallel().run({
         let shared = Arc::clone(&shared);
@@ -222,7 +260,7 @@ pub fn search_file_contents_sync(
                 let mut matches = Vec::new();
 
                 let sink = grep_searcher::sinks::UTF8(|line_number, line| {
-                    if matches.len() >= MAX_MATCHES_PER_FILE {
+                    if matches.len() >= max_matches_per_file {
                         return Ok(false);
                     }
                     matches.push(build_match(line_number, line, matcher.as_ref()));
@@ -303,6 +341,7 @@ struct ContentSearchShared<'a> {
     /// Verdicts the walk actually read, buffered for one cache transaction.
     pending: Mutex<Vec<PendingRow>>,
     truncated: AtomicBool,
+    max_files: usize,
     is_current: &'a (dyn Fn() -> bool + Send + Sync),
 }
 
@@ -314,7 +353,7 @@ struct PendingRow {
     matches: Vec<ContentSearchMatch>,
 }
 
-/// Appends a matched file under the [`MAX_MATCHED_FILES`] cap, or flags the
+/// Appends a matched file under the configured `max_files` cap, or flags the
 /// truncation when the cap is already full. Returns whether the walk should
 /// stop. Shared by the cached and the freshly searched paths so the two
 /// produce byte-identical responses.
@@ -328,7 +367,7 @@ fn record_file(
     let relative_path = entry_path.strip_prefix(root).unwrap_or(entry_path);
     let should_stop = {
         let mut files = shared.files.lock().expect("content search lock poisoned");
-        if files.len() >= MAX_MATCHED_FILES {
+        if files.len() >= shared.max_files {
             true
         } else {
             files.push(ContentSearchFile {
@@ -423,38 +462,227 @@ fn char_offset(line: &str, byte_offset: usize) -> usize {
         .count()
 }
 
-/// Translates `"*.ts, .rs"` into an `ignore` type filter. Bare tokens are
-/// treated as extensions, so `"rs"` and `".rs"` both mean `"*.rs"`.
-fn build_file_types(filter: Option<&str>) -> Result<Option<ignore::types::Types>, FileSystemError> {
-    let Some(filter) = filter else {
-        return Ok(None);
+/// Builds the compiled regex used for cross-file replace preview and apply.
+pub fn build_replace_regex(
+    query: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<regex::Regex, FileSystemError> {
+    let mut pattern = if is_regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
     };
+    if whole_word {
+        pattern = format!(r"(?:\b(?:{pattern})\b)");
+    }
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .multi_line(true)
+        .build()
+        .map_err(|error| {
+            FileSystemError::InvalidInput(format!("fs.invalid_search_query: {error}"))
+        })
+}
 
-    let mut builder = TypesBuilder::new();
-    let mut has_pattern = false;
+fn clip_preview_line(line: &str) -> String {
+    let count = line.chars().count();
+    if count <= MAX_LINE_CHARS {
+        line.to_owned()
+    } else {
+        let mut clipped: String = line.chars().take(MAX_LINE_CHARS).collect();
+        clipped.push('…');
+        clipped
+    }
+}
 
-    for token in filter.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-        let pattern = if token.contains('*') || token.contains('?') {
-            token.to_owned()
-        } else {
-            format!("*.{}", token.trim_start_matches('.'))
+/// Previews a cross-file find-and-replace without modifying any files on disk.
+pub fn preview_replace_in_files_sync(
+    requested_path: PathBuf,
+    params: &ContentSearchParams<'_>,
+    replacement: &str,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<ContentReplacePreview, FileSystemError> {
+    let query = params.query.trim();
+    if query.is_empty() {
+        return Ok(ContentReplacePreview {
+            files: Vec::new(),
+            total_matches: 0,
+            truncated: false,
+        });
+    }
+    let re = build_replace_regex(
+        query,
+        params.is_regex,
+        params.case_sensitive,
+        params.whole_word,
+    )?;
+    let search = search_file_contents_sync(requested_path, params, is_current)?;
+
+    let mut files = Vec::new();
+    let mut total_matches = 0usize;
+    let mut truncated = search.truncated;
+
+    for matched in search.files {
+        if !is_current() {
+            break;
+        }
+        let Ok(meta) = fs::metadata(&matched.path) else {
+            continue;
         };
-
-        builder.add("daefilter", &pattern).map_err(|error| {
-            FileSystemError::InvalidInput(format!("fs.invalid_type_filter: {error}"))
-        })?;
-        has_pattern = true;
+        if meta.len() > MAX_FILE_BYTES || !meta.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&matched.path) else {
+            continue;
+        };
+        let mut lines = Vec::new();
+        let mut file_matches = 0usize;
+        for (idx, raw_line) in text.lines().enumerate() {
+            let count = re.find_iter(raw_line).count();
+            if count == 0 {
+                continue;
+            }
+            file_matches += count;
+            if lines.len() < MAX_REPLACE_PREVIEW_LINES_PER_FILE {
+                let after = if params.is_regex {
+                    re.replace_all(raw_line, replacement).into_owned()
+                } else {
+                    re.replace_all(raw_line, regex::NoExpand(replacement))
+                        .into_owned()
+                };
+                lines.push(ContentReplaceLine {
+                    line_number: (idx + 1) as u64,
+                    before: clip_preview_line(raw_line),
+                    after: clip_preview_line(&after),
+                    match_count: count,
+                });
+            } else {
+                truncated = true;
+            }
+        }
+        if file_matches > 0 {
+            total_matches += file_matches;
+            files.push(ContentReplaceFilePreview {
+                path: matched.path,
+                relative_path: matched.relative_path,
+                match_count: file_matches,
+                lines,
+            });
+        }
     }
 
-    if !has_pattern {
-        return Ok(None);
+    Ok(ContentReplacePreview {
+        files,
+        total_matches,
+        truncated,
+    })
+}
+
+/// Writes `content` to `path` via a unique sibling temporary file preserving
+/// permissions, with a direct-write fallback if atomic rename fails.
+pub fn write_text_file_safe(path: &Path, content: &str) -> Result<(), FileSystemError> {
+    use std::io::Write;
+    let orig_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("dae");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{stem}.dae-tmp-{}-{nanos}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all().ok();
+        drop(file);
+        if let Some(perms) = orig_perms {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+        fs::rename(&tmp_path, path)
+    })();
+
+    if write_res.is_ok() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&tmp_path);
+    fs::write(path, content.as_bytes()).map_err(FileSystemError::from)
+}
+
+/// Applies cross-file find-and-replace to the explicitly selected UTF-8 files.
+pub fn apply_replace_in_files_sync(
+    params: &ContentSearchParams<'_>,
+    replacement: &str,
+    target_files: &[String],
+) -> Result<ContentReplaceResult, FileSystemError> {
+    let query = params.query.trim();
+    if query.is_empty() || target_files.is_empty() {
+        return Ok(ContentReplaceResult {
+            files_updated: 0,
+            replacements_made: 0,
+            failed: Vec::new(),
+        });
+    }
+    let re = build_replace_regex(
+        query,
+        params.is_regex,
+        params.case_sensitive,
+        params.whole_word,
+    )?;
+
+    let mut files_updated = 0usize;
+    let mut replacements_made = 0usize;
+    let mut failed = Vec::new();
+
+    for path_str in target_files {
+        let path = Path::new(path_str);
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) => {
+                failed.push((path_str.clone(), err.to_string()));
+                continue;
+            }
+        };
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            failed.push((path_str.clone(), "Skipped: not a readable regular file".to_owned()));
+            continue;
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(err) => {
+                failed.push((path_str.clone(), err.to_string()));
+                continue;
+            }
+        };
+        let count = re.find_iter(&text).count();
+        if count == 0 {
+            continue;
+        }
+        let updated = if params.is_regex {
+            re.replace_all(&text, replacement).into_owned()
+        } else {
+            re.replace_all(&text, regex::NoExpand(replacement))
+                .into_owned()
+        };
+        match write_text_file_safe(path, &updated) {
+            Ok(()) => {
+                files_updated += 1;
+                replacements_made += count;
+            }
+            Err(err) => failed.push((path_str.clone(), err.to_string())),
+        }
     }
 
-    builder.select("daefilter");
-    let types = builder.build().map_err(|error| {
-        FileSystemError::Internal(format!("fs.type_filter_build_failed: {error}"))
-    })?;
-    Ok(Some(types))
+    Ok(ContentReplaceResult {
+        files_updated,
+        replacements_made,
+        failed,
+    })
 }
 
 #[cfg(test)]
@@ -508,7 +736,11 @@ mod tests {
             query: r"T[OD]DO",
             is_regex: true,
             case_sensitive: false,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let response = search_file_contents_sync(root.clone(), &params, &|| true)
             .expect("regex content search");
@@ -545,7 +777,11 @@ mod tests {
             query: "todo",
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let response = search_file_contents_sync(root.clone(), &sensitive, &|| true)
             .expect("case-sensitive content search");
@@ -557,7 +793,11 @@ mod tests {
             query: "main()",
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let response = search_file_contents_sync(root.clone(), &regex_metacharacters, &|| true)
             .expect("literal content search");
@@ -577,7 +817,11 @@ mod tests {
             query: "TODO",
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: Some("*.rs, js"),
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let response = search_file_contents_sync(root.clone(), &params, &|| true)
             .expect("typed content search");
@@ -589,7 +833,11 @@ mod tests {
             query: "42",
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: Some("rs"),
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let response = search_file_contents_sync(root.clone(), &params, &|| true)
             .expect("extension-alias content search");
@@ -614,7 +862,11 @@ mod tests {
             query: "TODO",
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         let first = search_file_contents_sync(root.clone(), &params, &|| true)
             .expect("first content search");
@@ -688,7 +940,11 @@ mod tests {
             query: &query,
             is_regex: false,
             case_sensitive: true,
+            whole_word: false,
             file_filter: None,
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
         };
         // The bench's cache is its own throwaway store, wiped at start, so a
         // run measures a genuinely cold cache and never pollutes the real one.
@@ -706,7 +962,7 @@ mod tests {
         let fresh = started.elapsed().as_nanos();
         assert!(
             !response.truncated,
-            "the query matched {MAX_MATCHED_FILES} files, so the walk stopped early; pick a rarer \
+            "the query matched {DEFAULT_MAX_MATCHED_FILES} files, so the walk stopped early; pick a rarer \
              one with DAE_CONTENT_SEARCH_BENCH_QUERY"
         );
 
@@ -925,7 +1181,11 @@ mod tests {
                 query: "TODO",
                 is_regex: false,
                 case_sensitive: true,
+                whole_word: false,
                 file_filter: None,
+                exclude_filter: None,
+                max_files: 0,
+                max_matches_per_file: 0,
             },
             &|| true,
         )
@@ -954,7 +1214,11 @@ mod tests {
                 query: "   ",
                 is_regex: true,
                 case_sensitive: false,
+                whole_word: false,
                 file_filter: None,
+                exclude_filter: None,
+                max_files: 0,
+                max_matches_per_file: 0,
             },
             &|| true,
         )
@@ -962,5 +1226,137 @@ mod tests {
 
         assert!(response.files.is_empty());
         assert!(!response.truncated);
+    }
+
+    #[test]
+    fn whole_word_include_exclude_pagination_and_replace_work() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        isolate_cache();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+
+        fs::write(root.join("src/app.js"), "const foo = 1;\nconst foobar = 2;\n").unwrap();
+        fs::write(root.join("src/app.min.js"), "const foo=1;\n").unwrap();
+        fs::write(root.join("dist/bundle.js"), "const foo = 3;\n").unwrap();
+        fs::write(root.join("node_modules/pkg.js"), "const foo = 4;\n").unwrap();
+        fs::write(root.join("src/a.txt"), "foo alpha\n").unwrap();
+        fs::write(root.join("src/b.txt"), "foo beta\n").unwrap();
+        fs::write(root.join("src/c.txt"), "foo gamma\n").unwrap();
+
+        // Whole word + include *.js + exclude *.min.js, dist
+        let res = search_file_contents_sync(
+            root.to_path_buf(),
+            &ContentSearchParams {
+                query: "foo",
+                is_regex: false,
+                case_sensitive: true,
+                whole_word: true,
+                file_filter: Some("*.js"),
+                exclude_filter: Some("*.min.js; dist"),
+                max_files: 0,
+                max_matches_per_file: 0,
+            },
+            &|| true,
+        )
+        .expect("filtered search");
+        let rels: Vec<&str> = res.files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(rels.len(), 1);
+        assert!(rels[0].ends_with("app.js"));
+        assert_eq!(res.files[0].matches.len(), 1);
+        assert_eq!(res.files[0].matches[0].line_number, 1);
+
+        // Pagination cap via max_files
+        let paged = search_file_contents_sync(
+            root.to_path_buf(),
+            &ContentSearchParams {
+                query: "foo",
+                is_regex: false,
+                case_sensitive: true,
+                whole_word: true,
+                file_filter: Some("*.txt"),
+                exclude_filter: None,
+                max_files: 2,
+                max_matches_per_file: 0,
+            },
+            &|| true,
+        )
+        .expect("paged search");
+        assert_eq!(paged.files.len(), 2);
+        assert!(paged.truncated);
+
+        let more = search_file_contents_sync(
+            root.to_path_buf(),
+            &ContentSearchParams {
+                query: "foo",
+                is_regex: false,
+                case_sensitive: true,
+                whole_word: true,
+                file_filter: Some("*.txt"),
+                exclude_filter: None,
+                max_files: 10,
+                max_matches_per_file: 0,
+            },
+            &|| true,
+        )
+        .expect("expanded search");
+        assert_eq!(more.files.len(), 3);
+        assert!(!more.truncated);
+
+        // Replace preview (literal, whole word) leaves foobar untouched
+        let params = ContentSearchParams {
+            query: "foo",
+            is_regex: false,
+            case_sensitive: true,
+            whole_word: true,
+            file_filter: Some("*app.js"),
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
+        };
+        let preview = preview_replace_in_files_sync(root.to_path_buf(), &params, "bar", &|| true)
+            .expect("replace preview");
+        assert_eq!(preview.total_matches, 1);
+        assert_eq!(preview.files[0].lines[0].before, "const foo = 1;");
+        assert_eq!(preview.files[0].lines[0].after, "const bar = 1;");
+
+        let targets: Vec<String> = preview.files.iter().map(|f| f.path.clone()).collect();
+        let applied = apply_replace_in_files_sync(&params, "bar", &targets).expect("apply replace");
+        assert_eq!(applied.files_updated, 1);
+        assert_eq!(applied.replacements_made, 1);
+        assert!(applied.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.join("src/app.js")).unwrap(),
+            "const bar = 1;\nconst foobar = 2;\n"
+        );
+
+        // Regex capture group replace
+        let rx_params = ContentSearchParams {
+            query: r"bar (\w+)",
+            is_regex: true,
+            case_sensitive: true,
+            whole_word: false,
+            file_filter: Some("*.txt"),
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
+        };
+        let lit_params = ContentSearchParams {
+            query: "foo",
+            is_regex: false,
+            case_sensitive: true,
+            whole_word: true,
+            file_filter: Some("*.txt"),
+            exclude_filter: None,
+            max_files: 0,
+            max_matches_per_file: 0,
+        };
+        let a_txt = path_to_string(&root.join("src/a.txt"));
+        apply_replace_in_files_sync(&lit_params, "bar", std::slice::from_ref(&a_txt)).unwrap();
+        let rx_res =
+            apply_replace_in_files_sync(&rx_params, "$1!", std::slice::from_ref(&a_txt)).unwrap();
+        assert_eq!(rx_res.files_updated, 1);
+        assert_eq!(fs::read_to_string(root.join("src/a.txt")).unwrap(), "alpha!\n");
     }
 }

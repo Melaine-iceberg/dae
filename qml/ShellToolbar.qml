@@ -381,9 +381,9 @@ Rectangle {
             implicitHeight: height
             visible: pathBar.folderActive
 
-            opacity: pathBar.remoteLocation ? 0.35 : 1
+            opacity: 1
 
-            activeFocusOnTab: !pathBar.remoteLocation || activeFocus
+            activeFocusOnTab: true
             Keys.onReturnPressed: {
                 searchRipple.pulse()
                 pathBar.openSearchRequested()
@@ -415,7 +415,7 @@ Rectangle {
                     height: Theme.toolbarIcon
                     kind: "search"
                     tint: pathBar.searchOpen ? Theme.selectionInk
-                        : (searchIconMouse.containsMouse && !pathBar.remoteLocation
+                        : (searchIconMouse.containsMouse
                             ? pathBar.textColor : pathBar.mutedColor)
                 }
 
@@ -425,9 +425,9 @@ Rectangle {
                 MouseArea {
                     id: searchIconMouse
                     anchors.fill: parent
-                    enabled: !pathBar.remoteLocation
+                    enabled: true
                     hoverEnabled: true
-                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: Qt.PointingHandCursor
                     onPressed: function (mouse) { searchRipple.burst(mouse.x, mouse.y) }
                     onReleased: searchRipple.release()
                     onCanceled: searchRipple.release()

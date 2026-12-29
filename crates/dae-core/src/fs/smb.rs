@@ -407,6 +407,16 @@ fn session_survives(error: &smb2::Error) -> bool {
 }
 
 impl FileSystemBackend for SmbBackend {
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &super::search::SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<super::types::SearchResponse, FileSystemError> {
+        super::search::search_vfs_tree(self, root, query, filters, is_current)
+    }
+
     fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
         let url = parse_dir(path)?;
         let segments = url.segments();
@@ -950,6 +960,16 @@ pub async fn test_connection(input: SaveConnectionInput) -> Result<(), FileSyste
                 input.port,
                 input.username.as_deref(),
                 effective_password.as_deref(),
+            ),
+            Protocol::S3 => super::s3::test_backend(
+                &host,
+                input.port,
+                input.username.as_deref(),
+                effective_password.as_deref(),
+                input.region.as_deref(),
+                input.bucket.as_deref(),
+                input.use_tls.unwrap_or(true),
+                input.path_style.unwrap_or(true),
             ),
         }
     })

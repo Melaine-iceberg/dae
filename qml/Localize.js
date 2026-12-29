@@ -156,6 +156,12 @@ function line(value) {
     match = /^Combined into (.+)$/.exec(value)
     if (match)
         return qsTr("已合并为 %1").arg(match[1])
+    match = /^Committed (.+)$/.exec(value)
+    if (match)
+        return qsTr("已提交 %1").arg(match[1])
+    match = /^Updated (\d+) file\(s\) · (\d+) replacement\(s\)$/.exec(value)
+    if (match)
+        return qsTr("已更新 %1 个文件 · %2 处替换").arg(match[1]).arg(match[2])
     match = /^Updated (\d+) item\(s\)(?: \((\d+) failed\))?$/.exec(value)
     if (match) {
         return match[2]

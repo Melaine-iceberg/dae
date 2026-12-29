@@ -256,6 +256,285 @@ impl QmlElement for GitBranchModel {
     const IS_SINGLETON: bool = false;
 }
 
+// ---------------------------------------------------------------------------
+// Working-tree changes, staging, commit & stash controller
+// ---------------------------------------------------------------------------
+
+#[qobject(NoQmlElement, ConvertToCamelCase)]
+mod panel_ctrl {
+    use dae_core::fs::git;
+    use qtbridge::QmlObject;
+
+    #[derive(Default)]
+    pub struct GitPanelController {
+        busy: bool,
+        changes_json: String,
+        staged_count: i32,
+        unstaged_count: i32,
+        untracked_count: i32,
+        stashes_json: String,
+        stash_count: i32,
+        status_message: String,
+        error_message: String,
+        generation: u64,
+    }
+
+    impl GitPanelController {
+        qproperty!("busy", Member = busy, Notify = state_changed);
+        qproperty!("changesJson", Member = changes_json, Notify = data_changed);
+        qproperty!("stagedCount", Member = staged_count, Notify = data_changed);
+        qproperty!("unstagedCount", Member = unstaged_count, Notify = data_changed);
+        qproperty!("untrackedCount", Member = untracked_count, Notify = data_changed);
+        qproperty!("stashesJson", Member = stashes_json, Notify = data_changed);
+        qproperty!("stashCount", Member = stash_count, Notify = data_changed);
+        qproperty!("statusMessage", Member = status_message, Notify = state_changed);
+        qproperty!("errorMessage", Member = error_message, Notify = state_changed);
+
+        #[qsignal]
+        fn state_changed(&mut self);
+        #[qsignal]
+        fn data_changed(&mut self);
+        #[qsignal]
+        fn operation_succeeded(&mut self, operation: String, message: String);
+        #[qsignal]
+        fn operation_failed(&mut self, operation: String, message: String);
+
+        #[qslot]
+        fn refresh(&mut self, repo_path: String) {
+            if repo_path.trim().is_empty() {
+                self.changes_json = "{}".to_owned();
+                self.staged_count = 0;
+                self.unstaged_count = 0;
+                self.untracked_count = 0;
+                self.stashes_json = "[]".to_owned();
+                self.stash_count = 0;
+                self.data_changed();
+                return;
+            }
+            self.generation = self.generation.wrapping_add(1);
+            let generation = self.generation;
+            let thread = self.get_thread_handle();
+            crate::runtime::spawn(async move {
+                let changes = git::list_git_changes(repo_path.clone()).await;
+                let stashes = git::list_git_stashes(repo_path).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    if ctrl.generation != generation {
+                        return;
+                    }
+                    if let Ok(Some(c)) = changes {
+                        ctrl.staged_count = c.staged.len() as i32;
+                        ctrl.unstaged_count = c.unstaged.len() as i32;
+                        ctrl.untracked_count = c.untracked.len() as i32;
+                        ctrl.changes_json = serde_json::to_string(&c).unwrap_or_else(|_| "{}".to_owned());
+                    } else {
+                        ctrl.staged_count = 0;
+                        ctrl.unstaged_count = 0;
+                        ctrl.untracked_count = 0;
+                        ctrl.changes_json = "{}".to_owned();
+                    }
+                    if let Ok(s) = stashes {
+                        ctrl.stash_count = s.len() as i32;
+                        ctrl.stashes_json = serde_json::to_string(&s).unwrap_or_else(|_| "[]".to_owned());
+                    }
+                    ctrl.data_changed();
+                });
+            });
+        }
+
+        fn finish_op(
+            &mut self,
+            repo_path: String,
+            op: &'static str,
+            ok_msg: String,
+            result: Result<(), dae_core::FileSystemError>,
+        ) {
+            self.busy = false;
+            match result {
+                Ok(()) => {
+                    self.error_message.clear();
+                    self.status_message = ok_msg.clone();
+                    self.state_changed();
+                    self.operation_succeeded(op.to_owned(), ok_msg);
+                    self.refresh(repo_path);
+                }
+                Err(err) => {
+                    let msg = crate::errors::friendly_error(&err.to_string());
+                    self.error_message = msg.clone();
+                    self.state_changed();
+                    self.operation_failed(op.to_owned(), msg);
+                }
+            }
+        }
+
+        #[qslot]
+        fn stage_file(&mut self, repo_path: String, rel_path: String) {
+            if self.busy || repo_path.is_empty() || rel_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_stage_paths(repo_path, vec![rel_path]).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, "stage", "Staged file".to_owned(), res);
+                });
+            });
+        }
+
+        #[qslot]
+        fn unstage_file(&mut self, repo_path: String, rel_path: String) {
+            if self.busy || repo_path.is_empty() || rel_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_unstage_paths(repo_path, vec![rel_path]).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, "unstage", "Unstaged file".to_owned(), res);
+                });
+            });
+        }
+
+        #[qslot]
+        fn stage_all(&mut self, repo_path: String) {
+            if self.busy || repo_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_stage_all(repo_path).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, "stage_all", "Staged all changes".to_owned(), res);
+                });
+            });
+        }
+
+        #[qslot]
+        fn unstage_all(&mut self, repo_path: String) {
+            if self.busy || repo_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_unstage_all(repo_path).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(
+                        refresh_root,
+                        "unstage_all",
+                        "Unstaged all changes".to_owned(),
+                        res,
+                    );
+                });
+            });
+        }
+
+        #[qslot]
+        fn commit(&mut self, repo_path: String, message: String, amend: bool) {
+            if self.busy || repo_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_commit(repo_path, message, amend).await;
+                let _ = thread.invoke_mut(move |ctrl| match res {
+                    Ok(oid) => ctrl.finish_op(
+                        refresh_root,
+                        "commit",
+                        format!("Committed {oid}"),
+                        Ok(()),
+                    ),
+                    Err(err) => ctrl.finish_op(refresh_root, "commit", String::new(), Err(err)),
+                });
+            });
+        }
+
+        #[qslot]
+        fn stash_push(&mut self, repo_path: String, message: String, include_untracked: bool) {
+            if self.busy || repo_path.is_empty() {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_stash_push(repo_path, message, include_untracked).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, "stash_push", "Saved stash".to_owned(), res);
+                });
+            });
+        }
+
+        #[qslot]
+        fn stash_apply(&mut self, repo_path: String, index: i32, pop: bool) {
+            if self.busy || repo_path.is_empty() || index < 0 {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_stash_apply(repo_path, index as usize, pop).await;
+                let op = if pop { "stash_pop" } else { "stash_apply" };
+                let msg = if pop { "Popped stash" } else { "Applied stash" };
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, op, msg.to_owned(), res);
+                });
+            });
+        }
+
+        #[qslot]
+        fn stash_drop(&mut self, repo_path: String, index: i32) {
+            if self.busy || repo_path.is_empty() || index < 0 {
+                return;
+            }
+            self.busy = true;
+            self.error_message.clear();
+            self.state_changed();
+            let thread = self.get_thread_handle();
+            let refresh_root = repo_path.clone();
+            crate::runtime::spawn(async move {
+                let res = git::git_stash_drop(repo_path, index as usize).await;
+                let _ = thread.invoke_mut(move |ctrl| {
+                    ctrl.finish_op(refresh_root, "stash_drop", "Dropped stash".to_owned(), res);
+                });
+            });
+        }
+    }
+}
+
+pub use panel_ctrl::GitPanelController;
+
+impl QmlElement for GitPanelController {
+    const URI: &str = "dae";
+    const ELEMENT_NAME: &str = "GitPanelController";
+    const MINOR_VERSION: u8 = 0;
+    const MAJOR_VERSION: u8 = 1;
+    const IS_SINGLETON: bool = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

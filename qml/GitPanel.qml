@@ -45,6 +45,17 @@ Item {
     property bool createPending: false
     property bool createCheckout: true
     property string createError: ""
+    property string activeTab: "changes" // "changes" | "branches" | "stash"
+    property bool amendCommit: false
+    property bool stashIncludeUntracked: false
+    property var parsedChanges: ({ staged: [], unstaged: [], untracked: [] })
+    property var parsedStashes: []
+    readonly property int totalChangeCount: (parsedChanges.staged || []).length
+        + (parsedChanges.unstaged || []).length
+        + (parsedChanges.untracked || []).length
+
+    signal diffRequested(string repoRoot, string relativePath, bool staged)
+    signal toastRequested(string message, bool isError)
 
     visible: false
     Accessible.ignored: true
@@ -65,6 +76,63 @@ Item {
 
     GitBranchModel {
         id: branchModel
+    }
+
+    GitPanelController {
+        id: panelCtrl
+
+        onDataChanged: root.syncWorkingTree()
+        onOperationSucceeded: function (op, msg) {
+            if (op === "commit") {
+                commitInput.text = ""
+                root.amendCommit = false
+            } else if (op === "stash_push") {
+                stashInput.text = ""
+            }
+            if (root.repo !== null)
+                root.repo.refreshGit()
+            root.toastRequested(Localize.message(msg), false)
+        }
+        onOperationFailed: function (op, msg) {
+            root.toastRequested(Localize.message(msg), true)
+        }
+    }
+
+    function syncWorkingTree(): void {
+        try {
+            const c = JSON.parse(panelCtrl.changesJson || "{}")
+            root.parsedChanges = {
+                staged: Array.isArray(c.staged) ? c.staged : [],
+                unstaged: Array.isArray(c.unstaged) ? c.unstaged : [],
+                untracked: Array.isArray(c.untracked) ? c.untracked : []
+            }
+        } catch (err) {
+            root.parsedChanges = { staged: [], unstaged: [], untracked: [] }
+        }
+        try {
+            const s = JSON.parse(panelCtrl.stashesJson || "[]")
+            root.parsedStashes = Array.isArray(s) ? s : []
+        } catch (err) {
+            root.parsedStashes = []
+        }
+    }
+
+    function statusBadgeColor(status: string): color {
+        if (status === "A")
+            return Theme.success
+        if (status === "D" || status === "C")
+            return Theme.danger
+        if (status === "U")
+            return Theme.inkSecondary
+        return Theme.warning
+    }
+
+    function openFileDiff(relPath: string, staged: bool): void {
+        if (!root.hasRepo)
+            return
+        const rootPath = root.repo.gitRoot
+        root.close()
+        root.diffRequested(rootPath, relPath, staged)
     }
 
     function syncBranches(): void {
@@ -134,8 +202,11 @@ Item {
             root.updatePlacement()
         root.visible = true
         Qt.callLater(root.activateGit, root.openEpoch)
-        if (root.repo !== null)
+        if (root.repo !== null) {
             root.repo.refreshGit()
+            if (root.repo.gitRoot !== "")
+                panelCtrl.refresh(root.repo.gitRoot)
+        }
     }
 
     function activateGit(expectedEpoch: int): void {
@@ -273,7 +344,7 @@ Item {
                 : (root.visible || root.windowOpacity > 0.001))
         opacity: root.windowOpacity
 
-        width: 300
+        width: 368
         height: Math.max(80, Math.min(Math.max(200, root.hostBounds.sh - 16),
                                      Math.round(content.implicitHeight + 12)))
         x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
@@ -384,7 +455,407 @@ Item {
 
             Item {
                 width: parent.width
+                height: Theme.controlLg
+
+                ButtonGroup {
+                    anchors.centerIn: parent
+                    width: parent.width - 16
+                    segmentHeight: Theme.controlSm
+                    labelPad: 8
+                    currentId: root.activeTab
+                    model: [
+                        { id: "changes", label: root.totalChangeCount > 0
+                            ? qsTr("变更 (%1)").arg(root.totalChangeCount) : qsTr("变更") },
+                        { id: "branches", label: qsTr("分支") },
+                        { id: "stash", label: panelCtrl.stashCount > 0
+                            ? qsTr("暂存 (%1)").arg(panelCtrl.stashCount) : qsTr("暂存") }
+                    ]
+                    onSelected: function (id) {
+                        root.activeTab = id
+                        if (id !== "branches" && root.hasRepo)
+                            panelCtrl.refresh(root.repo.gitRoot)
+                    }
+                }
+            }
+
+            // ── Changes tab (Stage / Unstage / Diff / Commit) ─────────────
+            Column {
+                width: parent.width
+                visible: root.activeTab === "changes"
+                spacing: 6
+
+                Item {
+                    width: parent.width
+                    height: 36
+
+                    M3TextField {
+                        id: commitInput
+                        x: 8
+                        y: 4
+                        width: parent.width - 16 - commitBtn.width - 6
+                        fieldHeight: Theme.controlSm
+                        placeholder: qsTr("提交说明")
+                        accessibleName: qsTr("提交说明")
+                        onAccepted: {
+                            if (root.hasRepo && commitInput.text.trim() !== "")
+                                panelCtrl.commit(root.repo.gitRoot, commitInput.text, root.amendCommit)
+                        }
+                    }
+
+                    M3Button {
+                        id: commitBtn
+                        x: parent.width - 8 - width
+                        y: 4
+                        variant: "filled"
+                        size: "sm"
+                        label: qsTr("提交")
+                        enabled: root.hasRepo && !panelCtrl.busy
+                            && commitInput.text.trim() !== ""
+                            && (root.amendCommit || root.parsedChanges.staged.length > 0)
+                        onClicked: panelCtrl.commit(root.repo.gitRoot, commitInput.text, root.amendCommit)
+                    }
+                }
+
+                Row {
+                    x: 8
+                    width: parent.width - 16
+                    spacing: 8
+
+                    M3Chip {
+                        label: qsTr("修正")
+                        tip: qsTr("Amend 上一次提交")
+                        active: root.amendCommit
+                        checkWhenActive: false
+                        onClicked: root.amendCommit = !root.amendCommit
+                    }
+
+                    M3Button {
+                        variant: "text"
+                        size: "sm"
+                        label: qsTr("全部暂存")
+                        enabled: root.hasRepo && !panelCtrl.busy
+                            && (root.parsedChanges.unstaged.length + root.parsedChanges.untracked.length > 0)
+                        onClicked: panelCtrl.stageAll(root.repo.gitRoot)
+                    }
+
+                    M3Button {
+                        variant: "text"
+                        size: "sm"
+                        label: qsTr("全部取消")
+                        enabled: root.hasRepo && !panelCtrl.busy && root.parsedChanges.staged.length > 0
+                        onClicked: panelCtrl.unstageAll(root.repo.gitRoot)
+                    }
+
+                    M3Button {
+                        variant: "text"
+                        size: "sm"
+                        label: qsTr("刷新")
+                        enabled: root.hasRepo
+                        onClicked: panelCtrl.refresh(root.repo.gitRoot)
+                    }
+                }
+
+                Flickable {
+                    width: parent.width
+                    height: Math.min(260, Math.max(40, changesCol.implicitHeight))
+                    contentWidth: width
+                    contentHeight: changesCol.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Column {
+                        id: changesCol
+                        width: parent.width
+                        spacing: 2
+
+                        Text {
+                            x: 10
+                            height: 28
+                            verticalAlignment: Text.AlignVCenter
+                            visible: root.totalChangeCount === 0
+                            text: qsTr("工作区干净，没有未提交变更")
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                        }
+
+                        Text {
+                            x: 10
+                            height: 22
+                            verticalAlignment: Text.AlignVCenter
+                            visible: root.parsedChanges.staged.length > 0
+                            text: qsTr("已暂存 (%1)").arg(root.parsedChanges.staged.length)
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                            font.weight: Font.Medium
+                        }
+
+                        Repeater {
+                            model: root.parsedChanges.staged
+
+                            delegate: Item {
+                                id: stagedRow
+                                required property var modelData
+                                width: changesCol.width
+                                height: 26
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: stagedMouse.containsMouse ? root.hoverColor : "transparent"
+                                }
+
+                                MouseArea {
+                                    id: stagedMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: stagedRow.modelData.path
+                                    Accessible.onPressAction: root.openFileDiff(stagedRow.modelData.path, true)
+                                    onClicked: root.openFileDiff(stagedRow.modelData.path, true)
+                                }
+
+                                Text {
+                                    x: 10
+                                    width: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: stagedRow.modelData.status
+                                    color: root.statusBadgeColor(stagedRow.modelData.status)
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    x: 28
+                                    width: Math.max(0, parent.width - 66)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: stagedRow.modelData.path
+                                    color: root.textColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideMiddle
+                                    textFormat: Text.PlainText
+                                }
+
+                                M3Button {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    variant: "text"
+                                    size: "sm"
+                                    label: "−"
+                                    tip: qsTr("取消暂存")
+                                    enabled: !panelCtrl.busy
+                                    onClicked: panelCtrl.unstageFile(root.repo.gitRoot, stagedRow.modelData.path)
+                                }
+                            }
+                        }
+
+                        Text {
+                            x: 10
+                            height: 22
+                            verticalAlignment: Text.AlignVCenter
+                            visible: (root.parsedChanges.unstaged.length + root.parsedChanges.untracked.length) > 0
+                            text: qsTr("未暂存 (%1)").arg(root.parsedChanges.unstaged.length + root.parsedChanges.untracked.length)
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                            font.weight: Font.Medium
+                        }
+
+                        Repeater {
+                            model: root.parsedChanges.unstaged.concat(root.parsedChanges.untracked)
+
+                            delegate: Item {
+                                id: unstagedRow
+                                required property var modelData
+                                width: changesCol.width
+                                height: 26
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: unstagedMouse.containsMouse ? root.hoverColor : "transparent"
+                                }
+
+                                MouseArea {
+                                    id: unstagedMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: unstagedRow.modelData.path
+                                    Accessible.onPressAction: root.openFileDiff(unstagedRow.modelData.path, false)
+                                    onClicked: root.openFileDiff(unstagedRow.modelData.path, false)
+                                }
+
+                                Text {
+                                    x: 10
+                                    width: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: unstagedRow.modelData.status
+                                    color: root.statusBadgeColor(unstagedRow.modelData.status)
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    x: 28
+                                    width: Math.max(0, parent.width - 66)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: unstagedRow.modelData.path
+                                    color: root.textColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideMiddle
+                                    textFormat: Text.PlainText
+                                }
+
+                                M3Button {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    variant: "text"
+                                    size: "sm"
+                                    label: "+"
+                                    tip: qsTr("暂存")
+                                    enabled: !panelCtrl.busy
+                                    onClicked: panelCtrl.stageFile(root.repo.gitRoot, unstagedRow.modelData.path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Stash tab ────────────────────────────────────────────────
+            Column {
+                width: parent.width
+                visible: root.activeTab === "stash"
+                spacing: 6
+
+                Item {
+                    width: parent.width
+                    height: 36
+
+                    M3TextField {
+                        id: stashInput
+                        x: 8
+                        y: 4
+                        width: parent.width - 16 - stashBtn.width - 6
+                        fieldHeight: Theme.controlSm
+                        placeholder: qsTr("暂存备注（可选）")
+                        accessibleName: qsTr("暂存备注")
+                    }
+
+                    M3Button {
+                        id: stashBtn
+                        x: parent.width - 8 - width
+                        y: 4
+                        variant: "filled"
+                        size: "sm"
+                        label: qsTr("暂存")
+                        enabled: root.hasRepo && !panelCtrl.busy
+                        onClicked: panelCtrl.stashPush(root.repo.gitRoot, stashInput.text, root.stashIncludeUntracked)
+                    }
+                }
+
+                Row {
+                    x: 8
+                    spacing: 8
+
+                    M3Chip {
+                        label: qsTr("含未跟踪文件")
+                        active: root.stashIncludeUntracked
+                        checkWhenActive: false
+                        onClicked: root.stashIncludeUntracked = !root.stashIncludeUntracked
+                    }
+                }
+
+                Flickable {
+                    width: parent.width
+                    height: Math.min(220, Math.max(36, stashCol.implicitHeight))
+                    contentWidth: width
+                    contentHeight: stashCol.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Column {
+                        id: stashCol
+                        width: parent.width
+                        spacing: 2
+
+                        Text {
+                            x: 10
+                            height: 28
+                            verticalAlignment: Text.AlignVCenter
+                            visible: root.parsedStashes.length === 0
+                            text: qsTr("暂无暂存记录")
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                        }
+
+                        Repeater {
+                            model: root.parsedStashes
+
+                            delegate: Item {
+                                id: stashRow
+                                required property var modelData
+                                width: stashCol.width
+                                height: 32
+
+                                Text {
+                                    x: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(0, parent.width - 138)
+                                    text: "stash@{" + stashRow.modelData.index + "} · " + stashRow.modelData.message
+                                    color: root.textColor
+                                    font.family: Theme.monoFamily
+                                    font.pixelSize: Theme.typeMicro
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+
+                                    M3Button {
+                                        variant: "text"
+                                        size: "sm"
+                                        label: qsTr("应用")
+                                        enabled: !panelCtrl.busy
+                                        onClicked: panelCtrl.stashApply(root.repo.gitRoot, stashRow.modelData.index, false)
+                                    }
+
+                                    M3Button {
+                                        variant: "text"
+                                        size: "sm"
+                                        label: qsTr("弹出")
+                                        enabled: !panelCtrl.busy
+                                        onClicked: panelCtrl.stashApply(root.repo.gitRoot, stashRow.modelData.index, true)
+                                    }
+
+                                    M3Button {
+                                        variant: "text"
+                                        size: "sm"
+                                        label: qsTr("删")
+                                        enabled: !panelCtrl.busy
+                                        onClicked: panelCtrl.stashDrop(root.repo.gitRoot, stashRow.modelData.index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Branches tab (existing actions + branch list) ────────────
+            Item {
+                width: parent.width
                 height: Theme.controlXl
+                visible: root.activeTab === "branches"
 
                 Repeater {
                     model: [
@@ -463,7 +934,7 @@ Item {
                 id: createPanel
                 width: parent.width
                 height: root.creating ? (root.createError !== "" ? 82 : 64) : 0
-                visible: root.creating
+                visible: root.activeTab === "branches" && root.creating
                 clip: true
 
                 M3TextField {
@@ -601,7 +1072,7 @@ Item {
                 id: branchList
                 width: parent.width
                 height: root.listHeight
-                visible: height > 0
+                visible: root.activeTab === "branches" && height > 0
                 clip: true
                 reuseItems: true
                 cacheBuffer: 400

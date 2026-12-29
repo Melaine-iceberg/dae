@@ -653,6 +653,16 @@ impl FileSystemBackend for SftpBackend {
         })
     }
 
+    fn search(
+        &self,
+        root: &str,
+        query: &str,
+        filters: &super::search::SearchFilters,
+        is_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<super::types::SearchResponse, FileSystemError> {
+        super::search::search_vfs_tree(self, root, query, filters, is_current)
+    }
+
     fn create_entry(
         &self,
         directory: &str,

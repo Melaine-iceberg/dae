@@ -129,8 +129,14 @@ Window {
     property bool searchOpen: false
     property bool searchRegex: false
     property bool searchCase: false
+    property bool searchWholeWord: false
+    property bool searchGlobBarOpen: false
+    property bool searchReplaceBarOpen: false
     /// The content query's file filter, as the glob list the backend takes.
     property string searchFilter: ""
+    /// Custom include / exclude globs typed in the ContentResults filter bar.
+    property string searchIncludeGlob: ""
+    property string searchExcludeGlob: ""
     /// Which category produced `searchFilter`. The bar paints the label; the
     /// shell keeps the id so a language change or a mode switch cannot lose
     /// the selection.
@@ -1549,20 +1555,22 @@ Window {
         // `archive:` has no `//` of its own, so it gets its own test: the
         // container is local, but the view inside is read-only and rides the
         // remote gating.
-        return /^(smb|sftp|ftp|webdav|webdavs|cloud):\/\//i.test(path || "")
+        return /^(smb|sftp|ftp|ftps|webdav|webdavs|cloud|s3):\/\//i.test(path || "")
             || /^archive:/i.test(path || "")
     }
 
     /// Local-only surfaces are switched off when the active tab moves to a
     /// network backend. An already running terminal is hidden, not killed:
     /// hiding was never closing, and it keeps its local working directory.
+    /// Name search stays enabled on remote and archive views.
     function applyRemotePolicy(): void {
         if (!root.remoteLocation)
             return
         root.terminalActive = false
-        root.searchOpen = false
-        root.resetSearchState()
-        root.searchMode = "name"
+        if (root.searchMode === "content")
+            root.searchMode = "name"
+        if (root.searchScope === "all" || root.searchScope === "volumes")
+            root.searchScope = "subfolders"
     }
 
     function syncOppositePane(prevPath: string, nextPath: string, targetTab: var): void {
@@ -2027,13 +2035,18 @@ Window {
         root.searchQuery = ""
         root.searchRegex = false
         root.searchCase = false
+        root.searchWholeWord = false
+        root.searchGlobBarOpen = false
+        root.searchReplaceBarOpen = false
         root.searchFilter = ""
+        root.searchIncludeGlob = ""
+        root.searchExcludeGlob = ""
         root.searchType = "all"
         root.setSearchText("")
     }
 
     function openSearch() {
-        if (!root.folderActive || root.remoteLocation)
+        if (!root.folderActive)
             return
         // One frame, one mode: entering search takes the locator out of the
         // path editor.
@@ -2510,20 +2523,30 @@ Window {
         const query = root.searchQuery.trim()
         tab.nameSearch.cancel()
         tab.contentSearch.cancel()
-        // Both modes walk the local disk; a network backend only answers the
-        // directory listing it already has.
-        if (query === "" || root.remoteLocation)
+        // Content search walks the local disk; name search supports local,
+        // archive, and remote VFS roots.
+        if (query === "")
             return
         tab.listing.clearSelection()
         inspector.showPaths([])
         if (root.searchMode === "content") {
+            if (root.remoteLocation)
+                return
+            const combinedInclude = [root.searchFilter, root.searchIncludeGlob]
+                .filter(function (part) { return part && part.trim() !== "" })
+                .join(", ")
             tab.contentSearch.search(tab.listing.path, query, root.searchRegex,
-                                    root.searchCase, root.searchFilter)
+                                    root.searchCase, root.searchWholeWord,
+                                    combinedInclude, root.searchExcludeGlob)
         } else {
-            tab.nameSearch.search(tab.listing.path, query, root.searchScope,
+            const effectiveScope = root.remoteLocation
+                && (root.searchScope === "all" || root.searchScope === "volumes")
+                ? "subfolders" : root.searchScope
+            tab.nameSearch.search(tab.listing.path, query, effectiveScope,
                                   root.searchKind, root.searchModified,
                                   root.searchSize)
-            ExplorerPrefs.rememberSearch(query)
+            if (!root.remoteLocation)
+                ExplorerPrefs.rememberSearch(query)
         }
     }
 
@@ -2579,19 +2602,41 @@ Window {
     }
 
     function startConnectionTest(protocol, host, port, username, password,
-                                 identityFile, previousId, keepExistingPassword) {
+                                 identityFile, region, bucket, useTls, pathStyle,
+                                 previousId, keepExistingPassword) {
         connectDialog.setTesting(true)
         Workspace.testConnection(
             protocol, host, port, username, password,
-            identityFile || "", previousId || "", keepExistingPassword === true)
+            identityFile || "", region || "", bucket || "",
+            useTls !== false, pathStyle !== false,
+            previousId || "", keepExistingPassword === true)
     }
 
     function startConnectionSave(protocol, host, port, username, password, remember,
-                                 identityFile, previousId, keepExistingPassword) {
+                                 identityFile, region, bucket, useTls, pathStyle,
+                                 previousId, keepExistingPassword) {
         connectDialog.setSaving(true)
         Workspace.saveConnection(
             protocol, host, port, username, password, remember,
-            identityFile || "", previousId || "", keepExistingPassword === true)
+            identityFile || "", region || "", bucket || "",
+            useTls !== false, pathStyle !== false,
+            previousId || "", keepExistingPassword === true)
+    }
+
+    function browseRcloneConfig(): void {
+        if (Qt.platform.os === "linux") {
+            filePickerLayer.pick({
+                mode: "open",
+                title: qsTr("选择 rclone.conf 配置文件"),
+                startDir: Workspace.homePath(),
+                onAccepted: function (paths) {
+                    if (paths && paths.length > 0)
+                        connectDialog.loadRcloneRemotes(String(paths[0]))
+                }
+            })
+        } else {
+            rcloneConfigFileDialog.open()
+        }
     }
 
     function openEditConnectionDialog(id: string): void {
@@ -6153,16 +6198,21 @@ Window {
 
             width: parent.width
             height: visible ? 32 : 0
-            visible: root.folderActive && !root.remoteLocation
+            visible: root.folderActive
                 && (root.searchOpen || root.searchQuery.length > 0)
 
             mode: root.searchMode
+            remoteLocation: root.remoteLocation
             caseSensitive: root.searchCase
             regex: root.searchRegex
+            wholeWord: root.searchWholeWord
+            globBarOpen: root.searchGlobBarOpen
+            replaceBarOpen: root.searchReplaceBarOpen
+            hasCustomGlobs: root.searchIncludeGlob.trim() !== "" || root.searchExcludeGlob.trim() !== ""
             typeId: root.searchType
             scope: root.searchScope
             indexAvailable: Workspace.searchIndexAvailable
-            hasHistory: root.searchHistoryEntries.length > 0
+            hasHistory: !root.remoteLocation && root.searchHistoryEntries.length > 0
             busy: root.searchBusy
             matchCount: root.searchMatchCount
             query: root.searchQuery.trim()
@@ -6188,6 +6238,16 @@ Window {
             onRegexToggled: {
                 root.searchRegex = !root.searchRegex
                 root.scheduleSearch()
+            }
+            onWholeWordToggled: {
+                root.searchWholeWord = !root.searchWholeWord
+                root.scheduleSearch()
+            }
+            onGlobBarToggled: {
+                root.searchGlobBarOpen = !root.searchGlobBarOpen
+            }
+            onReplaceBarToggled: {
+                root.searchReplaceBarOpen = !root.searchReplaceBarOpen
             }
             onTypeMenuRequested: function (x, y) {
                 searchTypeMenu.openAt(x, y, root.searchTypeMenuItems())
@@ -6661,9 +6721,31 @@ Window {
                             ContentResults {
                                 anchors.fill: parent
                                 model: root.activeTab !== null ? root.activeTab.contentSearch : null
+                                globBarOpen: root.searchGlobBarOpen
+                                replaceBarOpen: root.searchReplaceBarOpen
+                                includeGlob: root.searchIncludeGlob
+                                excludeGlob: root.searchExcludeGlob
 
                                 onPreviewRequested: function (path) {
                                     inspector.showPaths([path])
+                                }
+                                onIncludeGlobEdited: function (value) {
+                                    root.searchIncludeGlob = value
+                                    if (root.searchActive && root.searchMode === "content")
+                                        searchTimer.restart()
+                                }
+                                onExcludeGlobEdited: function (value) {
+                                    root.searchExcludeGlob = value
+                                    if (root.searchActive && root.searchMode === "content")
+                                        searchTimer.restart()
+                                }
+                                onReplaceAppliedNotice: function (filesUpdated, replacements, error) {
+                                    if (error !== "")
+                                        toast.show(qsTr("已替换 %1 个文件（%2 处），部分失败：%3")
+                                            .arg(filesUpdated).arg(replacements).arg(error), true)
+                                    else
+                                        toast.show(qsTr("已替换 %1 个文件，共 %2 处")
+                                            .arg(filesUpdated).arg(replacements), false)
                                 }
                             }
                         }
@@ -7682,6 +7764,9 @@ Window {
         function open(leftPath: string, rightPath: string): void {
             instantiate().open(leftPath, rightPath);
         }
+        function openGitDiff(repoPath: string, relativePath: string, staged: bool): void {
+            instantiate().openGitDiff(repoPath, relativePath, staged);
+        }
         function close(): void {
             if (content !== null)
                 content.close();
@@ -7992,18 +8077,23 @@ Window {
                 accent: root.accent
 
                 onTestRequested: function (protocol, host, port, username, password,
-                                           identityFile, previousId, keepExistingPassword) {
+                                           identityFile, region, bucket, useTls, pathStyle,
+                                           previousId, keepExistingPassword) {
                     root.startConnectionTest(protocol, host, port, username, password,
-                                             identityFile, previousId, keepExistingPassword)
+                                             identityFile, region, bucket, useTls, pathStyle,
+                                             previousId, keepExistingPassword)
                 }
                 onSaveRequested: function (protocol, host, port, username, password, remember,
-                                           identityFile, previousId, keepExistingPassword) {
+                                           identityFile, region, bucket, useTls, pathStyle,
+                                           previousId, keepExistingPassword) {
                     root.startConnectionSave(protocol, host, port, username, password, remember,
-                                             identityFile, previousId, keepExistingPassword)
+                                             identityFile, region, bucket, useTls, pathStyle,
+                                             previousId, keepExistingPassword)
                 }
                 onBrowseIdentityFileRequested: function (currentPath) {
                     root.browseSshIdentityFile(currentPath)
                 }
+                onBrowseRcloneConfigRequested: root.browseRcloneConfig()
                 onCanceled: root.modalClosed()
             }
         }
@@ -8021,6 +8111,10 @@ Window {
         function setIdentityFile(path: string): void {
             if (content !== null)
                 content.setIdentityFile(path);
+        }
+        function loadRcloneRemotes(path: string): void {
+            if (content !== null)
+                content.loadRcloneRemotes(path);
         }
         function close(): void {
             if (content !== null)
@@ -8248,6 +8342,12 @@ Window {
                 onVisibleChanged: {
                     if (!visible)
                         root.modalClosed()
+                }
+                onDiffRequested: function (repoRoot, relPath, staged) {
+                    diffViewerDialog.openGitDiff(repoRoot, relPath, staged)
+                }
+                onToastRequested: function (message, isError) {
+                    toast.show(message, isError)
                 }
             }
         }
@@ -8818,6 +8918,18 @@ Window {
             const path = root.localPath(selectedFile)
             if (path !== "")
                 connectDialog.setIdentityFile(path)
+        }
+    }
+
+    FileDialog {
+        id: rcloneConfigFileDialog
+        title: qsTr("选择 rclone.conf 配置文件")
+        fileMode: FileDialog.OpenFile
+
+        onAccepted: {
+            const path = root.localPath(selectedFile)
+            if (path !== "")
+                connectDialog.loadRcloneRemotes(path)
         }
     }
 
