@@ -26,6 +26,7 @@ pub mod compare;
 pub mod connections;
 pub mod context_actions;
 pub mod diff;
+pub mod directory_cache;
 pub mod directory_size;
 pub mod discovery;
 pub mod document;

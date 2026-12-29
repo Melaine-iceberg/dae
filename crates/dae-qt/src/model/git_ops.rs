@@ -46,18 +46,33 @@ impl DirectoryListModel {
 
     pub(super) fn spawn_git_read(&mut self, generation: u64, with_branches: bool) {
         let path = self.path.to_string();
+        let cancel = self.nav_scope.child_token();
         let thread = self.get_thread_handle();
-        crate::runtime::spawn(async move {
-            let status = git::get_git_status(path.clone()).await;
-            let branches = if with_branches && matches!(&status, Ok(Some(_))) {
-                git::list_git_branches(path).await.ok().flatten()
-            } else {
-                None
-            };
-            thread.invoke_mut(move |model| {
-                model.adopt_git(generation, with_branches, status, branches)
-            });
-        });
+        crate::runtime::spawn_in_lane(
+            dae_core::scheduler::TaskLane::Git,
+            dae_core::scheduler::Priority::Normal,
+            cancel.clone(),
+            async move {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let status = git::get_git_status(path.clone()).await;
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let branches = if with_branches && matches!(&status, Ok(Some(_))) {
+                    git::list_git_branches(path).await.ok().flatten()
+                } else {
+                    None
+                };
+                if cancel.is_cancelled() {
+                    return;
+                }
+                thread.invoke_mut(move |model| {
+                    model.adopt_git(generation, with_branches, status, branches)
+                });
+            },
+        );
     }
 
     pub(super) fn adopt_git(

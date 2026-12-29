@@ -380,13 +380,32 @@ impl TagStore {
     /// `file_id -> key` map once per shard. An untagged file on a volume that
     /// carries no identified entries pays one `getxattr` and no `stat`.
     pub fn tags_for(&self, paths: &[String]) -> Vec<EntryTags> {
+        self.tags_for_inner(paths, None).unwrap_or_default()
+    }
+
+    pub fn tags_for_cancellable(
+        &self,
+        paths: &[String],
+        cancel: &crate::fs::vfs::CancellationToken,
+    ) -> Option<Vec<EntryTags>> {
+        self.tags_for_inner(paths, Some(cancel))
+    }
+
+    fn tags_for_inner(
+        &self,
+        paths: &[String],
+        cancel: Option<&crate::fs::vfs::CancellationToken>,
+    ) -> Option<Vec<EntryTags>> {
         let mut shard_cache: HashMap<PathBuf, IndexShard> = HashMap::new();
         let mut parents: HashMap<&str, (PathBuf, bool)> = HashMap::new();
         let mut shard_identities: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
         let mut stream_buffer = StreamBuffer::new();
         let mut answers = Vec::with_capacity(paths.len());
 
-        for path in paths {
+        for (index, path) in paths.iter().enumerate() {
+            if index % 64 == 0 && cancel.is_some_and(|token| token.is_cancelled()) {
+                return None;
+            }
             let parent = Path::new(path)
                 .parent()
                 .and_then(Path::to_str)
@@ -513,7 +532,8 @@ impl TagStore {
                 source: TagSource::Index,
             });
         }
-        answers
+
+        Some(answers)
     }
 
     /// Replaces the ids of every path in one batch. Empty `tag_ids` clears both
@@ -980,6 +1000,31 @@ pub fn tags_for(paths: &[String]) -> Vec<EntryTags> {
                     source: TagSource::Index,
                 })
                 .collect()
+        })
+}
+
+/// Cancellable variant of [`tags_for`], returning `None` if `cancel` fires
+/// before all paths are processed.
+pub fn tags_for_cancellable(
+    paths: &[String],
+    cancel: &crate::fs::vfs::CancellationToken,
+) -> Option<Vec<EntryTags>> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    TagStore::app()
+        .map(|store| store.tags_for_cancellable(paths, cancel))
+        .unwrap_or_else(|| {
+            Some(
+                paths
+                    .iter()
+                    .map(|path| EntryTags {
+                        path: path.clone(),
+                        tag_ids: Vec::new(),
+                        source: TagSource::Index,
+                    })
+                    .collect(),
+            )
         })
 }
 

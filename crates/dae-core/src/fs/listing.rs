@@ -16,10 +16,11 @@
 //! IPC channel, or (later) a model insert. [`Batch`] and [`BatchTarget`] are
 //! that seam; everything above them is domain logic.
 
+use super::directory_cache::{self, CachedDirectory, MAX_CACHED_ENTRIES_PER_DIR};
 use super::entry_codec::{self, ListingRow, RowMetadata};
 use super::error::FileSystemError;
 use super::local::{self, DirectoryListing, DirectoryListingCursor};
-use super::types::{DirectoryEntry, DirectoryView, canonical_path};
+use super::types::{Breadcrumb, DirectoryEntry, DirectoryView, canonical_path, path_to_string};
 use super::vfs::{CancellationToken, ListStreamHeader, ListStreamSink, SharedBackend, VecListSink};
 use super::watch;
 use crate::host::{Event as UiEvent, Host};
@@ -29,6 +30,15 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::Instant;
+
+/// Controls whether a watched listing may reuse a fresh snapshot from
+/// [`directory_cache`] or must re-enumerate and refresh it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListingCachePolicy {
+    ReuseIfFresh,
+    BypassAndRefresh,
+}
 
 /// Entries in the batch `read_directory` answers with. Small enough that a
 /// large directory paints long before its walk has finished.
@@ -169,6 +179,214 @@ fn state() -> &'static DirectoryListingState {
     STATE.get_or_init(DirectoryListingState::default)
 }
 
+fn deliver_cached_snapshot(
+    snapshot: Arc<CachedDirectory>,
+    stream_id: String,
+    cancelled: Arc<AtomicBool>,
+    target: Arc<dyn BatchTarget>,
+    lazy_requested: bool,
+) -> DirectoryView {
+    let base = snapshot.base.clone();
+    let total = snapshot.rows.len();
+    let head_len = total.min(FIRST_BATCH_SIZE);
+    let head_entries: Vec<DirectoryEntry> = snapshot.rows[..head_len]
+        .iter()
+        .cloned()
+        .map(|row| row.into_entry(&base))
+        .collect();
+
+    if total <= FIRST_BATCH_SIZE {
+        state().forget(&stream_id);
+        return DirectoryView {
+            path: snapshot.path.clone(),
+            breadcrumbs: snapshot.breadcrumbs.clone(),
+            entries: head_entries,
+            stream_id: None,
+        };
+    }
+
+    let path = snapshot.path.clone();
+    let breadcrumbs = snapshot.breadcrumbs.clone();
+    let stream_id_worker = stream_id.clone();
+    thread::spawn(move || {
+        let mut offset = FIRST_BATCH_SIZE;
+        while offset < snapshot.rows.len() {
+            if cancelled.load(AtomicOrdering::Acquire) {
+                state().forget(&stream_id_worker);
+                return;
+            }
+            let end = (offset + MAX_BATCH_SIZE).min(snapshot.rows.len());
+            let done = end == snapshot.rows.len();
+            let rows = snapshot.rows[offset..end].to_vec();
+            offset = end;
+            if !target.deliver(Batch {
+                stream_id: stream_id_worker.clone(),
+                path: path_for_batch(&snapshot.path),
+                rows,
+                done,
+            }) {
+                state().forget(&stream_id_worker);
+                return;
+            }
+        }
+        if lazy_requested && !cancelled.load(AtomicOrdering::Acquire) {
+            let _ = target.deliver_metadata(MetadataBatch {
+                stream_id: stream_id_worker.clone(),
+                rows: Vec::new(),
+                done: true,
+            });
+        }
+        state().forget(&stream_id_worker);
+    });
+
+    DirectoryView {
+        path,
+        breadcrumbs,
+        entries: head_entries,
+        stream_id: Some(stream_id),
+    }
+}
+
+fn path_for_batch(path: &str) -> String {
+    path.to_owned()
+}
+
+struct CacheCapture {
+    cache_key: String,
+    expected_epoch: u64,
+    path: String,
+    base: String,
+    breadcrumbs: Vec<Breadcrumb>,
+    rows: Vec<ListingRow>,
+    token_index: HashMap<u32, usize>,
+    expect_metadata: bool,
+    rows_done: bool,
+    metadata_done: bool,
+    overflowed: bool,
+    committed: bool,
+}
+
+impl CacheCapture {
+    fn maybe_commit(&mut self, cancelled: &AtomicBool) {
+        if self.committed
+            || self.overflowed
+            || !self.rows_done
+            || (self.expect_metadata && !self.metadata_done)
+            || cancelled.load(AtomicOrdering::Acquire)
+        {
+            return;
+        }
+        self.committed = true;
+        let rows: Arc<[ListingRow]> = std::mem::take(&mut self.rows).into();
+        self.token_index.clear();
+        let snapshot = CachedDirectory {
+            path: std::mem::take(&mut self.path),
+            base: std::mem::take(&mut self.base),
+            breadcrumbs: std::mem::take(&mut self.breadcrumbs),
+            rows,
+            cached_at: Instant::now(),
+        };
+        directory_cache::global().put(&self.cache_key, self.expected_epoch, snapshot);
+    }
+}
+
+struct CachingBatchTarget {
+    inner: Arc<dyn BatchTarget>,
+    cancelled: Arc<AtomicBool>,
+    capture: Mutex<CacheCapture>,
+}
+
+impl CachingBatchTarget {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        inner: Arc<dyn BatchTarget>,
+        cancelled: Arc<AtomicBool>,
+        cache_key: String,
+        expected_epoch: u64,
+        path: String,
+        base: String,
+        breadcrumbs: Vec<Breadcrumb>,
+        head_entries: &[DirectoryEntry],
+        expect_metadata: bool,
+    ) -> Self {
+        let mut rows = Vec::with_capacity(head_entries.len());
+        for entry in head_entries {
+            rows.push(ListingRow::from_entry_with_base(entry, &base));
+        }
+        let overflowed = rows.len() > MAX_CACHED_ENTRIES_PER_DIR;
+        if overflowed {
+            rows.clear();
+        }
+        Self {
+            inner,
+            cancelled,
+            capture: Mutex::new(CacheCapture {
+                cache_key,
+                expected_epoch,
+                path,
+                base,
+                breadcrumbs,
+                rows,
+                token_index: HashMap::new(),
+                expect_metadata,
+                rows_done: false,
+                metadata_done: false,
+                overflowed,
+                committed: false,
+            }),
+        }
+    }
+}
+
+impl BatchTarget for CachingBatchTarget {
+    fn deliver(&self, batch: Batch) -> bool {
+        {
+            let mut capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+            if !capture.overflowed && !capture.committed {
+                if capture.rows.len().saturating_add(batch.rows.len()) > MAX_CACHED_ENTRIES_PER_DIR
+                {
+                    capture.overflowed = true;
+                    capture.rows.clear();
+                    capture.token_index.clear();
+                } else {
+                    for row in &batch.rows {
+                        let idx = capture.rows.len();
+                        if capture.expect_metadata && !row.metadata_loaded {
+                            capture.token_index.insert(row.metadata_token, idx);
+                        }
+                        capture.rows.push(row.clone());
+                    }
+                }
+            }
+            if batch.done {
+                capture.rows_done = true;
+                capture.maybe_commit(&self.cancelled);
+            }
+        }
+        self.inner.deliver(batch)
+    }
+
+    fn deliver_metadata(&self, batch: MetadataBatch) -> bool {
+        {
+            let mut capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+            if !capture.overflowed && !capture.committed && capture.expect_metadata {
+                for meta in &batch.rows {
+                    if let Some(&idx) = capture.token_index.get(&meta.metadata_token)
+                        && let Some(row) = capture.rows.get_mut(idx)
+                    {
+                        row.apply_metadata(*meta);
+                    }
+                }
+            }
+            if batch.done {
+                capture.metadata_done = true;
+                capture.maybe_commit(&self.cancelled);
+            }
+        }
+        self.inner.deliver_metadata(batch)
+    }
+}
+
 /// Opens a listing against any [`SharedBackend`], using `list_stream` so
 /// incremental backends (S3 pagination, archives) deliver their first batch
 /// immediately and honor [`cancel_directory_listing`] between batches.
@@ -183,6 +401,27 @@ pub fn open_backend_streamed_listing(
     stream_id: String,
     watcher_id: Option<String>,
     target: Arc<dyn BatchTarget>,
+) -> Result<DirectoryView, FileSystemError> {
+    open_backend_streamed_listing_with_policy(
+        host,
+        backend,
+        requested_path,
+        stream_id,
+        watcher_id,
+        target,
+        ListingCachePolicy::ReuseIfFresh,
+    )
+}
+
+/// Like [`open_backend_streamed_listing`], with explicit cache reuse policy.
+pub fn open_backend_streamed_listing_with_policy(
+    host: Arc<dyn Host>,
+    backend: SharedBackend,
+    requested_path: String,
+    stream_id: String,
+    watcher_id: Option<String>,
+    target: Arc<dyn BatchTarget>,
+    cache_policy: ListingCachePolicy,
 ) -> Result<DirectoryView, FileSystemError> {
     let caps = backend.capabilities();
     let cancelled = state().register(&stream_id);
@@ -199,17 +438,58 @@ pub fn open_backend_streamed_listing(
         );
     }
 
+    let cache_key = directory_cache::DirectoryCache::normalize_dir_key(&requested_path);
+    let watch_epoch = watcher_id
+        .as_ref()
+        .and_then(|_| directory_cache::global().active_watch_epoch(&cache_key));
+    if cache_policy == ListingCachePolicy::ReuseIfFresh
+        && let Some(epoch) = watch_epoch
+        && let Some((cached_epoch, snapshot)) = directory_cache::global().get(&cache_key)
+        && cached_epoch == epoch
+    {
+        return Ok(deliver_cached_snapshot(
+            snapshot,
+            stream_id,
+            cancelled,
+            target,
+            false,
+        ));
+    }
+
     if !caps.stream_list {
         let mut sink = VecListSink::default();
         let outcome = backend.list_stream(&requested_path, &cancel, &mut sink);
         state().forget(&stream_id);
         outcome?;
-        return Ok(sink.into_view().unwrap_or(DirectoryView {
+        let view = sink.into_view().unwrap_or(DirectoryView {
             path: requested_path,
             breadcrumbs: Vec::new(),
             entries: Vec::new(),
             stream_id: None,
-        }));
+        });
+        if let Some(epoch) = watch_epoch
+            && view.entries.len() <= MAX_CACHED_ENTRIES_PER_DIR
+        {
+            let base = entry_codec::base_of(&view.path);
+            let rows: Arc<[ListingRow]> = view
+                .entries
+                .iter()
+                .map(|entry| ListingRow::from_entry_with_base(entry, &base))
+                .collect::<Vec<_>>()
+                .into();
+            directory_cache::global().put(
+                &cache_key,
+                epoch,
+                CachedDirectory {
+                    path: view.path.clone(),
+                    base,
+                    breadcrumbs: view.breadcrumbs.clone(),
+                    rows,
+                    cached_at: Instant::now(),
+                },
+            );
+        }
+        return Ok(view);
     }
 
     let (head_tx, head_rx) = sync_channel::<Result<DirectoryView, FileSystemError>>(1);
@@ -224,6 +504,7 @@ pub fn open_backend_streamed_listing(
         target: Arc<dyn BatchTarget>,
         cancelled: Arc<AtomicBool>,
         stopped_by_target: bool,
+        capture: Option<CacheCapture>,
     }
 
     impl StreamingBackendSink {
@@ -235,6 +516,24 @@ pub fn open_backend_streamed_listing(
                 Some(header) => (header.path.clone(), header.breadcrumbs.clone()),
                 None => (self.requested_path.clone(), Vec::new()),
             };
+            if let Some(capture) = self.capture.as_mut() {
+                capture.path = path.clone();
+                capture.base = entry_codec::base_of(&path);
+                capture.breadcrumbs = breadcrumbs.clone();
+                if entries.len() > MAX_CACHED_ENTRIES_PER_DIR {
+                    capture.overflowed = true;
+                } else {
+                    for entry in &entries {
+                        capture
+                            .rows
+                            .push(ListingRow::from_entry_with_base(entry, &capture.base));
+                    }
+                }
+                if complete {
+                    capture.rows_done = true;
+                    capture.maybe_commit(&self.cancelled);
+                }
+            }
             let view = DirectoryView {
                 path,
                 breadcrumbs,
@@ -265,7 +564,21 @@ pub fn open_backend_streamed_listing(
             if self.head_tx.is_some() {
                 return self.send_head(entries, false);
             }
-            let rows = entries.iter().map(ListingRow::from).collect();
+            let rows: Vec<ListingRow> = entries.iter().map(ListingRow::from).collect();
+            if let Some(capture) = self.capture.as_mut()
+                && !capture.overflowed
+            {
+                if capture.rows.len().saturating_add(entries.len()) > MAX_CACHED_ENTRIES_PER_DIR {
+                    capture.overflowed = true;
+                    capture.rows.clear();
+                } else {
+                    for entry in &entries {
+                        capture
+                            .rows
+                            .push(ListingRow::from_entry_with_base(entry, &capture.base));
+                    }
+                }
+            }
             let delivered = self.target.deliver(Batch {
                 stream_id: self.stream_id.clone(),
                 path: self.resolved_path(),
@@ -279,6 +592,21 @@ pub fn open_backend_streamed_listing(
         }
     }
 
+    let initial_capture = watch_epoch.map(|epoch| CacheCapture {
+        cache_key: cache_key.clone(),
+        expected_epoch: epoch,
+        path: String::new(),
+        base: String::new(),
+        breadcrumbs: Vec::new(),
+        rows: Vec::new(),
+        token_index: HashMap::new(),
+        expect_metadata: false,
+        rows_done: false,
+        metadata_done: false,
+        overflowed: false,
+        committed: false,
+    });
+
     thread::spawn(move || {
         let mut sink = StreamingBackendSink {
             stream_id: stream_id_worker.clone(),
@@ -288,6 +616,7 @@ pub fn open_backend_streamed_listing(
             target,
             cancelled: Arc::clone(&cancelled),
             stopped_by_target: false,
+            capture: initial_capture,
         };
 
         let result = backend.list_stream(&sink.requested_path.clone(), &cancel, &mut sink);
@@ -300,6 +629,10 @@ pub fn open_backend_streamed_listing(
             }
             Ok(()) => {
                 if !sink.stopped_by_target && !cancelled.load(AtomicOrdering::Acquire) {
+                    if let Some(capture) = sink.capture.as_mut() {
+                        capture.rows_done = true;
+                        capture.maybe_commit(&cancelled);
+                    }
                     let _ = sink.target.deliver(Batch {
                         stream_id: sink.stream_id.clone(),
                         path: sink.resolved_path(),
@@ -355,13 +688,14 @@ pub fn open_streamed_listing_lazy(
     watcher_id: Option<String>,
     target: Arc<dyn BatchTarget>,
 ) -> Result<DirectoryView, FileSystemError> {
-    open_streamed_listing_with(
+    open_streamed_listing_with_policy(
         host,
         requested_path,
         stream_id,
         watcher_id,
         target,
         true,
+        ListingCachePolicy::ReuseIfFresh,
     )
 }
 
@@ -389,23 +723,26 @@ pub fn open_streamed_listing(
     watcher_id: Option<String>,
     target: Arc<dyn BatchTarget>,
 ) -> Result<DirectoryView, FileSystemError> {
-    open_streamed_listing_with(
+    open_streamed_listing_with_policy(
         host,
         requested_path,
         stream_id,
         watcher_id,
         target,
         false,
+        ListingCachePolicy::ReuseIfFresh,
     )
 }
 
-fn open_streamed_listing_with(
+/// Opens a streamed local listing with explicit lazy-metadata and cache reuse options.
+pub fn open_streamed_listing_with_policy(
     host: Arc<dyn Host>,
     requested_path: PathBuf,
     stream_id: String,
     watcher_id: Option<String>,
     target: Arc<dyn BatchTarget>,
     lazy_metadata: bool,
+    cache_policy: ListingCachePolicy,
 ) -> Result<DirectoryView, FileSystemError> {
     // Reserved before the directory is opened so that a cancellation arriving
     // while the head is still being read takes effect instead of being
@@ -427,6 +764,24 @@ fn open_streamed_listing_with(
         watch::arm_local_watcher(Arc::clone(&host), path.clone(), watcher_id);
     }
 
+    let cache_key = path_to_string(&path);
+    let watch_epoch = watcher_id
+        .as_ref()
+        .and_then(|_| directory_cache::global().active_watch_epoch(&cache_key));
+    if cache_policy == ListingCachePolicy::ReuseIfFresh
+        && let Some(epoch) = watch_epoch
+        && let Some((cached_epoch, snapshot)) = directory_cache::global().get(&cache_key)
+        && cached_epoch == epoch
+    {
+        return Ok(deliver_cached_snapshot(
+            snapshot,
+            stream_id,
+            cancelled,
+            target,
+            lazy_metadata,
+        ));
+    }
+
     let head = match local::open_canonical_listing_with(
         path,
         FIRST_BATCH_SIZE,
@@ -441,8 +796,49 @@ fn open_streamed_listing_with(
 
     let DirectoryListing { mut view, cursor } = head;
     let Some(cursor) = cursor else {
+        if let Some(epoch) = watch_epoch
+            && view.entries.len() <= MAX_CACHED_ENTRIES_PER_DIR
+        {
+            let base = entry_codec::base_of(&view.path);
+            let rows: Arc<[ListingRow]> = view
+                .entries
+                .iter()
+                .map(|entry| ListingRow::from_entry_with_base(entry, &base))
+                .collect::<Vec<_>>()
+                .into();
+            directory_cache::global().put(
+                &cache_key,
+                epoch,
+                CachedDirectory {
+                    path: view.path.clone(),
+                    base,
+                    breadcrumbs: view.breadcrumbs.clone(),
+                    rows,
+                    cached_at: Instant::now(),
+                },
+            );
+        }
         state().forget(&stream_id);
         return Ok(view);
+    };
+
+    let target: Arc<dyn BatchTarget> = if let Some(epoch) = watch_epoch
+        && view.entries.len() <= MAX_CACHED_ENTRIES_PER_DIR
+    {
+        let base = entry_codec::base_of(&view.path);
+        Arc::new(CachingBatchTarget::new(
+            target,
+            Arc::clone(&cancelled),
+            cache_key,
+            epoch,
+            view.path.clone(),
+            base,
+            view.breadcrumbs.clone(),
+            &view.entries,
+            lazy_metadata && cursor.has_lazy_metadata(),
+        ))
+    } else {
+        target
     };
 
     view.stream_id = Some(stream_id.clone());
@@ -1054,5 +1450,219 @@ mod tests {
         cancel_directory_listing("test-stream-cancel".into());
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(target4.batches.lock().unwrap().len() <= 1);
+    }
+
+    #[test]
+    fn watched_local_listing_reuses_cache_bypass_refreshes_and_invalidates_on_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        fs::write(root.join("alpha.txt"), b"hello").expect("write alpha");
+
+        let host: Arc<dyn Host> = Arc::new(RecordingHost::default());
+        let target: Arc<dyn BatchTarget> = Arc::new(EventsTarget::new(Arc::clone(&host)));
+        let watcher_a = format!("cache-local-a-{}", std::process::id());
+        let watcher_b = format!("cache-local-b-{}", std::process::id());
+
+        let before = directory_cache::global().metrics().hits;
+        let first = open_streamed_listing_with_policy(
+            Arc::clone(&host),
+            root.clone(),
+            format!("cache-s1-{}", std::process::id()),
+            Some(watcher_a.clone()),
+            Arc::clone(&target),
+            false,
+            ListingCachePolicy::ReuseIfFresh,
+        )
+        .expect("first view");
+        assert_eq!(first.entries.len(), 1);
+
+        let second = open_streamed_listing_with_policy(
+            Arc::clone(&host),
+            root.clone(),
+            format!("cache-s2-{}", std::process::id()),
+            Some(watcher_b.clone()),
+            Arc::clone(&target),
+            false,
+            ListingCachePolicy::ReuseIfFresh,
+        )
+        .expect("second view");
+        assert_eq!(second.entries.len(), 1);
+        assert!(
+            directory_cache::global().metrics().hits > before,
+            "second watched view must hit the shared directory cache"
+        );
+
+        // External write + explicit invalidation forces fresh read on bypass.
+        fs::write(root.join("beta.txt"), b"world").expect("write beta");
+        let refreshed = open_streamed_listing_with_policy(
+            Arc::clone(&host),
+            root.clone(),
+            format!("cache-s3-{}", std::process::id()),
+            Some(watcher_b.clone()),
+            Arc::clone(&target),
+            false,
+            ListingCachePolicy::BypassAndRefresh,
+        )
+        .expect("bypass refresh");
+        assert_eq!(refreshed.entries.len(), 2);
+
+        let third = open_streamed_listing_with_policy(
+            Arc::clone(&host),
+            root,
+            format!("cache-s4-{}", std::process::id()),
+            Some(watcher_a.clone()),
+            target,
+            false,
+            ListingCachePolicy::ReuseIfFresh,
+        )
+        .expect("third view sees refreshed snapshot");
+        assert_eq!(third.entries.len(), 2);
+
+        watch::unwatch_directory(watcher_a);
+        watch::unwatch_directory(watcher_b);
+    }
+
+    #[test]
+    fn watched_backend_stream_reuses_cached_snapshot_without_relisting() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingStreamBackend {
+            calls: AtomicUsize,
+            entries: Vec<DirectoryEntry>,
+        }
+
+        impl super::super::vfs::FileSystemBackend for CountingStreamBackend {
+            fn capabilities(&self) -> super::super::vfs::Capabilities {
+                super::super::vfs::Capabilities {
+                    stream_list: true,
+                    ..super::super::vfs::Capabilities::remote_default()
+                }
+            }
+            fn read_dir(&self, path: &str) -> Result<DirectoryView, FileSystemError> {
+                Ok(DirectoryView {
+                    path: path.to_owned(),
+                    breadcrumbs: Vec::new(),
+                    entries: self.entries.clone(),
+                    stream_id: None,
+                })
+            }
+            fn list_stream(
+                &self,
+                path: &str,
+                _cancel: &CancellationToken,
+                sink: &mut dyn ListStreamSink,
+            ) -> Result<(), FileSystemError> {
+                self.calls.fetch_add(1, AtomicOrdering::AcqRel);
+                if !sink.on_header(ListStreamHeader {
+                    path: path.to_owned(),
+                    breadcrumbs: Vec::new(),
+                }) {
+                    return Ok(());
+                }
+                let _ = sink.on_batch(self.entries.clone());
+                Ok(())
+            }
+            fn create_entry(
+                &self,
+                _: &str,
+                _: &str,
+                _: crate::types::NewEntryKind,
+            ) -> Result<String, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_entry(&self, _: &str, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn stat(&self, _: &str) -> Result<crate::types::EntryStat, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn mkdir(&self, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_read(&self, _: &str) -> Result<Box<dyn std::io::Read + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_write(
+                &self,
+                _: &str,
+            ) -> Result<Box<dyn std::io::Write + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn remove(&self, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_to(&self, _: &str, _: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+        }
+
+        let path = format!("s3://bucket/shared-cache-test-{}", std::process::id());
+        let backend = Arc::new(CountingStreamBackend {
+            calls: AtomicUsize::new(0),
+            entries: vec![DirectoryEntry {
+                name: "one.bin".into(),
+                path: format!("{path}/one.bin"),
+                kind: crate::types::EntryKind::File,
+                modified_at: Some(1),
+                created_at: None,
+                created_fallback: false,
+                size: Some(4),
+                hidden: false,
+                read_only: false,
+                broken_link: None,
+                attributes: 0,
+            }],
+        });
+        let backend_dyn: SharedBackend = backend.clone();
+        let host: Arc<dyn Host> = Arc::new(RecordingHost::default());
+        let (done_tx, done_rx) = sync_channel(1);
+        let target: Arc<dyn BatchTarget> = Arc::new(CollectingTarget {
+            batches: Mutex::new(Vec::new()),
+            done_tx,
+        });
+        let watcher_a = format!("cache-remote-a-{}", std::process::id());
+        let watcher_b = format!("cache-remote-b-{}", std::process::id());
+
+        let first = open_backend_streamed_listing_with_policy(
+            Arc::clone(&host),
+            Arc::clone(&backend_dyn),
+            path.clone(),
+            format!("cache-rs1-{}", std::process::id()),
+            Some(watcher_a.clone()),
+            Arc::clone(&target),
+            ListingCachePolicy::ReuseIfFresh,
+        )
+        .expect("first remote view");
+        assert_eq!(first.entries.len(), 1);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("first stream finishes and commits cache");
+        let calls_after_first = backend.calls.load(AtomicOrdering::Acquire);
+
+        let (done_tx2, done_rx2) = sync_channel(1);
+        let target2: Arc<dyn BatchTarget> = Arc::new(CollectingTarget {
+            batches: Mutex::new(Vec::new()),
+            done_tx: done_tx2,
+        });
+        let second = open_backend_streamed_listing_with_policy(
+            host,
+            backend_dyn,
+            path,
+            format!("cache-rs2-{}", std::process::id()),
+            Some(watcher_b.clone()),
+            target2,
+            ListingCachePolicy::ReuseIfFresh,
+        )
+        .expect("second remote view");
+        assert_eq!(second.entries.len(), 1);
+        let _ = done_rx2.try_recv();
+        assert_eq!(
+            backend.calls.load(AtomicOrdering::Acquire),
+            calls_after_first,
+            "second watched view must reuse cached remote snapshot"
+        );
+
+        watch::unwatch_directory(watcher_a);
+        watch::unwatch_directory(watcher_b);
     }
 }

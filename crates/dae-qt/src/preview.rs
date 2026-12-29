@@ -16,7 +16,6 @@
 //! GUI thread and behind its own cache.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use qtbridge::{QmlElement, QmlObject, qobject};
@@ -325,13 +324,13 @@ mod preview_impl {
         error: String,
         remote: bool,
         generation: u64,
-        /// Shared with the in-flight preload tasks: every `open()`, `clear()` and
-        /// `preload()` bumps it, and a task whose epoch no longer matches drops
-        /// itself instead of reading for a selection that has moved on.
-        preload_epoch: Arc<AtomicU64>,
-        /// Shared with background Office-to-PDF conversion jobs so rapid
+        /// Cancellation scope for interactive preview `open()` reads.
+        open_scope: dae_core::scheduler::TaskScope,
+        /// Cancellation scope for speculative neighbor `preload()` tasks.
+        preload_scope: dae_core::scheduler::TaskScope,
+        /// Cancellation scope for background Office-to-PDF conversion jobs so rapid
         /// selection changes cancel queued exports before launching Office.
-        doc_epoch: Arc<AtomicU64>,
+        doc_scope: dae_core::scheduler::TaskScope,
         source_text: String,
         source_kind: SourceKind,
         source_path: String,
@@ -596,13 +595,10 @@ mod preview_impl {
             let path = path.to_string();
             let generation = self.generation.wrapping_add(1);
             self.generation = generation;
-            // The selection moved: speculation for the old neighbourhood is no
-            // longer worth a thread. The shell's `preload()` for the new one
-            // bumps the epoch again and queues under that.
-            self.preload_epoch
-                .fetch_add(1, AtomicOrdering::AcqRel);
-            self.doc_epoch
-                .fetch_add(1, AtomicOrdering::AcqRel);
+            // The selection moved: cancel stale open, speculation, and doc conversions.
+            let cancel = self.open_scope.reset();
+            self.preload_scope.reset();
+            self.doc_scope.reset();
 
             // The previous snapshot stays on screen until the new one is ready.
             // Clearing it here collapsed the pane to a placeholder for every
@@ -613,17 +609,27 @@ mod preview_impl {
 
             let dark = self.dark;
             let thread = self.get_thread_handle();
-            runtime::spawn(async move {
-                let result = load_snapshot(&path, dark).await;
-                thread.invoke_mut(move |preview| preview.apply(generation, path, result));
-            });
+            runtime::spawn_in_lane(
+                dae_core::scheduler::TaskLane::Preview,
+                dae_core::scheduler::Priority::High,
+                cancel.clone(),
+                async move {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let result = load_snapshot(&path, dark).await;
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    thread.invoke_mut(move |preview| preview.apply(generation, path, result));
+                },
+            );
         }
 
         #[qslot]
 
         fn preload(&mut self, paths: Vec<String>) {
-            let epoch = Arc::clone(&self.preload_epoch);
-            let generation = epoch.fetch_add(1, AtomicOrdering::AcqRel) + 1;
+            let cancel = self.preload_scope.reset();
             let dark = self.dark;
             for path in paths.into_iter().take(PRELOAD_NEIGHBORS) {
                 // A remote read's latency is unpredictable, and one stuck SFTP
@@ -632,24 +638,28 @@ mod preview_impl {
                 if !vfs::is_local_path(&path) {
                     continue;
                 }
-                let epoch = Arc::clone(&epoch);
-                runtime::spawn_preload(async move {
-                    if epoch.load(AtomicOrdering::Acquire) != generation {
-                        return;
-                    }
-                    let Ok(properties) = service::get_file_properties(path.clone()).await else {
-                        return;
-                    };
-                    // The stat is the cheap half; the content reads are what a
-                    // moved-on selection must not pay for. Also skip large
-                    // sequential/external archives during neighbor speculation.
-                    if epoch.load(AtomicOrdering::Acquire) != generation
-                        || should_skip_preload(&properties)
-                    {
-                        return;
-                    }
-                    snapshot_cached(properties, &path, dark).await;
-                });
+                let task_cancel = cancel.child();
+                runtime::spawn_in_lane(
+                    dae_core::scheduler::TaskLane::PreviewPreload,
+                    dae_core::scheduler::Priority::Low,
+                    task_cancel.clone(),
+                    async move {
+                        if task_cancel.is_cancelled() {
+                            return;
+                        }
+                        let Ok(properties) = service::get_file_properties(path.clone()).await
+                        else {
+                            return;
+                        };
+                        // The stat is the cheap half; the content reads are what a
+                        // moved-on selection must not pay for. Also skip large
+                        // sequential/external archives during neighbor speculation.
+                        if task_cancel.is_cancelled() || should_skip_preload(&properties) {
+                            return;
+                        }
+                        snapshot_cached(properties, &path, dark).await;
+                    },
+                );
             }
         }
 
@@ -658,10 +668,9 @@ mod preview_impl {
         fn clear(&mut self) {
             let generation = self.generation.wrapping_add(1);
             self.generation = generation;
-            self.preload_epoch
-                .fetch_add(1, AtomicOrdering::AcqRel);
-            self.doc_epoch
-                .fetch_add(1, AtomicOrdering::AcqRel);
+            self.open_scope.cancel();
+            self.preload_scope.cancel();
+            self.doc_scope.cancel();
 
             self.set_path(String::new());
             self.set_name(String::new());
@@ -1049,31 +1058,39 @@ mod preview_impl {
             kind: document::DocumentKind,
             revision: String,
         ) {
-            let epoch = Arc::clone(&self.doc_epoch);
-            let expected_epoch = epoch.load(AtomicOrdering::Acquire);
+            let cancel = self.doc_scope.reset();
             let thread = self.get_thread_handle();
-            runtime::spawn(async move {
-                let converted = tokio::task::spawn_blocking(move || {
-                    let pdf = document::convert_office_to_pdf(
-                        &source_path,
-                        kind,
-                        || epoch.load(AtomicOrdering::Acquire) != expected_epoch,
-                    )?;
-                    let pdf_str = pdf.to_string_lossy().into_owned();
-                    let info = document::inspect_pdf(&pdf_str, kind)?;
-                    let sizes_json = serde_json::to_string(&info.page_sizes)
-                        .unwrap_or_else(|_| "[]".to_owned());
-                    cache_update_document(&source_path, &revision, &info, &sizes_json);
-                    Ok::<_, document::DocumentError>((info, sizes_json, revision))
-                })
-                .await
-                .unwrap_or_else(|err| {
-                    Err(document::DocumentError::Failed(err.to_string()))
-                });
-                thread.invoke_mut(move |preview| {
-                    preview.apply_document(generation, converted)
-                });
-            });
+            runtime::spawn_in_lane(
+                dae_core::scheduler::TaskLane::Preview,
+                dae_core::scheduler::Priority::Normal,
+                cancel.clone(),
+                async move {
+                    let cancel_cb = cancel.clone();
+                    let converted = tokio::task::spawn_blocking(move || {
+                        let pdf = document::convert_office_to_pdf(
+                            &source_path,
+                            kind,
+                            || cancel_cb.is_cancelled(),
+                        )?;
+                        let pdf_str = pdf.to_string_lossy().into_owned();
+                        let info = document::inspect_pdf(&pdf_str, kind)?;
+                        let sizes_json = serde_json::to_string(&info.page_sizes)
+                            .unwrap_or_else(|_| "[]".to_owned());
+                        cache_update_document(&source_path, &revision, &info, &sizes_json);
+                        Ok::<_, document::DocumentError>((info, sizes_json, revision))
+                    })
+                    .await
+                    .unwrap_or_else(|err| {
+                        Err(document::DocumentError::Failed(err.to_string()))
+                    });
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    thread.invoke_mut(move |preview| {
+                        preview.apply_document(generation, converted)
+                    });
+                },
+            );
         }
 
         fn apply_document(

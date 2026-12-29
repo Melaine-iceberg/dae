@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use dae_core::error::FileSystemError;
 use dae_core::fs::actions;
@@ -838,64 +836,81 @@ impl Workspace {
 
         // A second pass replaces the first: the user asked again, and two
         // walks of the same tree would report the same numbers twice.
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(previous) = self.size_scan.replace(cancel.clone()) {
-            previous.store(true, Ordering::Relaxed);
-        }
+        let cancel = self.size_scope.reset();
+        self.size_scan_generation = self.size_scan_generation.wrapping_add(1);
+        let generation = self.size_scan_generation;
+        self.size_scanning = true;
 
         self.begin_operation("Calculating sizes…");
         let thread = self.get_thread_handle();
-        runtime::spawn(async move {
-            let measured = tokio::task::spawn_blocking(move || {
-                let mut measured: Vec<(String, directory_size::DirectorySize)> =
-                    Vec::with_capacity(directories.len());
-                for path in directories {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
+        runtime::spawn_in_lane(
+            dae_core::scheduler::TaskLane::DirectorySize,
+            dae_core::scheduler::Priority::Low,
+            cancel.clone(),
+            async move {
+                let worker_cancel = cancel.clone();
+                let measured = tokio::task::spawn_blocking(move || {
+                    let mut measured: Vec<(String, directory_size::DirectorySize)> =
+                        Vec::with_capacity(directories.len());
+                    for path in directories {
+                        if worker_cancel.is_cancelled() {
+                            break;
+                        }
+                        let total = directory_size::measure_directory_cancellable(
+                            Path::new(&path),
+                            &worker_cancel,
+                        );
+                        measured.push((path, total));
                     }
-                    let total =
-                        directory_size::measure_directory(Path::new(&path), &cancel);
-                    measured.push((path, total));
-                }
-                measured
-            })
-            .await
-            .unwrap_or_default();
+                    measured
+                })
+                .await
+                .unwrap_or_default();
 
-            let mut payload = String::from("[");
-            for (index, (path, total)) in measured.iter().enumerate() {
-                if index > 0 {
-                    payload.push(',');
+                if cancel.is_cancelled() {
+                    return;
                 }
-                let escaped = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_owned());
-                let allocated = total
-                    .allocated_bytes
-                    .map_or_else(|| "null".to_owned(), |bytes| bytes.to_string());
-                payload.push_str(&format!(
-                    "{{\"path\":{escaped},\"size\":{},\"allocated\":{allocated}}}",
-                    total.logical_bytes
-                ));
-            }
-            payload.push(']');
 
-            thread.invoke_mut(move |workspace| {
-                workspace.finish_size_scan(payload);
-            });
-        });
+                let mut payload = String::from("[");
+                for (index, (path, total)) in measured.iter().enumerate() {
+                    if index > 0 {
+                        payload.push(',');
+                    }
+                    let escaped =
+                        serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_owned());
+                    let allocated = total
+                        .allocated_bytes
+                        .map_or_else(|| "null".to_owned(), |bytes| bytes.to_string());
+                    payload.push_str(&format!(
+                        "{{\"path\":{escaped},\"size\":{},\"allocated\":{allocated}}}",
+                        total.logical_bytes
+                    ));
+                }
+                payload.push(']');
+
+                thread.invoke_mut(move |workspace| {
+                    workspace.finish_size_scan(generation, payload);
+                });
+            },
+        );
     }
 
 
     pub(super) fn cancel_measure_folders_impl(&mut self) {
-        let cancelled = self.size_scan.take();
-        if let Some(cancel) = cancelled {
-            cancel.store(true, Ordering::Relaxed);
+        if self.size_scanning {
+            self.size_scanning = false;
+            self.size_scan_generation = self.size_scan_generation.wrapping_add(1);
+            self.size_scope.cancel();
             self.settle_operation();
             self.set_status("Size calculation cancelled".to_owned());
         }
     }
 
-    pub(super) fn finish_size_scan(&mut self, payload: String) {
-        self.size_scan = None;
+    pub(super) fn finish_size_scan(&mut self, generation: u64, payload: String) {
+        if !self.size_scanning || self.size_scan_generation != generation {
+            return;
+        }
+        self.size_scanning = false;
         let sizes = payload.to_owned();
         self.emit_folder_sizes_measured(sizes);
         self.settle_operation();

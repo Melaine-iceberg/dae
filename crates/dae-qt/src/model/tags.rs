@@ -50,6 +50,8 @@ impl DirectoryListModel {
                 rust.tags_cache.remove(path);
             }
         }
+        let nav_token = self.nav_scope.token();
+        self.tag_scope.reset_under(&nav_token);
         // A tag edit can change a sort or grouping that reads the tags, so a
         // refresh also re-runs the order once the new ids are in.
         self.start_tag_load(paths, false, None);
@@ -61,15 +63,31 @@ impl DirectoryListModel {
     pub(super) fn start_tag_load(&mut self, paths: Vec<String>, full: bool, rows: Option<Vec<usize>>) {
         let generation = self.generation;
         let epoch = self.tag_generation;
+        let cancel = self.tag_scope.child_token();
+        let priority = if full {
+            dae_core::scheduler::Priority::Low
+        } else {
+            dae_core::scheduler::Priority::Normal
+        };
         let thread = self.get_thread_handle();
-        crate::runtime::spawn(async move {
-            let read = tokio::task::spawn_blocking(move || dae_core::fs::tags::tags_for(&paths));
-            if let Ok(entries) = read.await {
-                let _ = thread.invoke_mut(move |model| {
-                    model.adopt_tags(generation, epoch, full, rows, entries)
+        crate::runtime::spawn_in_lane(
+            dae_core::scheduler::TaskLane::Tags,
+            priority,
+            cancel.clone(),
+            async move {
+                let worker_cancel = cancel.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    dae_core::fs::tags::tags_for_cancellable(&paths, &worker_cancel)
                 });
-            }
-        });
+                if let Ok(Some(entries)) = read.await
+                    && !cancel.is_cancelled()
+                {
+                    let _ = thread.invoke_mut(move |model| {
+                        model.adopt_tags(generation, epoch, full, rows, entries)
+                    });
+                }
+            },
+        );
     }
 
     pub(super) fn start_full_tag_load(&mut self) {

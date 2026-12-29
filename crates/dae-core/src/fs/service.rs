@@ -1,3 +1,4 @@
+use super::directory_cache;
 use super::error::FileSystemError;
 use super::listing;
 use super::local;
@@ -146,9 +147,15 @@ pub async fn rename_entry(
             .map_err(|error| {
                 super::occupancy::annotate_lock_error(std::slice::from_ref(&path), error)
             })?;
+        if !vfs::is_local_path(&path) {
+            directory_cache::global().invalidate_parent(&path);
+        }
         if let Some(to) = undo::renamed_path(&path, &new_name)
             && to != path
         {
+            if !vfs::is_local_path(&to) {
+                directory_cache::global().invalidate_parent(&to);
+            }
             // Tags live in a path-keyed index; move the entry with the file
             // before recording the undo step, so an index-only tag (a network
             // or exFAT path) is not left behind under the old name.
@@ -241,6 +248,14 @@ pub async fn rename_entries_batch(
             .collect();
 
         if !applied.is_empty() {
+            for pair in &applied {
+                if !vfs::is_local_path(&pair.source) {
+                    directory_cache::global().invalidate_parent(&pair.source);
+                }
+                if !vfs::is_local_path(&pair.destination) {
+                    directory_cache::global().invalidate_parent(&pair.destination);
+                }
+            }
             undo::state().record(host.as_ref(), Operation::RenameBatch { pairs: applied });
         }
         progress.finish();
@@ -260,6 +275,9 @@ pub async fn create_entry(
 ) -> Result<String, FileSystemError> {
     tokio::task::spawn_blocking(move || {
         let created = vfs::resolve(&directory)?.create_entry(&directory, &name, kind)?;
+        if !vfs::is_local_path(&directory) {
+            directory_cache::global().invalidate(&directory);
+        }
         undo::state().record(
             host.as_ref(),
             Operation::Create {
@@ -369,6 +387,9 @@ pub async fn copy_entries(
             .into_iter()
             .map(|pair| (pair.source, pair.destination))
             .unzip();
+        if !vfs::is_local_path(&destination) && !created.is_empty() {
+            directory_cache::global().invalidate(&destination);
+        }
         undo::state().record(
             host.as_ref(),
             Operation::Copy {
@@ -544,6 +565,18 @@ pub async fn move_entries(
             .collect();
         let (result, journal) = execute_move(items, &destination, &progress);
 
+        for pair in &journal {
+            if !vfs::is_local_path(&pair.source) {
+                directory_cache::global().invalidate_parent(&pair.source);
+            }
+            if !vfs::is_local_path(&pair.destination) {
+                directory_cache::global().invalidate_parent(&pair.destination);
+            }
+        }
+        if !vfs::is_local_path(&destination) && !journal.is_empty() {
+            directory_cache::global().invalidate(&destination);
+        }
+
         // The journal records every entry that actually moved, so a partially
         // failed move still gets an undo record for its successes.
         undo::state().record(host.as_ref(), Operation::Move { transfers: journal });
@@ -669,7 +702,13 @@ pub async fn delete_entries(
                 .collect::<Vec<_>>();
             local::delete_entries_with_progress(paths, &progress)
         } else {
-            transfer::delete_entries(targets, &progress)
+            let outcome = transfer::delete_entries(targets, &progress);
+            for path in &probe {
+                if !vfs::is_local_path(path) {
+                    directory_cache::global().invalidate_parent(path);
+                }
+            }
+            outcome
         };
 
         // A permanent delete fails for the same reason a move to the trash
@@ -1044,6 +1083,11 @@ pub async fn duplicate_entries(
         let created = transfer::duplicate_sources(sources, &progress)
             .map_err(|error| super::occupancy::annotate_lock_error(&probe, error))?;
 
+        for path in &created {
+            if !vfs::is_local_path(path) {
+                directory_cache::global().invalidate_parent(path);
+            }
+        }
         undo::state().record(
             host.as_ref(),
             Operation::Duplicate {
@@ -1164,7 +1208,13 @@ pub async fn update_file_properties(
     path: String,
     changes: PropertyChanges,
 ) -> Result<(), FileSystemError> {
-    tokio::task::spawn_blocking(move || vfs::resolve(&path)?.update_properties(&path, &changes))
+    tokio::task::spawn_blocking(move || {
+        vfs::resolve(&path)?.update_properties(&path, &changes)?;
+        if !vfs::is_local_path(&path) {
+            directory_cache::global().invalidate_parent(&path);
+        }
+        Ok(())
+    })
         .await
         .map_err(|error| FileSystemError::Internal(error.to_string()))?
 }

@@ -1095,6 +1095,10 @@ pub fn invalidate_cache(target: &Path) {
             .entries
             .retain(|k, _| k != target && password_key(k) != target_key);
     }
+    super::directory_cache::global().invalidate_prefix(&format!(
+        "archive:{}!",
+        crate::types::path_to_string(target)
+    ));
     super::vfs::worker::notify_archive_mutated(target);
 }
 

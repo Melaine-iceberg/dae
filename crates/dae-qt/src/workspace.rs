@@ -12,7 +12,6 @@
 //! large copy instead of blocking on an `invoke`.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use qtbridge::{QmlElement, qobject};
 #[cfg(not(target_os = "linux"))]
@@ -232,8 +231,12 @@ mod workspace_impl {
         /// this shell only submits requests and renders its events. Created on
         /// first use, when a Qt thread exists to route the events back through.
         pub(super) transfer_scheduler: Option<Arc<JobScheduler>>,
-        /// Cancellation flag of the running "calculate size" pass, if any.
-        pub(super) size_scan: Option<Arc<AtomicBool>>,
+        /// Cancellation scope for the running "calculate size" pass.
+        pub(super) size_scope: dae_core::scheduler::TaskScope,
+        /// Monotonic generation guarding `finish_size_scan` against stale or cancelled passes.
+        pub(super) size_scan_generation: u64,
+        /// True while a folder size calculation started by `measure_folders` is active.
+        pub(super) size_scanning: bool,
         /// Status-center history, oldest first.
         pub(super) operations: Vec<OperationRecord>,
         pub(super) drive_capabilities: String,
@@ -348,7 +351,9 @@ mod workspace_impl {
                 operation_count,
                 operations_revision,
                 failure_count: 0,
-                size_scan: None,
+                size_scope: dae_core::scheduler::TaskScope::default(),
+                size_scan_generation: 0,
+                size_scanning: false,
                 operations,
                 operation_starts: Vec::new(),
                 retry_hint: None,

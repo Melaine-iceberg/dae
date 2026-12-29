@@ -54,33 +54,11 @@ constexpr int kCacheEntries = 256;
 constexpr qsizetype kPreviewCacheMaxBytes = 96 * 1024 * 1024;
 // Byte budget for rasterised PDF/document pages.
 constexpr qsizetype kDocumentCacheMaxBytes = 128 * 1024 * 1024;
-constexpr int kDocumentRenderThreads = 4;
-// Desktop-rendered thumbnails. On Windows (Media Foundation video frames,
-// shell handlers) 2 workers stay: Media Foundation's H.264 decoder already
-// uses several threads internally, and 8 concurrent 4K decodes were twice as
-// slow as one at a time. Linux and macOS both run an external process per
-// request — a freedesktop `.thumbnailer` (ffmpegthumbnailer, glycin) or
-// `qlmanage -t` — so the pool scales like process fan-out, not like an
-// in-process codec. On Linux over a 16-video + 16-QOI corpus at 256 px, two
-// release runs gave 2 workers 705-729 ms, 4 361-389 ms and 8 216-230 ms
-// (3.2-3.3x), with 10 flat against 8 (215-229 ms) while oversubscribing the
-// 16 hardware threads. macOS uses the measured process-per-request value
-// below; `reports_system_thumbnail_pool_scaling` can be run on a Mac to
-// re-check it against its qlmanage corpus.
-#if defined(Q_OS_WIN)
-constexpr int kSystemThumbnailThreads = 2;
-#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_DARWIN)
-constexpr int kSystemThumbnailThreads = 8;
-#else
-constexpr int kSystemThumbnailThreads = 2;
-#endif
-// In-process image decodes (WIC PNG, EXIF JPEG, Qt readers) are single-digit
-// milliseconds and do not fan out internally. They get their own pool so a
-// grid of photos never queues behind a video decode. On the 1,200-image
-// corpus (docs/decisions/backend-performance-opportunities.md §10) the visible
-// screen's cache entries were ready in 122/61/41/41 ms at 2/4/6/8 workers, so
-// 6 captures the win without the 8-worker oversubscription.
-constexpr int kImageThumbnailThreads = 6;
+// Matches `dae_core::scheduler::TaskLane` discriminants; pool thread counts
+// are queried from `dae_qt_scheduler_lane_limit`.
+constexpr uint8_t kLaneThumbnailImage = 0;
+constexpr uint8_t kLaneThumbnailSystem = 1;
+constexpr uint8_t kLaneDocument = 2;
 // Bump when the pixels a decoder produces for the same file and target box
 // change, so older cache entries are not served.
 constexpr const char* kThumbnailCacheVersion = "image-v1";
@@ -620,8 +598,10 @@ struct ThumbnailStore {
     {
         cache.setMaxCost(kCacheEntries);
         previewCache.setMaxCost(int(kPreviewCacheMaxBytes / 1024));
-        systemPool.setMaxThreadCount(kSystemThumbnailThreads);
-        imagePool.setMaxThreadCount(kImageThumbnailThreads);
+        systemPool.setMaxThreadCount(
+            qMax(1, dae_qt_scheduler_lane_limit(kLaneThumbnailSystem)));
+        imagePool.setMaxThreadCount(
+            qMax(1, dae_qt_scheduler_lane_limit(kLaneThumbnailImage)));
     }
 };
 
@@ -837,10 +817,14 @@ class ThumbnailImageResponse final : public QQuickImageResponse
 {
 public:
     ThumbnailImageResponse(std::shared_ptr<ThumbnailStore> store, QString id,
-                           QSize requestedSize)
+                           QSize requestedSize, uint64_t submitEpoch,
+                           bool fullPreview, uint8_t lane)
         : m_store(std::move(store))
         , m_id(std::move(id))
         , m_requestedSize(requestedSize)
+        , m_submitEpoch(submitEpoch)
+        , m_fullPreview(fullPreview)
+        , m_lane(lane)
     {
     }
 
@@ -863,8 +847,18 @@ public:
 
     void run()
     {
-        if (!m_cancelled.load(std::memory_order_relaxed))
-            m_image = renderThumbnail(m_store, m_id, m_requestedSize);
+        if (m_cancelled.load(std::memory_order_relaxed)
+            || (!m_fullPreview
+                && dae_qt_is_thumbnail_cancelled(
+                    decodedPath(m_id).toStdString(), m_submitEpoch))) {
+            dae_qt_scheduler_record_cancelled(m_lane);
+            emit finished();
+            return;
+        }
+        dae_qt_scheduler_record_start(m_lane);
+        m_image = renderThumbnail(m_store, m_id, m_requestedSize);
+        dae_qt_scheduler_record_finish(
+            m_lane, m_cancelled.load(std::memory_order_relaxed));
         emit finished();
     }
 
@@ -872,6 +866,9 @@ private:
     std::shared_ptr<ThumbnailStore> m_store;
     QString m_id;
     QSize m_requestedSize;
+    uint64_t m_submitEpoch = 0;
+    bool m_fullPreview = false;
+    uint8_t m_lane = kLaneThumbnailSystem;
     QImage m_image;
     std::atomic<bool> m_cancelled{ false };
 };
@@ -889,14 +886,20 @@ ThumbnailImageProvider::~ThumbnailImageProvider() = default;
 QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(
     const QString& id, const QSize& requestedSize)
 {
-    auto* response = new ThumbnailImageResponse(m_store, id, requestedSize);
-    QThreadPool& pool = imageDecodeCandidate(decodedPath(id))
-        ? m_store->imagePool
-        : m_store->systemPool;
-    pool.start([response]() {
-        dae_qt_begin_background_work();
-        response->run();
-    });
+    const bool isImage = imageDecodeCandidate(decodedPath(id));
+    const bool fullPreview = isFullPreviewRequest(id);
+    const uint64_t submitEpoch = dae_qt_thumbnail_epoch();
+    const uint8_t lane = isImage ? kLaneThumbnailImage : kLaneThumbnailSystem;
+    auto* response = new ThumbnailImageResponse(
+        m_store, id, requestedSize, submitEpoch, fullPreview, lane);
+    QThreadPool& pool = isImage ? m_store->imagePool : m_store->systemPool;
+    const int priority = fullPreview ? 10 : 0;
+    pool.start(
+        [response]() {
+            dae_qt_begin_background_work();
+            response->run();
+        },
+        priority);
     return response;
 }
 
@@ -1309,7 +1312,8 @@ struct DocumentStore {
     DocumentStore()
     {
         cache.setMaxCost(int(kDocumentCacheMaxBytes / 1024));
-        pool.setMaxThreadCount(kDocumentRenderThreads);
+        pool.setMaxThreadCount(
+            qMax(1, dae_qt_scheduler_lane_limit(kLaneDocument)));
     }
 };
 
@@ -1346,9 +1350,11 @@ public:
     void run()
     {
         if (m_cancelled.load(std::memory_order_relaxed)) {
+            dae_qt_scheduler_record_cancelled(kLaneDocument);
             emit finished();
             return;
         }
+        dae_qt_scheduler_record_start(kLaneDocument);
         const QString path = decodedPath(m_id);
         const int queryIndex = m_id.indexOf(QLatin1Char('?'));
         const QUrlQuery query(queryIndex >= 0 ? m_id.mid(queryIndex + 1) : QString());
@@ -1368,6 +1374,7 @@ public:
             QMutexLocker locker(&m_store->mutex);
             if (const QImage* cached = m_store->cache.object(key)) {
                 m_image = *cached;
+                dae_qt_scheduler_record_finish(kLaneDocument, false);
                 emit finished();
                 return;
             }
@@ -1390,6 +1397,8 @@ public:
                 m_store->cache.insert(key, new QImage(image), imageCacheCostKiB(image));
             }
         }
+        dae_qt_scheduler_record_finish(
+            kLaneDocument, m_cancelled.load(std::memory_order_relaxed));
         emit finished();
     }
 

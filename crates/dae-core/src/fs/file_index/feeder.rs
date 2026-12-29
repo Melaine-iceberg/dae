@@ -90,6 +90,13 @@ pub fn start(store: Store, root: String) -> JoinHandle<()> {
 /// `standard_filters(false)`, no symlink following, only [`ALWAYS_IGNORED`] —
 /// while keeping the arm-before-read order.
 fn crawl(store: &Store, root: &str, armer: Option<&Mutex<WatchBackend>>) -> Option<notify::Error> {
+    // Serialize background index crawls through the scheduler; the permit drops
+    // before `watch_loop` enters its steady-state notify listener.
+    let _crawl_permit = crate::scheduler::global().acquire_blocking(
+        crate::scheduler::TaskLane::FileIndex,
+        crate::scheduler::Priority::Background,
+        &crate::fs::vfs::CancellationToken::new(),
+    );
     let root_path = match dunce::canonicalize(root) {
         Ok(path) => path,
         Err(error) => {

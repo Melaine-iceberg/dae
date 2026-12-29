@@ -37,10 +37,23 @@ impl DirectoryListModel {
         // user never sees an empty list. Navigating elsewhere still clears at
         // once, or the old rows would appear under the new path.
         let refreshing = !self.path.is_empty() && self.path.to_string() == requested;
+        let previous_path = self.path.clone();
+        let previous_flattened = self.flattened;
         if !refreshing {
             // A view can only remember where it was scrolled before the reset
             // below; afterwards the rows — and the position with them — are gone.
             self.emit_about_to_reload();
+            let nav_token = self.nav_scope.reset();
+            self.tag_scope.reset_under(&nav_token);
+            if !previous_path.is_empty() {
+                watch::unwatch_directory(self.watcher_id.clone());
+                if dae_core::fs::directory_cache::global().active_watcher_count(&previous_path)
+                    == 0
+                {
+                    dae_core::scheduler::global()
+                        .cancel_directory_thumbnails(&previous_path, previous_flattened);
+                }
+            }
         }
 
         let generation = self.generation.wrapping_add(1);
@@ -188,18 +201,24 @@ impl DirectoryListModel {
         let watcher_id = self.watcher_id.clone();
         let show_hidden = self.filter.show_hidden;
         self.filter_cache_hidden = !flattened || show_hidden;
+        let cache_policy = if refreshing {
+            listing::ListingCachePolicy::BypassAndRefresh
+        } else {
+            listing::ListingCachePolicy::ReuseIfFresh
+        };
 
         std::thread::spawn(move || {
             if remote {
                 match vfs::resolve(&requested_path) {
                     Ok(backend) => {
-                        match listing::open_backend_streamed_listing(
+                        match listing::open_backend_streamed_listing_with_policy(
                             watch_host,
                             backend,
                             requested_path.clone(),
                             stream_id,
                             Some(watcher_id),
                             worker.clone(),
+                            cache_policy,
                         ) {
                             Ok(view) => {
                                 let done = view.stream_id.is_none();
@@ -236,21 +255,15 @@ impl DirectoryListModel {
                     show_hidden,
                     worker.clone(),
                 )
-            } else if lazy_metadata {
-                listing::open_streamed_listing_lazy(
-                    watch_host,
-                    PathBuf::from(&requested_path),
-                    stream_id,
-                    Some(watcher_id),
-                    worker.clone(),
-                )
             } else {
-                listing::open_streamed_listing(
+                listing::open_streamed_listing_with_policy(
                     watch_host,
                     PathBuf::from(&requested_path),
                     stream_id,
                     Some(watcher_id),
                     worker.clone(),
+                    lazy_metadata,
+                    cache_policy,
                 )
             };
             match listing_result {
@@ -292,6 +305,8 @@ impl DirectoryListModel {
         if let Some(stream_id) = self.stream_id.take() {
             listing::cancel_directory_listing(stream_id);
         }
+        let nav_token = self.nav_scope.reset();
+        self.tag_scope.reset_under(&nav_token);
         let generation = self.generation.wrapping_add(1);
         self.begin_reset_model();
         {
@@ -882,7 +897,17 @@ impl DirectoryListModel {
     }
 
     pub(super) fn dispose_impl(&mut self) {
+        self.nav_scope.cancel();
+        self.tag_scope.cancel();
+        let previous_path = self.path.clone();
+        let previous_flattened = self.flattened;
         watch::unwatch_directory(self.watcher_id.clone());
+        if !previous_path.is_empty()
+            && dae_core::fs::directory_cache::global().active_watcher_count(&previous_path) == 0
+        {
+            dae_core::scheduler::global()
+                .cancel_directory_thumbnails(&previous_path, previous_flattened);
+        }
         self.closed = true;
         self.reload_pending = false;
         self.refresh = None;
@@ -994,19 +1019,36 @@ impl DirectoryListModel {
             return;
         }
         let generation = self.generation;
+        let cancel = self.nav_scope.child_token();
         let thread = self.get_thread_handle();
-        let _ = std::thread::Builder::new()
-            .name("dae-link-check".into())
-            .spawn(move || {
-                let results: Vec<(String, bool)> = candidates
-                    .into_iter()
-                    .map(|path| {
+        crate::runtime::spawn_in_lane(
+            dae_core::scheduler::TaskLane::LinkCheck,
+            dae_core::scheduler::Priority::Low,
+            cancel.clone(),
+            async move {
+                let worker_cancel = cancel.clone();
+                let Ok(results) = tokio::task::spawn_blocking(move || {
+                    let mut out = Vec::with_capacity(candidates.len());
+                    for path in candidates {
+                        if worker_cancel.is_cancelled() {
+                            return None;
+                        }
                         let broken = std::fs::metadata(&path).is_err();
-                        (path, broken)
-                    })
-                    .collect();
-                thread.invoke_mut(move |model| model.apply_link_results(generation, results));
-            });
+                        out.push((path, broken));
+                    }
+                    Some(out)
+                })
+                .await
+                else {
+                    return;
+                };
+                if let Some(results) = results
+                    && !cancel.is_cancelled()
+                {
+                    thread.invoke_mut(move |model| model.apply_link_results(generation, results));
+                }
+            },
+        );
     }
 
     /// Publishes the background link verdicts. A batch that navigated away

@@ -210,6 +210,25 @@ pub mod ffi {
         /// Renders one 0-based page of a local PDF as PNG bytes scaled to
         /// `target_width` device pixels. Empty on failure.
         fn dae_qt_render_document_page(path: &str, page_index: u32, target_width: u32) -> Vec<u8>;
+
+        /// Returns the configured concurrency quota for a `TaskLane` id.
+        fn dae_qt_scheduler_lane_limit(lane: u8) -> i32;
+
+        /// Returns the current directory thumbnail cancellation epoch.
+        fn dae_qt_thumbnail_epoch() -> u64;
+
+        /// Returns true when a thumbnail queued at `submit_epoch` belongs to a
+        /// directory that has since been navigated away from.
+        fn dae_qt_is_thumbnail_cancelled(path: &str, submit_epoch: u64) -> bool;
+
+        /// Records start of a task running inside a C++ `QThreadPool`.
+        fn dae_qt_scheduler_record_start(lane: u8);
+
+        /// Records cancellation of an external-pool task skipped before starting.
+        fn dae_qt_scheduler_record_cancelled(lane: u8);
+
+        /// Records completion or mid-flight cancellation of a task inside a C++ `QThreadPool`.
+        fn dae_qt_scheduler_record_finish(lane: u8, cancelled: bool);
     }
 }
 
@@ -490,6 +509,38 @@ fn dae_qt_render_system_thumbnail(
             premultiplied: bitmap.is_some_and(|bitmap| bitmap.premultiplied),
             bgra,
         },
+    }
+}
+
+fn dae_qt_scheduler_lane_limit(lane: u8) -> i32 {
+    dae_core::scheduler::TaskLane::from_u8(lane)
+        .map(|lane| dae_core::scheduler::global().lane_limit(lane).max(1) as i32)
+        .unwrap_or(1)
+}
+
+fn dae_qt_thumbnail_epoch() -> u64 {
+    dae_core::scheduler::global().thumbnail_epoch()
+}
+
+fn dae_qt_is_thumbnail_cancelled(path: &str, submit_epoch: u64) -> bool {
+    dae_core::scheduler::global().is_thumbnail_cancelled(path, submit_epoch)
+}
+
+fn dae_qt_scheduler_record_start(lane: u8) {
+    if let Some(lane) = dae_core::scheduler::TaskLane::from_u8(lane) {
+        dae_core::scheduler::global().record_external_start(lane);
+    }
+}
+
+fn dae_qt_scheduler_record_cancelled(lane: u8) {
+    if let Some(lane) = dae_core::scheduler::TaskLane::from_u8(lane) {
+        dae_core::scheduler::global().record_external_cancelled(lane);
+    }
+}
+
+fn dae_qt_scheduler_record_finish(lane: u8, cancelled: bool) {
+    if let Some(lane) = dae_core::scheduler::TaskLane::from_u8(lane) {
+        dae_core::scheduler::global().record_external_finish(lane, cancelled);
     }
 }
 

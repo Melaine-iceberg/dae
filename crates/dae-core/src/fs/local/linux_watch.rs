@@ -34,22 +34,29 @@ pub struct LocalWatchSubscription {
 impl Drop for LocalWatchSubscription {
     fn drop(&mut self) {
         let mut broker = self.broker.lock().expect("directory broker lock poisoned");
-        let mut state = self.state.lock().expect("directory broker state poisoned");
-        let remove_directory = match state.directories.get_mut(&self.path) {
-            Some(directory) => {
-                directory.subscribers.remove(&self.id);
-                directory.subscribers.is_empty()
+        let remove_directory = {
+            let mut state = self.state.lock().expect("directory broker state poisoned");
+            let empty = match state.directories.get_mut(&self.path) {
+                Some(directory) => {
+                    directory.subscribers.remove(&self.id);
+                    directory.subscribers.is_empty()
+                }
+                None => false,
+            };
+            if empty {
+                state.directories.remove(&self.path);
             }
-            None => false,
+            empty
         };
-        if remove_directory {
-            state.directories.remove(&self.path);
-            if let Err(error) = broker.watcher.unwatch(&self.path) {
-                log::debug!(
-                    "Unable to release directory watch {}: {error}",
-                    path_to_string(&self.path)
-                );
-            }
+        // Release `self.state` before calling into `notify`, whose worker thread
+        // acquires `self.state` inside its event callback.
+        if remove_directory
+            && let Err(error) = broker.watcher.unwatch(&self.path)
+        {
+            log::debug!(
+                "Unable to release directory watch {}: {error}",
+                path_to_string(&self.path)
+            );
         }
     }
 }
@@ -117,26 +124,33 @@ impl DirectoryBroker {
         path: PathBuf,
         host: Arc<dyn Host>,
     ) -> Result<LocalWatchSubscription, FileSystemError> {
-        let mut state = self.state.lock().expect("directory broker state poisoned");
-        let id = state.next_id;
-        state.next_id = state.next_id.wrapping_add(1);
-        let is_new_directory = !state.directories.contains_key(&path);
-        state
-            .directories
-            .entry(path.clone())
-            .or_default()
-            .subscribers
-            .insert(id, host);
+        let (id, is_new_directory) = {
+            let mut state = self.state.lock().expect("directory broker state poisoned");
+            let id = state.next_id;
+            state.next_id = state.next_id.wrapping_add(1);
+            let is_new_directory = !state.directories.contains_key(&path);
+            state
+                .directories
+                .entry(path.clone())
+                .or_default()
+                .subscribers
+                .insert(id, host);
+            (id, is_new_directory)
+        };
 
-        if is_new_directory {
-            if let Err(error) = self.watcher.watch(&path, RecursiveMode::NonRecursive) {
-                let directory = state.directories.get_mut(&path).expect("just inserted");
+        // Release `self.state` before calling into `notify`, keeping `broker`
+        // locked so concurrent `subscribe`/`drop` remain serialized.
+        if is_new_directory
+            && let Err(error) = self.watcher.watch(&path, RecursiveMode::NonRecursive)
+        {
+            let mut state = self.state.lock().expect("directory broker state poisoned");
+            if let Some(directory) = state.directories.get_mut(&path) {
                 directory.subscribers.remove(&id);
                 if directory.subscribers.is_empty() {
                     state.directories.remove(&path);
                 }
-                return Err(FileSystemError::Io(error.to_string()));
             }
+            return Err(FileSystemError::Io(error.to_string()));
         }
         Ok(LocalWatchSubscription {
             broker,
@@ -302,6 +316,7 @@ fn flush_events(state: Arc<Mutex<BrokerState>>, wake: Arc<Condvar>) {
         drop(guard);
         for (path, names, subscribers) in deliveries {
             crate::fs::git::status_cache().note_change();
+            crate::fs::directory_cache::global().note_change(&path);
             for subscriber in subscribers {
                 subscriber.emit(UiEvent::DirectoryChanged {
                     path: path.clone(),

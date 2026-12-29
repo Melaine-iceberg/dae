@@ -66,6 +66,45 @@ pub struct RowMetadata {
 }
 
 impl ListingRow {
+    /// Builds a row from a [`DirectoryEntry`], eliding the full path when it
+    /// is simply `base + name` (matching the streamed local enumerator's shape).
+    pub fn from_entry_with_base(entry: &DirectoryEntry, base: &str) -> Self {
+        let path = if entry.path.strip_prefix(base) == Some(entry.name.as_str()) {
+            None
+        } else {
+            Some(entry.path.clone())
+        };
+        Self {
+            name: entry.name.clone(),
+            path,
+            kind: entry.kind,
+            modified_at: entry.modified_at,
+            created_at: entry.created_at,
+            created_fallback: entry.created_fallback,
+            size: entry.size,
+            hidden: entry.hidden,
+            read_only: entry.read_only,
+            executable: false,
+            broken_link: entry.broken_link,
+            attributes: entry.attributes,
+            metadata_loaded: true,
+            metadata_token: 0,
+        }
+    }
+
+    /// Patches lazy metadata onto a row previously emitted from `d_type`.
+    pub fn apply_metadata(&mut self, meta: RowMetadata) {
+        self.size = meta.size;
+        self.modified_at = meta.modified_at;
+        self.created_at = meta.created_at;
+        self.created_fallback = meta.created_fallback;
+        self.read_only = meta.read_only;
+        self.executable = meta.executable;
+        self.broken_link = meta.broken_link;
+        self.metadata_loaded = true;
+        self.metadata_token = 0;
+    }
+
     /// The entry this row spells against `base`. A row that carries its own path
     /// keeps it whatever the base says, which is what makes an empty base the
     /// neutral answer.

@@ -107,6 +107,15 @@ pub fn start_directory_size_calculation(
 
     std::thread::spawn(move || {
         crate::fs::local::thread_qos::begin_background_work();
+        let cancel_token = crate::fs::vfs::CancellationToken::from_flag(Arc::clone(&cancelled));
+        let Some(_permit) = crate::scheduler::global().acquire_blocking(
+            crate::scheduler::TaskLane::DirectorySize,
+            crate::scheduler::Priority::Low,
+            &cancel_token,
+        ) else {
+            state().forget(&done_operation_id);
+            return;
+        };
         for directory in directories {
             if cancelled.load(AtomicOrdering::Acquire) {
                 break;
@@ -122,6 +131,7 @@ pub fn start_directory_size_calculation(
 /// See `commands::cancel_directory_size_calculation` for the contract; this half is engine-free.
 pub fn cancel_directory_size_calculation(operation_id: String) {
     state().cancel(&operation_id);
+    crate::scheduler::global().notify_cancellation();
 }
 
 /// The process-wide registry of size scans. One app per process, so this is the
@@ -166,6 +176,22 @@ fn scan_directory(host: &dyn Host, operation_id: &str, directory: &Path, cancell
 /// the partial total it had reached.
 pub fn measure_directory(directory: &Path, cancelled: &AtomicBool) -> DirectorySize {
     walk_directory_size(directory, cancelled, &|_| {})
+}
+
+/// Variant of [`measure_directory`] driven by a [`CancellationToken`].
+pub fn measure_directory_cancellable(
+    directory: &Path,
+    cancel: &crate::fs::vfs::CancellationToken,
+) -> DirectorySize {
+    let flag = AtomicBool::new(false);
+    if cancel.is_cancelled() {
+        return DirectorySize::default();
+    }
+    walk_directory_size(directory, &flag, &|_| {
+        if cancel.is_cancelled() {
+            flag.store(true, AtomicOrdering::Release);
+        }
+    })
 }
 
 /// Walks `directory` and sums the bytes of every regular file, reporting the

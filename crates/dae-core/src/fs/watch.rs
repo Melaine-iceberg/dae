@@ -1,6 +1,7 @@
 //! Directory change observation across backends. The local backend uses OS
 //! file notifications; every other backend falls back to snapshot polling.
 
+use crate::fs::directory_cache::{self, WatchGuard};
 use crate::fs::local;
 use crate::fs::types::{DirectoryView, entry_kind_rank, path_to_string};
 use crate::fs::vfs::SharedBackend;
@@ -12,7 +13,7 @@ use notify::RecommendedWatcher;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -32,27 +33,313 @@ const POLL_INTERVAL: Duration = Duration::from_secs(4);
 const POLL_INTERVAL_MAX: Duration = Duration::from_secs(30);
 
 /// The active observation. Dropping a subscription releases the view (and the
-/// shared OS watch on its last use); a `Poll` handle owns a stop flag that its
-/// poller thread checks each tick.
+/// shared OS watch or shared poller on its last use); a raw `Poll` handle owns
+/// a stop flag that its poller thread checks each tick.
 pub enum WatchHandle {
     #[cfg(target_os = "linux")]
     Shared(LocalWatchSubscription),
     #[cfg(not(target_os = "linux"))]
+    SharedNotify(SharedNotifySubscription),
+    #[cfg(not(target_os = "linux"))]
     Notify(RecommendedWatcher),
+    SharedPoll(SharedPollSubscription),
     Poll(Arc<AtomicBool>),
 }
 
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         match self {
-            // Dropping a shared subscription releases this view; pollers need the signal.
+            // Dropping shared subscriptions releases this view; raw pollers need the signal.
             #[cfg(target_os = "linux")]
             WatchHandle::Shared(_) => {}
+            #[cfg(not(target_os = "linux"))]
+            WatchHandle::SharedNotify(_) => {}
             #[cfg(not(target_os = "linux"))]
             WatchHandle::Notify(watcher) => {
                 let _ = &*watcher;
             }
+            WatchHandle::SharedPoll(_) => {}
             WatchHandle::Poll(stop) => stop.store(true, AtomicOrdering::Relaxed),
+        }
+    }
+}
+
+/// Shared remote polling subscription; dropping the last subscriber stops the
+/// shared poller thread immediately via its condvar.
+pub struct SharedPollSubscription {
+    broker: Arc<Mutex<SharedPollBroker>>,
+    key: String,
+    id: u64,
+}
+
+impl Drop for SharedPollSubscription {
+    fn drop(&mut self) {
+        let stopped = {
+            let mut broker = self.broker.lock().unwrap_or_else(|e| e.into_inner());
+            let empty = if let Some(entry) = broker.directories.get(&self.key) {
+                let mut subs = entry.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                subs.remove(&self.id);
+                subs.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                broker.directories.remove(&self.key)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = stopped {
+            entry.stop();
+        }
+    }
+}
+
+struct PollDirectory {
+    subscribers: Arc<Mutex<HashMap<u64, Arc<dyn Host>>>>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl PollDirectory {
+    fn stop(&self) {
+        self.stop.store(true, AtomicOrdering::Release);
+        let (lock, cvar) = &*self.wake;
+        let mut notified = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *notified = true;
+        cvar.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct SharedPollBroker {
+    next_id: u64,
+    directories: HashMap<String, PollDirectory>,
+}
+
+impl SharedPollBroker {
+    fn global() -> &'static Arc<Mutex<Self>> {
+        static BROKER: OnceLock<Arc<Mutex<SharedPollBroker>>> = OnceLock::new();
+        BROKER.get_or_init(|| Arc::new(Mutex::new(SharedPollBroker::default())))
+    }
+
+    fn subscribe(
+        broker: &Arc<Mutex<Self>>,
+        path: String,
+        backend: SharedBackend,
+        host: Arc<dyn Host>,
+        base_interval: Duration,
+        max_interval: Duration,
+    ) -> SharedPollSubscription {
+        let key = directory_cache::DirectoryCache::normalize_dir_key(&path);
+        let (id, spawn_args) = {
+            let mut guard = broker.lock().unwrap_or_else(|e| e.into_inner());
+            let id = guard.next_id;
+            guard.next_id = guard.next_id.wrapping_add(1);
+            if let Some(entry) = guard.directories.get(&key) {
+                entry
+                    .subscribers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, host);
+                (id, None)
+            } else {
+                let subscribers = Arc::new(Mutex::new(HashMap::from([(id, host)])));
+                let stop = Arc::new(AtomicBool::new(false));
+                let wake = Arc::new((Mutex::new(false), Condvar::new()));
+                guard.directories.insert(
+                    key.clone(),
+                    PollDirectory {
+                        subscribers: Arc::clone(&subscribers),
+                        stop: Arc::clone(&stop),
+                        wake: Arc::clone(&wake),
+                    },
+                );
+                (id, Some((subscribers, stop, wake)))
+            }
+        };
+
+        if let Some((subscribers, stop, wake)) = spawn_args {
+            let poll_path = path;
+            let cache_key = key.clone();
+            thread::spawn(move || {
+                let mut snapshot = match backend.read_dir(&poll_path) {
+                    Ok(view) => fingerprint(&view),
+                    Err(_) => return,
+                };
+                let mut interval = base_interval;
+
+                loop {
+                    {
+                        let (lock, cvar) = &*wake;
+                        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if !*guard && !stop.load(AtomicOrdering::Acquire) {
+                            let _ = cvar.wait_timeout(guard, interval);
+                        }
+                    }
+
+                    if stop.load(AtomicOrdering::Acquire) {
+                        return;
+                    }
+
+                    match backend.read_dir(&poll_path) {
+                        Ok(view) => {
+                            let current = fingerprint(&view);
+                            let changed = current != snapshot;
+                            interval = next_poll_interval_with(
+                                interval,
+                                changed,
+                                base_interval,
+                                max_interval,
+                            );
+                            if !changed {
+                                continue;
+                            }
+
+                            snapshot = current;
+                            directory_cache::global().note_change(&cache_key);
+                            let targets: Vec<Arc<dyn Host>> = subscribers
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .values()
+                                .cloned()
+                                .collect();
+                            for target in targets {
+                                target.emit(UiEvent::DirectoryChanged {
+                                    path: view.path.clone(),
+                                    names: Vec::new(),
+                                });
+                            }
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            });
+        }
+
+        SharedPollSubscription {
+            broker: Arc::clone(broker),
+            key,
+            id,
+        }
+    }
+}
+
+/// Shared OS watcher subscription for non-Linux platforms (Windows/macOS).
+/// Multiple views watching the same canonical directory share one
+/// `RecommendedWatcher` and drop it immediately when the last view leaves.
+#[cfg(not(target_os = "linux"))]
+pub struct SharedNotifySubscription {
+    broker: Arc<Mutex<SharedNotifyBroker>>,
+    path: PathBuf,
+    id: u64,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Drop for SharedNotifySubscription {
+    fn drop(&mut self) {
+        let dropped_watcher = {
+            let mut broker = self.broker.lock().unwrap_or_else(|e| e.into_inner());
+            let empty = if let Some(entry) = broker.directories.get(&self.path) {
+                let mut subs = entry.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                subs.remove(&self.id);
+                subs.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                broker.directories.remove(&self.path)
+            } else {
+                None
+            }
+        };
+        drop(dropped_watcher);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct NotifyDirectory {
+    _watcher: RecommendedWatcher,
+    subscribers: Arc<Mutex<HashMap<u64, Arc<dyn Host>>>>,
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+struct SharedNotifyBroker {
+    next_id: u64,
+    directories: HashMap<PathBuf, NotifyDirectory>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl SharedNotifyBroker {
+    fn global() -> &'static Arc<Mutex<Self>> {
+        static BROKER: OnceLock<Arc<Mutex<SharedNotifyBroker>>> = OnceLock::new();
+        BROKER.get_or_init(|| Arc::new(Mutex::new(SharedNotifyBroker::default())))
+    }
+
+    fn subscribe(
+        broker: &Arc<Mutex<Self>>,
+        path: PathBuf,
+        host: Arc<dyn Host>,
+    ) -> Result<SharedNotifySubscription, crate::error::FileSystemError> {
+        let mut guard = broker.lock().unwrap_or_else(|e| e.into_inner());
+        let id = guard.next_id;
+        guard.next_id = guard.next_id.wrapping_add(1);
+        if let Some(entry) = guard.directories.get(&path) {
+            entry
+                .subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, host);
+            return Ok(SharedNotifySubscription {
+                broker: Arc::clone(broker),
+                path,
+                id,
+            });
+        }
+
+        let subscribers: Arc<Mutex<HashMap<u64, Arc<dyn Host>>>> =
+            Arc::new(Mutex::new(HashMap::from([(id, host)])));
+        let fanout_subs = Arc::clone(&subscribers);
+        let fanout_host: Arc<dyn Host> = Arc::new(FanoutHost {
+            subscribers: fanout_subs,
+        });
+        let watcher = local::create_directory_watcher(path.clone(), fanout_host)?;
+        guard.directories.insert(
+            path.clone(),
+            NotifyDirectory {
+                _watcher: watcher,
+                subscribers,
+            },
+        );
+        Ok(SharedNotifySubscription {
+            broker: Arc::clone(broker),
+            path,
+            id,
+        })
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct FanoutHost {
+    subscribers: Arc<Mutex<HashMap<u64, Arc<dyn Host>>>>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Host for FanoutHost {
+    fn emit(&self, event: UiEvent) {
+        if let UiEvent::DirectoryChanged { ref path, .. } = event {
+            directory_cache::global().note_change(path);
+        }
+        let targets: Vec<Arc<dyn Host>> = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for target in targets {
+            target.emit(event.clone());
         }
     }
 }
@@ -85,6 +372,8 @@ struct ViewWatch {
     /// The observer, once its arm finished installing. `None` while the arm is
     /// in flight; the entry is removed outright when an arm fails.
     handle: Option<WatchHandle>,
+    /// RAII directory cache watch guard paired with `handle`.
+    guard: Option<WatchGuard>,
 }
 
 impl DirectoryWatcher {
@@ -103,29 +392,48 @@ impl DirectoryWatcher {
         }
 
         let generation = self.generation.fetch_add(1, AtomicOrdering::AcqRel) + 1;
-        views.insert(
+        let previous = views.insert(
             watcher_id.to_owned(),
             ViewWatch {
                 generation,
                 path: path.to_owned(),
                 handle: None,
+                guard: None,
             },
         );
+        // Drop previous handle and cache guard strictly outside `self.views`.
+        drop(views);
+        drop(previous);
 
         Some(generation)
     }
 
     /// Installs the observer an arm produced. A claim newer than this arm's
-    /// generation already owns the entry, in which case the handle is dropped
-    /// — nothing superseded may keep observing.
-    fn install(&self, watcher_id: &str, generation: u64, handle: WatchHandle) {
+    /// generation already owns the entry, in which case the handle and guard
+    /// are dropped outside `self.views` — nothing superseded may keep observing.
+    fn install(
+        &self,
+        watcher_id: &str,
+        generation: u64,
+        handle: WatchHandle,
+        guard: Option<WatchGuard>,
+    ) {
         let mut views = self.views.lock().expect("directory watcher lock poisoned");
 
-        if let Some(current) = views.get_mut(watcher_id)
+        let dropped = if let Some(current) = views.get_mut(watcher_id)
             && current.generation == generation
         {
-            current.handle = Some(handle);
-        }
+            let old_handle = current.handle.replace(handle);
+            let old_guard = match guard {
+                Some(next) => current.guard.replace(next),
+                None => current.guard.take(),
+            };
+            (old_handle, old_guard)
+        } else {
+            (Some(handle), guard)
+        };
+        drop(views);
+        drop(dropped);
     }
 
     /// Drops the claim an arm failed to fill, so the next read retries instead
@@ -133,20 +441,26 @@ impl DirectoryWatcher {
     fn abandon(&self, watcher_id: &str, generation: u64) {
         let mut views = self.views.lock().expect("directory watcher lock poisoned");
 
-        if let Some(current) = views.get(watcher_id)
+        let removed = if let Some(current) = views.get(watcher_id)
             && current.generation == generation
         {
-            views.remove(watcher_id);
-        }
+            views.remove(watcher_id)
+        } else {
+            None
+        };
+        drop(views);
+        drop(removed);
     }
 
     /// Stops observing for the view. Dropping the handle ends an OS watcher or
     /// signals a poller to stop; ids the registry no longer knows are ignored.
     fn release(&self, watcher_id: &str) {
-        self.views
+        let removed = self
+            .views
             .lock()
             .expect("directory watcher lock poisoned")
             .remove(watcher_id);
+        drop(removed);
     }
 }
 
@@ -181,12 +495,21 @@ pub fn arm_local_watcher(host: Arc<dyn Host>, canonical_path: PathBuf, watcher_i
         return;
     };
 
-    match local::create_directory_watcher(canonical_path.clone(), host) {
-        Ok(watcher) => {
-            #[cfg(target_os = "linux")]
-            registry().install(watcher_id, generation, WatchHandle::Shared(watcher));
-            #[cfg(not(target_os = "linux"))]
-            registry().install(watcher_id, generation, WatchHandle::Notify(watcher));
+    #[cfg(target_os = "linux")]
+    let watch_result = local::create_directory_watcher(canonical_path.clone(), host)
+        .map(WatchHandle::Shared);
+    #[cfg(not(target_os = "linux"))]
+    let watch_result = SharedNotifyBroker::subscribe(
+        SharedNotifyBroker::global(),
+        canonical_path.clone(),
+        host,
+    )
+    .map(WatchHandle::SharedNotify);
+
+    match watch_result {
+        Ok(handle) => {
+            let guard = directory_cache::global().register_watch(&path_to_string(&canonical_path));
+            registry().install(watcher_id, generation, handle, Some(guard));
         }
         Err(error) => {
             registry().abandon(watcher_id, generation);
@@ -200,6 +523,7 @@ pub fn arm_local_watcher(host: Arc<dyn Host>, canonical_path: PathBuf, watcher_i
 
 /// Arms a snapshot-polling watcher for a non-local directory under
 /// `watcher_id`, re-targeting the view's observation if it pointed elsewhere.
+/// Multiple views watching the same remote path share one polling thread.
 /// Failures are logged, never fatal (see [`arm_local_watcher`]).
 pub fn arm_polling_watcher(
     host: Arc<dyn Host>,
@@ -211,8 +535,21 @@ pub fn arm_polling_watcher(
         return;
     };
 
-    let handle = spawn_polling_watcher(path.to_owned(), backend, host);
-    registry().install(watcher_id, generation, handle);
+    let subscription = SharedPollBroker::subscribe(
+        SharedPollBroker::global(),
+        path.to_owned(),
+        backend,
+        host,
+        POLL_INTERVAL,
+        POLL_INTERVAL_MAX,
+    );
+    let guard = directory_cache::global().register_watch(path);
+    registry().install(
+        watcher_id,
+        generation,
+        WatchHandle::SharedPoll(subscription),
+        Some(guard),
+    );
 }
 
 /// Watches `path` on `backend` by diffing directory snapshots until the
@@ -283,10 +620,19 @@ pub fn spawn_polling_watcher(
 /// through the loop: a change goes back to the base interval, an unchanged poll
 /// backs off towards the ceiling.
 fn next_poll_interval(current: Duration, changed: bool) -> Duration {
+    next_poll_interval_with(current, changed, POLL_INTERVAL, POLL_INTERVAL_MAX)
+}
+
+fn next_poll_interval_with(
+    current: Duration,
+    changed: bool,
+    base: Duration,
+    max: Duration,
+) -> Duration {
     if changed {
-        POLL_INTERVAL
+        base
     } else {
-        (current * 2).min(POLL_INTERVAL_MAX)
+        (current * 2).min(max)
     }
 }
 
@@ -368,7 +714,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
 
         let generation = watchers.claim("view", path).expect("claim");
-        watchers.install("view", generation, poll_handle(&stop));
+        watchers.install("view", generation, poll_handle(&stop), None);
         assert!(
             !stop.load(AtomicOrdering::Relaxed),
             "the live observer runs"
@@ -405,8 +751,8 @@ mod tests {
             .expect("claim b");
 
         // The slow arm for /dir/a lands last.
-        watchers.install("view", slow, poll_handle(&superseded_stop));
-        watchers.install("view", newer, poll_handle(&current_stop));
+        watchers.install("view", slow, poll_handle(&superseded_stop), None);
+        watchers.install("view", newer, poll_handle(&current_stop), None);
 
         assert!(
             superseded_stop.load(AtomicOrdering::Relaxed),
@@ -547,5 +893,149 @@ mod tests {
         // Identical content has to fingerprint identically, or every single poll
         // would report a change and the explorer would re-read continuously.
         assert_eq!(base, fingerprint(&view(vec![entry("a.txt")])));
+    }
+
+    #[test]
+    fn shared_poll_broker_shares_one_poller_invalidates_cache_and_stops_on_last_drop() {
+        use crate::error::FileSystemError;
+        use crate::fs::vfs::FileSystemBackend;
+        use crate::host::testing::RecordingHost;
+        use std::sync::atomic::AtomicUsize;
+
+        struct MockRemote {
+            calls: AtomicUsize,
+            version: AtomicU64,
+        }
+
+        impl FileSystemBackend for MockRemote {
+            fn read_dir(&self, _path: &str) -> Result<DirectoryView, FileSystemError> {
+                self.calls.fetch_add(1, AtomicOrdering::AcqRel);
+                let mut item = entry("doc.txt");
+                item.modified_at = Some(self.version.load(AtomicOrdering::Acquire));
+                Ok(view(vec![item]))
+            }
+            fn create_entry(
+                &self,
+                _directory: &str,
+                _name: &str,
+                _kind: crate::types::NewEntryKind,
+            ) -> Result<String, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_entry(&self, _path: &str, _new_name: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn stat(&self, _path: &str) -> Result<crate::types::EntryStat, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn mkdir(&self, _path: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_read(
+                &self,
+                _path: &str,
+            ) -> Result<Box<dyn std::io::Read + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn open_write(
+                &self,
+                _path: &str,
+            ) -> Result<Box<dyn std::io::Write + Send>, FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn remove(&self, _path: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+            fn rename_to(&self, _source: &str, _destination: &str) -> Result<(), FileSystemError> {
+                Err(FileSystemError::Unsupported("mock".into()))
+            }
+        }
+
+        let remote_path = format!("remote:/shared-poll-test-{}", std::process::id());
+        let backend = Arc::new(MockRemote {
+            calls: AtomicUsize::new(0),
+            version: AtomicU64::new(1),
+        });
+        let backend_dyn: SharedBackend = backend.clone();
+        let broker = Arc::new(Mutex::new(SharedPollBroker::default()));
+        let host1 = Arc::new(RecordingHost::default());
+        let host2 = Arc::new(RecordingHost::default());
+
+        let _cache_guard = directory_cache::global().register_watch(&remote_path);
+        let epoch = directory_cache::global()
+            .active_watch_epoch(&remote_path)
+            .expect("watch epoch");
+        assert!(directory_cache::global().put(
+            &remote_path,
+            epoch,
+            directory_cache::CachedDirectory {
+                path: remote_path.clone(),
+                base: format!("{remote_path}/"),
+                breadcrumbs: Vec::new(),
+                rows: Vec::new().into(),
+                cached_at: std::time::Instant::now(),
+            }
+        ));
+
+        let sub1 = SharedPollBroker::subscribe(
+            &broker,
+            remote_path.clone(),
+            Arc::clone(&backend_dyn),
+            host1.clone(),
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+        );
+        let sub2 = SharedPollBroker::subscribe(
+            &broker,
+            remote_path.clone(),
+            Arc::clone(&backend_dyn),
+            host2.clone(),
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while backend.calls.load(AtomicOrdering::Acquire) < 1 {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Trigger a change; both subscribers receive it and the cache invalidates.
+        backend.version.store(2, AtomicOrdering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut got1 = false;
+        let mut got2 = false;
+        while !(got1 && got2) {
+            got1 |= !host1.take().is_empty();
+            got2 |= !host2.take().is_empty();
+            if !(got1 && got2) {
+                assert!(std::time::Instant::now() < deadline, "expected change on both hosts");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(
+            directory_cache::global().get(&remote_path).is_none(),
+            "poll change must invalidate directory cache"
+        );
+
+        // Dropping sub1 keeps sub2 alive.
+        drop(sub1);
+        backend.version.store(3, AtomicOrdering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while host2.take().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "sub2 must keep receiving events");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Dropping sub2 stops the shared poller promptly.
+        drop(sub2);
+        thread::sleep(Duration::from_millis(40));
+        let calls_after_drop = backend.calls.load(AtomicOrdering::Acquire);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            backend.calls.load(AtomicOrdering::Acquire),
+            calls_after_drop,
+            "shared poller must stop once last subscriber leaves"
+        );
     }
 }

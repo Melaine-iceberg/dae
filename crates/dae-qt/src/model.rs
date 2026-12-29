@@ -308,6 +308,12 @@ mod rows {
         /// Drops a Git read that lands after the user navigated away or a newer
         /// request replaced it.
         pub(super) git_generation: u64,
+        /// Cancellation scope for navigation-bound background tasks (Git,
+        /// Tags, link checks). Reset on every non-refresh load and disposal.
+        pub(super) nav_scope: dae_core::scheduler::TaskScope,
+        /// Child cancellation scope for tag reads; reset on tag edits without
+        /// cancelling sibling Git or link-check work.
+        pub(super) tag_scope: dae_core::scheduler::TaskScope,
         /// Byte totals for directories the user asked to measure, keyed by full
         /// path. Folders are never walked during enumeration; this map only holds
         /// the totals a "calculate size" pass returned.
@@ -387,15 +393,28 @@ mod rows {
                 git_directory_untracked: false,
                 folder_sizes: HashMap::new(),
                 git_generation: 0,
+                nav_scope: dae_core::scheduler::TaskScope::default(),
+                tag_scope: dae_core::scheduler::TaskScope::default(),
             }
         }
     }
 
     impl Drop for DirectoryListModel {
         fn drop(&mut self) {
+            self.nav_scope.cancel();
+            self.tag_scope.cancel();
+            let previous_path = self.path.clone();
+            let previous_flattened = self.flattened;
             // `dispose` normally released this already; a model the shell let go
             // without disposing must not leave an OS watcher running.
             watch::unwatch_directory(self.watcher_id.clone());
+            if !previous_path.is_empty()
+                && dae_core::fs::directory_cache::global().active_watcher_count(&previous_path)
+                    == 0
+            {
+                dae_core::scheduler::global()
+                    .cancel_directory_thumbnails(&previous_path, previous_flattened);
+            }
         }
     }
 

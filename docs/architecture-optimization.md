@@ -1,10 +1,10 @@
 # 架构短板分析与演进优化路线图
 
-> 日期：2026-12-29 · 状态：阶段一与阶段二已完成（阶段三至阶段四待评估排期）
+> 日期：2026-12-29 · 状态：阶段一、阶段二与阶段三已完成（阶段四待评估排期）
 > 基线：`da55967c`（`apps/dae` + `crates/dae-core` + `crates/dae-qt` + `qml/`）
 > 关联文档：[`docs/architecture.md`](architecture.md)、[`docs/roadmap-next.md`](roadmap-next.md)、[`docs/decisions/README.md`](decisions/README.md)
 
-本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：**阶段一（拆分三大巨型模块）**与**阶段二（VFS 演进）**已落地，阶段三至阶段四按收益与复杂度继续排期。
+本文汇总当前 `dae` 文件管理器的架构优势与结构性短板，结合同类开源项目的成熟设计给出分阶段演进路线。原则是**保持 Qt Quick + Rust 技术栈不变、实测驱动、渐进拆解**：**阶段一（拆分三大巨型模块）**、**阶段二（VFS 演进）**与**阶段三（统一异步任务调度器与共享目录缓存）**已落地，阶段四按收益与复杂度继续排期。
 
 ---
 
@@ -121,7 +121,7 @@
 - 将限速、重试、超时、错误包装抽离为可组合中间件 `Layer`。
 - 评估将易卡死或高风险的远端协议/压缩包/外部解析器迁入同二进制 worker 子进程（复用 `--elevated-job` 启动机制）。
 
-### 阶段三（待议）：统一异步任务调度器与共享目录缓存
+### 阶段三（已完成）：统一异步任务调度器与共享目录缓存
 
 借鉴 Yazi `yazi-scheduler` 与 Nautilus `NautilusDirectory`：
 - 统一托管缩略图、预览、Git、目录大小、标签与索引更新的并发额度、优先级车道与目录切换批量取消。
@@ -247,3 +247,65 @@
   - `cargo check -p dae-app`：通过。
   - `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
   - `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。
+
+---
+
+## §8 阶段三落地记录
+
+已于 2026-12-29 完成统一异步任务调度器（`dae_core::scheduler`）、基于观察者纪元（`watch_epoch`）的共享目录快照缓存（`dae_core::fs::directory_cache`）与跨平台/远端共享观察者复用，并同步接入 `dae-qt` 与 C++ 缩略图/文档线程池。
+
+### 8.1 模块清单
+
+| 文件 | 行数 | 职责 |
+| --- | ---: | --- |
+| `crates/dae-core/src/scheduler.rs` | 133 | 顶层入口；暴露 `TaskScheduler`、全局单例 `scheduler::global()`、异步/阻塞许可获取、外部线程池指标钩子与目录缩略图取消入口 |
+| `crates/dae-core/src/scheduler/limiter.rs` | 483 | `Priority`（`High` / `Normal` / `Low` / `Background`）、`TaskLane`（10 车道）、`SchedulerConfig` 与支持异步/阻塞双等待者、严格许可守恒与精确取消计数的 `PriorityLimiter` |
+| `crates/dae-core/src/scheduler/scope.rs` | 90 | 层级化取消作用域 `TaskScope`（`reset` / `reset_under` / `cancel` / `Drop` 自动取消并唤醒阻塞等待者） |
+| `crates/dae-core/src/scheduler/thumbnails.rs` | 187 | `ThumbnailCancelRegistry`；无锁快路径纪元比对、64 项环形淘汰，支持本地、递归平铺、`smb://` 与 `archive:` URL 目录取消 |
+| `crates/dae-core/src/scheduler/tests.rs` | 335 | 覆盖车道并发上限、优先级出队、异步/阻塞取消跳过与精确计数、`TaskScope` 级联与 Drop、丢弃 Future 许可守恒、缩略图取消与外部线程池指标的单元测试 |
+| `crates/dae-core/src/fs/directory_cache.rs` | 617 | `DirectoryCache` 与 RAII `WatchGuard`；以 `watch_epoch` 与活跃观察者引用计数保证一致性，内置 LRU 容量控制与本地/远端/压缩包路径归一化及前缀失效 |
+| `crates/dae-core/src/fs/entry_codec.rs` | 264 | 新增 `ListingRow::from_entry_with_base` 与 `ListingRow::apply_metadata`，供快照缓存构建与懒元数据合入复用 |
+| `crates/dae-core/src/fs/watch.rs` | 1,041 | 新增远端共享轮询代理 `SharedPollBroker`（`Condvar::wait_timeout` 支持末位退出即刻停止）与非 Linux `SharedNotifyBroker`，`DirectoryWatcher` 绑定 RAII `WatchGuard` 且所有句柄/守卫均在锁外释放 |
+| `crates/dae-core/src/fs/local/linux_watch.rs` | 630 | 回调刷盘前调用 `directory_cache::global().note_change(&path)`；顺带修复 `LocalWatchSubscription::drop` 与 `DirectoryBroker::subscribe` 持有 `self.state` 调用 `notify` 的 AB-BA 死锁 |
+| `crates/dae-core/src/fs/listing.rs` | 1,668 | 新增 `ListingCachePolicy`（`ReuseIfFresh` / `BypassAndRefresh`）、`deliver_cached_snapshot`、`CachingBatchTarget` 与 `open_*_with_policy`，本地/远端流式列表均接入共享缓存 |
+| `crates/dae-qt/src/runtime.rs` | 86 | 新增 `spawn_in_lane`，统一经 `scheduler::global().acquire` 获取许可并将 `PreviewPreload` 隔离至独立 `dae-preload` 运行时 |
+
+其余跨层联动：
+- `crates/dae-core/src/fs/tags.rs`：新增 `tags_for_cancellable`（每 64 项检查 `CancellationToken`）。
+- `crates/dae-core/src/fs/directory_size.rs`：`start_directory_size_calculation` 接入 `DirectorySize` 车道并在取消时调用 `notify_cancellation()`；新增 `measure_directory_cancellable`。
+- `crates/dae-core/src/fs/file_index/feeder.rs`：`crawl()` 获取 `FileIndex` 后台许可，进入常驻 `watch_loop` 前释放。
+- `crates/dae-core/src/fs/archive_view.rs` 与 `crates/dae-core/src/fs/service.rs`：压缩包 `invalidate_cache` 调用 `invalidate_prefix("archive:<path>!")`；非本地 `create_entry`、`rename_entry`、`rename_entries_batch`、`copy_entries`、`move_entries`、`delete_entries`、`duplicate_entries`、`update_file_properties` 成功后立即失效对应目录缓存。
+- `crates/dae-qt/src/model.rs` 与 `model/{listing_ops,git_ops,tags}.rs`：引入 `nav_scope` / `tag_scope`（切目录重置 `nav_scope` 并级联取消 Git、Tags、LinkCheck 与无其他观察者的旧目录缩略图；标签编辑仅重置 `tag_scope`）；常规刷新使用 `BypassAndRefresh`，导航/多标签使用 `ReuseIfFresh`。
+- `crates/dae-qt/src/preview.rs`：以 `open_scope` / `preload_scope` / `doc_scope` 替代裸 `AtomicU64` 纪元，接入 `Preview`（交互 `High` / 文档转换 `Normal`）与 `PreviewPreload`（`Low`）。
+- `crates/dae-qt/src/workspace.rs` 与 `workspace/actions.rs`：以 `size_scope` + `size_scan_generation` + `size_scanning` 替代裸 `Option<Arc<AtomicBool>>`，接入 `DirectorySize` 车道并杜绝取消后误覆盖状态栏。
+- `crates/dae-qt/src/icons.rs` 与 `crates/dae-qt/cpp/image_provider.cpp`：通过 6 个 `#[cxx::bridge]` 函数动态读取车道配额、提交缩略图纪元、跳过已切走目录的排队缩略图（全尺寸 `preview=1` 优先级 `10` 且不随目录取消），并以配对的 `record_external_start` / `record_external_cancelled` / `record_external_finish` 精确统计活跃/完成/取消指标。
+
+### 8.2 统一调度车道矩阵（`SchedulerConfig::default()`）
+
+| 车道（`TaskLane`） | 默认并发上限 | 典型优先级 | 执行载体 | 取消机制 |
+| --- | ---: | --- | --- | --- |
+| `ThumbnailImage` (0) | `6` | 普通 `0` / 预览 `10` | C++ `QThreadPool` | `ThumbnailCancelRegistry` 纪元快检 |
+| `ThumbnailSystem` (1) | Windows `2` / Linux & macOS `8` | 普通 `0` / 预览 `10` | C++ `QThreadPool` | `ThumbnailCancelRegistry` 纪元快检 |
+| `Document` (2) | `4` | — | C++ `QThreadPool` | `QQuickImageResponse::cancel` |
+| `Preview` (3) | `2` | `High`（打开）/ `Normal`（转换） | `dae-io` | `open_scope` / `doc_scope` |
+| `PreviewPreload` (4) | `1` | `Low` | `dae-preload` 隔离池 | `preload_scope` |
+| `Git` (5) | `cpus.clamp(2, 4)` | `Normal` | `dae-io` | `nav_scope` 子令牌 |
+| `Tags` (6) | `2` | `Normal`（可见）/ `Low`（全量） | `dae-io` + `spawn_blocking` | `tag_scope`（挂于 `nav_scope`） |
+| `DirectorySize` (7) | `2` | `Low` | `dae-io` / 独立线程 | `size_scope` / 操作表取消并唤醒 |
+| `FileIndex` (8) | `1` | `Background` | 后台爬虫线程 | 爬虫完成即释放许可 |
+| `LinkCheck` (9) | `2` | `Low` | `dae-io` + `spawn_blocking` | `nav_scope` 子令牌 |
+
+### 8.3 共享目录缓存不变量与观察者复用
+
+- **一致性协议**：仅当目录存在活跃 `WatchGuard`（`active_watchers > 0`）且读前记录的 `watch_epoch` 未被修改时才允许写入或命中缓存；任一 OS 通知、远端轮询变更、压缩包/远端写操作失效或最后一个观察者释放都会立即丢弃快照并推进纪元。
+- **内存上限**：最多 `32` 个目录、单目录上限 `50,000` 条、全局总行数上限 `150,000` 条；超限按 LRU 清理快照（保留仍在被观察目录的元信息与纪元）。
+- **观察者复用**：Linux 沿用 `DirectoryBroker`（已修复 `unwatch`/`watch` 持有 `state` 锁导致的 AB-BA 死锁）；Windows/macOS 由 `SharedNotifyBroker` 共享单目录 `RecommendedWatcher`；远端/压缩包由 `SharedPollBroker` 共享单个轮询线程，末位观察者退出即经 `Condvar` 立即终止。
+- **死锁回归验证**：针对 `watched_local_listing_reuses_cache_bypass_refreshes_and_invalidates_on_change` 连续 5 次重复压测及 `linux_watch::tests`（9/9）均稳定通过。
+
+### 8.4 验证结果
+
+- `cargo test -p dae-core --lib`：719 passed / 0 failed / 38 ignored（耗时 2.34s；新增调度器、共享目录缓存、共享轮询代理、本地/远端缓存复用及外部线程池指标单测；仅保留 `search_index.rs:129` 既有 1 条测试警告）。
+- `cargo test -p dae-qt --lib`：319 passed / 0 failed / 11 ignored（耗时 3.15s；`dae-qt` 零编译警告，`dae-core` 保留既有 10 条警告）。
+- `cargo check -p dae-app`：通过（含 C++ `cxx` 桥接与 QML AOT）。
+- `node scripts/lint-qml.mjs`：exit 0，零 `qmllint` 错误与警告。
+- `node scripts/a11y-audit.mjs --baseline`：exit 0，`0 known`，无新增无障碍负债。

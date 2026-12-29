@@ -33,6 +33,7 @@ pub mod pinyin;
 mod pinyin_data;
 pub mod progress;
 pub mod pty;
+pub mod scheduler;
 pub mod settings;
 mod tls;
 pub mod types;
