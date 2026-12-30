@@ -488,7 +488,7 @@ Item {
             }
         }
 
-        readonly property DirectoryListModel listing: pane.depth === 0 && pane.tab !== null
+        final readonly property DirectoryListModel listing: pane.depth === 0 && pane.tab !== null
             ? pane.tab.listing : ownModel
 
         readonly property string title: root.nameOf(pane.depth === 0 && pane.tab !== null

@@ -11,14 +11,14 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/ProgressIndicator 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "value"; type: "double"; read: "value"; write: "setValue"; notify: "valueChanged"; index: 0 }
-        Property { name: "indeterminate"; type: "bool"; read: "indeterminate"; write: "setIndeterminate"; notify: "indeterminateChanged"; index: 1 }
-        Property { name: "wavy"; type: "bool"; read: "wavy"; write: "setWavy"; notify: "wavyChanged"; index: 2 }
-        Property { name: "animateWave"; type: "bool"; read: "animateWave"; write: "setAnimateWave"; notify: "animateWaveChanged"; index: 3 }
-        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 4 }
-        Property { name: "thickness"; type: "double"; read: "thickness"; write: "setThickness"; notify: "thicknessChanged"; index: 5 }
-        Property { name: "activeColor"; type: "QColor"; read: "activeColor"; write: "setActiveColor"; notify: "activeColorChanged"; index: 6 }
-        Property { name: "trackColor"; type: "QColor"; read: "trackColor"; write: "setTrackColor"; notify: "trackColorChanged"; index: 7 }
+        Property { name: "value"; type: "double"; read: "value"; write: "setValue"; notify: "valueChanged"; index: 0; isFinal: true }
+        Property { name: "indeterminate"; type: "bool"; read: "indeterminate"; write: "setIndeterminate"; notify: "indeterminateChanged"; index: 1; isFinal: true }
+        Property { name: "wavy"; type: "bool"; read: "wavy"; write: "setWavy"; notify: "wavyChanged"; index: 2; isFinal: true }
+        Property { name: "animateWave"; type: "bool"; read: "animateWave"; write: "setAnimateWave"; notify: "animateWaveChanged"; index: 3; isFinal: true }
+        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 4; isFinal: true }
+        Property { name: "thickness"; type: "double"; read: "thickness"; write: "setThickness"; notify: "thicknessChanged"; index: 5; isFinal: true }
+        Property { name: "activeColor"; type: "QColor"; read: "activeColor"; write: "setActiveColor"; notify: "activeColorChanged"; index: 6; isFinal: true }
+        Property { name: "trackColor"; type: "QColor"; read: "trackColor"; write: "setTrackColor"; notify: "trackColorChanged"; index: 7; isFinal: true }
         Signal { name: "valueChanged" }
         Signal { name: "indeterminateChanged" }
         Signal { name: "wavyChanged" }
@@ -36,10 +36,10 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/LoadingIndicator 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
-        Property { name: "containerColor"; type: "QColor"; read: "containerColor"; write: "setContainerColor"; notify: "containerColorChanged"; index: 1 }
-        Property { name: "running"; type: "bool"; read: "running"; write: "setRunning"; notify: "runningChanged"; index: 2 }
-        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 3 }
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0; isFinal: true }
+        Property { name: "containerColor"; type: "QColor"; read: "containerColor"; write: "setContainerColor"; notify: "containerColorChanged"; index: 1; isFinal: true }
+        Property { name: "running"; type: "bool"; read: "running"; write: "setRunning"; notify: "runningChanged"; index: 2; isFinal: true }
+        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 3; isFinal: true }
         Signal { name: "colorChanged" }
         Signal { name: "containerColorChanged" }
         Signal { name: "runningChanged" }
@@ -53,12 +53,12 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/ChromeTabShape 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
-        Property { name: "borderColor"; type: "QColor"; read: "borderColor"; write: "setBorderColor"; notify: "borderColorChanged"; index: 1 }
-        Property { name: "borderWidth"; type: "double"; read: "borderWidth"; write: "setBorderWidth"; notify: "borderWidthChanged"; index: 2 }
-        Property { name: "topRadius"; type: "double"; read: "topRadius"; write: "setTopRadius"; notify: "topRadiusChanged"; index: 3 }
-        Property { name: "bottomRadius"; type: "double"; read: "bottomRadius"; write: "setBottomRadius"; notify: "bottomRadiusChanged"; index: 4 }
-        Property { name: "connected"; type: "bool"; read: "connected"; write: "setConnected"; notify: "connectedChanged"; index: 5 }
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0; isFinal: true }
+        Property { name: "borderColor"; type: "QColor"; read: "borderColor"; write: "setBorderColor"; notify: "borderColorChanged"; index: 1; isFinal: true }
+        Property { name: "borderWidth"; type: "double"; read: "borderWidth"; write: "setBorderWidth"; notify: "borderWidthChanged"; index: 2; isFinal: true }
+        Property { name: "topRadius"; type: "double"; read: "topRadius"; write: "setTopRadius"; notify: "topRadiusChanged"; index: 3; isFinal: true }
+        Property { name: "bottomRadius"; type: "double"; read: "bottomRadius"; write: "setBottomRadius"; notify: "bottomRadiusChanged"; index: 4; isFinal: true }
+        Property { name: "connected"; type: "bool"; read: "connected"; write: "setConnected"; notify: "connectedChanged"; index: 5; isFinal: true }
         Signal { name: "colorChanged" }
         Signal { name: "borderColorChanged" }
         Signal { name: "borderWidthChanged" }
@@ -74,9 +74,9 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/InkRippleEffect 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
-        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 1 }
-        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 2 }
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0; isFinal: true }
+        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 1; isFinal: true }
+        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 2; isFinal: true }
         Signal { name: "colorChanged" }
         Signal { name: "radiusChanged" }
         Signal { name: "reduceMotionChanged" }
@@ -96,10 +96,10 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/ChromeSpinner 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
-        Property { name: "strokeWidth"; type: "double"; read: "strokeWidth"; write: "setStrokeWidth"; notify: "strokeWidthChanged"; index: 1 }
-        Property { name: "running"; type: "bool"; read: "running"; write: "setRunning"; notify: "runningChanged"; index: 2 }
-        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 3 }
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0; isFinal: true }
+        Property { name: "strokeWidth"; type: "double"; read: "strokeWidth"; write: "setStrokeWidth"; notify: "strokeWidthChanged"; index: 1; isFinal: true }
+        Property { name: "running"; type: "bool"; read: "running"; write: "setRunning"; notify: "runningChanged"; index: 2; isFinal: true }
+        Property { name: "reduceMotion"; type: "bool"; read: "reduceMotion"; write: "setReduceMotion"; notify: "reduceMotionChanged"; index: 3; isFinal: true }
         Signal { name: "colorChanged" }
         Signal { name: "strokeWidthChanged" }
         Signal { name: "runningChanged" }
@@ -113,12 +113,12 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/RowSelectionLayer 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0 }
-        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 1 }
-        Property { name: "horizontalInset"; type: "double"; read: "horizontalInset"; write: "setHorizontalInset"; notify: "horizontalInsetChanged"; index: 2 }
-        Property { name: "verticalInset"; type: "double"; read: "verticalInset"; write: "setVerticalInset"; notify: "verticalInsetChanged"; index: 3 }
-        Property { name: "bleed"; type: "double"; read: "bleed"; write: "setBleed"; notify: "bleedChanged"; index: 4 }
-        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 5 }
+        Property { name: "color"; type: "QColor"; read: "color"; write: "setColor"; notify: "colorChanged"; index: 0; isFinal: true }
+        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 1; isFinal: true }
+        Property { name: "horizontalInset"; type: "double"; read: "horizontalInset"; write: "setHorizontalInset"; notify: "horizontalInsetChanged"; index: 2; isFinal: true }
+        Property { name: "verticalInset"; type: "double"; read: "verticalInset"; write: "setVerticalInset"; notify: "verticalInsetChanged"; index: 3; isFinal: true }
+        Property { name: "bleed"; type: "double"; read: "bleed"; write: "setBleed"; notify: "bleedChanged"; index: 4; isFinal: true }
+        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 5; isFinal: true }
         Signal { name: "colorChanged" }
         Signal { name: "radiusChanged" }
         Signal { name: "horizontalInsetChanged" }
@@ -135,15 +135,15 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/NativePreviewHost 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "path"; type: "QString"; read: "path"; write: "setPath"; notify: "pathChanged"; index: 0 }
-        Property { name: "active"; type: "bool"; read: "active"; write: "setActive"; notify: "activeChanged"; index: 1 }
-        Property { name: "occluded"; type: "bool"; read: "occluded"; write: "setOccluded"; notify: "occludedChanged"; index: 2 }
-        Property { name: "dark"; type: "bool"; read: "dark"; write: "setDark"; notify: "darkChanged"; index: 3 }
-        Property { name: "backgroundColor"; type: "QColor"; read: "backgroundColor"; write: "setBackgroundColor"; notify: "backgroundColorChanged"; index: 4 }
-        Property { name: "available"; type: "bool"; read: "available"; notify: "stateChanged"; index: 5; isReadonly: true }
-        Property { name: "loading"; type: "bool"; read: "loading"; notify: "stateChanged"; index: 6; isReadonly: true }
-        Property { name: "ready"; type: "bool"; read: "ready"; notify: "stateChanged"; index: 7; isReadonly: true }
-        Property { name: "failed"; type: "bool"; read: "failed"; notify: "stateChanged"; index: 8; isReadonly: true }
+        Property { name: "path"; type: "QString"; read: "path"; write: "setPath"; notify: "pathChanged"; index: 0; isFinal: true }
+        Property { name: "active"; type: "bool"; read: "active"; write: "setActive"; notify: "activeChanged"; index: 1; isFinal: true }
+        Property { name: "occluded"; type: "bool"; read: "occluded"; write: "setOccluded"; notify: "occludedChanged"; index: 2; isFinal: true }
+        Property { name: "dark"; type: "bool"; read: "dark"; write: "setDark"; notify: "darkChanged"; index: 3; isFinal: true }
+        Property { name: "backgroundColor"; type: "QColor"; read: "backgroundColor"; write: "setBackgroundColor"; notify: "backgroundColorChanged"; index: 4; isFinal: true }
+        Property { name: "available"; type: "bool"; read: "available"; notify: "stateChanged"; index: 5; isReadonly: true; isFinal: true }
+        Property { name: "loading"; type: "bool"; read: "loading"; notify: "stateChanged"; index: 6; isReadonly: true; isFinal: true }
+        Property { name: "ready"; type: "bool"; read: "ready"; notify: "stateChanged"; index: 7; isReadonly: true; isFinal: true }
+        Property { name: "failed"; type: "bool"; read: "failed"; notify: "stateChanged"; index: 8; isReadonly: true; isFinal: true }
         Signal { name: "pathChanged" }
         Signal { name: "activeChanged" }
         Signal { name: "occludedChanged" }
@@ -165,11 +165,11 @@ Module {
         prototype: "QQuickItem"
         exports: ["dae.m3/RoundedImage 1.0"]
         exportMetaObjectRevisions: [256]
-        Property { name: "source"; type: "QString"; read: "source"; write: "setSource"; notify: "sourceChanged"; index: 0 }
-        Property { name: "sourceEdge"; type: "int"; read: "sourceEdge"; write: "setSourceEdge"; notify: "sourceEdgeChanged"; index: 1 }
-        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 2 }
-        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 3 }
-        Property { name: "ready"; type: "bool"; read: "ready"; notify: "readyChanged"; index: 4; isReadonly: true }
+        Property { name: "source"; type: "QString"; read: "source"; write: "setSource"; notify: "sourceChanged"; index: 0; isFinal: true }
+        Property { name: "sourceEdge"; type: "int"; read: "sourceEdge"; write: "setSourceEdge"; notify: "sourceEdgeChanged"; index: 1; isFinal: true }
+        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 2; isFinal: true }
+        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 3; isFinal: true }
+        Property { name: "ready"; type: "bool"; read: "ready"; notify: "readyChanged"; index: 4; isReadonly: true; isFinal: true }
         Signal { name: "sourceChanged" }
         Signal { name: "sourceEdgeChanged" }
         Signal { name: "radiusChanged" }

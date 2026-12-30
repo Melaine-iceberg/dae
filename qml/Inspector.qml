@@ -18,53 +18,53 @@ import "Localize.js" as Localize
 Item {
     id: root
 
-    property list<string> paths: []
+    final property list<string> paths: []
     /// The rows around the selection, in the order the shell expects to reach
     /// them. `showPaths` receives them from the listing model; the Space
     /// overlay has no model to ask and leaves them empty.
-    property list<string> neighbors: []
+    final property list<string> neighbors: []
     /// One recycle-bin row, or null. The trash lists entries that no longer
     /// exist on disk, so the previewCtrl cannot describe them; the shell hands
     /// the row's strings over instead.
-    property var trashItem: null
-    property bool inTrash: false
+    final property var trashItem: null
+    final property bool inTrash: false
     /// The listing on screen, or null outside a folder. The no-selection state
     /// reads the directory's own numbers from it rather than restating them in
     /// the shell.
-    property DirectoryListModel listing: null
+    final property DirectoryListModel listing: null
     /// `selectionBreakdown()` of the list that produced `paths`: the folder and
     /// family counts for the multi-selection state. Empty when the shell has no
     /// model to ask (a history restore, a search result).
-    property string breakdown: ""
+    final property string breakdown: ""
     /// Recycle-bin item count, for the no-selection state in trash.
-    property int trashCount: 0
-    property bool dark: true
-    property color accent: Theme.accent
+    final property int trashCount: 0
+    final property bool dark: true
+    final property color accent: Theme.accent
     /// True when drawn on a plate of its own — the Space overlay — rather than
     /// as the window's fourth column. The column paints `chrome` and a left
     /// hairline; the plate is already `canvas` with a border and rounded
     /// corners, so the pane leaves both to it.
-    property bool plate: false
+    final property bool plate: false
     /// Minimum height for the preview well (128 dp in the column, larger in
     /// the overlay). Content wells expand to use whatever space the pane has
     /// left below the metadata so a tall window shows more of the preview.
-    property int wellHeight: 128
+    final property int wellHeight: 128
     /// True when a modal, menu or overlay sits above the inspector; hides any
     /// native child HWND (`NativePreviewHost`) so airspace never bleeds over
     /// QML popups.
-    property bool occluded: false
-    readonly property real contentWellHeight: Math.max(root.wellHeight,
+    final property bool occluded: false
+    final readonly property real contentWellHeight: Math.max(root.wellHeight,
         root.plate && root.showsMedia && previewCtrl.mediaKind === "video"
             ? scroller.height - 28 - 108
             : scroller.height - 28 - singleDetails.height - 12)
     /// Bumped by the tag store so `currentTags`/`allTags` re-read after a
     /// write or a definition change.
-    property int tagRevision: 0
+    final property int tagRevision: 0
     /// Inline signature/checksum inspection state for single local files.
-    property bool verifyExpanded: false
-    property string expectedHash: ""
-    property string copiedAlgorithm: ""
-    readonly property string expectedMatch: {
+    final property bool verifyExpanded: false
+    final property string expectedHash: ""
+    final property string copiedAlgorithm: ""
+    final readonly property string expectedMatch: {
         const known = [
             propsCtrl.hashMd5,
             propsCtrl.hashSha1,
@@ -80,40 +80,40 @@ Item {
         }
         return ""
     }
-    readonly property bool expectedMatches: root.expectedMatch !== ""
+    final readonly property bool expectedMatches: root.expectedMatch !== ""
 
-    readonly property color panelColor: root.plate ? "transparent" : Theme.chrome
+    final readonly property color panelColor: root.plate ? "transparent" : Theme.chrome
     /// One tone step away from the column's own `chrome`. The well used the
     /// same container tone as the pane, so a code preview had no edge at all
     /// and its first line read as if it floated on the inspector.
-    readonly property color wellColor: Theme.surfaceContainerLowest
-    readonly property color textColor: Theme.ink
-    readonly property color mutedColor: Theme.inkSecondary
-    readonly property color faintColor: Theme.inkTertiary
-    readonly property color hairline: Theme.hairline
+    final readonly property color wellColor: Theme.surfaceContainerLowest
+    final readonly property color textColor: Theme.ink
+    final readonly property color mutedColor: Theme.inkSecondary
+    final readonly property color faintColor: Theme.inkTertiary
+    final readonly property color hairline: Theme.hairline
 
-    readonly property bool single: paths.length === 1 && trashItem === null
-    readonly property bool multi: paths.length > 1 && trashItem === null
-    readonly property bool empty: paths.length === 0 && trashItem === null
-    readonly property bool directoryState: root.empty && !root.inTrash
-    readonly property bool trashState: root.empty && root.inTrash
+    final readonly property bool single: paths.length === 1 && trashItem === null
+    final readonly property bool multi: paths.length > 1 && trashItem === null
+    final readonly property bool empty: paths.length === 0 && trashItem === null
+    final readonly property bool directoryState: root.empty && !root.inTrash
+    final readonly property bool trashState: root.empty && root.inTrash
 
     /// The directory's numbers. `listing` is a `DirectoryListModel`; the
     /// properties are read through bindings, so a finish after the rows stream
     /// in updates the pane without the shell forwarding each count.
-    readonly property int directoryItems: root.listing !== null ? root.listing.loaded : 0
-    readonly property int directoryFolders: root.listing !== null ? root.listing.folders : 0
-    readonly property int directoryFiles: root.listing !== null ? root.listing.files : 0
-    readonly property string directoryPath: root.listing !== null ? root.listing.path : ""
-    readonly property bool directoryLoading: root.listing !== null && !root.listing.finished
+    final readonly property int directoryItems: root.listing !== null ? root.listing.loaded : 0
+    final readonly property int directoryFolders: root.listing !== null ? root.listing.folders : 0
+    final readonly property int directoryFiles: root.listing !== null ? root.listing.files : 0
+    final readonly property string directoryPath: root.listing !== null ? root.listing.path : ""
+    final readonly property bool directoryLoading: root.listing !== null && !root.listing.finished
     /// The folder's counts are post-filter, so zero can mean "the chips hid
     /// everything" rather than "the folder is empty". Keep the two apart.
-    readonly property bool directoryFiltered: root.listing !== null
+    final readonly property bool directoryFiltered: root.listing !== null
         && root.listing.entryFiltersActive
-    readonly property string directoryGitBranch: root.listing !== null ? root.listing.gitBranch : ""
-    readonly property string directoryGitRoot: root.listing !== null ? root.listing.gitRoot : ""
-    readonly property bool directoryRemote: root.listing !== null && root.listing.remote
-    readonly property string directoryName: {
+    final readonly property string directoryGitBranch: root.listing !== null ? root.listing.gitBranch : ""
+    final readonly property string directoryGitRoot: root.listing !== null ? root.listing.gitRoot : ""
+    final readonly property bool directoryRemote: root.listing !== null && root.listing.remote
+    final readonly property string directoryName: {
         if (root.listing === null)
             return ""
         // qmllint disable missing-property
@@ -127,7 +127,7 @@ Item {
         return parts.length > 0 ? parts[parts.length - 1] : root.directoryPath
     }
     /// File families of the finished listing: `[{ id, count }, …]`.
-    readonly property var directoryFamilies: {
+    final readonly property var directoryFamilies: {
         if (root.listing === null)
             return []
         const raw = root.listing.familyCounts
@@ -141,7 +141,7 @@ Item {
     }
 
     /// The multi-selection distribution, as the list model reported it.
-    readonly property var selectionFamilies: {
+    final readonly property var selectionFamilies: {
         if (root.breakdown === "")
             return []
         try {
@@ -151,7 +151,7 @@ Item {
             return []
         }
     }
-    readonly property int selectionFolders: {
+    final readonly property int selectionFolders: {
         if (root.breakdown === "")
             return 0
         try {
@@ -165,38 +165,38 @@ Item {
     /// The entry was read through a network backend (or an archive view).
     /// Text and image previews work — images are pulled bounded through the
     /// vfs layer — but media tags and OS open/reveal do not.
-    readonly property bool remote: previewCtrl.remote
+    final readonly property bool remote: previewCtrl.remote
     /// High-resolution preview source. Regular local images load directly from
     /// `file://` so vector SVGs stay razor sharp and photos keep their native
     /// resolution instead of being downsampled or served from low-res EXIF
     /// thumbnails; remote/cloud/special formats go through `image://thumbnail/`
     /// with `preview=1` and a DPR-aware stepped dimension up to 4096 px.
-    readonly property real previewDpr: Math.max(1, Screen.devicePixelRatio)
-    readonly property int previewThumbDim: {
+    final readonly property real previewDpr: Math.max(1, Screen.devicePixelRatio)
+    final readonly property int previewThumbDim: {
         const edge = Math.max(root.width, root.contentWellHeight, 480)
         const px = Math.ceil(edge * root.previewDpr * 1.25)
         return Math.max(1024, Math.min(4096, Math.ceil(px / 256) * 256))
     }
-    readonly property string thumbnailSource: root.single && previewCtrl.hasThumbnail
+    final readonly property string thumbnailSource: root.single && previewCtrl.hasThumbnail
         && previewCtrl.path !== "" && previewCtrl.thumbnailRevision !== ""
         ? "image://thumbnail/" + encodeURIComponent(previewCtrl.path)
           + "?size=" + root.previewThumbDim
           + "&preview=1"
           + "&v=" + encodeURIComponent(previewCtrl.thumbnailRevision)
         : ""
-    readonly property string imagePreviewSource: root.single && previewCtrl.imageUrl !== ""
+    final readonly property string imagePreviewSource: root.single && previewCtrl.imageUrl !== ""
         ? previewCtrl.imageUrl
         : root.thumbnailSource
-    property real imageZoom: 1.0
-    property bool forceOfficeText: false
-    property bool editingText: false
-    property bool editDirty: false
-    property bool loadingEditContent: false
-    property string structuredViewMode: "structured"
-    property var collapsedTreeIds: ({})
-    property string treeFilterText: ""
-    property string fontSampleText: "The quick brown fox jumps over the lazy dog · 永和九年岁在癸丑 0123456789"
-    property var parsedStructured: {
+    final property real imageZoom: 1.0
+    final property bool forceOfficeText: false
+    final property bool editingText: false
+    final property bool editDirty: false
+    final property bool loadingEditContent: false
+    final property string structuredViewMode: "structured"
+    final property var collapsedTreeIds: ({})
+    final property string treeFilterText: ""
+    final property string fontSampleText: "The quick brown fox jumps over the lazy dog · 永和九年岁在癸丑 0123456789"
+    final property var parsedStructured: {
         if (!previewCtrl.structuredJson || previewCtrl.structuredJson === "")
             return null
         try {
@@ -205,7 +205,7 @@ Item {
             return null
         }
     }
-    property var parsedFontInfo: {
+    final property var parsedFontInfo: {
         if (!previewCtrl.fontInfoJson || previewCtrl.fontInfoJson === "")
             return null
         try {
@@ -214,7 +214,7 @@ Item {
             return null
         }
     }
-    readonly property var visibleTreeNodes: {
+    final readonly property var visibleTreeNodes: {
         if (previewCtrl.structuredKind !== "tree" || !root.parsedStructured || !Array.isArray(root.parsedStructured.nodes))
             return []
         const all = root.parsedStructured.nodes
@@ -302,7 +302,7 @@ Item {
     }
     /// Delayed slow-load flag so instant local files never flash a loader,
     /// while large files show a Material 2026 Wrapped loading indicator.
-    property bool slowOpening: false
+    final property bool slowOpening: false
     Timer {
         id: openDelayTimer
         interval: 160
@@ -336,13 +336,13 @@ Item {
     /// far past what the well shows at a time, and it keeps a 64 KB peek from
     /// becoming a text-shaping job on a 300 px pane. `plainCapped` lets the
     /// well say so instead of ending mid-file without a word.
-    readonly property string plainSource: previewCtrl.content !== ""
+    final readonly property string plainSource: previewCtrl.content !== ""
         ? previewCtrl.content : qsTr("（空文件）")
-    readonly property list<string> plainLines: plainSource.split("\n")
-    readonly property bool plainCapped: plainLines.length > 500
-    readonly property string plainText: plainCapped
+    final readonly property list<string> plainLines: plainSource.split("\n")
+    final readonly property bool plainCapped: plainLines.length > 500
+    final readonly property string plainText: plainCapped
         ? plainLines.slice(0, 500).join("\n") : plainSource
-    readonly property string lineNumbers: {
+    final readonly property string lineNumbers: {
         const count = Math.min(plainLines.length, 500)
         let out = ""
         for (let index = 1; index <= count; index += 1)
@@ -355,52 +355,52 @@ Item {
     /// plus third-party formats like `.qoi`/`.gcode`/`.bgcode`/`.stl`). Falls
     /// back seamlessly to `DocumentPreview` / extracted Office text when
     /// unavailable or if the handler fails to load.
-    readonly property bool nativeAvailableForCurrent: root.single && !root.remote
+    final readonly property bool nativeAvailableForCurrent: root.single && !root.remote
         && !previewCtrl.isDirectory && previewCtrl.path !== ""
         && nativeStageWrap.nativePreview.canPreview(previewCtrl.path)
-    readonly property string nativeTargetPath: root.nativeAvailableForCurrent
+    final readonly property string nativeTargetPath: root.nativeAvailableForCurrent
         && !root.forceOfficeText ? previewCtrl.path : ""
-    readonly property bool showsNativePreview: root.nativeTargetPath !== ""
+    final readonly property bool showsNativePreview: root.nativeTargetPath !== ""
         && !nativeStageWrap.nativePreview.failed
 
     /// Which kind of well the single state draws, in priority order. The
     /// thumbnail is skipped for clips the media player takes over, and the
     /// fallback marks a type that has no inner preview at all.
-    readonly property bool showsMedia: root.single && !root.showsNativePreview
+    final readonly property bool showsMedia: root.single && !root.showsNativePreview
         && previewCtrl.mediaKind !== "" && previewCtrl.mediaUrl !== ""
-    readonly property bool showsDocument: root.single && !root.showsNativePreview
+    final readonly property bool showsDocument: root.single && !root.showsNativePreview
         && previewCtrl.hasDocument && !root.forceOfficeText
-    readonly property bool showsDocumentError: root.single && !root.showsNativePreview
+    final readonly property bool showsDocumentError: root.single && !root.showsNativePreview
         && previewCtrl.documentError !== ""
         && !previewCtrl.hasDocument && !previewCtrl.documentLoading
-    readonly property bool showsThumbnail: root.single && !root.showsNativePreview
+    final readonly property bool showsThumbnail: root.single && !root.showsNativePreview
         && previewCtrl.hasThumbnail
         && previewCtrl.mediaKind === "" && !root.showsDocument && !root.showsDocumentError
-    readonly property bool showsOffice: root.single && !root.showsNativePreview
+    final readonly property bool showsOffice: root.single && !root.showsNativePreview
         && !root.showsDocument && !root.showsDocumentError
         && (previewCtrl.hasOffice || previewCtrl.officeError !== "")
-    readonly property bool showsTable: root.single && !root.editingText
+    final readonly property bool showsTable: root.single && !root.editingText
         && previewCtrl.structuredKind === "table" && root.structuredViewMode === "structured"
         && root.parsedStructured !== null
-    readonly property bool showsTree: root.single && !root.editingText
+    final readonly property bool showsTree: root.single && !root.editingText
         && previewCtrl.structuredKind === "tree" && root.structuredViewMode === "structured"
         && root.parsedStructured !== null
-    readonly property bool showsFont: root.single && !root.editingText && previewCtrl.hasFont
-    readonly property bool showsExtensionPreview: root.single && !root.editingText
+    final readonly property bool showsFont: root.single && !root.editingText && previewCtrl.hasFont
+    final readonly property bool showsExtensionPreview: root.single && !root.editingText
         && !root.showsNativePreview
         && (previewCtrl.extensionPreviewKind === "plain"
             || previewCtrl.extensionPreviewKind === "html")
-    readonly property bool showsText: root.single && !root.editingText
+    final readonly property bool showsText: root.single && !root.editingText
         && !root.showsTable && !root.showsTree && previewCtrl.hasText
         && !previewCtrl.isMarkdown && previewCtrl.contentHtml === ""
-    readonly property bool showsMarkdown: root.single && !root.editingText && previewCtrl.hasText
+    final readonly property bool showsMarkdown: root.single && !root.editingText && previewCtrl.hasText
         && previewCtrl.isMarkdown
-    readonly property bool showsRich: root.single && !root.editingText
+    final readonly property bool showsRich: root.single && !root.editingText
         && !root.showsTable && !root.showsTree && previewCtrl.hasText
         && !previewCtrl.isMarkdown && previewCtrl.contentHtml !== ""
-    readonly property bool showsFolder: root.single && previewCtrl.isDirectory
-    readonly property bool showsArchive: root.single && previewCtrl.hasArchive
-    readonly property var archiveEntries: {
+    final readonly property bool showsFolder: root.single && previewCtrl.isDirectory
+    final readonly property bool showsArchive: root.single && previewCtrl.hasArchive
+    final readonly property var archiveEntries: {
         if (!root.showsArchive || previewCtrl.archiveEntriesJson === "")
             return []
         try {
@@ -410,7 +410,7 @@ Item {
             return []
         }
     }
-    readonly property bool showsFallback: root.single && !root.editingText && !root.showsMedia
+    final readonly property bool showsFallback: root.single && !root.editingText && !root.showsMedia
         && !root.showsDocument && !root.showsDocumentError
         && !root.showsThumbnail && !root.showsOffice && !root.showsText
         && !root.showsMarkdown && !root.showsRich && !root.showsFolder
@@ -419,11 +419,11 @@ Item {
 
     /// The directory total is only measured when asked: a deep tree is a
     /// minute of I/O, so the row starts as an action instead of a number.
-    property real directorySizeBytes: -1
+    final property real directorySizeBytes: -1
     /// Allocated-block twin of the logical total; -1 until measured (or
     /// when the platform reports no block counts).
-    property real directoryAllocatedBytes: -1
-    property bool measuring: false
+    final property real directoryAllocatedBytes: -1
+    final property bool measuring: false
 
     implicitWidth: 300
 
@@ -453,8 +453,8 @@ Item {
     /// Rapid selection changes (holding an arrow key, dragging a box) settle
     /// for one debounce interval instead of launching a read per row; an
     /// unchanged row does not reopen a preview that is already showing it.
-    property string previewPath: ""
-    property string pendingPreviewPath: ""
+    final property string previewPath: ""
+    final property string pendingPreviewPath: ""
     Timer {
         id: previewOpenTimer
         interval: 80
@@ -751,7 +751,7 @@ Item {
     /// The tags of the selection: for one entry its own, for several the ones
     /// they all share. Re-read whenever a write lands, so a chip toggled here
     /// is reflected without reopening the pane.
-    readonly property var currentTags: {
+    final readonly property var currentTags: {
         if (root.tagRevision >= 0 && root.paths.length > 0) {
             try {
                 return JSON.parse(TagStore.commonTagsJson(root.paths))
@@ -761,14 +761,14 @@ Item {
         }
         return []
     }
-    readonly property var allTags: {
+    final readonly property var allTags: {
         try {
             return JSON.parse(TagStore.tagsJson)
         } catch (error) {
             return []
         }
     }
-    readonly property string multiSize: root.paths.length > 1
+    final readonly property string multiSize: root.paths.length > 1
         ? Workspace.selectionSizeText(root.paths) : ""
 
     Rectangle {

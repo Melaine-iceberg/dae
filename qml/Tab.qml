@@ -12,17 +12,17 @@ QtObject {
     /// What this tab is showing. A folder tab owns `listing`; the trash,
     /// overview and settings surfaces reuse the same tab so the tab strip
     /// keeps one stable identity while the body swaps.
-    property string surface: "folder"
+    final property string surface: "folder"
     /// Pinned tabs survive "close others" and "close left/right", and the strip
     /// marks them with a signal dot. The flag is part of the session record.
-    property bool pinned: false
-    property string lockedRoot: ""
-    readonly property bool locked: lockedRoot !== ""
-    readonly property bool folder: surface === "folder"
-    readonly property bool trash: surface === "trash"
-    readonly property bool overview: surface === "overview"
-    readonly property bool settings: surface === "settings"
-    property string title: {
+    final property bool pinned: false
+    final property string lockedRoot: ""
+    final readonly property bool locked: lockedRoot !== ""
+    final readonly property bool folder: surface === "folder"
+    final readonly property bool trash: surface === "trash"
+    final readonly property bool overview: surface === "overview"
+    final readonly property bool settings: surface === "settings"
+    final property string title: {
         if (surface === "trash")
             return qsTr("回收站")
         if (surface === "overview")
@@ -31,9 +31,9 @@ QtObject {
             return qsTr("设置")
         return listing.path !== "" ? listing.path : qsTr("新标签页")
     }
-    property DirectoryListModel listing: DirectoryListModel {}
-    property SearchModel nameSearch: SearchModel {}
-    property ContentSearchModel contentSearch: ContentSearchModel {}
+    final property DirectoryListModel listing: DirectoryListModel {}
+    final property SearchModel nameSearch: SearchModel {}
+    final property ContentSearchModel contentSearch: ContentSearchModel {}
     /// (The terminal session no longer lives here: the terminal panel owns
     /// its sessions, and a tab only names the folder a new one starts in.
     /// See docs/terminal-redesign.md §3.)
@@ -43,14 +43,14 @@ QtObject {
     /// it. The selection itself lives in the listing model — one role a
     /// delegate reads, instead of a map every visible row has to look up — so
     /// this is the only piece of it the tab still owns.
-    property string selectionAnchor: ""
+    final property string selectionAnchor: ""
 
     /// path -> { y, current } for the listing viewport. Kept on the tab so a
     /// refresh — auto or F5 — and a return to a directory restore the position
     /// the model reset would otherwise drop. Replaced wholesale so the read
     /// sees one consistent map: the view reads it in a function call, not in a
     /// binding.
-    property var scrollState: ({})
+    final property var scrollState: ({})
 
     // ── Navigation history ──────────────────────────────────────────────────
     //
@@ -59,11 +59,11 @@ QtObject {
     // session: tearing one off into its own window has to keep its back button
     // working. The cap is a memory guard, not a feature — a file manager with
     // 64 steps back is already past what anyone walks.
-    property var backStack: []
-    property var forwardStack: []
-    readonly property int historyLimit: 64
-    readonly property bool canGoBack: backStack.length > 0
-    readonly property bool canGoForward: forwardStack.length > 0
+    final property var backStack: []
+    final property var forwardStack: []
+    final readonly property int historyLimit: 64
+    final readonly property bool canGoBack: backStack.length > 0
+    final readonly property bool canGoForward: forwardStack.length > 0
 
     function historyEntry(): var {
         // One compact string of relative row keys, not an array of full paths:

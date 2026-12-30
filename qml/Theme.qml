@@ -44,42 +44,42 @@ QtObject {
     /// `dark` as a property; this exists so a surface that is constructed
     /// outside the shell tree (a dialog, a tear-off window, a toast) still
     /// resolves the right palette without being handed the flag.
-    readonly property bool dark: Appearance.theme === "dark"
+    final readonly property bool dark: Appearance.theme === "dark"
         || (Appearance.theme === "system" && Workspace.systemDark)
 
     // ── Seed & interaction ──────────────────────────────────────────────────
     /// The app's own seed colour — Chrome GM3 Blue (tone 40 light / tone 80 dark).
-    readonly property color brandAccent: dark ? "#a8c7fa" : "#0b57d0"
+    final readonly property color brandAccent: dark ? "#a8c7fa" : "#0b57d0"
     /// `primary` in M3 role terms. The preference decides its source: "system"
     /// follows the desktop's accent reading, "brand" stays on dae's GM3 blue,
     /// and "custom" uses the seed the user picked in the settings palette.
-    readonly property color accent: Appearance.accent === "custom"
+    final readonly property color accent: Appearance.accent === "custom"
         && Appearance.customAccent !== "" ? Appearance.customAccent
         : (Appearance.accent === "system" && Workspace.accent !== ""
             ? Workspace.accent : brandAccent)
     /// M3 primary. The alias exists so new components can speak roles while
     /// old ones keep saying `accent`.
-    readonly property color primary: accent
+    final readonly property color primary: accent
     /// Primary under the pointer. M3 raises a filled control with an 8–10 %
     /// on-primary state layer, which lightens a dark seed and lifts a light one.
-    readonly property color accentHover: mix(accent, inkOnAccent, 0.10)
+    final readonly property color accentHover: mix(accent, inkOnAccent, 0.10)
     /// Ink on a fill that is saturated in both themes and belongs to someone
     /// else: a provider tile, the Windows close button, an error toast.
-    readonly property color inkOnSolid: "#ffffff"
+    final readonly property color inkOnSolid: "#ffffff"
     /// WCAG relative luminance of the resolved accent, used only to pick the
     /// ink that sits on top of it.
-    readonly property real accentLuminance: luminance(accent)
-    readonly property real accentHue: rgbToHsl(accent).h
+    final readonly property real accentLuminance: luminance(accent)
+    final readonly property real accentHue: rgbToHsl(accent).h
 
     // ── M3 colour roles ─────────────────────────────────────────────────────
     /// Primary container: a pale seed wash in light, a deep seed in dark.
     /// Derived from the resolved seed so a desktop accent moves the whole
     /// family, with the container ink contrast-guarded.
-    readonly property color primaryContainer: dark
+    final readonly property color primaryContainer: dark
         ? mix(accent, window, 0.34) : mix(accent, white, 0.16)
     /// Secondary in M3 is the seed hue at low chroma: it carries selection
     /// without shouting.
-    readonly property color secondary: dark
+    final readonly property color secondary: dark
         ? withLightness(desaturate(accent, 0.20), 0.76)
         : withLightness(desaturate(accent, 0.20), 0.34)
     /// Selection is the most frequent colour in the shell: tabs, sidebar
@@ -87,22 +87,22 @@ QtObject {
     /// more chroma than a strict M3 secondary would, because a desktop window
     /// shows a dozen selected things side by side and a grey pill reads as
     /// "disabled" rather than "chosen".
-    readonly property color secondaryContainer: dark
+    final readonly property color secondaryContainer: dark
         ? hslColor(accentHue, 0.36, 0.25, 1)
         : hslColor(accentHue, 0.72, 0.90, 1)
     /// Tertiary is the seed rotated 60°: the expressive counterweight used for
     /// badges, pinned marks and one-off emphasis.
-    readonly property color tertiary: dark
+    final readonly property color tertiary: dark
         ? hslColor(accentHue + 60, 0.42, 0.78, 1)
         : hslColor(accentHue + 60, 0.38, 0.36, 1)
-    readonly property color tertiaryContainer: dark
+    final readonly property color tertiaryContainer: dark
         ? hslColor(accentHue + 60, 0.38, 0.27, 1)
         : hslColor(accentHue + 60, 0.52, 0.90, 1)
 
     /// Error roles. The filled error colour stays the shell's existing red;
     /// the containers are the M3 pairing.
-    readonly property color error: dark ? "#f47b74" : "#ba2b2e"
-    readonly property color errorContainer: dark ? "#8c1d18" : "#ffdad6"
+    final readonly property color error: dark ? "#f47b74" : "#ba2b2e"
+    final readonly property color errorContainer: dark ? "#8c1d18" : "#ffdad6"
 
     // ── Ink on role colours ─────────────────────────────────────────────────
     // Qt reserves the `on…` prefix for signal handlers: a property named
@@ -113,34 +113,34 @@ QtObject {
     // M3 role it answers.
     /// The printer's poles as colours, not hex strings: the helpers read
     /// `.r/.g/.b`, and a string argument would hand them NaN.
-    readonly property color white: "#ffffff"
-    readonly property color black: "#000000"
+    final readonly property color white: "#ffffff"
+    final readonly property color black: "#000000"
     /// The preferred ink over the filled error role and the error container,
     /// before `readableInk` verifies the pair clears 4.5:1.
-    readonly property color errorSolidInk: dark ? "#3a0b0a" : white
-    readonly property color errorContainerInk: dark ? "#ffdad6" : "#410e0b"
+    final readonly property color errorSolidInk: dark ? "#3a0b0a" : white
+    final readonly property color errorContainerInk: dark ? "#ffdad6" : "#410e0b"
     /// Ink on `primary`.
-    readonly property color inkOnAccent: accentLuminance > 0.45
+    final readonly property color inkOnAccent: accentLuminance > 0.45
         ? (dark ? "#0b0f0e" : "#101413") : "#ffffff"
-    readonly property color inkOnPrimary: inkOnAccent
-    readonly property color inkOnPrimaryContainer: readableInk(primaryContainer,
+    final readonly property color inkOnPrimary: inkOnAccent
+    final readonly property color inkOnPrimaryContainer: readableInk(primaryContainer,
         dark ? mix(accent, white, 0.82) : mix(accent, black, 0.72))
-    readonly property color inkOnSecondary: readableInk(secondary, "transparent")
-    readonly property color inkOnSecondaryContainer: readableInk(secondaryContainer,
+    final readonly property color inkOnSecondary: readableInk(secondary, "transparent")
+    final readonly property color inkOnSecondaryContainer: readableInk(secondaryContainer,
         dark ? hslColor(accentHue, 0.55, 0.93, 1)
              : hslColor(accentHue, 0.55, 0.13, 1))
-    readonly property color inkOnTertiary: readableInk(tertiary, "transparent")
-    readonly property color inkOnTertiaryContainer: readableInk(tertiaryContainer,
+    final readonly property color inkOnTertiary: readableInk(tertiary, "transparent")
+    final readonly property color inkOnTertiaryContainer: readableInk(tertiaryContainer,
         dark ? hslColor(accentHue + 60, 0.65, 0.90, 1)
              : hslColor(accentHue + 60, 0.60, 0.14, 1))
-    readonly property color inkOnError: readableInk(error, errorSolidInk)
-    readonly property color inkOnErrorContainer: readableInk(errorContainer,
+    final readonly property color inkOnError: readableInk(error, errorSolidInk)
+    final readonly property color inkOnErrorContainer: readableInk(errorContainer,
         errorContainerInk)
     /// `kColorSysOnSurface` / `kColorSysOnSurfaceVariant` in Chromium's
     /// default dark: #E3E3E3 and #C7C7C7 (the toolbar button icon).
-    readonly property color inkOnSurface: dark ? "#e3e3e3" : "#1f1f1f"
-    readonly property color inkOnSurfaceVariant: dark ? "#c7c7c7" : "#444746"
-    readonly property color inkOnDanger: inkOnError
+    final readonly property color inkOnSurface: dark ? "#e3e3e3" : "#1f1f1f"
+    final readonly property color inkOnSurfaceVariant: dark ? "#c7c7c7" : "#444746"
+    final readonly property color inkOnDanger: inkOnError
 
     // ── M3 surfaces (Chrome Desktop GM3 tonal ladder) ───────────────────────
     /// The tonal surface ladder tuned to Chrome Desktop: iconic periwinkle-blue
@@ -153,82 +153,82 @@ QtObject {
     /// toolbar lifts gently (`#2c2c2c`) instead of forming a harsh bright band
     /// over the listing, and `surfaceContainer*` rises cleanly without
     /// inversion (`#1a1a1a` → `#242424` → `#282828` → `#303030` → `#353535`).
-    readonly property color surface: dark ? "#1f2020" : "#ffffff"
-    readonly property color surfaceDim: dark ? "#171717" : "#e6ebf4"
-    readonly property color surfaceBright: dark ? "#2c2c2c" : "#ffffff"
-    readonly property color surfaceContainerLowest: dark ? "#1a1a1a" : "#ffffff"
-    readonly property color surfaceContainerLow: dark ? "#242424" : "#f3f6fc"
-    readonly property color surfaceContainer: dark ? "#282828" : "#edf2fa"
-    readonly property color surfaceContainerHigh: dark ? "#303030" : "#ffffff"
-    readonly property color surfaceContainerHighest: dark ? "#353535" : "#e4ebf6"
+    final readonly property color surface: dark ? "#1f2020" : "#ffffff"
+    final readonly property color surfaceDim: dark ? "#171717" : "#e6ebf4"
+    final readonly property color surfaceBright: dark ? "#2c2c2c" : "#ffffff"
+    final readonly property color surfaceContainerLowest: dark ? "#1a1a1a" : "#ffffff"
+    final readonly property color surfaceContainerLow: dark ? "#242424" : "#f3f6fc"
+    final readonly property color surfaceContainer: dark ? "#282828" : "#edf2fa"
+    final readonly property color surfaceContainerHigh: dark ? "#303030" : "#ffffff"
+    final readonly property color surfaceContainerHighest: dark ? "#353535" : "#e4ebf6"
 
-    readonly property color outline: dark ? "#8e8e8e" : "#747775"
-    readonly property color outlineVariant: dark ? "#3a3a3a" : "#e1e3e1"
-    readonly property color inverseSurface: dark ? "#e3e3e3" : "#303134"
-    readonly property color inverseOnSurface: dark ? "#1f2020" : "#f8f9fa"
-    readonly property color inversePrimary: dark
+    final readonly property color outline: dark ? "#8e8e8e" : "#747775"
+    final readonly property color outlineVariant: dark ? "#3a3a3a" : "#e1e3e1"
+    final readonly property color inverseSurface: dark ? "#e3e3e3" : "#303134"
+    final readonly property color inverseOnSurface: dark ? "#1f2020" : "#f8f9fa"
+    final readonly property color inversePrimary: dark
         ? withLightness(accent, 0.34) : withLightness(accent, 0.76)
 
     // ── Legacy & Chrome surface aliases ─────────────────────────────────────
     /// The window's bottom layer, visible only in the gutters.
-    readonly property color window: surfaceDim
+    final readonly property color window: surfaceDim
     /// The frame: sidebar, status bar, inspector.
-    readonly property color chrome: surfaceContainerLow
+    final readonly property color chrome: surfaceContainerLow
     /// The tab row's own band: Chrome Refresh 2023 `#d3e3fd` in default light
     /// mode (and dynamically seed-tinted when custom accent is chosen). In
     /// dark mode the unfocused strip recedes darker instead of brightening.
-    readonly property color tabStrip: dark
+    final readonly property color tabStrip: dark
         ? (Appearance.accent === "brand" ? "#19191a" : mix(accent, "#19191a", 0.08))
         : (Appearance.accent === "brand" ? "#d3e3fd" : mix(accent, "#e9effa", 0.18))
-    readonly property color tabStripInactive: dark
+    final readonly property color tabStripInactive: dark
         ? "#141415"
         : "#e8eef7"
     /// Leading tab-search button well inside the tab strip.
-    readonly property color tabSearchFill: dark ? "#282828" : "#edf2fa"
-    readonly property color tabSearchHover: dark ? "#363636" : "#dde7fb"
+    final readonly property color tabSearchFill: dark ? "#282828" : "#edf2fa"
+    final readonly property color tabSearchHover: dark ? "#363636" : "#dde7fb"
     /// The toolbar and active tab share this exact surface so the active tab
     /// connects seamlessly into the toolbar below it without a seam.
-    readonly property color toolbar: dark ? "#2c2c2c" : "#ffffff"
-    readonly property color tabActive: toolbar
+    final readonly property color toolbar: dark ? "#2c2c2c" : "#ffffff"
+    final readonly property color tabActive: toolbar
     /// Inactive tab hover pill and vertical divider between tabs and before `+`.
-    readonly property color tabHover: dark
+    final readonly property color tabHover: dark
         ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0.043, 0.341, 0.816, 0.10)
     /// `kColorSysOnHeaderDivider`: the 2×16 separator between inactive tabs.
-    readonly property color tabDivider: dark
+    final readonly property color tabDivider: dark
         ? "#4a4a4a" : "#a8c7fa"
     /// Content: the listing, the grid, the preview body.
-    readonly property color canvas: surface
+    final readonly property color canvas: surface
     /// A surface that floats above everything: menus, dialogs, the palette.
-    readonly property color raised: surfaceContainerHigh
+    final readonly property color raised: surfaceContainerHigh
     /// Whether floating surfaces frost the scene behind them.
-    readonly property bool glassEnabled: Appearance.frostedGlass
+    final readonly property bool glassEnabled: Appearance.frostedGlass
     /// The frosted-glass veil painted over the blurred scene behind a floating
     /// plate.
-    readonly property color glassTint: dark ? Qt.rgba(0.125, 0.125, 0.125, 0.82)
+    final readonly property color glassTint: dark ? Qt.rgba(0.125, 0.125, 0.125, 0.82)
                                             : Qt.rgba(1.0, 1.0, 1.0, 0.86)
     /// The hairline edge of a floating or glass plate.
-    readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
+    final readonly property color glassEdge: dark ? Qt.rgba(1, 1, 1, 0.14)
                                             : Qt.rgba(0, 0, 0, 0.10)
     /// Retained for the standby `Glass.qml` SDF shader path (`bench/glass-pixel-compare`).
-    readonly property bool glassShader: true
-    readonly property color glassHighlight: dark ? Qt.rgba(1, 1, 1, 0.08)
+    final readonly property bool glassShader: true
+    final readonly property color glassHighlight: dark ? Qt.rgba(1, 1, 1, 0.08)
                                                  : Qt.rgba(1, 1, 1, 0.75)
     /// An input well: Omnibox resting, search, path editing (M3 2026
     /// `surfaceContainer`, recessed slightly inside the dark toolbar).
-    readonly property color field: dark ? "#212122" : surfaceContainer
-    readonly property color fieldHover: dark ? "#262628" : "#e3eaf6"
+    final readonly property color field: dark ? "#212122" : surfaceContainer
+    final readonly property color fieldHover: dark ? "#262628" : "#e3eaf6"
     /// A surface *inside* a surface: preview wells, tag pills, cards.
-    readonly property color inset: surfaceContainerLow
+    final readonly property color inset: surfaceContainerLow
 
     /// Whether a background image is set. The listing surfaces below switch
     /// from the solid canvas to a translucent one so the image shows through;
     /// chrome stays solid, which keeps the frame readable.
-    readonly property bool hasBackground: ExplorerPrefs.backgroundImage !== ""
+    final readonly property bool hasBackground: ExplorerPrefs.backgroundImage !== ""
     /// How much canvas stays over the image: 1 is solid, 0.1 is the floor.
-    readonly property real contentAlpha: hasBackground
+    final readonly property real contentAlpha: hasBackground
         ? Math.max(0.1, 1 - ExplorerPrefs.backgroundDim / 100) : 1
     /// The listing canvas. Identical to `canvas` without a background image.
-    readonly property color content: Qt.rgba(canvas.r, canvas.g, canvas.b,
+    final readonly property color content: Qt.rgba(canvas.r, canvas.g, canvas.b,
                                              contentAlpha)
 
     // ── Material tint ───────────────────────────────────────────────────────
@@ -248,61 +248,61 @@ QtObject {
     }
 
     // ── Ink ─────────────────────────────────────────────────────────────────
-    readonly property color ink: inkOnSurface
-    readonly property color inkSecondary: inkOnSurfaceVariant
+    final readonly property color ink: inkOnSurface
+    final readonly property color inkSecondary: inkOnSurfaceVariant
     /// Tertiary text is lifted slightly in dark mode so 11 px labels still
     /// clear 4.5:1 on `canvas`, `toolbar`, and `selection` alike.
-    readonly property color inkTertiary: dark ? "#ababab" : "#5f6368"
+    final readonly property color inkTertiary: dark ? "#ababab" : "#5f6368"
 
     // ── Lines ───────────────────────────────────────────────────────────────
     /// Region boundaries. `outlineVariant` is the M3 divider role.
-    readonly property color hairline: outlineVariant
+    final readonly property color hairline: outlineVariant
     /// A control's edge.
-    readonly property color line: outline
+    final readonly property color line: outline
     /// The edge of something that has to be seen: a drop target, a focus ring.
-    readonly property color lineStrong: inkOnSurfaceVariant
+    final readonly property color lineStrong: inkOnSurfaceVariant
     /// Floating surfaces keep a crisp 1px hairline in Chrome Desktop.
-    readonly property color overlayLine: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+    final readonly property color overlayLine: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
 
     // ── State ───────────────────────────────────────────────────────────────
     /// Chrome Desktop's state layers: `kColorSysStateHoverOnSubtle` is
     /// #FDFCFB @ 10 % in dark / #1F1F1F @ 6 % in light, and the neutral ripple
     /// `kColorSysStateRippleNeutralOnSubtle` @ 16 % / @ 8 %.
-    readonly property color hover: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
+    final readonly property color hover: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
                                           inkOnSurface.b, dark ? 0.10 : 0.06)
-    readonly property color ripple: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
+    final readonly property color ripple: Qt.rgba(inkOnSurface.r, inkOnSurface.g,
                                            inkOnSurface.b, dark ? 0.16 : 0.08)
-    readonly property color accentRipple: Qt.rgba(inkOnAccent.r, inkOnAccent.g,
+    final readonly property color accentRipple: Qt.rgba(inkOnAccent.r, inkOnAccent.g,
                                                  inkOnAccent.b, 0.20)
     /// Behind a modal. M3 scrim is 32 % black.
-    readonly property color scrim: "#52000000"
+    final readonly property color scrim: "#52000000"
     /// The selected row / tile / menu item. In M3 that is the secondary
     /// container, not a wash of the accent.
-    readonly property color selection: secondaryContainer
-    readonly property color selectionInk: inkOnSecondaryContainer
+    final readonly property color selection: secondaryContainer
+    final readonly property color selectionInk: inkOnSecondaryContainer
 
     // ── Accent-derived washes ───────────────────────────────────────────────
     /// Hover, focus and drop washes that are not a full selected container.
-    readonly property color accentFaint: Qt.rgba(accent.r, accent.g, accent.b,
+    final readonly property color accentFaint: Qt.rgba(accent.r, accent.g, accent.b,
                                                  dark ? 0.10 : 0.06)
-    readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b,
+    final readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b,
                                                 dark ? 0.24 : 0.12)
-    readonly property color accentSoftStrong: Qt.rgba(accent.r, accent.g,
+    final readonly property color accentSoftStrong: Qt.rgba(accent.r, accent.g,
                                                       accent.b,
                                                       dark ? 0.40 : 0.22)
 
     // ── Meaning (legacy names) ──────────────────────────────────────────────
-    readonly property color danger: error
-    readonly property color dangerSolid: error
-    readonly property color dangerSolidHover: mix(error, inkOnError, 0.10)
-    readonly property color success: dark ? "#7bc495" : "#227849"
-    readonly property color warning: dark ? "#e6b55d" : "#8d5a00"
+    final readonly property color danger: error
+    final readonly property color dangerSolid: error
+    final readonly property color dangerSolidHover: mix(error, inkOnError, 0.10)
+    final readonly property color success: dark ? "#7bc495" : "#227849"
+    final readonly property color warning: dark ? "#e6b55d" : "#8d5a00"
 
     // ── File families ───────────────────────────────────────────────────────
     /// Fourteen families at constant lightness and chroma, hue only. The two
     /// tables are literals so the contrast script can read them; `fileColor()`
     /// is the only accessor, and an unknown family falls back to `other`.
-    readonly property var fileFamiliesLight: ({
+    final readonly property var fileFamiliesLight: ({
             "folder": "#7c5d2f",
             "document": "#57608e",
             "spreadsheet": "#476f48",
@@ -318,7 +318,7 @@ QtObject {
             "executable": "#6a6630",
             "other": "#4d638e"
         })
-    readonly property var fileFamiliesDark: ({
+    final readonly property var fileFamiliesDark: ({
             "folder": "#d2b690",
             "document": "#afb8e2",
             "spreadsheet": "#a3c5a3",
@@ -346,22 +346,22 @@ QtObject {
     /// the wash, so the mark is one hue; the neutral ink it used to borrow left
     /// a grey edge around a beige shape, which at 18 dp read as dirt rather
     /// than as a folder.
-    readonly property color folderOutline: dark
+    final readonly property color folderOutline: dark
         ? fileColor("folder")
         : mix(fileColor("folder"), black, 0.78)
 
     /// The eight tag colours: fixed options at one lightness, because a free
     /// picker cannot promise that any two tags stay legible on both themes.
-    readonly property list<string> tagPaletteLight: [
+    final readonly property list<string> tagPaletteLight: [
         "#a3392f", "#9a5a20", "#7d6a12", "#2f6b34",
         "#1d6560", "#2b5590", "#5b3f92", "#5c6169"
     ]
-    readonly property list<string> tagPaletteDark: [
+    final readonly property list<string> tagPaletteDark: [
         "#e08585", "#e0a377", "#ddc274", "#8fc48c",
         "#7fc3bd", "#82a9dd", "#ab93dd", "#a8adb4"
     ]
-    readonly property list<string> tagColors: dark ? tagPaletteDark : tagPaletteLight
-    readonly property var tagLegacyMap: ({
+    final readonly property list<string> tagColors: dark ? tagPaletteDark : tagPaletteLight
+    final readonly property var tagLegacyMap: ({
             "#4c8dff": 5,
             "#e0524d": 0,
             "#e5a13a": 1,
@@ -400,20 +400,20 @@ QtObject {
     // ── Terminal ────────────────────────────────────────────────────────────
     // Tracks `crates/dae-core/src/pty.rs::palette` and `terminalBackground`
     // in `terminal_item.cpp` so the panel's padding meets the grid seamlessly.
-    readonly property color terminalCanvas: dark ? "#101216" : "#fdfdfd"
-    readonly property color terminalHeader: chrome
-    readonly property color terminalInk: inkSecondary
-    readonly property color terminalInkStrong: ink
+    final readonly property color terminalCanvas: dark ? "#101216" : "#fdfdfd"
+    final readonly property color terminalHeader: chrome
+    final readonly property color terminalInk: inkSecondary
+    final readonly property color terminalInkStrong: ink
 
     // ── Motion ──────────────────────────────────────────────────────────────
     /// Qt 6 has no system-wide reduced-motion query, so `explorer.ini` carries
     /// the switch and every `Behavior` asks this before it runs.
-    readonly property bool motion: !ExplorerPrefs.reduceMotion
+    final readonly property bool motion: !ExplorerPrefs.reduceMotion
     /// The product-level motion scheme (m3.material.io/styles/motion). The
     /// expressive scheme overshoots into place; the standard scheme eases in
     /// without bounce, for people who want the calmer feel. Both honour
     /// `reduceMotion`, which collapses everything to an instant switch.
-    readonly property bool expressive: ExplorerPrefs.motionScheme !== "standard"
+    final readonly property bool expressive: ExplorerPrefs.motionScheme !== "standard"
 
     /// The remaining springs move the parts a desktop app expects to feel
     /// physical — the switch's thumb, the slider's handle — while colour and
@@ -432,37 +432,37 @@ QtObject {
     ///
     /// The standard scheme raises the spatial damping until the overshoot is
     /// gone and keeps the effects springs, which already do not bounce.
-    readonly property real springSpatialFast: 2.5
-    readonly property real dampSpatialFast: expressive ? 0.20 : 0.40
-    readonly property real springSpatial: 1.0
-    readonly property real dampSpatial: expressive ? 0.15 : 0.30
-    readonly property real springSpatialSlow: 0.7
-    readonly property real dampSpatialSlow: expressive ? 0.16 : 0.30
-    readonly property real springEffectsFast: 3.0
-    readonly property real dampEffectsFast: 0.40
-    readonly property real springEffects: 2.0
-    readonly property real dampEffects: 0.40
-    readonly property real springEffectsSlow: 1.5
-    readonly property real dampEffectsSlow: 0.40
+    final readonly property real springSpatialFast: 2.5
+    final readonly property real dampSpatialFast: expressive ? 0.20 : 0.40
+    final readonly property real springSpatial: 1.0
+    final readonly property real dampSpatial: expressive ? 0.15 : 0.30
+    final readonly property real springSpatialSlow: 0.7
+    final readonly property real dampSpatialSlow: expressive ? 0.16 : 0.30
+    final readonly property real springEffectsFast: 3.0
+    final readonly property real dampEffectsFast: 0.40
+    final readonly property real springEffects: 2.0
+    final readonly property real dampEffects: 0.40
+    final readonly property real springEffectsSlow: 1.5
+    final readonly property real dampEffectsSlow: 0.40
 
     /// Duration tokens for the render-thread animators that cannot spring
     /// (colour and opacity fades). They mirror the effects springs' settle
     /// times so a fade and a spring land together.
-    readonly property int motionFast: 120
-    readonly property int motionEffects: 180
-    readonly property int motionSelect: 180
-    readonly property int motionPanel: 280
-    readonly property int motionOverlay: 220
+    final readonly property int motionFast: 120
+    final readonly property int motionEffects: 180
+    final readonly property int motionSelect: 180
+    final readonly property int motionPanel: 280
+    final readonly property int motionOverlay: 220
     /// Legacy easing aliases. New spatial motion uses the springs above; these
     /// remain for the few `Behavior`s that still ride an animator.
-    readonly property int motionEaseSpatial: Easing.OutBack
-    readonly property int motionEaseEffects: Easing.OutCubic
+    final readonly property int motionEaseSpatial: Easing.OutBack
+    final readonly property int motionEaseEffects: Easing.OutCubic
 
     /// Periods of the two loops, named so their call sites carry no magic
     /// number: a skeleton bar's sweep and a busy mark's turn. A loop is not a
     /// transition, so neither belongs to the fixed tokens above.
-    readonly property int motionSweep: 1400
-    readonly property int motionSpin: 900
+    final readonly property int motionSweep: 1400
+    final readonly property int motionSpin: 900
 
     /// M3 desktop motion scales with what actually moves: a small thing over a
     /// short distance is quick, a panel crossing the window is not. Returns
@@ -486,35 +486,35 @@ QtObject {
     ///   bodyLarge 14 (prose, paths, single-line controls)
     ///   titleMedium 17
     ///   titleLarge 22 / headlineSmall 24 (hero moments only)
-    readonly property int typeMicro: 11
-    readonly property int typeCaption: 12
+    final readonly property int typeMicro: 11
+    final readonly property int typeCaption: 12
     /// The listing's own body rung. A 32 dp row holds 13 px text with 9–10 px
     /// of air above and below; 14 read as a phone list on a desktop window.
-    readonly property int typeRow: 13
-    readonly property int typeBody: 14
-    readonly property int typeHeading: 17
+    final readonly property int typeRow: 13
+    final readonly property int typeBody: 14
+    final readonly property int typeHeading: 17
     /// The command palette's query line: one rung above the title.
-    readonly property int typeInput: 18
+    final readonly property int typeInput: 18
     /// Expressive hero sizes; use only for empty states and overview headers.
-    readonly property int typeTitleLarge: 22
-    readonly property int typeHeadlineSmall: 24
+    final readonly property int typeTitleLarge: 22
+    final readonly property int typeHeadlineSmall: 24
 
     /// Retired rung names, kept as aliases so an un-migrated call site cannot
     /// reintroduce a size outside the scale.
-    readonly property int typeSmall: typeCaption
-    readonly property int typeName: typeBody
-    readonly property int typeEmphasis: typeHeading
-    readonly property int typeTitle: typeHeading
-    readonly property int typeDisplay: typeTitleLarge
+    final readonly property int typeSmall: typeCaption
+    final readonly property int typeName: typeBody
+    final readonly property int typeEmphasis: typeHeading
+    final readonly property int typeTitle: typeHeading
+    final readonly property int typeDisplay: typeTitleLarge
 
     /// Emphasized weights, mirroring M3's emphasized type styles.
-    readonly property int weightStrong: Font.Medium
-    readonly property int weightEmphasis: Font.DemiBold
+    final readonly property int weightStrong: Font.Medium
+    final readonly property int weightEmphasis: Font.DemiBold
 
     /// Populated lazily so cold startup skips enumerating the full OS font
     /// database unless custom font validation or the settings font picker asks.
-    property list<string> _installedFamiliesCache: []
-    property bool _installedFamiliesLoaded: false
+    final property list<string> _installedFamiliesCache: []
+    final property bool _installedFamiliesLoaded: false
 
     function installedFontFamilies(): list<string> {
         if (!theme._installedFamiliesLoaded) {
@@ -526,7 +526,7 @@ QtObject {
 
     /// The UI face: bundled Google Sans Flex, one variable file covering every
     /// weight, width and optical size the type scale uses.
-    readonly property string uiFamily: {
+    final readonly property string uiFamily: {
         const custom = String(Appearance.appliedUiFont || "").trim()
         if (custom !== "" && theme.installedFontFamilies().indexOf(custom) >= 0)
             return custom
@@ -534,7 +534,7 @@ QtObject {
     }
 
     /// Fixed-pitch for terminals, diffs, sizes and rates.
-    readonly property string monoFamily: {
+    final readonly property string monoFamily: {
         const custom = String(Appearance.monoFontFamily || "").trim()
         if (custom !== "" && theme.installedFontFamilies().indexOf(custom) >= 0)
             return custom
@@ -542,9 +542,9 @@ QtObject {
     }
 
     // ── Leading ─────────────────────────────────────────────────────────────
-    readonly property real leadingTight: 1.3
-    readonly property real leadingBody: 1.45
-    readonly property real leadingProse: 1.6
+    final readonly property real leadingTight: 1.3
+    final readonly property real leadingBody: 1.45
+    final readonly property real leadingProse: 1.6
 
     // ── Spacing ─────────────────────────────────────────────────────────────
     /// The M3 spacing scale at desktop density: an 8 dp base (`space100`) plus
@@ -552,12 +552,12 @@ QtObject {
     /// from here. The migration is deliberately gradual — a file that is
     /// edited for another reason swaps its literals, and the rest of the tree
     /// keeps its numbers until it is next touched.
-    readonly property int space050: 4
-    readonly property int space100: 8
-    readonly property int space150: 12
-    readonly property int space200: 16
-    readonly property int space300: 24
-    readonly property int space400: 32
+    final readonly property int space050: 4
+    final readonly property int space100: 8
+    final readonly property int space150: 12
+    final readonly property int space200: 16
+    final readonly property int space300: 24
+    final readonly property int space400: 32
 
     // ── Shape ───────────────────────────────────────────────────────────────
     /// The desktop corner scale. Components map to roles:
@@ -567,40 +567,40 @@ QtObject {
     ///   md 8    menu rows, tooltips, floating cards, grid selection, thumbs
     ///   lg 12   menus, dialogs, the command palette, large floating panels
     ///   full    true circles and pill-capable Expressive controls
-    readonly property int radiusXs: 3
-    readonly property int radiusSm: 6
-    readonly property int radiusMd: 8
-    readonly property int radiusLg: 12
+    final readonly property int radiusXs: 3
+    final readonly property int radiusSm: 6
+    final readonly property int radiusMd: 8
+    final readonly property int radiusLg: 12
     /// Dialog-sized alias. Floating surfaces that own the screen (a dialog,
     /// the palette) name `lg` directly; this keeps the older call sites and
     /// their intent readable without a second, larger value.
-    readonly property int radiusXl: radiusLg
-    readonly property int radiusFull: 999
+    final readonly property int radiusXl: radiusLg
+    final readonly property int radiusFull: 999
 
     /// Material 2026 / M3 Expressive desktop-calibrated shape tokens:
     /// tight joined inner edges inside connected button groups and segmented
     /// lists, generous outer corners, pill-capable controls that morph to
     /// `radiusButtonPress` on pointer press, and the floating selection bar.
-    readonly property int radiusSegInner: 4
-    readonly property int radiusSegOuter: 12
-    readonly property int radiusControl: 16
-    readonly property int radiusButtonPress: 8
-    readonly property int radiusToolbarFloat: radiusFull
+    final readonly property int radiusSegInner: 4
+    final readonly property int radiusSegOuter: 12
+    final readonly property int radiusControl: 16
+    final readonly property int radiusButtonPress: 8
+    final readonly property int radiusToolbarFloat: radiusFull
 
     /// Floating contextual selection toolbar height and the scroll clearance
     /// the listing reserves below its last row while the bar is visible.
-    readonly property int floatingBarHeight: 44
-    readonly property int floatingBarClearance: 68
+    final readonly property int floatingBarHeight: 44
+    final readonly property int floatingBarClearance: 68
 
     /// Maximum readable width of the primary Name column in left-aligned
     /// data tables (`FileList`, `TrashView`), matching Explorer-style desktop
     /// proportions so metadata stays grouped beside filenames and row plates
     /// stop at the column track instead of stretching to the window edge.
-    readonly property int listNameMaxWidth: 360
+    final readonly property int listNameMaxWidth: 360
 
     /// Maximum readable width of centred single-column pages (`OverviewView`,
     /// `SettingsPanel`), matching M3 Desktop's readable-measure guidance.
-    readonly property int readingMaxWidth: 880
+    final readonly property int readingMaxWidth: 880
 
     /// The width of a structural rule: one device pixel.
     function ruleWidth(dpr: real): real {
@@ -608,48 +608,48 @@ QtObject {
     }
 
     /// A control's border: one dp.
-    readonly property int edgeWidth: 1
+    final readonly property int edgeWidth: 1
 
     /// Row heights; the header is always the paired value.
-    readonly property int rowCompact: 28
-    readonly property int rowDefault: 32
-    readonly property int rowSpacious: 40
+    final readonly property int rowCompact: 28
+    final readonly property int rowDefault: 32
+    final readonly property int rowSpacious: 40
 
     /// Control heights — one ladder for everything the pointer can hit.
-    readonly property int controlXs: 20
-    readonly property int controlSm: 24
-    readonly property int controlMd: 28
-    readonly property int controlLg: 32
-    readonly property int controlXl: 36
+    final readonly property int controlXs: 20
+    final readonly property int controlSm: 24
+    final readonly property int controlMd: 28
+    final readonly property int controlLg: 32
+    final readonly property int controlXl: 36
 
     /// The chrome bands. The tab row is 40 dp and the native side's
     /// `kTitleBarDp` is the same number. The toolbar is Chromium's derived
     /// height: max(location bar 34, toolbar button 34) + 2 × 6 interior margin.
-    readonly property int shellTitle: 40
-    readonly property int shellNav: 46
-    readonly property int shellStatus: 32
+    final readonly property int shellTitle: 40
+    final readonly property int shellNav: 46
+    final readonly property int shellStatus: 32
 
     /// Chrome Desktop's toolbar button: 34 dp, fully round, 20 dp icon
     /// (`kToolbarButtonHeight`, `kToolbarButtonIconSize`).
-    readonly property int toolbarButton: 34
-    readonly property int toolbarIcon: 20
+    final readonly property int toolbarButton: 34
+    final readonly property int toolbarIcon: 20
     /// The Omnibox: 34 dp tall, and `GetBorderRadius()` is min(w, h) / 2.
-    readonly property int locationBarHeight: 34
-    readonly property int locationBarRadius: 17
+    final readonly property int locationBarHeight: 34
+    final readonly property int locationBarRadius: 17
 
     /// Panel widths. Every one is draggable within its band.
-    readonly property int sidebarWidth: 240
-    readonly property int sidebarMin: 180
-    readonly property int sidebarMax: 300
-    readonly property int inspectorWidth: 300
-    readonly property int inspectorMin: 260
-    readonly property int inspectorMax: 420
-    readonly property int terminalHeight: 240
-    readonly property int terminalMin: 160
-    readonly property int terminalMax: 480
+    final readonly property int sidebarWidth: 240
+    final readonly property int sidebarMin: 180
+    final readonly property int sidebarMax: 300
+    final readonly property int inspectorWidth: 300
+    final readonly property int inspectorMin: 260
+    final readonly property int inspectorMax: 420
+    final readonly property int terminalHeight: 240
+    final readonly property int terminalMin: 160
+    final readonly property int terminalMax: 480
 
     /// How far the nine-patch shadow reaches outside its plate.
-    readonly property int shadowMargin: 48
+    final readonly property int shadowMargin: 48
 
     // ── Width classes ───────────────────────────────────────────────────────
     /// The M3 window-size classes (m3.material.io/foundations/desktop/layout):
@@ -657,10 +657,10 @@ QtObject {
     /// extra-large ≥ 1600. `bpExpanded` is the inspector's existing 840 dp
     /// gate, which is exactly the medium → expanded boundary, so the panel
     /// rules and the classes cannot drift apart.
-    readonly property int bpMedium: 600
-    readonly property int bpExpanded: 840
-    readonly property int bpLarge: 1200
-    readonly property int bpExtraLarge: 1600
+    final readonly property int bpMedium: 600
+    final readonly property int bpExpanded: 840
+    final readonly property int bpLarge: 1200
+    final readonly property int bpExtraLarge: 1600
 
     /// The class a window width (dp) falls in: "compact", "medium",
     /// "expanded", "large" or "extra-large".
@@ -680,7 +680,7 @@ QtObject {
     /// spacious 1.125. It scales the surfaces that are allowed to breathe —
     /// list rows, menu rows, sidebar rows, grid tile padding — and never a
     /// control height, because a pointer target below 24 dp is not a target.
-    readonly property real densityScale: ExplorerPrefs.density === "compact"
+    final readonly property real densityScale: ExplorerPrefs.density === "compact"
         ? 0.875 : (ExplorerPrefs.density === "spacious" ? 1.125 : 1)
 
     /// A row height at the current density, rounded to an even pixel so a row

@@ -12,51 +12,51 @@ import "Shortcut.js" as ShortcutJS
 Item {
     id: root
 
-    property Tab tab: null
+    final property Tab tab: null
     /// Action id -> canonical binding, supplied by the shell from
     /// `settings.toml`. The keys below consult it instead of hardcoding
     /// modifiers; an empty value means the action is deliberately unbound.
-    property var shortcutMap: ({})
+    final property var shortcutMap: ({})
     /// Set while a filename search is showing. The same delegate and selection
     /// code then work for search rows, which expose the listing's roles plus
     /// `relativePath`. Search always uses the list: sorting and drilling are
     /// listing operations, not result operations.
-    property SearchModel searchModel: null
+    final property SearchModel searchModel: null
     /// The query and mode behind `searchModel`, supplied by the shell. The
     /// empty state names the query and offers a content search when the name
     /// search found nothing.
-    property string searchQuery: ""
-    property string searchMode: "name"
+    final property string searchQuery: ""
+    final property string searchMode: "name"
 
-    readonly property var model: searchModel !== null ? searchModel
+    final readonly property var model: searchModel !== null ? searchModel
         : (tab !== null ? tab.listing : null)
     /// The tab is browsing a network backend, so local-only actions (OS open,
     /// recycle bin, thumbnail extraction) are routed through the window.
-    readonly property bool writableArchive: tab !== null && tab.listing !== null
+    final readonly property bool writableArchive: tab !== null && tab.listing !== null
         && tab.listing.writableArchive
-    readonly property bool treeActive: ExplorerPrefs.treeInList
+    final readonly property bool treeActive: ExplorerPrefs.treeInList
         && viewMode === "list" && searchModel === null
-    readonly property bool remote: tab !== null
+    final readonly property bool remote: tab !== null
         && (tab.listing.remote || TextHelper.isRemoteUri(tab.listing.path))
-    readonly property string viewMode: searchModel !== null ? "list" : ExplorerPrefs.viewMode
+    final readonly property string viewMode: searchModel !== null ? "list" : ExplorerPrefs.viewMode
     /// Optional P6 GPU path: selected row plates are painted by one
     /// `dae.m3` scene-graph node behind the delegates; the QML `rowMask`
     /// remains for hover, drag, flash, focus and comparison states. Off by
     /// default (`ExplorerPrefs.gpuRowLayer`); the QML plate is the fallback.
-    readonly property bool gpuRowLayer: ExplorerPrefs.gpuRowLayer
-    readonly property string density: ExplorerPrefs.density
+    final readonly property bool gpuRowLayer: ExplorerPrefs.gpuRowLayer
+    final readonly property string density: ExplorerPrefs.density
     /// Three steps on the 2 px grid. The header takes its paired value below
     /// so a row and the header above it cannot disagree by a half pixel while
     /// scrolling.
-    readonly property int rowHeight: density === "compact" ? Theme.rowCompact
+    final readonly property int rowHeight: density === "compact" ? Theme.rowCompact
         : density === "spacious" ? Theme.rowSpacious : Theme.rowDefault
     /// The header is the row's paired step, the way the prototype pairs them:
     /// 28 / 32 / 36. A header that kept its own height would drift a pixel off
     /// the rows every time the density changed.
-    readonly property int headerHeight: density === "compact" ? 28
+    final readonly property int headerHeight: density === "compact" ? 28
         : density === "spacious" ? 36 : 32
-    readonly property bool listHeaderVisible: viewMode === "list" && searchModel === null
-    readonly property var customColumnDefs: {
+    final readonly property bool listHeaderVisible: viewMode === "list" && searchModel === null
+    final readonly property var customColumnDefs: {
         const rev = Extensions.revision
         void rev
         try {
@@ -66,7 +66,7 @@ Item {
             return []
         }
     }
-    readonly property var shownCustomColumns: {
+    final readonly property var shownCustomColumns: {
         if (root.customColumnDefs.length === 0 || root.searchModel !== null)
             return []
         const configured = (ExplorerPrefs.columns || "").split(",")
@@ -85,14 +85,14 @@ Item {
         }
         return out
     }
-    readonly property bool hasCustomColumns: shownCustomColumns.length > 0
-    readonly property var activeCustomColumnIds: {
+    final readonly property bool hasCustomColumns: shownCustomColumns.length > 0
+    final readonly property var activeCustomColumnIds: {
         const out = []
         for (let i = 0; i < root.shownCustomColumns.length; i += 1)
             out.push(root.shownCustomColumns[i].id)
         return out
     }
-    readonly property int detailsWidth: {
+    final readonly property int detailsWidth: {
         let used = 0
         for (let index = 0; index < shownColumns.length; index += 1)
             used += effectiveColumnWidth(shownColumns[index])
@@ -105,33 +105,33 @@ Item {
     /// and Tags tightly grouped beside filenames (matching Explorer). Header
     /// background fills span the pane (`contentWidth`), while rows, hover
     /// plates, selection blocks and the marquee band stop at `tableWidth`.
-    readonly property int nameMaxWidth: Theme.listNameMaxWidth
+    final readonly property int nameMaxWidth: Theme.listNameMaxWidth
     /// How much of the pane the name column actually gets at this width.
-    readonly property int nameColumnWidth: Math.max(0,
+    final readonly property int nameColumnWidth: Math.max(0,
         Math.min(root.nameMaxWidth, width - 16 - detailsWidth - 8 - 16))
     /// Total painted span of the columns (capped by `nameMaxWidth` + details).
-    readonly property int tableWidth: Math.min(width,
+    final readonly property int tableWidth: Math.min(width,
         16 + root.nameColumnWidth + 8 + detailsWidth + 16)
     /// Where the details block starts, measured from the pane's left edge.
-    readonly property int detailsLeft: 16 + root.nameColumnWidth + 8
+    final readonly property int detailsLeft: 16 + root.nameColumnWidth + 8
     /// The air between two details columns. Values stay on their column's
     /// right rule and the gutter keeps that rule from touching the next
     /// column's text, which is what the four columns packed at zero read as.
-    readonly property int columnGutter: 14
+    final readonly property int columnGutter: 14
     /// Rows, hover, section rules and the sticky header all use the pane's
     /// width; only the painted table is capped.
-    readonly property int contentWidth: width
+    final readonly property int contentWidth: width
     /// The details columns as stored in preferences, padded to a stable length
     /// for positional widths.
-    readonly property list<string> columnIds: ["type", "size", "modified", "created", "tags"]
+    final readonly property list<string> columnIds: ["type", "size", "modified", "created", "tags"]
     /// Display order (§7.1.2): size, type, modified, created, tags. Widths stay
     /// keyed by `columnIds`, so an existing preference keeps its meaning.
-    readonly property list<string> columnOrder: ["size", "type", "modified", "created", "tags"]
+    final readonly property list<string> columnOrder: ["size", "type", "modified", "created", "tags"]
     /// When the pane narrows, columns retreat in this order (§7.1.2): path
     /// (search only), created, tags, type, modified, size. The name column is
     /// the last thing standing.
-    readonly property list<string> columnRetreat: ["created", "tags", "type", "modified", "size"]
-    readonly property list<string> visibleColumns: {
+    final readonly property list<string> columnRetreat: ["created", "tags", "type", "modified", "size"]
+    final readonly property list<string> visibleColumns: {
         const configured = (ExplorerPrefs.columns || "").split(",")
         const out = []
         for (let index = 0; index < root.columnOrder.length; index += 1) {
@@ -143,8 +143,8 @@ Item {
     }
     /// The name column keeps this much room (§7.1.2). Without the floor, a
     /// narrow pane squeezes the one column the table exists for into zero.
-    readonly property int nameMinWidth: 260
-    readonly property list<string> shownColumns: {
+    final readonly property int nameMinWidth: 260
+    final readonly property list<string> shownColumns: {
         const list = []
         for (let index = 0; index < visibleColumns.length; index += 1)
             list.push(visibleColumns[index])
@@ -164,7 +164,7 @@ Item {
         }
         return list
     }
-    readonly property list<int> parsedColumnWidths: {
+    final readonly property list<int> parsedColumnWidths: {
         const parts = (ExplorerPrefs.columnWidths || "").split(",")
         const widths = []
         for (let i = 0; i < root.columnIds.length; i += 1) {
@@ -184,7 +184,7 @@ Item {
     /// A resize drag updates the painted width here and only writes the
     /// preference on release: a document write per pointer move is a write per
     /// pixel, and the preference file is not a render target.
-    property var columnOverrides: ({})
+    final property var columnOverrides: ({})
     function effectiveColumnWidth(id: string): int {
         const live = root.columnOverrides[id]
         return live === undefined ? root.columnWidth(id) : live
@@ -192,16 +192,16 @@ Item {
     function columnVisible(id: string): bool {
         return root.shownColumns.indexOf(id) >= 0
     }
-    readonly property bool showSizeCol: shownColumns.indexOf("size") >= 0
-    readonly property bool showTypeCol: shownColumns.indexOf("type") >= 0
-    readonly property bool showModifiedCol: shownColumns.indexOf("modified") >= 0
-    readonly property bool showCreatedCol: shownColumns.indexOf("created") >= 0
-    readonly property bool showTagsCol: shownColumns.indexOf("tags") >= 0
-    readonly property int sizeColWidth: effectiveColumnWidth("size")
-    readonly property int typeColWidth: effectiveColumnWidth("type")
-    readonly property int modifiedColWidth: effectiveColumnWidth("modified")
-    readonly property int createdColWidth: effectiveColumnWidth("created")
-    readonly property int tagsColWidth: effectiveColumnWidth("tags")
+    final readonly property bool showSizeCol: shownColumns.indexOf("size") >= 0
+    final readonly property bool showTypeCol: shownColumns.indexOf("type") >= 0
+    final readonly property bool showModifiedCol: shownColumns.indexOf("modified") >= 0
+    final readonly property bool showCreatedCol: shownColumns.indexOf("created") >= 0
+    final readonly property bool showTagsCol: shownColumns.indexOf("tags") >= 0
+    final readonly property int sizeColWidth: effectiveColumnWidth("size")
+    final readonly property int typeColWidth: effectiveColumnWidth("type")
+    final readonly property int modifiedColWidth: effectiveColumnWidth("modified")
+    final readonly property int createdColWidth: effectiveColumnWidth("created")
+    final readonly property int tagsColWidth: effectiveColumnWidth("tags")
     function setColumnWidth(id: string, width: real, live: bool): void {
         const index = root.columnIds.indexOf(id)
         if (index < 0)
@@ -278,7 +278,7 @@ Item {
     /// §7.2: a name search marks the matched run with a 12 % accent wash
     /// behind the glyphs, not by recolouring them — the text keeps its ink so
     /// the name stays the row's strongest mark.
-    readonly property string highlightNeedle: {
+    final readonly property string highlightNeedle: {
         if (root.searchModel === null)
             return ""
         const tokens = root.searchQuery.trim().split(/[\s|()]+/)
@@ -295,18 +295,18 @@ Item {
         return ""
     }
 
-    property real dpr: Screen.devicePixelRatio
-    readonly property list<string> emptyList: []
-    readonly property int rowGlyphPixelEdge: Math.max(12, Math.ceil(18 * root.dpr))
+    final property real dpr: Screen.devicePixelRatio
+    final readonly property list<string> emptyList: []
+    final readonly property int rowGlyphPixelEdge: Math.max(12, Math.ceil(18 * root.dpr))
     /// One device pixel of overlap between adjacent selected rows. At 125 %
     /// and 175 % a 32 dp row is 40 / 56 px, but the row origin can land on a
     /// half pixel; two abutting masks then snap independently and leave a
     /// 1 px blended seam. Extending each selected mask by one device pixel
     /// under its selected neighbour hides that seam without changing the
     /// block's outer margin or rounded corners.
-    readonly property real selectionBleed: 1 / Math.max(1, root.dpr)
-    readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
-    readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
+    final readonly property real selectionBleed: 1 / Math.max(1, root.dpr)
+    final readonly property string rowFolderInkHex: Theme.folderOutline.toString().slice(-6)
+    final readonly property string rowFileInkHex: Theme.inkTertiary.toString().slice(-6)
     /// Memo tables filled from inside bindings (`extensionAdvance`,
     /// `rowFileGlyphUrl`, `relativeTime`). The container is created once and
     /// only ever mutated in place, never reassigned. A notifying `property`
@@ -316,7 +316,7 @@ Item {
     /// of row flipped the key back and forth forever, each flip a "Binding
     /// loop detected" warning on stderr (over a million in one session) and
     /// the GUI thread stalled on the synchronous `WriteFile`.
-    readonly property var _memo: ({})
+    final readonly property var _memo: ({})
 
     function extensionAdvance(extensionText: string): real {
         if (extensionText === "")
@@ -364,7 +364,7 @@ Item {
             .replace(/>/g, "&gt;")
     }
 
-    readonly property string accentWashCssValue: {
+    final readonly property string accentWashCssValue: {
         const color = Theme.accentSoft
         return "rgba(" + Math.round(color.r * 255) + ","
             + Math.round(color.g * 255) + ","
@@ -431,7 +431,7 @@ Item {
     /// fills `familyCounts` also fills this, so a header prints its own count
     /// without QML walking a 120k-row model. The search model publishes the
     /// same shape, grouped by result directory (§10.7).
-    readonly property var groupCountMap: {
+    final readonly property var groupCountMap: {
         if (root.model === null || root.model.groupCounts === undefined)
             return ({})
         let entries = []
@@ -450,7 +450,7 @@ Item {
     /// yet; the headers stay visible until the finish can decide. A search
     /// result list is always sectioned by directory (§10.7), independent of
     /// the listing's own grouping preference.
-    readonly property bool showSectionHeaders: root.searchModel !== null
+    final readonly property bool showSectionHeaders: root.searchModel !== null
         ? Object.keys(root.groupCountMap).length > 1
         : (ExplorerPrefs.groupKey !== ""
             && (Object.keys(root.groupCountMap).length > 1
@@ -459,11 +459,11 @@ Item {
     /// boundary is an 8 dp gap rather than a full-width rule — every row
     /// already carries its own edge, and a rule across each group reads as
     /// noise. A grouped listing keeps its rule.
-    readonly property int sectionGap: root.searchModel !== null ? Theme.space100 : 0
-    readonly property int sectionHeaderHeight: 30 + root.sectionGap
+    final readonly property int sectionGap: root.searchModel !== null ? Theme.space100 : 0
+    final readonly property int sectionHeaderHeight: 30 + root.sectionGap
     /// The label the pinned header shows. It follows the first row under the
     /// column header, so a new section replaces the old label as it arrives.
-    property string stickyGroupLabel: ""
+    final property string stickyGroupLabel: ""
     function updateStickyGroup(): void {
         if (!root.showSectionHeaders || root.viewMode !== "list"
                 || root.model === null) {
@@ -479,9 +479,9 @@ Item {
             ? root.model.groupLabelAt(row) : ""
     }
     onShowSectionHeadersChanged: Qt.callLater(root.updateStickyGroup)
-    readonly property bool absoluteTimestamps: ExplorerPrefs.timestampFormat === "absolute"
-    readonly property string localeTag: Appearance.language
-    readonly property string yesterdayTemplate: qsTr("昨天 %1")
+    final readonly property bool absoluteTimestamps: ExplorerPrefs.timestampFormat === "absolute"
+    final readonly property string localeTag: Appearance.language
+    final readonly property string yesterdayTemplate: qsTr("昨天 %1")
 
     /// The relative stamp the modified and created columns print (§7.1.4),
     /// formatted in C++ by `TextHelper` with cached day bounds and locale labels.
@@ -514,36 +514,36 @@ Item {
     }
     /// The printed heading is gone (§6.7.1): the shell's path is the heading,
     /// and the count lives in the status bar. Only the table remains.
-    readonly property int listingTop: listHeaderVisible ? headerHeight : 0
-    readonly property color contentColor: Theme.content
-    readonly property color textColor: Theme.ink
-    readonly property color hairline: Theme.hairline
+    final readonly property int listingTop: listHeaderVisible ? headerHeight : 0
+    final readonly property color contentColor: Theme.content
+    final readonly property color textColor: Theme.ink
+    final readonly property color hairline: Theme.hairline
 
     /// What the empty state says (§10.8). A listing status of "N items" is
     /// the model's success message; anything else that arrives with zero rows
     /// is an error worth showing instead of pretending the folder is empty.
-    readonly property bool emptyVisible: model !== null && model.finished
+    final readonly property bool emptyVisible: model !== null && model.finished
         && model.loaded === 0
-    readonly property bool emptyIsSearch: searchModel !== null
+    final readonly property bool emptyIsSearch: searchModel !== null
     /// Zero rows because the listing's name/kind/date/size chips hid them —
     /// not because the directory has nothing in it. The empty state must not
     /// tell the user the folder is empty, and must offer the way back.
-    readonly property bool emptyIsFiltered: emptyVisible && searchModel === null
+    final readonly property bool emptyIsFiltered: emptyVisible && searchModel === null
         && model !== null && (model.entryFiltersActive || model.instantFilter !== "") && !emptyIsError
-    readonly property bool emptyIsError: {
+    final readonly property bool emptyIsError: {
         if (!emptyVisible || model === null || model.status === "")
             return false
         if (emptyIsSearch && model.status === "No matches")
             return false
         return !/^\d+ items?$/.test(model.status)
     }
-    readonly property bool emptyIsMissing: emptyIsError
+    final readonly property bool emptyIsMissing: emptyIsError
         && /not found|no longer exists|does not exist|cannot find|找不到|不存在/i.test(model.status)
-    readonly property bool emptyIsPermission: emptyIsError
+    final readonly property bool emptyIsPermission: emptyIsError
         && /denied|permission|access is denied|operation not permitted|权限|拒绝/i.test(model.status)
-    readonly property bool emptyIsNetwork: emptyIsError
+    final readonly property bool emptyIsNetwork: emptyIsError
         && /connect|network|server|timed out|unreachable|连接|网络/i.test(model.status)
-    readonly property string emptyTitle: {
+    final readonly property string emptyTitle: {
         if (emptyIsError) {
             if (emptyIsMissing)
                 return qsTr("这个位置已不存在")
@@ -558,10 +558,10 @@ Item {
             return qsTr("没有匹配项")
         return qsTr("这个文件夹是空的")
     }
-    readonly property string emptyHint: emptyIsError
+    final readonly property string emptyHint: emptyIsError
         ? Localize.message(model.status)
         : emptyIsFiltered ? qsTr("当前筛选隐藏了这个文件夹里的所有项目。") : ""
-    readonly property string emptyPrimaryLabel: {
+    final readonly property string emptyPrimaryLabel: {
         if (emptyIsSearch)
             return root.emptyIsError || root.searchMode === "content"
                 ? qsTr("清除筛选") : qsTr("在此文件夹中搜索内容")
@@ -574,7 +574,7 @@ Item {
                     : root.emptyIsNetwork ? qsTr("重新连接") : qsTr("重试")
         return remote ? "" : qsTr("新建文件夹")
     }
-    readonly property string emptySecondaryLabel: {
+    final readonly property string emptySecondaryLabel: {
         if (emptyIsSearch)
             return root.emptyIsError || root.searchMode === "content"
                 ? "" : qsTr("清除筛选")
@@ -588,8 +588,8 @@ Item {
 
     /// A load gets a 2 dp indeterminate line only if it outlives one glance
     /// (§10.8); a quick directory must not flash a progress bar.
-    readonly property bool listingLoading: model !== null && !model.finished
-    property bool loadingLineVisible: false
+    final readonly property bool listingLoading: model !== null && !model.finished
+    final property bool loadingLineVisible: false
     Timer {
         id: loadingDelay
         interval: 300
@@ -605,8 +605,8 @@ Item {
     /// that critical path. `gridPrewarm` keeps the model bound only until the
     /// user actually opens the grid; an invalidation below drops it again so
     /// browsing in list view never pays hidden-grid work.
-    property bool gridUsed: false
-    property bool gridPrewarm: false
+    final property bool gridUsed: false
+    final property bool gridPrewarm: false
     Timer {
         id: gridPrewarmTimer
         interval: 1000
@@ -632,10 +632,10 @@ Item {
     /// over a row the user just clicked. The prototype's `focuskb` class is
     /// the same distinction: keyboard movement shows the 1 px signal ring,
     /// the pointer does not.
-    property bool keyboardCursor: false
-    property string typeAheadBuffer: ""
-    property bool instantFilterOpen: false
-    readonly property bool instantFilterVisible: instantFilterBar.visible
+    final property bool keyboardCursor: false
+    final property string typeAheadBuffer: ""
+    final property bool instantFilterOpen: false
+    final readonly property bool instantFilterVisible: instantFilterBar.visible
 
     function openInstantFilter(seed: string): void {
         if (root.searchModel !== null || root.model === null || root.tab === null)
@@ -660,27 +660,27 @@ Item {
     /// the signal instead of walking the selection every time the status bar
     /// asks; the column view is the one surface that spreads its rows over
     /// several models, so it answers for the panes.
-    readonly property int selectionCount: root.viewMode === "column"
+    final readonly property int selectionCount: root.viewMode === "column"
         ? (columnView !== null ? columnView.selectionCount : 0)
         : (root.model !== null ? root.model.selectedCount : 0)
     /// The selected files' total size, formatted by the model that owns the
     /// selection. Folders contribute nothing until someone measures them, so
     /// the action bar never starts a directory walk just to print a summary.
-    readonly property string selectionSizeText: root.viewMode === "column"
+    final readonly property string selectionSizeText: root.viewMode === "column"
         ? (columnView !== null ? columnView.selectionSizeText : "")
         : (root.model !== null && root.model.selectedSizeText !== undefined
             ? root.model.selectedSizeText : "")
 
     /// The deferred views. Null until their mode has been shown once, which is
     /// also the only time they exist at all (see the `LazySurface`s below).
-    readonly property FileGrid gridView: gridSurface.content as FileGrid
-    readonly property ColumnView columnView: columnSurface.content as ColumnView
+    final readonly property FileGrid gridView: gridSurface.content as FileGrid
+    final readonly property ColumnView columnView: columnSurface.content as ColumnView
 
-    property string pendingFocus: ""
+    final property string pendingFocus: ""
     /// The path whose row paints the one-shot paste/create highlight, and the
     /// timer that fades it: §7.1.7's "just pasted" state lasts one glance, not
     /// until the next selection.
-    property string flashPath: ""
+    final property string flashPath: ""
     Timer {
         id: flashTimer
         interval: 480
@@ -689,7 +689,7 @@ Item {
     /// Cut rows are drawn at 40% (§7.1.7). The clipboard is one list for the
     /// window, so it is turned into a lookup once per change instead of being
     /// scanned by every visible delegate.
-    readonly property var cutSet: {
+    final readonly property var cutSet: {
         const paths = Workspace.clipboardMode === "cut" ? Workspace.clipboardPaths : []
         const set = ({})
         for (let index = 0; index < paths.length; index += 1)
@@ -700,7 +700,7 @@ Item {
     /// written shows a cloud mark, which is the same signal a cloud provider's
     /// sync state would use; the queue and the scheduler's active target list
     /// change only when jobs arrive or settle, never on byte-progress ticks.
-    readonly property var transferSet: {
+    final readonly property var transferSet: {
         // qmllint disable missing-property
         const queued = Workspace.queuedTransferPaths
         const active = Workspace.activeTransferTargets
@@ -717,17 +717,17 @@ Item {
     /// number (§7.1.7). `progressLabel` is the live field the shell sets when
     /// an operation starts and clears when it settles; `operationsJson` only
     /// lists finished operations, so it never showed the ring.
-    readonly property bool measuringSizes: Workspace.progressLabel.indexOf("Calculating sizes") >= 0
+    final readonly property bool measuringSizes: Workspace.progressLabel.indexOf("Calculating sizes") >= 0
     /// A reload is in flight and the viewport still has to be returned to the
     /// position `saveScroll` recorded. Cleared once the rows under it exist.
-    property bool scrollPending: false
+    final property bool scrollPending: false
     /// The detail list's viewport, parked while another presentation shows.
     /// The list holds no model in grid/column mode (a reset there used to
     /// rebuild every hidden delegate for nothing), so its position is tracked
     /// here as it moves and restored when the reader returns to the list.
-    property real parkedContentY: 0
-    property int parkedIndex: -1
-    property bool restoringParked: false
+    final property real parkedContentY: 0
+    final property int parkedIndex: -1
+    final property bool restoringParked: false
     function forgetParkedScroll(): void {
         root.parkedContentY = 0
         root.parkedIndex = -1
@@ -789,27 +789,27 @@ Item {
     property alias dropPointerX: dragController.dropPointerX
     property alias dropPointerY: dragController.dropPointerY
     property alias dropBounce: dragController.dropBounce
-    readonly property real dropBounceOffset: dragController.dropBounceOffset
+    final readonly property real dropBounceOffset: dragController.dropBounceOffset
 
-    readonly property bool headerFocused: columnHeader.focusedCell !== null
+    final readonly property bool headerFocused: columnHeader.focusedCell !== null
 
     /// In-row rename (§10.4). The row's name cell becomes a `field` with a
     /// 1.5 dp accent border while `renamePath` names it; nothing is modal, and
     /// a name that already exists in this directory is reported before the
     /// user presses Enter. The commit itself belongs to the shell, because
     /// the undo record and the listing reload do.
-    property string renamePath: ""
-    property real activeRenameIndent: 0
-    property string renameDraft: ""
-    property string renameError: ""
-    property string renameOriginalName: ""
-    property string renameExtension: ""
-    property bool renameIsDir: false
+    final property string renamePath: ""
+    final property real activeRenameIndent: 0
+    final property string renameDraft: ""
+    final property string renameError: ""
+    final property string renameOriginalName: ""
+    final property string renameExtension: ""
+    final property bool renameIsDir: false
     /// The path and the time of the last plain click. A second click on the
     /// same, already-selected single row after the double-click window has
     /// closed is the classic "slow double click" rename.
-    property string lastClickPath: ""
-    property double lastClickTime: 0
+    final property string lastClickPath: ""
+    final property double lastClickTime: 0
 
     signal navigateRequested(string path)
     // Typed forwarding wrappers avoid Qt 6.12.1 AOT validation failures on
@@ -958,7 +958,7 @@ Item {
     /// and then its direction — and each signal used to push the whole set
     /// into the model, starting two worker sorts for one click. Same-turn
     /// writes coalesce into a single apply before the next frame.
-    property bool prefsApplyPending: false
+    final property bool prefsApplyPending: false
     function scheduleApplyViewPreferences(): void {
         if (root.prefsApplyPending)
             return
@@ -1377,10 +1377,10 @@ Item {
 
     /// The shell's archive-entry hook: a local zip/tar row is a directory
     /// view, not a file to launch. `null` when the shell does not provide it.
-    property var enterArchive: null
+    final property var enterArchive: null
     /// Optional hook fired before launching a file so active directory compare
     /// can open differing files in the side-by-side Diff Viewer on double-click.
-    property var compareOpenHook: null
+    final property var compareOpenHook: null
 
 
     function selectAll(): void {

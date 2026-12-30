@@ -54,19 +54,19 @@ struct SearchRect
 class TerminalItem : public QQuickItem
 {
     Q_OBJECT
-    Q_PROPERTY(QObject* session READ session WRITE setSession NOTIFY sessionChanged)
-    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+    Q_PROPERTY(QObject* session READ session WRITE setSession NOTIFY sessionChanged FINAL)
+    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged FINAL)
     /// Copy to the clipboard as soon as the mouse finishes a selection,
     /// the way Windows Terminal's copyOnSelect does. The panel binds it
     /// to the matching ExplorerPrefs entry.
-    Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY copyOnSelectChanged)
-    Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY fontChanged)
-    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY fontChanged)
-    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontChanged)
+    Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY copyOnSelectChanged FINAL)
+    Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY fontChanged FINAL)
+    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY fontChanged FINAL)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontChanged FINAL)
     /// The grid size this item can show. The panel starts the shell with it so
     /// the PTY never has to be resized right after the first prompt.
-    Q_PROPERTY(int columns READ columns NOTIFY gridSizeChanged)
-    Q_PROPERTY(int rows READ rows NOTIFY gridSizeChanged)
+    Q_PROPERTY(int columns READ columns NOTIFY gridSizeChanged FINAL)
+    Q_PROPERTY(int rows READ rows NOTIFY gridSizeChanged FINAL)
 
 public:
     explicit TerminalItem(QQuickItem* parent = nullptr);

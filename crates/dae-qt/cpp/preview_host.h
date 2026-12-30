@@ -34,15 +34,15 @@ namespace dae_qt {
 class NativePreviewHost : public QQuickItem
 {
     Q_OBJECT
-    Q_PROPERTY(QString path READ path WRITE setPath NOTIFY pathChanged)
-    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
-    Q_PROPERTY(bool occluded READ occluded WRITE setOccluded NOTIFY occludedChanged)
-    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
-    Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY backgroundColorChanged)
-    Q_PROPERTY(bool available READ available NOTIFY stateChanged)
-    Q_PROPERTY(bool loading READ loading NOTIFY stateChanged)
-    Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
-    Q_PROPERTY(bool failed READ failed NOTIFY stateChanged)
+    Q_PROPERTY(QString path READ path WRITE setPath NOTIFY pathChanged FINAL)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged FINAL)
+    Q_PROPERTY(bool occluded READ occluded WRITE setOccluded NOTIFY occludedChanged FINAL)
+    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged FINAL)
+    Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY backgroundColorChanged FINAL)
+    Q_PROPERTY(bool available READ available NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool loading READ loading NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool ready READ ready NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool failed READ failed NOTIFY stateChanged FINAL)
 
 public:
     explicit NativePreviewHost(QQuickItem* parent = nullptr);

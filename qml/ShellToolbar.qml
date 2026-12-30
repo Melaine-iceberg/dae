@@ -42,7 +42,7 @@ Rectangle {
     property bool moreMenuShown: false
     property bool newMenuShown: false
 
-    readonly property alias locator: locator
+    final readonly property Locator locator: omniboxLocator
     readonly property alias leadingToolbarRepeater: leadingToolbarRepeater
     readonly property alias extraToolbarRepeater: extraToolbarRepeater
     readonly property alias trailingToolbarRepeater: trailingToolbarRepeater
@@ -828,7 +828,7 @@ Rectangle {
 
         // One Chrome-style capsule Omnibox, three modes + surface state.
         Locator {
-            id: locator
+            id: omniboxLocator
             anchors.fill: parent
             compactTrail: pathBar.narrowWindow
             mode: !pathBar.folderActive ? "surface"

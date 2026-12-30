@@ -26,6 +26,7 @@ Module {
             notify: "sessionChanged"
             index: 0
             lineNumber: 53
+            isFinal: true
         }
         Property {
             name: "dark"
@@ -35,6 +36,7 @@ Module {
             notify: "darkChanged"
             index: 1
             lineNumber: 54
+            isFinal: true
         }
         Property {
             name: "copyOnSelect"
@@ -44,6 +46,7 @@ Module {
             notify: "copyOnSelectChanged"
             index: 2
             lineNumber: 58
+            isFinal: true
         }
         Property {
             name: "fontSize"
@@ -53,6 +56,7 @@ Module {
             notify: "fontChanged"
             index: 3
             lineNumber: 59
+            isFinal: true
         }
         Property {
             name: "lineHeight"
@@ -62,6 +66,7 @@ Module {
             notify: "fontChanged"
             index: 4
             lineNumber: 60
+            isFinal: true
         }
         Property {
             name: "fontFamily"
@@ -71,6 +76,7 @@ Module {
             notify: "fontChanged"
             index: 5
             lineNumber: 61
+            isFinal: true
         }
         Property {
             name: "columns"
@@ -79,6 +85,7 @@ Module {
             notify: "gridSizeChanged"
             index: 6
             lineNumber: 64
+            isFinal: true
         }
         Property {
             name: "rows"
@@ -87,6 +94,7 @@ Module {
             notify: "gridSizeChanged"
             index: 7
             lineNumber: 65
+            isFinal: true
         }
         Signal { name: "sessionChanged"; lineNumber: 100 }
         Signal { name: "darkChanged"; lineNumber: 101 }

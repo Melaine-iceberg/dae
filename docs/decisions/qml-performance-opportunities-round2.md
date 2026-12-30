@@ -1,6 +1,6 @@
 # 前端 QML 性能优化机会清单（第二轮）
 
-> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已提交验证，P1 · Step 3 已实施并无头校验通过，Step 4 与 P2 待实施**
+> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已提交验证，P1 · Step 3 已实施并无头校验通过，P1 · Step 4 复核不适用，P2 · Step 5 已实施并无头校验通过，P2 · Step 6 待实施**
 > 本文基于当前 `main`（`77d089b5`，Qt 6.12.1 + Qt Quick 壳 + `crates/dae-qt`）前端源码走查，在首轮优化（[`qml-performance-opportunities.md`](qml-performance-opportunities.md)，P0–P3 Step 1–6 已实施）及后续 AOT 集成与专项实测之后，梳理**仍具高收益的 QML 渲染、复用、热路径与 Qt 6.10–6.12 现代特性机会**。
 >
 > 与 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)、[`../qml-aot.md`](../qml-aot.md)（§24–§25 `module dae.qml` 与热路径类型收紧，全树 AOT 覆盖率 **89.61%**，`16,936 / 18,900`，通过 `QV4_FAIL_ON_INVALID_AOT=1`）、[`idle-shimmer-animation.md`](idle-shimmer-animation.md)、[`grid-offscreen-thumbnails.md`](grid-offscreen-thumbnails.md) 及 [`grid-view-prewarm.md`](grid-view-prewarm.md) 互补：已落地基线不再重复建议，每一项均标明精确源码位置、根因、优化方案与验证门槛。
@@ -23,8 +23,8 @@
 | **P0 · Step 1** | `FileGrid` 缩略图圆角去除双离屏 FBO 与 `MultiEffect` 遮罩 | `FileGrid.qml`、`crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/shaders/rounded_image.{vert,frag}`、`crates/dae-qt/build.rs`、`qml/dae/m3/m3.qmltypes` | `thumbMask` 与 `thumbImage` 同时开启 `layer.enabled: true` 并叠加 `MultiEffect` 遮罩；40 个可见缩略图即常驻 ~80 张离屏纹理 + 40 次独立 pass，完全打断合批 | 新增 `--batchable` 圆角 SDF C++ 控件 `dae.m3/RoundedImage 1.0`（含软件后端 `QPainter` 缓存回退）替换双 FBO 与 `MultiEffect` | **已实施并验证**：Software 与真实 GPU RHI（OpenGL ES 3.2）17/17 像素与异步取消断言全过；`DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1` release 通过，`dae-core` 729 passed / `dae-qt` 322 passed，`a11y:audit` 0 问题，`QV4_FAIL_ON_INVALID_AOT=1` 通过（release `first-frame` `175.66 ms`）；真实大目录 `QSG_VISUALIZE=batches` 与 1,200 图滚动帧时间仍可按需补充基准 |
 | **P0 · Step 2** | 补齐 `FileGrid` 复用动画守卫、消除 `onReused` 匿名闭包与内联 `Component` | `FileGrid.qml`、`FileListRowDelegate.qml`、`ListRow.qml`、`ColumnView.qml` | `FileGrid` delegate 缺 `reusing` 守卫，`Behavior on color` 在滚动复用时误触动画；`FileListRowDelegate`/`ListRow` 在 `onReused` 分配匿名闭包；`ColumnView` 在 delegate 内联 `Component { DashedFrame }` | 为 `FileGrid` 补 `reusing` 与具名 `finishReuse()`；将 `FileListRowDelegate`/`ListRow` 改为具名 `finishReuse()`；把 `ColumnView` 的 `DashedFrame` `Component` 外提复用 | **已实施并验证**：`qmltestrunner` 实测 `ListRow` 滚动复用 3/3 通过（`activeChecked=4 pooledChecked=1 reusedAny=true`）；`LoadClosure` 已消除、`finishReuse()` 与 `onPooled` 全部 `codegenResult=0`；全静态门禁与 release `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
 | **P1 · Step 3** | `FileListRowDelegate` 热路径瘦身：测字边界、冷态子树按需加载与去 JS/正则/JSON 回退 | `crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/window.h`、`qml/dae/m3/m3.qmltypes`、`FileListRowDelegate.qml`、`FileList.qml` | `measureAdvance` 虽有 C++ 16 项缓存，但每次仍经 `qtbridge`→Rust UTF-8→`cxx`→`QString` 往返、加锁并查 `QGuiApplication::font().family()`，且快跳过阈值偏保守（`typeRow * 2`）；每行常驻 `treeDisclosure`/`rowTrailing`/`tagsCell` 冷态子树；存在 `new Date()`、正则与绑定内 `JSON.parse` | 新增 C++ QML 单例 `dae.m3/TextHelper 1.0`（缓存 `QFontMetricsF` + 字体变更失效、ASCII `1.0×` 保守快跳过、按天缓存本地相对时间、前缀远程协议判定及 JSON 对象解析）；冷态子树迁入 `Loader`；`parsedCustomValues` 在无自定义列时跳过解析 | **已实施并无头验证**：`TextHelper` 36/36 断言全过；`FileListRowDelegate.qml` AOT 升至 `354/369`（`95.9%`，回退 `17→15`），`parsedCustomValues`/`cloudPath`/`truncated` 全 `codegenResult=0`；`FileList.qml` 升至 `381/498`（`76.5%`），`relativeTime`/`fullTimestamp` 全 `codegenResult=0`；全静态门禁、`dae-qt` 322 passed、`a11y:audit` 0 问题及 `QV4_FAIL_ON_INVALID_AOT=1` 通过（大目录 `qmlprofiler` 对比可按需补测） |
-| **P1 · Step 4** | `Glass.qml` 强模糊离屏纹理降采样与固态回退取消 `clip: true` | `Glass.qml` | 根节点无条件 `clip: true`，关闭磨砂或 `Locator` 递归纯色回退时仍打断合批；默认 SDF 路径同时持有 `grab` 与 `blurredTextureLoader` 两个全 DPR `live: true` `ShaderEffectSource` | 改为 `clip: root.blurActive`；评估对 `blurredTextureLoader` 与 `grab` 降采样至 `0.5 * dpr`；评估模态弹窗静态背景 `live: false` + `scheduleUpdate()` | 关闭磨砂/递归回退零裁剪开销；2x HiDPI 下 FBO 显存与填充率最高降约 75%；经 `bench/glass-pixel-compare` 像素比对与 `QSG_VISUALIZE=batches` 验收 |
-| **P2 · Step 5** | 启用 Qt 6.10–6.12 `final property` 与 C++ `Q_PROPERTY(... FINAL)` 收割剩余 AOT 覆盖率 | `Tab.qml`、`Theme.qml`、`FileList.qml`、`crates/dae-qt/cpp/*.h`、`qml/dae/*/*.qmltypes`、`apps/dae/build.rs` | 全库 0 处 QML `final`/`virtual`/`override` 与 0 处 C++ `FINAL`/`isFinal: true`；`shadowable base type`（含 `Tab::listing`，35 处）仍导致 AOT 回退 | 给高频不可覆写属性加 `final property`（确需覆写时用 `virtual`/`override`）；C++ 属性加 `FINAL` 并同步手写 `.qmltypes`；**注意 Rust `qtbridge` 未设置 `setFinal(true)` 前不可在合成 `.qmltypes` 单边标 `isFinal: true`** | `qmlcachegen --dump-aot-stats` 中 `shadowable` 回退下降；全构建零警告且 `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
+| **P1 · Step 4** | `Glass.qml` 强模糊离屏纹理降采样与固态回退取消 `clip: true` | `Glass.qml` | 根节点无条件 `clip: true`，关闭磨砂或 `Locator` 递归纯色回退时仍打断合批；默认 SDF 路径同时持有 `grab` 与 `blurredTextureLoader` 两个全 DPR `live: true` `ShaderEffectSource` | **复核不适用**：与 [`linux-performance-opportunities-round5.md`](linux-performance-opportunities-round5.md) §9.2 一致，全仓 0 处 `Glass { ... }` 实例，所有浮层均已迁移至顶层窗口原生背景模糊（`BackdropWindow.qml` / `Menu.qml`） | **复核不适用（N/A）**：未修改 `Glass.qml` 或 `apps/dae/build.rs`；`Glass.qml`/`glass.frag` 仅作为历史备用组件保留在打包列表中 |
+| **P2 · Step 5** | 启用 Qt 6.10–6.12 `final property` 与 C++ `Q_PROPERTY(... FINAL)` 收割剩余 AOT 覆盖率 | `Tab.qml`、`Theme.qml`、`FileList.qml`、`Inspector.qml`、`ShellWindow.qml`、`ColumnView.qml`、`OverviewView.qml`、`ShellToolbar.qml`、`crates/dae-qt/cpp/{m3_items,preview_host,terminal_item}.h`、`qml/dae/{m3,terminal}/*.qmltypes` | 全库 0 处 QML `final`/`virtual`/`override` 与 0 处 C++ `FINAL`/`isFinal: true`；QML 与 C++/Rust 侧共 122 处 `shadowable base type`（含 `Tab::listing` 35 处）导致 AOT 回退 | 给高频不可覆写 QML 属性加 `final`（`ShellToolbar.locator` 由 alias 改为 `final readonly property Locator locator: omniboxLocator`）；53 个 C++ `Q_PROPERTY` 加 `FINAL` 并同步手写 `.qmltypes`；未改动 `apps/dae/build.rs`（`qtbridge 0.4.1` 无 `setFinal(true)`） | **已实施并无头验证**：全树 AOT `16,947/18,911`（`89.61%`）→ **`17,007/18,912`（`89.93%`）**（回退 `1,964→1,905`）；`shadowable` **`122→51`**（QML 属性归零）；`DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1`、`IsSignal::Yes=0`、`dae-qt` 322 passed、`a11y:audit` 0 问题及 `QV4_FAIL_ON_INVALID_AOT=1`（`first-frame` `305.25 ms`）全过 |
 | **P2 · Step 6** | 收敛 `ShellWindow` 顶层预创建的 8 个菜单外壳（16 个常驻 `QQuickWindow`） | `ShellWindow.qml`、`Menu.qml` | 尽管内容已在 `everOpened` `Loader` 内，但每个 `Menu` 仍预建 2 个 `Window`（`popupWindow` 与 `submenuWindow`）、测量 `Text` 与定时器；每个 `ShellWindow` 声明 8 个菜单实例即预建 **16 个隐藏 `QQuickWindow`** 且首次打开后常驻 | 将 6 个同质 `Menu` 合并为按需 `LazySurface` 共享菜单宿主（按类型分发动作）；评估对 `DisplayMenu`/`FilterMenu` 同样按需创建，或将 `popupWindow`/`submenuWindow` 放入 `everOpened` 懒加载 | 压低冷启动与新开/撕出窗口的 `qml-root-completed` 耗时、对象数与常驻窗口句柄；覆盖 Wayland `xdg_popup`/X11/Windows 与子菜单/键盘导航手测 |
 
 ---
@@ -162,11 +162,12 @@
 2. 对 `blurredTextureLoader`（并评估对 `grab`）将 `textureSize` 降采样到 `0.5 * dpr`，理论显存与填充率可降约 **75%**；改动前需通过 `bench/glass-pixel-compare` 核验圆角边缘与色带（dither）效果。
 3. 针对模态弹窗等背后画面静止的浮层，评估提供静态背景模式（`live: false`，仅在显示或几何/场景变化时调用 `scheduleUpdate()`），避免无关动画触发每帧背景重抓。
 
-### 实测与验收门槛
+### 复核结论（2026-12-30：不适用，未改动代码）
 
-- 使用 `bench/glass-pixel-compare` 进行像素差异比对，确保无明显块状伪影、漏边或色带恶化。
-- 开启 `QSG_VISUALIZE=batches` 验证关闭毛玻璃与 `Locator` 补全弹窗时不再产生多余裁剪节点。
-- 在 2x HiDPI 屏幕上对比打开浮层时的显存占用与 GPU 帧时间。
+与 [`linux-performance-opportunities-round5.md`](linux-performance-opportunities-round5.md) §9.2 及 [`../ui-redesign/m3-2026.md`](../ui-redesign/m3-2026.md#L298) 的结论一致，[`qml/Glass.qml`](../../qml/Glass.qml) 在当前主干中**没有任何运行时实例**（`rg "Glass\s*\{"` 0 命中）：
+
+- 所有浮层已迁移至 OS 顶层窗口原生背景模糊：[`qml/BackdropWindow.qml`](../../qml/BackdropWindow.qml)（`Locator`、`ModalOverlay`/`Dialog`、`ToolTip`、`Toast`、`TransferQueue`、`StatusCenter`、`GitPanel`）与 [`qml/Menu.qml`](../../qml/Menu.qml#L893-L895)（`Shell.applyPopupBackdrop`），由合成器 `ext-background-effect-v1` / Windows DWM Acrylic / macOS `NSVisualEffectView` 直接完成模糊。
+- [`qml/Glass.qml`](../../qml/Glass.qml) 与 [`qml/shaders/glass.frag`](../../qml/shaders/glass.frag) 仅作为历史备用组件保留在 [`apps/dae/build.rs`](../../apps/dae/build.rs#L144) 与 [`apps/dae/build.rs`](../../apps/dae/build.rs#L1052) 中参与打包编译；按原方案修改 `Glass.qml` 不会带来运行时收益，本步标记为**复核不适用（N/A）**，未改动 `qml/Glass.qml` 或 `apps/dae/build.rs`。
 
 ---
 
@@ -184,11 +185,35 @@
 2. 为 C++ 自绘控件与宿主类型（`m3_items.h`、`preview_host.h`、`terminal_item.h`、`activation.h`）的 `Q_PROPERTY` 声明补充 `FINAL`，并同步在手写的 `qml/dae/{m3,terminal,activation}/*.qmltypes` 中标出 `isFinal: true`。
 3. **关键约束（Rust `qtbridge`）**：在 [`apps/dae/build.rs`](../../apps/dae/build.rs#L949-L961) 合成的 `plugin.qmltypes` 中，**切勿在运行时元对象未同步调用 `setFinal(true)` 前单边输出 `isFinal: true`**；否则 `QV4_FAIL_ON_INVALID_AOT=1` 会因静态元数据与运行时 `QMetaProperty::isFinal()` 不一致而中止启动。若要对 Rust 桥接属性启用 `isFinal`，需先确认/扩展 `qtbridge` 运行时支持。
 
-### 实测与验收门槛
+### 实测与验收门槛（已实施，无头校验通过）
 
-- `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app` 零警告通过。
-- `qmlcachegen --dump-aot-stats` 验证 `shadowable` 相关回退下降且全树 AOT 覆盖率较 `89.61%` 继续提升。
-- `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1` 正常到达 `first-frame`，无签名/元数据校验失败。
+- **已实施改动**：
+  - **C++ `Q_PROPERTY(... FINAL)` 与手写 `.qmltypes` 1:1 同步**（共 53 个属性）：
+    - [`crates/dae-qt/cpp/m3_items.h`](../../crates/dae-qt/cpp/m3_items.h)：36 个属性（`M3ProgressItem` 8、`M3LoaderItem` 4、`ChromeTabShape` 6、`InkRippleItem` 3、`ChromeSpinnerItem` 4、`RowSelectionLayerItem` 6、`RoundedImageItem` 5；`TextHelper` 无 `Q_PROPERTY`）；
+    - [`crates/dae-qt/cpp/preview_host.h`](../../crates/dae-qt/cpp/preview_host.h)：`NativePreviewHost` 9 个属性；
+    - [`crates/dae-qt/cpp/terminal_item.h`](../../crates/dae-qt/cpp/terminal_item.h)：`TerminalItem` 8 个属性（保持 CRLF）；
+    - [`qml/dae/m3/m3.qmltypes`](../../qml/dae/m3/m3.qmltypes)（45 处）与 [`qml/dae/terminal/terminal.qmltypes`](../../qml/dae/terminal/terminal.qmltypes)（8 处）同步添加 `isFinal: true`；`activation.h` 无 `Q_PROPERTY`，未改动；
+    - **未改动 [`apps/dae/build.rs`](../../apps/dae/build.rs)**：`qtbridge 0.4.1` 无 `setFinal(true)` 支持，不能在合成 `plugin.qmltypes` 单边标记 `isFinal: true`。
+  - **QML `final property` / `final readonly property`**（共 453 个声明）：
+    - [`qml/Tab.qml`](../../qml/Tab.qml)：全部 19 个根属性（含 `listing`、`nameSearch`、`contentSearch`，保持 CRLF）；
+    - [`qml/Theme.qml`](../../qml/Theme.qml)：全部 196 个根属性（`pragma Singleton`）；
+    - [`qml/FileList.qml`](../../qml/FileList.qml)：全部 111 个非 alias 根属性（保留 13 个 `property alias`）；
+    - [`qml/Inspector.qml`](../../qml/Inspector.qml)：全部 93 个根属性；
+    - [`qml/ShellWindow.qml`](../../qml/ShellWindow.qml)：31 个高频/可遮蔽根属性（`tabs`、`closedTabs`、`splitTabs`、`splitTab`、`archivePendingTab`、`searchQuery`、`confirmTrashIds`、`activeTab`、`activePath`、`gitListing`、`trashActive`、`overviewActive`、`settingsActive`、`folderActive`、`remoteLocation`、`searchActive`、`flattenActive`、`actionList`、`actionCount`、`contextTab`、`searchBusy`、`canGoBack`、`canGoForward`、`modalOpen`、`splitList`、`splitLocator`、`contextList`、`splitActive`、`splitFocused`、`dark`、`narrowWindow`）；
+    - [`qml/ColumnView.qml`](../../qml/ColumnView.qml)：`ColumnPane.listing`；
+    - [`qml/OverviewView.qml`](../../qml/OverviewView.qml)：`OverviewSection.firstEntry`；
+    - [`qml/ShellToolbar.qml`](../../qml/ShellToolbar.qml)：`locator` alias 改为 `final readonly property Locator locator: omniboxLocator`（子 `Locator` 同步改名 `id: omniboxLocator`）。
+- **`.aotstats` 对比（Qt 6.12.1，130 个 staging `.qml` 文件）**：
+  - 全树 AOT 覆盖率：`16,947 / 18,911`（`89.61%`，回退 `1,964`）→ **`17,007 / 18,912`（`89.93%`，回退 `1,905`，`+60` 编译 / `−59` 回退）**；
+  - `shadowable base type` 总数：**`122` → `51`（`−71`）**，QML 自有属性 `shadowable` **归零（`0`）**；
+  - 剩余 `51` 处来源拆解：方法返回值 `28`（`shortcutSelection` 11、`mapToItem` 4、`selectedPathList` 4、`currentSelection` 3、`selectedPaths`/`paneForPath`/`allPaths`/`takePending`/`itemAt`/`localDropPaths` 各 1）、Rust `qtbridge` 属性 `20`（`Workspace::queuedTransfers` 4、`queuedTransferPaths` 2、`DirectoryListModel::gitRemotes` 2、`breadcrumbNames` 2、`path` 2、`ExplorerPrefs::hiddenHomeSections` 2、`foldedSidebarSections` 1、`Workspace::progressLabel`/`terminalLineHeight`/`clipboardPaths`/`activeTransferTargets` 各 1、`TrashModel::filterText` 1）、Qt 内置属性 `3`（`QVideoSink::videoSize` 2、`QQuickWindow::contentItem` 1）；
+  - 重点文件覆盖率：`ShellWindow.qml` `970/1103`（`87.9%`）、`FileList.qml` `384/498`（`77.1%`）、`FileListRowDelegate.qml` `356/369`（`96.5%`）、`ColumnView.qml` `264/291`（`90.7%`）、`OverviewView.qml` `140/154`（`90.9%`）、`ShellToolbar.qml` `365/375`（`97.3%`）、`InspectorNativeStage.qml` `80/83`（`96.4%`）、`InspectorDetailsSection.qml` `142/162`（`87.7%`）、`ShellSplitPane.qml` `179/183`（`97.8%`）、`ShellSearchController.qml` `7/18`（`38.9%`）、`Tab.qml` `16/25`（`64.0%`，`shadow=0`）、`Theme.qml` `103/134`（`76.9%`，`shadow=0`）。
+- **已验证**：
+  - `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app`：通过（`2m42s`，零 `qmllint` 警告与 `qmltc`/`qmlcachegen`/C++ 错误）；
+  - `IsSignal::Yes` 在生成 `qmlcache/*.cpp` 中为 `0`；
+  - `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：`322 passed; 0 failed; 11 ignored`（`3.22s`）；
+  - `node scripts/a11y-audit.mjs --baseline`：`0` 新增/已知无障碍问题；
+  - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 QT_LOGGING_RULES="qt.qml.typeresolution.cycle=true" timeout 8 ./target/debug/dae`：到达 `first-frame`（`305.25 ms`；`qml-root-completed` `268.93 ms`、`qml-loaded` `280.05 ms`、`qml-first-model` `301.79 ms`、`qml-first-list` `305.39 ms`），零 `AOT lookup signatures validation failed` 与 `typeresolution.cycle` 告警，`EXIT=124`。
 
 ---
 

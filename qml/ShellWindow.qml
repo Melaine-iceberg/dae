@@ -29,7 +29,7 @@ Window {
     // Theme follows the appearance preference first and the OS only when the
     // preference asks for it. `dark` stays a binding so a change in the panel
     // repaints every window, not just the one that made the change.
-    property bool dark: Appearance.theme === "dark"
+    final property bool dark: Appearance.theme === "dark"
         || (Appearance.theme === "system" && Workspace.systemDark)
     /// The material the native window actually drew, which may be `none` even
     /// when the user asked for a material this machine cannot composite.
@@ -64,10 +64,10 @@ Window {
         | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
         | Qt.WindowCloseButtonHint
 
-    property var tabs: []
+    final property var tabs: []
     /// Tabs closed in this window, oldest first. Reopening pops the newest;
     /// the cap keeps a session's undo from growing without bound.
-    property var closedTabs: []
+    final property var closedTabs: []
     readonly property int closedTabLimit: 16
     /// Toolbar action ids in display order. The defaults match the components
     /// declared in the path bar; `syncToolbarOrder` reconciles a stored value.
@@ -109,14 +109,14 @@ Window {
     /// rather than a preview of the first. Created the first time split view
     /// is enabled and disposed when it is turned off, so an unused pane never
     /// holds a watcher.
-    property var splitTabs: []
+    final property var splitTabs: []
     property int splitActiveIndex: 0
-    readonly property Tab splitTab: (splitActiveIndex >= 0
+    final readonly property Tab splitTab: (splitActiveIndex >= 0
         && splitActiveIndex < splitTabs.length) ? splitTabs[splitActiveIndex] : null
     property real splitRatio: 0.5
-    property bool splitFocused: false
+    final property bool splitFocused: false
     property bool syncNavigating: false
-    property Tab archivePendingTab: null
+    final property Tab archivePendingTab: null
     /// True while the second pane's locator shows its editor instead of the
     /// breadcrumb trail. The pane owns its own path, so it owns its own mode.
     property bool splitPathEditing: false
@@ -124,7 +124,7 @@ Window {
     /// trail. Only the editor has a path to type into; the trail is the bar's
     /// normal shape.
     property bool pathEditing: false
-    property string searchQuery: ""
+    final property string searchQuery: ""
     property string searchMode: "name"
     /// Whether the search field is out. It stays out while a query is live, so
     /// the results and the field that produced them never separate.
@@ -204,7 +204,7 @@ Window {
     property string contextTrashId: ""
     property string contextTrashParent: ""
     property string confirmMode: ""
-    property list<string> confirmTrashIds: []
+    final property list<string> confirmTrashIds: []
     property string archiveMode: ""
     property string archiveTarget: ""
     property string archiveDestination: ""
@@ -215,21 +215,21 @@ Window {
     /// sidebar instead of navigating away from what they are doing.
     property bool cloudPending: false
 
-    readonly property Tab activeTab: (activeIndex >= 0 && activeIndex < tabs.length)
+    final readonly property Tab activeTab: (activeIndex >= 0 && activeIndex < tabs.length)
         ? tabs[activeIndex] : null
-    readonly property string activePath: activeTab !== null ? activeTab.listing.path : ""
+    final readonly property string activePath: activeTab !== null ? activeTab.listing.path : ""
     /// The primary pane's Git view. The status bar and branch panel bind to the
     /// listing model because that model owns the repository the pane shows.
-    readonly property DirectoryListModel gitListing: activeTab !== null ? activeTab.listing : null
-    readonly property bool trashActive: activeTab !== null && activeTab.trash
-    readonly property bool overviewActive: activeTab !== null && activeTab.overview
-    readonly property bool settingsActive: activeTab !== null && activeTab.settings
-    readonly property bool folderActive: activeTab !== null && activeTab.folder
+    final readonly property DirectoryListModel gitListing: activeTab !== null ? activeTab.listing : null
+    final readonly property bool trashActive: activeTab !== null && activeTab.trash
+    final readonly property bool overviewActive: activeTab !== null && activeTab.overview
+    final readonly property bool settingsActive: activeTab !== null && activeTab.settings
+    final readonly property bool folderActive: activeTab !== null && activeTab.folder
     /// §B1: the M3 width class of this window, and the panel rules that hang
     /// off it. Compact and medium fold the sidebar away; extra-large has the
     /// room for the inspector and for a wider column.
     readonly property string widthClass: Theme.widthClass(root.width)
-    readonly property bool narrowWindow: root.width < Theme.bpExpanded
+    final readonly property bool narrowWindow: root.width < Theme.bpExpanded
     readonly property bool extraLargeWindow: root.width >= Theme.bpExtraLarge
     readonly property bool sidebarShown: root.sidebarVisible
         && (!root.narrowWindow || root.sidebarUserToggled)
@@ -259,7 +259,7 @@ Window {
     /// True while the tab is browsing a network backend. Local-only actions
     /// (terminal, recycle bin, name/content search, OS open/reveal) are gated
     /// on this instead of failing after the click.
-    readonly property bool remoteLocation: folderActive
+    final readonly property bool remoteLocation: folderActive
         && (activeTab.listing.remote || root.isRemotePath(activeTab.listing.path))
     property bool currentFavorite: false
     function syncFavorite(): void {
@@ -271,19 +271,19 @@ Window {
     /// §B1: growing into extra-large with something selected opens the
     /// inspector, unless the user closed it in this window.
     onExtraLargeWindowChanged: root.syncInspectorForWidth()
-    readonly property bool searchActive: folderActive && searchQuery.trim().length > 0
+    final readonly property bool searchActive: folderActive && searchQuery.trim().length > 0
     readonly property bool contentSearchActive: searchActive && searchMode === "content"
-    readonly property bool splitActive: ExplorerPrefs.splitEnabled
+    final readonly property bool splitActive: ExplorerPrefs.splitEnabled
         && folderActive && !searchActive
-    readonly property bool flattenActive: activeTab !== null
+    final readonly property bool flattenActive: activeTab !== null
         && activeTab.listing !== null && activeTab.listing.flattened
     /// Built on first use so single-pane windows pay no second FileList/Locator.
     property bool splitLoaded: splitActive
     onSplitActiveChanged: if (splitActive) splitLoaded = true
-    readonly property FileList splitList: splitPaneLoader.item !== null
+    final readonly property FileList splitList: splitPaneLoader.item !== null
         ? (splitPaneLoader.item as ShellSplitPane).list
         : null
-    readonly property Locator splitLocator: splitPaneLoader.item !== null
+    final readonly property Locator splitLocator: splitPaneLoader.item !== null
         ? (splitPaneLoader.item as ShellSplitPane).locator
         : null
     /// §11.4: F5/F6 only mean "send to the other pane" while both panes show a
@@ -294,9 +294,9 @@ Window {
     /// The listing the footer's action bar acts on: the focused pane when
     /// split view is on, the primary one otherwise — the same rule a
     /// window-level shortcut follows.
-    readonly property FileList actionList: (splitActive && splitFocused && splitList !== null)
+    final readonly property FileList actionList: (splitActive && splitFocused && splitList !== null)
         ? splitList : fileList
-    readonly property int actionCount: actionList !== null ? actionList.selectionCount : 0
+    final readonly property int actionCount: actionList !== null ? actionList.selectionCount : 0
     /// The status strip stays pinned at `Theme.shellStatus`; selection actions
     /// float above the listing in `FloatingActionBar` so counts, Git branch,
     /// filters, transfers, and pane toggles never disappear when selecting.
@@ -304,9 +304,9 @@ Window {
     readonly property int footerHeight: Theme.shellStatus
     /// The tab and list a context menu was opened from. `null` means the
     /// primary pane, which is also the only pane when split view is off.
-    property Tab contextTab: null
-    property FileList contextList: null
-    readonly property bool searchBusy: activeTab === null ? false
+    final property Tab contextTab: null
+    final property FileList contextList: null
+    final readonly property bool searchBusy: activeTab === null ? false
         : (searchMode === "content" ? activeTab.contentSearch.busy : activeTab.nameSearch.busy)
     /// What the filter row reports on the right. Name search counts rows;
     /// content search counts the files that hold a match, because one file can
@@ -328,8 +328,8 @@ Window {
     /// One switch for every Behavior in the shell. Qt 6 has no system-wide
     /// reduced-motion query, so the preference lives in `explorer.ini`.
     readonly property bool reduceMotion: ExplorerPrefs.reduceMotion
-    readonly property bool canGoBack: activeTab !== null && activeTab.canGoBack
-    readonly property bool canGoForward: activeTab !== null && activeTab.canGoForward
+    final readonly property bool canGoBack: activeTab !== null && activeTab.canGoBack
+    final readonly property bool canGoForward: activeTab !== null && activeTab.canGoForward
     /// §6.2: a focused column header resizes with Alt+←/→, which is the
     /// history chord on Windows and Linux. The window's shortcuts stand down
     /// while one holds focus, so the header's own keys are what answer.
@@ -555,7 +555,7 @@ Window {
     }
 
     readonly property AppConfig config: configLoader.item as AppConfig
-    readonly property bool modalOpen: dialogs.anyShown || menu.shown
+    final readonly property bool modalOpen: dialogs.anyShown || menu.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown

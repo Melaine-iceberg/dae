@@ -47,7 +47,7 @@ Item {
     }
 
     component OverviewSection: Column {
-        property Item firstEntry: null
+        final property Item firstEntry: null
     }
 
     function takeFocus(): void {
