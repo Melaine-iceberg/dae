@@ -78,9 +78,20 @@ Item {
             0,
             hostW,
             Math.max(1, hostH - 32),
-            statusWindow.width,
-            statusWindow.height,
+            0,
+            0,
+            380,
+            statusWindow.targetHeight,
             0)
+    }
+
+    function syncSizeAndPlacement(): void {
+        if (statusWindow.useNativePopup) {
+            root.updatePlacement()
+        } else {
+            statusWindow.width = 380
+            statusWindow.height = statusWindow.targetHeight
+        }
     }
 
     function openAbove(x: real, y: real): void {
@@ -91,8 +102,7 @@ Item {
         root.hostBounds = statusWindow.anchorBounds(0, 0)
         statusWindow.ensureAttached()
         statusWindow.syncBackdrop()
-        if (statusWindow.useNativePopup)
-            root.updatePlacement()
+        root.syncSizeAndPlacement()
         root.visible = true
         // Opening the panel is what clears the badge; the rows stay until the
         // user clears them.
@@ -163,16 +173,18 @@ Item {
             && (useNativePopup
                 ? (root.visible && statusWindow.waylandPlaced)
                 : (root.visible || root.windowOpacity > 0.001))
-        opacity: root.windowOpacity
+        opacity: useNativePopup ? 1 : root.windowOpacity
 
         readonly property real hostSpanW: root.hostWindow !== null
             ? root.hostWindow.width : 1180
         readonly property real hostSpanH: root.hostWindow !== null
             ? root.hostWindow.height : 780
 
-        width: 380
-        height: Math.max(120, Math.min(420,
+        readonly property int targetHeight: Math.max(120, Math.min(420,
             Math.round(headerRow.height + Math.max(96, list.contentHeight) + 20)))
+
+        width: 380
+        height: 220
         x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
@@ -180,7 +192,7 @@ Item {
                                Math.min(root.hostBounds.gy + hostSpanH - height - 32,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
+        onTargetHeightChanged: if (root.visible) Qt.callLater(root.syncSizeAndPlacement)
 
         onActiveChanged: {
             if (active)
@@ -195,16 +207,15 @@ Item {
         }
 
         onClosing: function (close) {
-            if (!useNativePopup) {
-                close.accepted = false
-                if (root.visible)
-                    root.close()
-            }
+            close.accepted = false
+            if (root.visible)
+                root.close()
         }
 
         FocusScope {
             id: statusScope
             anchors.fill: parent
+            opacity: statusWindow.useNativePopup ? root.windowOpacity : 1
             focus: true
             Accessible.role: Accessible.Dialog
             Accessible.ignored: !root.visible

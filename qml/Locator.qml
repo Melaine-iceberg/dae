@@ -46,8 +46,8 @@ Item {
     property string expandedPath: ""
 
     signal crumbActivated(string path)
-    signal ancestorsRequested(real x, real y, var names, var paths)
-    signal childrenRequested(real x, real y, string path)
+    signal ancestorsRequested(real x, real y, real w, real h, var names, var paths)
+    signal childrenRequested(real x, real y, real w, real h, string path)
     signal filesDropped(var paths, string path)
     signal contextMenuRequested(real x, real y)
     signal addressRequested()
@@ -550,9 +550,9 @@ Item {
                                 return
                             }
                             if (slot.modelData.ellipsis === true) {
-                                const anchor = plate.mapToItem(null, 0,
-                                                               plate.height + 4)
+                                const anchor = plate.mapToItem(null, 0, 0)
                                 bar.ancestorsRequested(anchor.x, anchor.y,
+                                                       plate.width, plate.height,
                                                        bar.hiddenNames,
                                                        bar.hiddenPaths)
                             } else if (slot.modelData.current !== true) {
@@ -631,9 +631,9 @@ Item {
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("打开子目录")
                         Accessible.onPressAction: {
-                            const anchor = chevronButton.mapToItem(null, 0,
-                                                                   chevronButton.height + 4)
+                            const anchor = chevronButton.mapToItem(null, 0, 0)
                             bar.childrenRequested(anchor.x, anchor.y,
+                                                  chevronButton.width, chevronButton.height,
                                                   slot.modelData.path)
                         }
 
@@ -644,9 +644,9 @@ Item {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                const anchor = chevronButton.mapToItem(null, 0,
-                                                                       chevronButton.height + 4)
+                                const anchor = chevronButton.mapToItem(null, 0, 0)
                                 bar.childrenRequested(anchor.x, anchor.y,
+                                                      chevronButton.width, chevronButton.height,
                                                       slot.modelData.path)
                             }
                         }

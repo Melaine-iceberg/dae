@@ -51,17 +51,17 @@ Item {
     signal wholeWordToggled()
     signal globBarToggled()
     signal replaceBarToggled()
-    /// The chip's own top-left corner, in window coordinates.
-    signal typeMenuRequested(real x, real y)
+    /// The chip's own rectangle, in window coordinates.
+    signal typeMenuRequested(real x, real y, real w, real h)
     signal scopeRequested(string scope)
     /// The field's history chip was pressed; the shell owns the popup.
-    signal historyRequested(real x, real y)
+    signal historyRequested(real x, real y, real w, real h)
     /// The live query should be stored under a name. The shell owns the prompt
     /// and the preference write.
     signal saveRequested()
     /// The name search's kind/date/size chips are the listing's own filter
     /// menu: one vocabulary and one popup, opened from here.
-    signal filtersRequested(real x, real y)
+    signal filtersRequested(real x, real y, real w, real h)
 
     /// The categories a content query may be narrowed to. Each glob list is
     /// what the backend's file filter already accepts (`"*.ts, .rs"`), so this
@@ -115,7 +115,7 @@ Item {
 
     function openTypeMenu(): void {
         const point = typeChip.mapToItem(null, 0, 0)
-        root.typeMenuRequested(point.x, point.y + typeChip.height + 4)
+        root.typeMenuRequested(point.x, point.y, typeChip.width, typeChip.height)
     }
 
     implicitWidth: row.implicitWidth + 140
@@ -202,7 +202,7 @@ Item {
             visible: root.mode === "name"
             onClicked: {
                 const point = filterChip.mapToItem(null, 0, 0)
-                root.filtersRequested(point.x, point.y + filterChip.height + 4)
+                root.filtersRequested(point.x, point.y, filterChip.width, filterChip.height)
             }
         }
 
@@ -217,7 +217,7 @@ Item {
             visible: root.mode === "name" && root.hasHistory
             onClicked: {
                 const point = historyChip.mapToItem(null, 0, 0)
-                root.historyRequested(point.x, point.y + historyChip.height + 4)
+                root.historyRequested(point.x, point.y, historyChip.width, historyChip.height)
             }
         }
 

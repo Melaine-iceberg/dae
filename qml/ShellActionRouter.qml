@@ -380,8 +380,15 @@ QtObject {
                 shortcut: String(families[index].count)
             })
         }
-        const x = Shell.cursorLogicalX() - actionRouter.shell.x
-        const y = Shell.cursorLogicalY() - actionRouter.shell.y
+        let x = Shell.cursorLogicalX() - actionRouter.shell.x
+        let y = Shell.cursorLogicalY() - actionRouter.shell.y
+        if (Shell.popupUsesNativePopup()
+                || x < 0 || y < 0
+                || x > actionRouter.shell.width || y > actionRouter.shell.height) {
+            const pt = list.mapToItem(null, Math.min(list.width * 0.5, 240), 48)
+            x = pt.x
+            y = pt.y
+        }
         actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
     }
 
@@ -633,7 +640,7 @@ QtObject {
     /// button; the menu is the window's, the way every other menu here is.
     /// `split` says which pane the chosen ancestor belongs to, because the two
     /// panes keep separate trails.
-    function openBreadcrumbMenu(x: real, y: real, names: var, paths: var, split: bool): void {
+    function openBreadcrumbMenu(x: real, y: real, w: real, h: real, names: var, paths: var, split: bool): void {
         actionRouter.shell.expandedCrumbPath = ""
         actionRouter.shell.contextKind = "breadcrumb"
         const items = []
@@ -642,12 +649,12 @@ QtObject {
         if (items.length === 0)
             return
         actionRouter.shell.contextTab = split ? actionRouter.shell.splitTab : null
-        actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
+        actionRouter.shell.openSharedMenuAtRect("context", x, y, w, h, 4, false, items, [], false)
     }
 
     /// A segment's `>` lists the subdirectories inside it and flips to `⌄`
     /// while open.
-    function openCrumbChildrenMenu(x: real, y: real, path: string, split: bool): void {
+    function openCrumbChildrenMenu(x: real, y: real, w: real, h: real, path: string, split: bool): void {
         actionRouter.shell.expandedCrumbPath = ""
         if (!path || path === "")
             return
@@ -674,7 +681,7 @@ QtObject {
         }
         actionRouter.shell.expandedCrumbSplit = split
         actionRouter.shell.expandedCrumbPath = path
-        actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
+        actionRouter.shell.openSharedMenuAtRect("context", x, y, w, h, 4, false, items, [], false)
     }
 
     /// A right-click anywhere on the breadcrumb bar. The trail is the folder
@@ -915,7 +922,7 @@ QtObject {
         actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems(), false)
     }
 
-    function openNewMenu(x: real, y: real): void {
+    function openNewMenu(x: real, y: real, w: real, h: real): void {
         actionRouter.shell.contextTab = actionRouter.shell.activeTab
         actionRouter.shell.contextList = actionRouter.shell.actionList
         actionRouter.shell.contextKind = "empty"
@@ -937,7 +944,7 @@ QtObject {
               shortcut: actionRouter.shell.shortcutDisplay("app.newTab") },
             { id: "connectNetwork", glyph: "network", label: qsTranslate("ShellWindow", "连接网络存储…") }
         ]
-        actionRouter.shell.openSharedMenuAt("new", x, y, items, [], false)
+        actionRouter.shell.openSharedMenuAtRect("new", x, y, w, h, 4, true, items, [], false)
     }
 
     function runMenuAction(id: string): void {

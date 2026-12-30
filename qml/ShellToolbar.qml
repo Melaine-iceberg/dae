@@ -57,14 +57,14 @@ Rectangle {
     signal displayMenuRequested()
     signal moreMenuRequested()
     signal newFolderRequested()
-    signal newMenuRequested(real x, real y)
+    signal newMenuRequested(real x, real y, real w, real h)
     signal toggleTerminalRequested()
     signal toggleSidebarRequested()
     signal pathCopied()
     signal toolbarDragFinished(string group, int index, real sceneX)
     signal navigateRequested(string path)
-    signal breadcrumbAncestorsRequested(real x, real y, var names, var paths)
-    signal breadcrumbChildrenRequested(real x, real y, string path)
+    signal breadcrumbAncestorsRequested(real x, real y, real w, real h, var names, var paths)
+    signal breadcrumbChildrenRequested(real x, real y, real w, real h, string path)
     signal breadcrumbContextMenuRequested(real x, real y)
     signal filesDropped(var paths, string targetPath)
     signal addressRequested()
@@ -615,11 +615,11 @@ Rectangle {
             onCrumbActivated: function (path) {
                 pathBar.navigateRequested(path)
             }
-            onAncestorsRequested: function (x, y, names, paths) {
-                pathBar.breadcrumbAncestorsRequested(x, y, names, paths)
+            onAncestorsRequested: function (x, y, w, h, names, paths) {
+                pathBar.breadcrumbAncestorsRequested(x, y, w, h, names, paths)
             }
-            onChildrenRequested: function (x, y, path) {
-                pathBar.breadcrumbChildrenRequested(x, y, path)
+            onChildrenRequested: function (x, y, w, h, path) {
+                pathBar.breadcrumbChildrenRequested(x, y, w, h, path)
             }
             onFilesDropped: function (paths, path) {
                 pathBar.filesDropped(paths, path)
@@ -674,7 +674,7 @@ Rectangle {
             menuOpen: pathBar.newMenuShown
             tone: "filled"
             onPrimaryClicked: pathBar.newFolderRequested()
-            onMenuRequested: function (x, y) { pathBar.newMenuRequested(x, y) }
+            onMenuRequested: function (x, y, w, h) { pathBar.newMenuRequested(x, y, w, h) }
         }
 
         Item {

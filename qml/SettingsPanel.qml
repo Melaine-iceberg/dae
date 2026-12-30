@@ -502,8 +502,9 @@ FocusScope {
     }
 
     function openShellMenu(anchor: Item): void {
-        const point = anchor.mapToItem(null, 0, anchor.height)
-        shellMenu.openAt(point.x, point.y, root.shellMenuItems())
+        const point = anchor.mapToItem(shellMenu, 0, 0)
+        shellMenu.openAtRect(point.x, point.y, anchor.width, anchor.height,
+                             4, false, root.shellMenuItems(), [], false)
     }
 
     function pickShellProfile(id: string): void {

@@ -132,19 +132,22 @@ Window {
 
     function placeAnchor(windowRole: int, anchorEdges: int, gravityEdges: int,
                          constraints: int, anchorX: real, anchorY: real,
-                         anchorW: real, anchorH: real, fullW: real, fullH: real,
+                         anchorW: real, anchorH: real,
+                         offsetX: real, offsetY: real,
+                         fullW: real, fullH: real,
                          shadowMargin: int): bool {
         if (!win.useNativePopup)
             return false
         const key = windowRole + ":" + anchorEdges + ":" + gravityEdges + ":" + constraints
             + ":" + Math.round(anchorX) + ":" + Math.round(anchorY)
             + ":" + Math.round(anchorW) + ":" + Math.round(anchorH)
+            + ":" + Math.round(offsetX) + ":" + Math.round(offsetY)
             + ":" + Math.round(fullW) + ":" + Math.round(fullH) + ":" + shadowMargin
         if (win.lastAnchorKey === key && win.waylandPlaced)
             return true
         if (Shell.setPopupAnchor(win.token, windowRole, anchorEdges, gravityEdges,
                                  constraints, anchorX, anchorY, anchorW, anchorH,
-                                 fullW, fullH, shadowMargin)) {
+                                 offsetX, offsetY, fullW, fullH, shadowMargin)) {
             win.lastAnchorKey = key
             win.waylandPlaced = true
             return true

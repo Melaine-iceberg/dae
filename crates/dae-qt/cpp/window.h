@@ -1558,6 +1558,27 @@ inline void update_blur_region(QQuickWindow* window)
     it->last_radius = radius;
 }
 
+inline bool set_wayland_blur(QQuickWindow* window, bool enabled);
+
+class WaylandBlurResizeFilter final : public QObject
+{
+public:
+    explicit WaylandBlurResizeFilter(QQuickWindow* window)
+        : QObject(window), m_window(window) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == m_window && event->type() == QEvent::Resize) {
+            if (!m_window->property("_daeApplyingPopupMargins").toBool())
+                update_blur_region(m_window);
+        }
+        return false;
+    }
+
+private:
+    QQuickWindow* m_window;
+};
+
 inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
 {
     auto& effect = wayland_background_effect();
@@ -1635,10 +1656,10 @@ inline bool set_wayland_blur(QQuickWindow* window, bool enabled)
                                      it->last_radius = -1;
                                  }
                              });
-            QObject::connect(window, &QWindow::widthChanged, window,
-                             [window](int) { update_blur_region(window); });
-            QObject::connect(window, &QWindow::heightChanged, window,
-                             [window](int) { update_blur_region(window); });
+            if (!window->property("_daeBlurResizeFilter").toBool()) {
+                window->setProperty("_daeBlurResizeFilter", true);
+                window->installEventFilter(new WaylandBlurResizeFilter(window));
+            }
         } else {
             it->effect = proxy;
             it->surface = surface;
@@ -2589,6 +2610,30 @@ inline bool dae_qt_popup_uses_native_popup()
     return QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
 }
 
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
+class PopupWaylandResizeFilter final : public QObject
+{
+public:
+    explicit PopupWaylandResizeFilter(QQuickWindow* window)
+        : QObject(window), m_window(window) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == m_window && event->type() == QEvent::Resize) {
+            if (m_window->property("_daeApplyingPopupMargins").toBool())
+                return false;
+            const int margin = qMax(0, m_window->property("popupShadowMargin").toInt());
+            update_popup_input_region(m_window, margin, m_window->width(), m_window->height());
+            update_blur_region(m_window);
+        }
+        return false;
+    }
+
+private:
+    QQuickWindow* m_window;
+};
+#endif
+
 /// Hands popup placement to Qt Wayland's `xdg_popup` positioner using an
 /// explicit `OwnedWindowAnchor`-style specification instead of guessing screen
 /// coordinates in QML or maintaining a magic `kind` enum.
@@ -2600,6 +2645,8 @@ inline bool dae_qt_popup_uses_native_popup()
 /// - `constraints`: `xdg_positioner::constraint_adjustment` bitmask
 ///   (`1 = slide_x, 2 = slide_y, 4 = flip_x, 8 = flip_y`).
 /// - `anchor_*`: rectangle in the parent window's surface coordinates.
+/// - `offset_x` / `offset_y`: `xdg_positioner.set_offset` offset in logical pixels
+///   (inverted automatically by the compositor on flip).
 /// - `shadow_margin`: transparent inset QML draws around the visible plate so
 ///   the positioner aligns and sizes the plate, not the shadow.
 inline bool dae_qt_set_wayland_popup_anchor(
@@ -2612,6 +2659,8 @@ inline bool dae_qt_set_wayland_popup_anchor(
     double anchor_y,
     double anchor_width,
     double anchor_height,
+    double offset_x,
+    double offset_y,
     double full_width,
     double full_height,
     int shadow_margin)
@@ -2622,13 +2671,31 @@ inline bool dae_qt_set_wayland_popup_anchor(
         return false;
 
     const int margin = qMax(0, shadow_margin);
-    update_popup_input_region(window, margin, full_width, full_height);
+    const int target_w = qRound(full_width);
+    const int target_h = qRound(full_height);
+    const bool sizeValid = target_w > 0 && target_h > 0;
+
+    if (!window->property("_daePopupResizeFilter").toBool()) {
+        window->setProperty("_daePopupResizeFilter", true);
+        window->installEventFilter(new PopupWaylandResizeFilter(window));
+    }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    if (!window->handle())
+        window->create();
     auto* wayland =
         window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
     if (!wayland)
         return false;
+
+    const quintptr handle_ptr = reinterpret_cast<quintptr>(wayland);
+    const QVariant storedHandle = window->property("_daeWaylandHandlePtr");
+    const bool handleChanged = !storedHandle.isValid()
+        || storedHandle.toULongLong() != handle_ptr;
+    if (handleChanged) {
+        window->setProperty("_daeWaylandHandlePtr", static_cast<qulonglong>(handle_ptr));
+        window->setProperty("_daeInputMaskKey", QVariant());
+    }
 
     using WaylandType = QNativeInterface::Private::QWaylandWindow::WindowType;
     WaylandType type = WaylandType::Default;
@@ -2647,33 +2714,76 @@ inline bool dae_qt_set_wayland_popup_anchor(
     const auto anchor = static_cast<Qt::Edges>(uint(anchor_edges) & kValidEdges);
     const auto gravity = static_cast<Qt::Edges>(uint(gravity_edges) & kValidEdges);
     const uint constraint_adjustment = uint(constraints) & kValidConstraints;
+    const QRect target_anchor(
+        qRound(anchor_x),
+        qRound(anchor_y),
+        qMax(1, qRound(anchor_width)),
+        qMax(1, qRound(anchor_height)));
+    const QPoint target_offset(qRound(offset_x), qRound(offset_y));
+
+    const quint64 flags_key = (quint64(uint(window_role) & 0xffu) << 24)
+        | (quint64(uint(anchor) & 0xffu) << 16)
+        | (quint64(uint(gravity) & 0xffu) << 8)
+        | quint64(constraint_adjustment & 0xffu);
+    const QVariant storedFlags = window->property("_daePopupFlags");
+    const QVariant storedAnchorRect = window->property("_daePopupAnchorRect");
+    const QVariant storedOffset = window->property("_daePopupOffset");
+    const bool anchorChanged = handleChanged
+        || !storedFlags.isValid()
+        || storedFlags.toULongLong() != flags_key
+        || !storedAnchorRect.isValid()
+        || storedAnchorRect.toRect() != target_anchor
+        || !storedOffset.isValid()
+        || storedOffset.toPoint() != target_offset;
 
     wayland->setExtendedWindowType(type);
+    window->setProperty("_q_waylandPopupAnchorRect", target_anchor);
     window->setProperty("_q_waylandPopupAnchor", QVariant::fromValue(anchor));
     window->setProperty("_q_waylandPopupGravity", QVariant::fromValue(gravity));
     window->setProperty("_q_waylandPopupConstraintAdjustment", constraint_adjustment);
+    window->setProperty("_q_waylandPopupOffset", target_offset);
+    window->setProperty("_daePopupFlags", flags_key);
+    window->setProperty("_daePopupAnchorRect", target_anchor);
+    window->setProperty("_daePopupOffset", target_offset);
 
     const QVariant storedMargin = window->property("_daeWaylandShadowMargin");
-    if (!storedMargin.isValid() || storedMargin.toInt() != margin) {
-        const bool hadMargin = storedMargin.isValid();
+    const bool hadMargin = storedMargin.isValid();
+    const bool marginChanged = handleChanged || !hadMargin || storedMargin.toInt() != margin;
+    if (marginChanged) {
         window->setProperty("_daeWaylandShadowMargin", margin);
         if (margin > 0 || hadMargin) {
             window->setProperty("_daeApplyingPopupMargins", true);
             wayland->setCustomMargins(QMargins(margin, margin, margin, margin));
             // setCustomMargins expands the geometry by the new margins; put
-            // the full surface back at the size QML binds the window to.
-            if (full_width > 0 && full_height > 0)
-                window->resize(qRound(full_width), qRound(full_height));
+            // the full surface back at the size QML requested.
+            if (sizeValid)
+                window->resize(target_w, target_h);
             window->setProperty("_daeApplyingPopupMargins", false);
             update_blur_region(window);
         }
     }
 
-    wayland->setParentControlGeometry(
-        QRect(qRound(anchor_x), qRound(anchor_y),
-              qRound(anchor_width), qRound(anchor_height)));
+    const bool needsResize =
+        sizeValid && (window->width() != target_w || window->height() != target_h);
+    if (!window->isVisible()) {
+        // Ensure mParentControlGeometry is valid before map so subsequent
+        // mapped resizes trigger QWaylandXdgSurface::Popup::reposition().
+        wayland->setParentControlGeometry(target_anchor);
+        if (needsResize)
+            window->resize(target_w, target_h);
+    } else if (needsResize) {
+        // Qt 6.12's QWaylandWindow::setGeometry fires a single reposition
+        // that reads all updated _q_waylandPopup* properties atomically.
+        window->resize(target_w, target_h);
+    } else if (anchorChanged || marginChanged) {
+        wayland->setParentControlGeometry(target_anchor);
+    }
+
+    update_popup_input_region(window, margin, window->width(), window->height());
+    update_blur_region(window);
     return true;
 #else
+    update_popup_input_region(window, margin, target_w, target_h);
     Q_UNUSED(window_role)
     Q_UNUSED(anchor_edges)
     Q_UNUSED(gravity_edges)
@@ -2682,6 +2792,8 @@ inline bool dae_qt_set_wayland_popup_anchor(
     Q_UNUSED(anchor_y)
     Q_UNUSED(anchor_width)
     Q_UNUSED(anchor_height)
+    Q_UNUSED(offset_x)
+    Q_UNUSED(offset_y)
     return false;
 #endif
 #else
@@ -2694,6 +2806,8 @@ inline bool dae_qt_set_wayland_popup_anchor(
     Q_UNUSED(anchor_y)
     Q_UNUSED(anchor_width)
     Q_UNUSED(anchor_height)
+    Q_UNUSED(offset_x)
+    Q_UNUSED(offset_y)
     Q_UNUSED(full_width)
     Q_UNUSED(full_height)
     Q_UNUSED(shadow_margin)
@@ -2833,6 +2947,8 @@ inline bool dae_qt_set_popup_anchor_rs(
     double anchor_y,
     double anchor_width,
     double anchor_height,
+    double offset_x,
+    double offset_y,
     double full_width,
     double full_height,
     int shadow_margin)
@@ -2847,6 +2963,8 @@ inline bool dae_qt_set_popup_anchor_rs(
         anchor_y,
         anchor_width,
         anchor_height,
+        offset_x,
+        offset_y,
         full_width,
         full_height,
         shadow_margin);

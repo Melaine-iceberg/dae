@@ -1482,6 +1482,12 @@ Window {
         target.openAbove(x, y)
     }
 
+    function openSharedMenuAboveRect(kind: string, x: real, y: real, w: real, h: real,
+                                     gap: real, rightAlign: bool, items: var): void {
+        root.ensureSharedMenu(kind).openAtAboveRect(x, y, w, h, gap, rightAlign,
+                                                    items, [], false)
+    }
+
     function reopenContextMenu(items: var, quickItems: var): void {
         const target = root.ensureSharedMenu("context")
         target.openAt(target.openX, target.openY, items, quickItems, false)
@@ -1534,6 +1540,16 @@ Window {
     function openFilterMenuAbove(x: real, y: real): void {
         const target = filterMenuSurface.instantiate() as FilterMenu
         target.openAbove(x, y)
+    }
+
+    function openFilterMenuAboveRect(x: real, y: real, w: real, h: real): void {
+        const target = filterMenuSurface.instantiate() as FilterMenu
+        target.openAboveRect(x, y, w, h, 6, false)
+    }
+
+    function openFilterMenuBelowRect(x: real, y: real, w: real, h: real): void {
+        const target = filterMenuSurface.instantiate() as FilterMenu
+        target.openBelowRect(x, y, w, h, 4, false)
     }
 
     function openMoreMenu(): void {
@@ -2563,9 +2579,9 @@ Window {
             root.activeTab !== null ? root.activeTab.listing : null))
     }
 
-    function openBreadcrumbMenu(x: real, y: real, names: var, paths: var, split: bool): void { actionRouter.openBreadcrumbMenu(x, y, names, paths, split) }
+    function openBreadcrumbMenu(x: real, y: real, w: real, h: real, names: var, paths: var, split: bool): void { actionRouter.openBreadcrumbMenu(x, y, w, h, names, paths, split) }
 
-    function openCrumbChildrenMenu(x: real, y: real, path: string, split: bool): void { actionRouter.openCrumbChildrenMenu(x, y, path, split) }
+    function openCrumbChildrenMenu(x: real, y: real, w: real, h: real, path: string, split: bool): void { actionRouter.openCrumbChildrenMenu(x, y, w, h, path, split) }
 
     function openBreadcrumbBarMenu(x: real, y: real, split: bool): void { actionRouter.openBreadcrumbBarMenu(x, y, split) }
 
@@ -2602,7 +2618,7 @@ Window {
 
     function openActionBarMenu(kind: string, x: real, y: real): void { actionRouter.openActionBarMenu(kind, x, y) }
 
-    function openNewMenu(x: real, y: real): void { actionRouter.openNewMenu(x, y) }
+    function openNewMenu(x: real, y: real, w: real, h: real): void { actionRouter.openNewMenu(x, y, w, h) }
 
     function runMenuAction(id: string): void { actionRouter.runMenuAction(id) }
 
@@ -3030,7 +3046,7 @@ Window {
             onDisplayMenuRequested: root.openDisplayMenu()
             onMoreMenuRequested: root.openMoreMenu()
             onNewFolderRequested: root.promptCreateIn(root.activePath, true)
-            onNewMenuRequested: function (x, y) { root.openNewMenu(x, y) }
+            onNewMenuRequested: function (x, y, w, h) { root.openNewMenu(x, y, w, h) }
             onToggleTerminalRequested: root.toggleTerminal()
             onToggleSidebarRequested: root.toggleSidebar()
             onPathCopied: toast.show(qsTr("已复制路径"), false)
@@ -3038,11 +3054,11 @@ Window {
                 root.finishToolbarDrag(group, index, sceneX)
             }
             onNavigateRequested: function (path) { root.navigate(path) }
-            onBreadcrumbAncestorsRequested: function (x, y, names, paths) {
-                root.openBreadcrumbMenu(x, y, names, paths, false)
+            onBreadcrumbAncestorsRequested: function (x, y, w, h, names, paths) {
+                root.openBreadcrumbMenu(x, y, w, h, names, paths, false)
             }
-            onBreadcrumbChildrenRequested: function (x, y, path) {
-                root.openCrumbChildrenMenu(x, y, path, false)
+            onBreadcrumbChildrenRequested: function (x, y, w, h, path) {
+                root.openCrumbChildrenMenu(x, y, w, h, path, false)
             }
             onBreadcrumbContextMenuRequested: function (x, y) {
                 root.openBreadcrumbBarMenu(x, y, false)
@@ -3084,12 +3100,13 @@ Window {
             matchCount: root.searchMatchCount
             query: root.searchQuery.trim()
 
-            onHistoryRequested: function (x, y) {
-                root.openSharedMenuAt("searchHistory", x, y, root.searchHistoryItems(), [], false)
+            onHistoryRequested: function (x, y, w, h) {
+                root.openSharedMenuAtRect("searchHistory", x, y, w, h, 4, false,
+                                          root.searchHistoryItems(), [], false)
             }
             onSaveRequested: root.requestSaveSearch()
-            onFiltersRequested: function (x, y) {
-                root.openFilterMenuAbove(x, y)
+            onFiltersRequested: function (x, y, w, h) {
+                root.openFilterMenuBelowRect(x, y, w, h)
             }
             onScopeRequested: function (scope) {
                 if (root.searchScope === scope)
@@ -3116,8 +3133,9 @@ Window {
             onReplaceBarToggled: {
                 root.searchReplaceBarOpen = !root.searchReplaceBarOpen
             }
-            onTypeMenuRequested: function (x, y) {
-                root.openSharedMenuAt("searchType", x, y, root.searchTypeMenuItems(), [], false)
+            onTypeMenuRequested: function (x, y, w, h) {
+                root.openSharedMenuAtRect("searchType", x, y, w, h, 4, false,
+                                          root.searchTypeMenuItems(), [], false)
             }
         }
 
@@ -3385,11 +3403,11 @@ Window {
                                     root.navigateSplit(path)
                                 }
                                 onAddressCanceled: root.splitPathEditing = false
-                                onBreadcrumbAncestorsRequested: function (x, y, names, paths) {
-                                    root.openBreadcrumbMenu(x, y, names, paths, true)
+                                onBreadcrumbAncestorsRequested: function (x, y, w, h, names, paths) {
+                                    root.openBreadcrumbMenu(x, y, w, h, names, paths, true)
                                 }
-                                onBreadcrumbChildrenRequested: function (x, y, path) {
-                                    root.openCrumbChildrenMenu(x, y, path, true)
+                                onBreadcrumbChildrenRequested: function (x, y, w, h, path) {
+                                    root.openCrumbChildrenMenu(x, y, w, h, path, true)
                                 }
                                 onBreadcrumbContextMenuRequested: function (x, y) {
                                     root.openBreadcrumbBarMenu(x, y, true)
@@ -4024,7 +4042,7 @@ Window {
             onTransferQueueRequested: function (x, y) { dialogs.openTransferQueueAbove(x, y) }
             onStatusCenterRequested: function (x, y) { dialogs.openStatusCenterAbove(x, y) }
             onGitPanelRequested: function (x, y) { dialogs.openGitPanelAbove(x, y) }
-            onFilterMenuRequested: function (x, y) { root.openFilterMenuAbove(x, y) }
+            onFilterMenuRequested: function (x, y, w, h) { root.openFilterMenuAboveRect(x, y, w, h) }
             onToggleFlattenRequested: root.toggleFlatten()
             onToggleShelfRequested: root.toggleShelf()
             onToggleInspectorRequested: root.toggleInspector()

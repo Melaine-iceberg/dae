@@ -47,8 +47,8 @@ Item {
     signal addressRequested()
     signal addressAccepted(string path)
     signal addressCanceled()
-    signal breadcrumbAncestorsRequested(real x, real y, var names, var paths)
-    signal breadcrumbChildrenRequested(real x, real y, string path)
+    signal breadcrumbAncestorsRequested(real x, real y, real w, real h, var names, var paths)
+    signal breadcrumbChildrenRequested(real x, real y, real w, real h, string path)
     signal breadcrumbContextMenuRequested(real x, real y)
     signal filesDropped(var paths, string targetPath)
 
@@ -376,11 +376,11 @@ Item {
             onCrumbActivated: function (path) {
                 splitPane.navigateRequested(path)
             }
-            onAncestorsRequested: function (x, y, names, paths) {
-                splitPane.breadcrumbAncestorsRequested(x, y, names, paths)
+            onAncestorsRequested: function (x, y, w, h, names, paths) {
+                splitPane.breadcrumbAncestorsRequested(x, y, w, h, names, paths)
             }
-            onChildrenRequested: function (x, y, path) {
-                splitPane.breadcrumbChildrenRequested(x, y, path)
+            onChildrenRequested: function (x, y, w, h, path) {
+                splitPane.breadcrumbChildrenRequested(x, y, w, h, path)
             }
             onFilesDropped: function (paths, path) {
                 splitPane.filesDropped(paths, path)

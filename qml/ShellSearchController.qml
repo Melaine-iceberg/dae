@@ -175,7 +175,8 @@ QtObject {
         if (items.length === 0)
             items.push({ id: "tag:none", label: qsTranslate("ShellWindow", "尚无标签"), enabled: false })
         const point = anchor.mapToItem(null, 0, 0)
-        searchController.shell.openSharedMenuAbove("tags", point.x, point.y, items)
+        searchController.shell.openSharedMenuAboveRect(
+            "tags", point.x, point.y, anchor.width, anchor.height, 6, false, items)
     }
 
     /// The filter row's "保存" chip. The name comes from the shell's one-line

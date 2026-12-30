@@ -29,7 +29,7 @@ Rectangle {
     signal transferQueueRequested(real x, real y)
     signal statusCenterRequested(real x, real y)
     signal gitPanelRequested(real x, real y)
-    signal filterMenuRequested(real x, real y)
+    signal filterMenuRequested(real x, real y, real w, real h)
     signal toggleFlattenRequested()
     signal toggleShelfRequested()
     signal toggleInspectorRequested()
@@ -528,7 +528,8 @@ Rectangle {
             visible: statusBar.folderActive && statusBar.filterActive
             onActivated: {
                 const point = filtersStatus.mapToItem(null, 0, 0)
-                statusBar.filterMenuRequested(point.x, point.y)
+                statusBar.filterMenuRequested(point.x, point.y,
+                                              filtersStatus.width, filtersStatus.height)
             }
         }
 

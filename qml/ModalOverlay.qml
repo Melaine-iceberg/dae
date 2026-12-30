@@ -69,8 +69,6 @@ FocusScope {
             return
         const hostW = Math.max(1, frame.hostWindow.width)
         const hostH = Math.max(1, frame.hostWindow.height)
-        const fullW = Math.max(80, Math.round(frame.panelWidth))
-        const fullH = Math.max(48, Math.round(frame.panelHeight))
         const topAnchored = frame.topRatio >= 0
         const edge = topAnchored ? modalWindow.edgeBottom : modalWindow.edgeNone
         modalWindow.placeAnchor(
@@ -82,9 +80,20 @@ FocusScope {
             topAnchored ? Math.max(0, hostH * frame.topRatio) : 0,
             hostW,
             topAnchored ? 1 : hostH,
-            fullW,
-            fullH,
+            0,
+            0,
+            modalWindow.targetWidth,
+            modalWindow.targetHeight,
             0)
+    }
+
+    function syncSizeAndPlacement(): void {
+        if (modalWindow.useNativePopup) {
+            frame.updatePlacement()
+        } else {
+            modalWindow.width = modalWindow.targetWidth
+            modalWindow.height = modalWindow.targetHeight
+        }
     }
 
     function activateModal(): void {
@@ -95,9 +104,6 @@ FocusScope {
         if (!DialogFocus.isInside(modalScope, modalWindow.activeFocusItem))
             modalScope.forceActiveFocus()
     }
-
-    onPanelWidthChanged: if (modalWindow.useNativePopup && frame.active) Qt.callLater(frame.updatePlacement)
-    onPanelHeightChanged: if (modalWindow.useNativePopup && frame.active) Qt.callLater(frame.updatePlacement)
 
     onActiveChanged: {
         if (active) {
@@ -111,8 +117,7 @@ FocusScope {
             }
             modalWindow.ensureAttached()
             modalWindow.syncBackdrop()
-            if (modalWindow.useNativePopup)
-                frame.updatePlacement()
+            frame.syncSizeAndPlacement()
             Qt.callLater(frame.activateModal)
         } else {
             modalWindow.resetPlacement()
@@ -160,10 +165,16 @@ FocusScope {
         visible: frame.active
             && (!useNativePopup || modalWindow.waylandPlaced)
             && (frame.hostWindow === null || frame.hostWindow.visible)
-        opacity: frame.modalOpacity
+        opacity: useNativePopup ? 1 : frame.modalOpacity
 
-        width: Math.max(80, Math.round(frame.panelWidth))
-        height: Math.max(48, Math.round(frame.panelHeight))
+        readonly property int targetWidth: Math.max(80, Math.round(frame.panelWidth))
+        readonly property int targetHeight: Math.max(48, Math.round(frame.panelHeight))
+
+        width: 440
+        height: 300
+
+        onTargetWidthChanged: if (frame.active) Qt.callLater(frame.syncSizeAndPlacement)
+        onTargetHeightChanged: if (frame.active) Qt.callLater(frame.syncSizeAndPlacement)
 
         readonly property real hostSpanW: frame.hostWindow !== null
             ? frame.hostWindow.width : width
@@ -185,8 +196,8 @@ FocusScope {
         }
 
         onClosing: function (close) {
-            if (!useNativePopup && frame.active) {
-                close.accepted = false
+            close.accepted = false
+            if (frame.active) {
                 if (frame.closeOnScrim)
                     frame.scrimCanceled()
                 else
@@ -197,6 +208,7 @@ FocusScope {
         FocusScope {
             id: modalScope
             anchors.fill: parent
+            opacity: modalWindow.useNativePopup ? frame.modalOpacity : 1
             focus: true
             Accessible.role: Accessible.Dialog
             Accessible.name: frame.accessibleTitle !== ""

@@ -145,9 +145,20 @@ Item {
             0,
             hostW,
             Math.max(1, hostH - 32),
-            queueWindow.width,
-            queueWindow.height,
+            0,
+            0,
+            368,
+            queueWindow.targetHeight,
             0)
+    }
+
+    function syncSizeAndPlacement(): void {
+        if (queueWindow.useNativePopup) {
+            root.updatePlacement()
+        } else {
+            queueWindow.width = 368
+            queueWindow.height = queueWindow.targetHeight
+        }
     }
 
     function openAbove(x: real, y: real): void {
@@ -158,8 +169,7 @@ Item {
         root.hostBounds = queueWindow.anchorBounds(0, 0)
         queueWindow.ensureAttached()
         queueWindow.syncBackdrop()
-        if (queueWindow.useNativePopup)
-            root.updatePlacement()
+        root.syncSizeAndPlacement()
         root.visible = true
         Qt.callLater(root.activateQueue, root.openEpoch)
     }
@@ -180,15 +190,7 @@ Item {
         root.close()
     }
 
-    function toggleSpeedMenu(): void {
-        if (root.speedMenuOpen) {
-            root.speedMenuOpen = false
-            return
-        }
-        speedWindow.speedBounds = speedWindow.anchorBounds(
-            queueWindow.width - speedWindow.width - 8, 0)
-        speedWindow.ensureAttached()
-        speedWindow.syncBackdrop()
+    function syncSpeedMenuPlacement(): void {
         if (speedWindow.useNativePopup) {
             speedWindow.placeAnchor(
                 speedWindow.roleMenu,
@@ -196,13 +198,30 @@ Item {
                 speedWindow.edgeTop | speedWindow.edgeLeft,
                 speedWindow.constraintSlideFlipAll,
                 0,
-                -6,
+                0,
                 Math.max(1, queueWindow.width - 8),
                 1,
-                speedWindow.width,
-                speedWindow.height,
+                0,
+                -6,
+                224,
+                speedWindow.targetHeight,
                 0)
+        } else {
+            speedWindow.width = 224
+            speedWindow.height = speedWindow.targetHeight
         }
+    }
+
+    function toggleSpeedMenu(): void {
+        if (root.speedMenuOpen) {
+            root.speedMenuOpen = false
+            return
+        }
+        speedWindow.speedBounds = speedWindow.anchorBounds(
+            queueWindow.width - 224 - 8, 0)
+        speedWindow.ensureAttached()
+        speedWindow.syncBackdrop()
+        root.syncSpeedMenuPlacement()
         root.speedMenuOpen = true
     }
 
@@ -241,15 +260,17 @@ Item {
             && (useNativePopup
                 ? (root.visible && queueWindow.waylandPlaced)
                 : (root.visible || root.windowOpacity > 0.001))
-        opacity: root.windowOpacity
+        opacity: useNativePopup ? 1 : root.windowOpacity
 
         readonly property real hostSpanW: root.hostWindow !== null
             ? root.hostWindow.width : 1180
         readonly property real hostSpanH: root.hostWindow !== null
             ? root.hostWindow.height : 780
 
+        readonly property int targetHeight: Math.max(88, Math.min(320, Math.round(body.height + header.height + 8)))
+
         width: 368
-        height: Math.max(88, Math.min(320, Math.round(body.height + header.height + 8)))
+        height: 160
         x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
@@ -257,7 +278,7 @@ Item {
                                Math.min(root.hostBounds.gy + hostSpanH - height - 32,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
+        onTargetHeightChanged: if (root.visible) Qt.callLater(root.syncSizeAndPlacement)
 
         onActiveChanged: {
             if (active)
@@ -274,16 +295,15 @@ Item {
         }
 
         onClosing: function (close) {
-            if (!useNativePopup) {
-                close.accepted = false
-                if (root.visible)
-                    root.close()
-            }
+            close.accepted = false
+            if (root.visible)
+                root.close()
         }
 
         FocusScope {
             id: queueScope
             anchors.fill: parent
+            opacity: queueWindow.useNativePopup ? root.windowOpacity : 1
             focus: true
             Accessible.role: Accessible.PopupMenu
             Accessible.ignored: !root.visible
@@ -547,10 +567,12 @@ Item {
                 "sh": 1080
             })
 
+            readonly property int targetHeight: Math.max(36, Math.round(speedColumn.height + 8))
+
             visible: root.visible && root.speedMenuOpen
                 && (!useNativePopup || waylandPlaced)
             width: 224
-            height: Math.max(36, Math.round(speedColumn.height + 8))
+            height: 180
             x: useNativePopup ? 0 : Math.round(Math.max(speedBounds.sx + 8,
                                    Math.min(speedBounds.gx,
                                             speedBounds.sx + speedBounds.sw - width - 8)))
@@ -558,21 +580,9 @@ Item {
                                    Math.min(speedBounds.gy - height - 6,
                                             speedBounds.sy + speedBounds.sh - height - 8)))
 
-            onHeightChanged: {
-                if (useNativePopup && root.visible && root.speedMenuOpen && waylandPlaced) {
-                    speedWindow.placeAnchor(
-                        speedWindow.roleMenu,
-                        speedWindow.edgeTop | speedWindow.edgeRight,
-                        speedWindow.edgeTop | speedWindow.edgeLeft,
-                        speedWindow.constraintSlideFlipAll,
-                        0,
-                        -6,
-                        Math.max(1, queueWindow.width - 8),
-                        1,
-                        speedWindow.width,
-                        speedWindow.height,
-                        0)
-                }
+            onTargetHeightChanged: {
+                if (root.visible && root.speedMenuOpen)
+                    Qt.callLater(root.syncSpeedMenuPlacement)
             }
 
             Rectangle {

@@ -21,7 +21,7 @@ Item {
     property string menuTip: qsTr("更多新建选项")
 
     signal primaryClicked()
-    signal menuRequested(real x, real y)
+    signal menuRequested(real x, real y, real w, real h)
 
     readonly property int btnHeight: Theme.controlLg
     readonly property int chevronWidth: 28
@@ -38,8 +38,8 @@ Item {
     height: implicitHeight
 
     function openMenu(): void {
-        const pt = menuSegment.mapToItem(null, menuSegment.width, menuSegment.height + 4)
-        root.menuRequested(pt.x, pt.y)
+        const pt = root.mapToItem(null, 0, 0)
+        root.menuRequested(pt.x, pt.y, root.width, root.height)
     }
 
     Row {

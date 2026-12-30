@@ -175,13 +175,24 @@ Item {
             gitWindow.edgeTop | gitWindow.edgeLeft,
             gitWindow.edgeTop | gitWindow.edgeRight,
             gitWindow.constraintSlideFlipAll,
-            root.openX,
-            Math.max(0, root.openY - 6),
+            Math.max(0, root.openX),
+            Math.max(0, root.openY),
             1,
             1,
-            gitWindow.width,
-            gitWindow.height,
+            0,
+            -6,
+            368,
+            gitWindow.targetHeight,
             0)
+    }
+
+    function syncSizeAndPlacement(): void {
+        if (gitWindow.useNativePopup) {
+            root.updatePlacement()
+        } else {
+            gitWindow.width = 368
+            gitWindow.height = gitWindow.targetHeight
+        }
     }
 
     function openAbove(x: real, y: real): void {
@@ -198,8 +209,7 @@ Item {
         root.hostBounds = gitWindow.anchorBounds(root.openX, root.openY)
         gitWindow.ensureAttached()
         gitWindow.syncBackdrop()
-        if (gitWindow.useNativePopup)
-            root.updatePlacement()
+        root.syncSizeAndPlacement()
         root.visible = true
         Qt.callLater(root.activateGit, root.openEpoch)
         if (root.repo !== null) {
@@ -342,11 +352,14 @@ Item {
             && (useNativePopup
                 ? (root.visible && gitWindow.waylandPlaced)
                 : (root.visible || root.windowOpacity > 0.001))
-        opacity: root.windowOpacity
+        opacity: useNativePopup ? 1 : root.windowOpacity
+
+        readonly property int targetHeight: Math.max(
+            80, Math.min(Math.max(200, root.hostBounds.sh - 16),
+                         Math.round(content.implicitHeight + 12)))
 
         width: 368
-        height: Math.max(80, Math.min(Math.max(200, root.hostBounds.sh - 16),
-                                     Math.round(content.implicitHeight + 12)))
+        height: 300
         x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx,
                                         root.hostBounds.sx + root.hostBounds.sw - width - 8)))
@@ -354,7 +367,7 @@ Item {
                                Math.min(root.hostBounds.gy - height - 6,
                                         root.hostBounds.sy + root.hostBounds.sh - height - 8)))
 
-        onHeightChanged: if (useNativePopup && root.visible && waylandPlaced) Qt.callLater(root.updatePlacement)
+        onTargetHeightChanged: if (root.visible) Qt.callLater(root.syncSizeAndPlacement)
 
         onActiveChanged: {
             if (active)
@@ -369,16 +382,15 @@ Item {
         }
 
         onClosing: function (close) {
-            if (!useNativePopup) {
-                close.accepted = false
-                if (root.visible)
-                    root.close()
-            }
+            close.accepted = false
+            if (root.visible)
+                root.close()
         }
 
         FocusScope {
             id: gitScope
             anchors.fill: parent
+            opacity: gitWindow.useNativePopup ? root.windowOpacity : 1
             focus: true
             Accessible.role: Accessible.Dialog
             Accessible.ignored: !root.visible
