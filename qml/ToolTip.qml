@@ -165,6 +165,7 @@ Item {
                 hostWindow: root.Window.window
                 // qmllint enable incompatible-type
                 darkTheme: Theme.dark
+                tone: 1
                 cornerRadius: Theme.radiusMd
                 nonActivating: true
                 clickThrough: true
@@ -190,7 +191,7 @@ Item {
                         anchors.centerIn: parent
                         width: Math.min(parent.width - 16, implicitWidth)
                         text: ""
-                        color: Theme.ink
+                        color: Theme.inverseOnSurface
                         font.pixelSize: Theme.typeCaption
                         elide: Text.ElideRight
                         Accessible.role: Accessible.StaticText

@@ -533,7 +533,7 @@ Item {
 
                     M3TextField {
                         id: hostField
-                        width: Math.max(120, contentColumn.width - 104)
+                        width: Math.max(120, contentColumn.width - 106)
                         label: root.isS3 ? qsTr("Endpoint 地址") : qsTr("服务器地址")
                         placeholder: root.isS3
                             ? qsTr("例如 s3.amazonaws.com 或 <id>.r2.cloudflarestorage.com")

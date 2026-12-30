@@ -17,6 +17,8 @@ Item {
     /// §A4: a compact menu keeps the hairline between its groups; every other
     /// menu separates them with an 8 dp gap. Both lists below read it.
     property bool compact: false
+    /// Optional M3 2026 Vibrant colour scheme forwarded to both `MenuList`s.
+    property bool vibrant: false
     property real openX: 0
     property real openY: 0
     /// Anchored above the point rather than below it (toolbar menus).
@@ -1452,6 +1454,7 @@ Item {
                         menuShown: root.shown
                         hasHeaderBand: root.quickActions.length > 0
                         compact: root.compact
+                        vibrant: root.vibrant
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
@@ -1785,6 +1788,7 @@ Item {
                             || root.submenuActions.length === 0
                         menuShown: root.shown && root.submenuOpen
                         compact: root.compact
+                        vibrant: root.vibrant
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top

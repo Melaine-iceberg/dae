@@ -77,11 +77,12 @@ Item {
     readonly property color hoverLayer: Qt.rgba(Theme.inkOnSurface.r,
         Theme.inkOnSurface.g, Theme.inkOnSurface.b, 0.08)
     /// Joined horizontal segments keep outer corners rounded and inner joined
-    /// edges crisp (`0`), while vertical and standalone fields stay rounded.
+    /// edges tight (`Theme.radiusSegInner`), matching `ButtonGroup` and
+    /// `M3SplitButton`. Vertical and standalone fields stay `Theme.radiusMd`.
     readonly property int leftRadius: (root.grouped && !root.groupFirst)
-        ? 0 : Theme.radiusMd
+        ? Theme.radiusSegInner : Theme.radiusMd
     readonly property int rightRadius: (root.grouped && !root.groupLast)
-        ? 0 : Theme.radiusMd
+        ? Theme.radiusSegInner : Theme.radiusMd
     readonly property int trailingSlot: root.trailingGlyph !== ""
         ? 16 + Theme.space100 : 0
     readonly property int leftInset: root.leadingGlyph !== ""
@@ -138,7 +139,7 @@ Item {
             width: parent.width
             visible: root.label !== ""
             text: root.label
-            color: Theme.inkOnSurfaceVariant
+            color: root.errorText !== "" ? Theme.error : Theme.inkOnSurfaceVariant
             font.pixelSize: Theme.typeMicro
             font.weight: Theme.weightStrong
             elide: Text.ElideRight
@@ -161,17 +162,6 @@ Item {
 
             HoverHandler {
                 id: hover
-            }
-
-            /// The 1 px rule separating joined horizontal input wells — placed
-            /// strictly inside the well band so labels above stay clean.
-            Rectangle {
-                visible: root.grouped && root.groupSeparator && !root.groupVertical
-                x: 0
-                y: 4
-                width: Theme.edgeWidth
-                height: Math.max(0, parent.height - 8)
-                color: Theme.outlineVariant
             }
 
             Rectangle {

@@ -192,6 +192,8 @@ Rectangle {
             font.pixelSize: root.labelSize
             font.weight: (root.isFilled || root.isDanger || root.isTonal || root.selected)
                 ? Theme.weightStrong : Font.Normal
+            font.variableAxes: (root.pressed || root.selected || root.isFilled || root.isDanger)
+                ? Theme.fontAxesControlActive : Theme.fontAxesControl
             textFormat: Text.PlainText
         }
 

@@ -19,6 +19,7 @@ Item {
     /// toggling: the chevron is what says this one leads somewhere.
     property string trailingGlyph: ""
     property bool active: false
+    property bool checkable: true
     property bool available: true
     /// A fixed square chip for marks like ".*" and "Aa".
     property bool square: false
@@ -62,8 +63,8 @@ Item {
     Accessible.description: root.label !== "" ? root.tip : ""
     /// A chip is a toggle, so a reader hears the state rather than only the
     /// colour that carries it.
-    Accessible.checkable: true
-    Accessible.checked: root.active
+    Accessible.checkable: root.checkable
+    Accessible.checked: root.checkable && root.active
     Accessible.onPressAction: root.clicked()
 
     /// Keep the tab stop while it has focus: flipping the binding to false on
@@ -132,6 +133,7 @@ Item {
             color: root.active ? root.containerInk : root.restInk
             font.pixelSize: Theme.typeCaption
             font.weight: root.active ? Theme.weightStrong : Font.Normal
+            font.variableAxes: root.active ? Theme.fontAxesControlActive : Theme.fontAxesControl
             textFormat: Text.PlainText
         }
 

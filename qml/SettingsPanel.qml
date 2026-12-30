@@ -799,6 +799,7 @@ FocusScope {
                 color: root.textColor
                 font.pixelSize: Theme.typeTitleLarge
                 font.weight: Font.Medium
+                font.variableAxes: Theme.fontAxesHero
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }

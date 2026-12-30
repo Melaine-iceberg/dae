@@ -127,6 +127,7 @@ Item {
                     color: root.inkColor
                     font.pixelSize: Theme.typeRow
                     font.weight: Theme.weightStrong
+                    font.variableAxes: Theme.fontAxesControlActive
                     textFormat: Text.PlainText
                 }
             }

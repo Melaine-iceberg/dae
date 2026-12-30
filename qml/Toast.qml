@@ -204,7 +204,7 @@ Item {
                             width: slot.iconSize
                             height: slot.iconSize
                             kind: slot.isError ? "close" : "check"
-                            tint: slot.isError ? Theme.danger : Theme.success
+                            tint: slot.isError ? Theme.inverseError : Theme.inverseSuccess
                         }
 
                         Text {
@@ -214,7 +214,7 @@ Item {
                             height: Theme.controlSm
                             verticalAlignment: Text.AlignVCenter
                             text: slot.message
-                            color: Theme.ink
+                            color: Theme.inverseOnSurface
                             font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
                             textFormat: Text.PlainText
@@ -230,8 +230,11 @@ Item {
                             width: slot.undoWidth
                             height: Theme.controlSm
                             radius: undoMouse.pressed ? Theme.radiusButtonPress : height / 2
-                            color: undoMouse.pressed ? Theme.accentSoftStrong
-                                : (undoMouse.containsMouse ? Theme.accentSoft : "transparent")
+                            color: undoMouse.pressed
+                                ? Qt.rgba(Theme.inversePrimary.r, Theme.inversePrimary.g, Theme.inversePrimary.b, 0.22)
+                                : (undoMouse.containsMouse
+                                    ? Qt.rgba(Theme.inversePrimary.r, Theme.inversePrimary.g, Theme.inversePrimary.b, 0.14)
+                                    : "transparent")
 
                             Behavior on color {
                                 enabled: Theme.motion
@@ -242,10 +245,14 @@ Item {
                                 SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
                             }
 
-                            InkRipple { id: undoRipple; radius: undoBtn.radius }
+                            InkRipple {
+                                id: undoRipple
+                                radius: undoBtn.radius
+                                color: Theme.inverseRipple
+                            }
 
                             border.width: undoBtn.activeFocus ? 2 : 0
-                            border.color: Theme.primary
+                            border.color: Theme.inversePrimary
                             activeFocusOnTab: true
                             Keys.onReturnPressed: {
                                 root.dismiss(slot.uid)
@@ -269,7 +276,7 @@ Item {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 text: qsTr("撤销")
-                                color: Theme.accent
+                                color: Theme.inversePrimary
                                 font.family: Theme.uiFamily
                                 font.pixelSize: Theme.typeCaption
                                 font.weight: Theme.weightStrong
@@ -309,9 +316,9 @@ Item {
                             Rectangle {
                                 anchors.fill: parent
                                 radius: Theme.radiusFull
-                                color: closeMouse.containsMouse ? Theme.hover : "transparent"
+                                color: closeMouse.containsMouse ? Theme.inverseHover : "transparent"
                                 border.width: closeToastBtn.activeFocus ? 2 : 0
-                                border.color: Theme.primary
+                                border.color: Theme.inversePrimary
                             }
 
                             Glyph {
@@ -319,8 +326,8 @@ Item {
                                 width: 10
                                 height: 10
                                 kind: "close"
-                                tint: closeMouse.containsMouse
-                                    ? Theme.inkSecondary : Theme.inkTertiary
+                                tint: Theme.inverseOnSurface
+                                opacity: closeMouse.containsMouse ? 1 : 0.72
                             }
 
                             MouseArea {
@@ -339,6 +346,7 @@ Item {
 
                     hostWindow: root.hostWindow
                     darkTheme: root.dark
+                    tone: 1
                     cornerRadius: Theme.radiusLg
                     nonActivating: true
                     dismissOnHostInput: false
@@ -387,9 +395,9 @@ Item {
                     width: slot.pillWidth
                     height: slot.pillHeight
                     radius: Theme.radiusLg
-                    color: Theme.raised
+                    color: Theme.inverseSurface
                     border.width: 1
-                    border.color: Theme.overlayLine
+                    border.color: Theme.dark ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.12)
 
                     HoverHandler {
                         onHoveredChanged: slot.hovered = hovered

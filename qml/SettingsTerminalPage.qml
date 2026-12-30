@@ -90,12 +90,13 @@ Flickable {
 
                         ScrollField {
                             id: terminalSizeScroll
-                            width: 112
+                            width: 132
                             rowHeight: Theme.controlLg
                             from: 8
                             to: 24
                             stepSize: 1
                             label: qsTr("终端字号")
+                            unit: "px"
                             Component.onCompleted:
                                 terminalSizeScroll.value = Workspace.terminalFontSize
                             onMoved: function (value) {

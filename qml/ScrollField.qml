@@ -37,6 +37,8 @@ Item {
     /// Accessible name for the whole field. Not `name`: that is reserved on
     /// `Item` and declaring it stops the component from loading at all.
     property string label: qsTr("数值")
+    /// Optional measurement unit rendered beside the drum (e.g. "px", "MB/s").
+    property string unit: ""
     /// Whether the shader path may be used. Off forces the linear fallback.
     property bool shaderEnabled: true
 
@@ -44,7 +46,7 @@ Item {
     implicitWidth: 200
 
     Accessible.role: Accessible.Slider
-    Accessible.name: root.label
+    Accessible.name: root.unit !== "" ? root.label + " (" + root.unit + ")" : root.label
     Accessible.description: qsTr("左右方向键调整，点选中值可输入")
     Accessible.onPressAction: root.step(1)
 
@@ -122,7 +124,7 @@ Item {
 
         x: -100000
         y: -100000
-        width: Math.max(root.width, root.pitch * 3)
+        width: Math.max(stripViewport.width, root.pitch * 3)
         height: root.height
 
         Repeater {
@@ -158,6 +160,28 @@ Item {
         }
     }
 
+    Text {
+        id: unitLabel
+
+        visible: root.unit !== ""
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.unit
+        color: Theme.inkSecondary
+        font.pixelSize: Theme.typeMicro
+        textFormat: Text.PlainText
+        Accessible.ignored: true
+    }
+
+    Item {
+        id: stripViewport
+
+        anchors.left: parent.left
+        anchors.right: unitLabel.visible ? unitLabel.left : parent.right
+        anchors.rightMargin: unitLabel.visible ? 4 : 0
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+
     // The cylinder pass. It paints in place: the field's own footprint is what
     // the user sees, and the rounded fade keeps it inside the plate.
     ShaderEffect {
@@ -170,13 +194,13 @@ Item {
         /// Screen and source footprints are separate: the strip wakes up to
         /// three pitches wide so it can hold values beyond a narrow field,
         /// while the cylinder is sized in the field's own device pixels.
-        property real texWidth: root.width * root.dpr
+        property real texWidth: stripViewport.width * root.dpr
         property real texHeight: root.height * root.dpr
         property real sourceWidth: strip.width * root.dpr
         property real sourceHeight: strip.height * root.dpr
         /// Wide enough that the strip's visible span stays on the cylinder's
         /// front face: beyond `radius` the `asin` has nothing to return.
-        property real radius: root.width * root.dpr * 0.62
+        property real radius: stripViewport.width * root.dpr * 0.62
         property real edgeFade: 0.45
         property real frameWidth: root.pitch * root.dpr
         property real frameHeight: (root.rowHeight - 6) * root.dpr
@@ -214,10 +238,10 @@ Item {
             width: root.pitch
             height: root.rowHeight - 6
             radius: Theme.radiusSm
-            color: "transparent"
+            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
             border.width: 1
-            border.color: Theme.outlineVariant
-            opacity: root.activeFocus ? 1 : 0.6
+            border.color: Theme.accent
+            opacity: root.activeFocus || root.editing ? 1 : 0.45
         }
 
         Item {
@@ -385,6 +409,16 @@ Item {
             }
             wheel.accepted = true
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radiusSm
+        color: "transparent"
+        border.width: root.activeFocus && !root.editing ? 2 : 0
+        border.color: Theme.accent
+        Accessible.ignored: true
+    }
     }
 
     /// Accumulates high-resolution trackpad wheel deltas until a full notch

@@ -50,6 +50,7 @@ Item {
             color: Theme.ink
             font.pixelSize: Theme.typeTitleLarge
             font.weight: Theme.weightEmphasis
+            font.variableAxes: Theme.fontAxesHero
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             lineHeight: Theme.leadingTight

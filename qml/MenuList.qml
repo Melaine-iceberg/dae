@@ -30,6 +30,9 @@ FocusScope {
     /// the hairline instead: its rows are few and its groups two rows apart,
     /// so a gap alone reads as nothing there.
     property bool compact: false
+    /// M3 2026 optional Vibrant menu style: elevated `surfaceContainer` group
+    /// plates with `tertiaryContainer` / `inkOnTertiaryContainer` selection.
+    property bool vibrant: false
     property real minWidth: 212
     property real maxWidth: 340
 
@@ -415,6 +418,22 @@ FocusScope {
                         && !!modelData.glyph && !modelData.checked && !hasImage
                     readonly property bool hasCheck: !separator && !header
                         && modelData.checked === true && !hasImage
+                    readonly property bool isGroupFirst: !separator
+                        && (entry.index === 0
+                            || (root.items[entry.index - 1] !== undefined
+                                && root.items[entry.index - 1] !== null
+                                && root.items[entry.index - 1].kind === "separator"))
+                    readonly property bool isGroupLast: !separator
+                        && (entry.index === root.items.length - 1
+                            || (root.items[entry.index + 1] !== undefined
+                                && root.items[entry.index + 1] !== null
+                                && root.items[entry.index + 1].kind === "separator"))
+                    readonly property color checkedBg: root.vibrant
+                        ? Theme.tertiaryContainer : Theme.secondaryContainer
+                    readonly property color checkedInk: root.vibrant
+                        ? Theme.inkOnTertiaryContainer : Theme.inkOnSecondaryContainer
+                    readonly property color focusRingColor: root.vibrant
+                        ? Theme.tertiary : Theme.accent
 
                     width: column.width
                     height: separator ? (root.compact ? 9 : Theme.space100)
@@ -457,6 +476,21 @@ FocusScope {
                         color: Theme.hairline
                     }
 
+                    // M3 Expressive grouped container plate for non-compact menus.
+                    Rectangle {
+                        id: groupPlate
+                        visible: !root.compact && !entry.separator
+                        anchors.fill: parent
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 4
+                        topLeftRadius: entry.isGroupFirst ? Theme.radiusSegOuter : 0
+                        topRightRadius: topLeftRadius
+                        bottomLeftRadius: entry.isGroupLast ? Theme.radiusSegOuter : 0
+                        bottomRightRadius: bottomLeftRadius
+                        color: root.vibrant ? Theme.surfaceContainer : Theme.surfaceContainerLow
+                        Accessible.ignored: true
+                    }
+
                     // A group label. The application groups in the shell-command
                     // submenu carry the app's own icon, so the slot is not always
                     // empty even at 11 px.
@@ -495,23 +529,18 @@ FocusScope {
                         id: menuRowPlate
                         visible: entry.selectable
                         anchors.fill: parent
-                        anchors.leftMargin: 4
-                        anchors.rightMargin: 4
+                        anchors.leftMargin: root.compact ? 4 : 8
+                        anchors.rightMargin: root.compact ? 4 : 8
                         anchors.topMargin: 1
                         anchors.bottomMargin: 1
                         radius: Theme.radiusMd
-                        // Restrained Material 2026 checked state: checked rows
-                        // wear `secondaryContainer` + check mark instead of
-                        // loud `tertiaryContainer`, so a menu with 6–8 active
-                        // toggles (DisplayMenu) stays calm and scannable.
-                        // Current keyboard focus adds a crisp `primary` ring
-                        // when it overlaps a checked row.
-                        color: entry.hasCheck ? Theme.secondaryContainer
-                            : (entry.current ? Theme.selection
+                        color: entry.hasCheck ? entry.checkedBg
+                            : (entry.current
+                                ? (root.vibrant ? Theme.tertiaryContainer : Theme.selection)
                                 : (root.hoverIndex === entry.index ? Theme.hover
                                                                   : "transparent"))
                         border.width: (entry.hasCheck && entry.current && root.hoverIndex !== entry.index) ? 1 : 0
-                        border.color: Theme.accent
+                        border.color: entry.focusRingColor
                         Behavior on color {
                             enabled: Theme.motion
                             ColorAnimation {
@@ -558,8 +587,7 @@ FocusScope {
                         anchors.verticalCenter: parent.verticalCenter
                         kind: "check"
                         dpr: root.dpr
-                        tint: entry.barred ? Theme.inkTertiary
-                                           : Theme.inkOnSecondaryContainer
+                        tint: entry.barred ? Theme.inkTertiary : entry.checkedInk
                     }
 
                     Text {
@@ -577,8 +605,10 @@ FocusScope {
                             if (entry.modelData.danger === true)
                                 return Theme.danger
                             if (entry.hasCheck)
-                                return Theme.inkOnSecondaryContainer
-                            return entry.current ? Theme.selectionInk : Theme.ink
+                                return entry.checkedInk
+                            return entry.current
+                                ? (root.vibrant ? Theme.inkOnTertiaryContainer : Theme.selectionInk)
+                                : Theme.ink
                         }
                         font.pixelSize: Theme.typeRow
                         // Pointer hover also sets `currentIndex`, but it must

@@ -20,6 +20,9 @@ Item {
     /// Paint the §7.1.8 cursor. Owners only turn this on for keyboard moves.
     property bool keyboardCursor: false
     property bool dropTarget: false
+    property bool segmented: false
+    property bool segmentFirst: false
+    property bool segmentLast: false
     property bool flash: false
     property bool interactive: true
     property bool focusable: false
@@ -120,22 +123,33 @@ Item {
         id: stateMask
 
         anchors.left: parent.left
-        anchors.leftMargin: 6
+        anchors.leftMargin: row.segmented ? 0 : 6
         anchors.top: parent.top
-        anchors.topMargin: 1
+        anchors.topMargin: row.segmented ? 0 : 1
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 1
+        anchors.bottomMargin: row.segmented ? 0 : 1
         width: Math.max(0, (row.maxContentWidth > 0
             ? Math.min(parent.width, row.maxContentWidth)
-            : parent.width) - 12)
-        radius: Theme.radiusSm
+            : parent.width) - (row.segmented ? 0 : 12))
+        topLeftRadius: row.segmented
+            ? (row.segmentFirst ? Theme.radiusSegOuter : Theme.radiusSegInner)
+            : Theme.radiusSm
+        topRightRadius: topLeftRadius
+        bottomLeftRadius: row.segmented
+            ? (row.segmentLast ? Theme.radiusSegOuter : Theme.radiusSegInner)
+            : Theme.radiusSm
+        bottomRightRadius: bottomLeftRadius
         color: row.flash
             ? (row.isSelected
                 ? Theme.mix(Theme.accent, Theme.selection, Theme.dark ? 0.40 : 0.22)
                 : Theme.accentSoftStrong)
             : (row.isSelected ? Theme.selection
                 : row.dropTarget ? Theme.accentSoftStrong
-                : (row.hovered || row.highlighted ? Theme.hover : "transparent"))
+                : (row.segmented
+                    ? ((row.hovered || row.highlighted)
+                        ? Theme.mix(Theme.inkOnSurface, Theme.surfaceContainerLow, Theme.dark ? 0.10 : 0.06)
+                        : Theme.surfaceContainerLow)
+                    : (row.hovered || row.highlighted ? Theme.hover : "transparent")))
         /// §A5: the current row that is not selected still has to read as
         /// "the cursor is here" without leaning on colour alone, so it carries
         /// a 1 px `outlineVariant` inset. The drop target and the keyboard
@@ -152,6 +166,12 @@ Item {
                 duration: Theme.motionFast
                 easing.type: Theme.motionEaseEffects
             }
+        }
+
+        InkRipple {
+            id: segRipple
+            visible: row.segmented
+            radius: Math.max(stateMask.topLeftRadius, stateMask.bottomLeftRadius)
         }
     }
 
@@ -298,15 +318,25 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
         onPressed: function(mouse) {
+            if (row.segmented) {
+                const pt = stateMask.mapFromItem(hoverArea, mouse.x, mouse.y)
+                segRipple.burst(pt.x, pt.y)
+            }
             row.pressed(mouse)
         }
         onPositionChanged: function(mouse) {
             row.moved(mouse)
         }
         onReleased: function(mouse) {
+            if (row.segmented)
+                segRipple.release()
             row.released(mouse)
         }
-        onCanceled: row.canceled()
+        onCanceled: {
+            if (row.segmented)
+                segRipple.release()
+            row.canceled()
+        }
         onClicked: function(mouse) {
             if (row.clickSuppressed) {
                 row.clickSuppressed = false

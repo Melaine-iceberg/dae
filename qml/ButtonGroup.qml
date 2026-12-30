@@ -189,6 +189,8 @@ FocusScope {
                         color: segment.chosen ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
                         font.pixelSize: Theme.typeCaption
                         font.weight: segment.chosen ? Theme.weightStrong : Font.Normal
+                        font.variableAxes: segment.chosen
+                            ? Theme.fontAxesControlActive : Theme.fontAxesControl
                         textFormat: Text.PlainText
                     }
                 }

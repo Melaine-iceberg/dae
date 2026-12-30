@@ -25,7 +25,7 @@ Item {
     Flow {
         id: flow
         flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
-        spacing: root.vertical ? Theme.space100 : 0
+        spacing: root.vertical ? Theme.space100 : 2
     }
 
     Component.onCompleted: root.assign()
@@ -42,7 +42,7 @@ Item {
             child.grouped = !root.vertical
             child.groupFirst = index === 0
             child.groupLast = index === count - 1
-            child.groupSeparator = !root.vertical && index > 0
+            child.groupSeparator = false
             child.groupVertical = root.vertical
             // qmllint enable missing-property
         }

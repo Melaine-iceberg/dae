@@ -168,6 +168,12 @@ QtObject {
     final readonly property color inverseOnSurface: dark ? "#1f2020" : "#f8f9fa"
     final readonly property color inversePrimary: dark
         ? withLightness(accent, 0.34) : withLightness(accent, 0.76)
+    final readonly property color inverseError: dark ? "#ba2b2e" : "#f47b74"
+    final readonly property color inverseSuccess: dark ? "#227849" : "#7bc495"
+    final readonly property color inverseHover: Qt.rgba(inverseOnSurface.r, inverseOnSurface.g,
+                                                        inverseOnSurface.b, dark ? 0.08 : 0.12)
+    final readonly property color inverseRipple: Qt.rgba(inverseOnSurface.r, inverseOnSurface.g,
+                                                         inverseOnSurface.b, dark ? 0.14 : 0.20)
 
     // ── Legacy & Chrome surface aliases ─────────────────────────────────────
     /// The window's bottom layer, visible only in the gutters.
@@ -540,6 +546,22 @@ QtObject {
             return custom
         return "Google Sans Code"
     }
+
+    /// Pre-allocated variable font axis maps for Google Sans Flex. `wght` is
+    /// intentionally omitted so Qt continues mapping `font.weight` onto it.
+    final readonly property bool usingBundledUiFont: theme.uiFamily === "Google Sans Flex"
+    final readonly property var emptyAxes: ({})
+    final readonly property var fontAxesHero: theme.usingBundledUiFont
+        ? ({ "opsz": 36, "ROND": theme.expressive ? 65 : 0 }) : theme.emptyAxes
+    final readonly property var fontAxesTitle: theme.usingBundledUiFont
+        ? ({ "opsz": 24, "ROND": theme.expressive ? 40 : 0 }) : theme.emptyAxes
+    final readonly property var fontAxesControl: theme.usingBundledUiFont
+        ? ({ "opsz": 18, "ROND": 0, "wdth": 100 }) : theme.emptyAxes
+    final readonly property var fontAxesControlActive: theme.usingBundledUiFont
+        ? ({ "opsz": 18, "ROND": theme.expressive ? 55 : 0, "wdth": theme.expressive ? 102 : 100 })
+        : theme.emptyAxes
+    final readonly property var fontAxesCaption: theme.usingBundledUiFont
+        ? ({ "opsz": 12 }) : theme.emptyAxes
 
     // ── Leading ─────────────────────────────────────────────────────────────
     final readonly property real leadingTight: 1.3

@@ -166,6 +166,8 @@ Rectangle {
             color: chip.selected ? Theme.inkOnSecondaryContainer : Theme.inkOnSurfaceVariant
             font.pixelSize: Theme.typeCaption
             font.weight: chip.selected ? Theme.weightEmphasis : Font.Normal
+            font.variableAxes: chip.selected
+                ? Theme.fontAxesControlActive : Theme.fontAxesControl
             textFormat: Text.PlainText
         }
     }

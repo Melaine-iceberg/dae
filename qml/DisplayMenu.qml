@@ -291,10 +291,10 @@ Menu {
 
                 ScrollField {
                     id: iconField
-                    width: Math.max(80, iconRow.width - iconLabel.width
-                                   - iconValue.width - 48 - 32)
+                    width: Math.max(80, iconRow.width - iconLabel.width - 72)
                     anchors.verticalCenter: parent.verticalCenter
                     label: qsTr("图标大小")
+                    unit: "px"
                     from: 24
                     to: 96
                     stepSize: 1
@@ -314,17 +314,6 @@ Menu {
                     glyph: "plus"
                     label: qsTr("增大图标")
                     onClicked: iconField.step(1)
-                }
-
-                Text {
-                    id: iconValue
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: ExplorerPrefs.iconSize
-                    color: Theme.inkSecondary
-                    font.pixelSize: Theme.typeMicro
-                    font.features: { "tnum": 1 }
-                    width: 24
-                    horizontalAlignment: Text.AlignRight
                 }
             }
 

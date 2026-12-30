@@ -15,6 +15,7 @@ Menu {
     property color accent: Theme.accent
     /// The binding from `settings.toml`; the view only prints it.
     property string hiddenShortcut: "Ctrl+H"
+    vibrant: Theme.expressive
 
     readonly property bool active: ExplorerPrefs.kindFilter !== "all"
         || ExplorerPrefs.modifiedFilter !== "any"

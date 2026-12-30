@@ -58,6 +58,7 @@ Item {
             color: Theme.ink
             font.pixelSize: Theme.typeHeading
             font.weight: Theme.weightEmphasis
+            font.variableAxes: Theme.fontAxesTitle
             elide: Text.ElideRight
         }
 

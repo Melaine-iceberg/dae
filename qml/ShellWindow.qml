@@ -93,6 +93,8 @@ Window {
     /// `TerminalItem` used to pay simply moved to the first other text item.
     property bool terminalLoaded: false
     property bool sidebarVisible: true
+    /// Session-only drawer state used while the window is narrower than `bpExpanded`.
+    property bool narrowSidebarOpen: false
     /// §B1: the width-class automation only runs until the user says
     /// otherwise in this window. An explicit switch is session state and never
     /// a preference, so it cannot fight `ExplorerPrefs`.
@@ -231,8 +233,11 @@ Window {
     readonly property string widthClass: Theme.widthClass(root.width)
     final readonly property bool narrowWindow: root.width < Theme.bpExpanded
     readonly property bool extraLargeWindow: root.width >= Theme.bpExtraLarge
-    readonly property bool sidebarShown: root.sidebarVisible
-        && (!root.narrowWindow || root.sidebarUserToggled)
+    readonly property bool sidebarModalMode: root.narrowWindow && !root.settingsActive
+    readonly property bool sidebarShown: root.narrowWindow
+        ? root.narrowSidebarOpen : root.sidebarVisible
+    readonly property bool sidebarModalOpen: root.sidebarModalMode && root.narrowSidebarOpen
+    onNarrowWindowChanged: if (!root.narrowWindow) root.narrowSidebarOpen = false
     /// §B1: whether a selection may open the inspector on its own. An
     /// extra-large window has the room for it — unless the user closed the
     /// pane in this window, which is session state and not a preference.
@@ -572,6 +577,7 @@ Window {
         || !ExplorerPrefs.showHiddenFiles
     final readonly property bool modalOpen: dialogs.anyShown
         || root.sharedMenuShown || root.displayMenuShown || root.filterMenuShown
+        || root.sidebarModalOpen
 
     function extraToolbarRepeater(): Repeater {
         return pathBar.extraToolbarRepeater
@@ -621,6 +627,8 @@ Window {
             root.displayMenu.close()
         else if (root.filterMenuShown)
             root.filterMenu.close()
+        else if (root.sidebarModalOpen)
+            root.narrowSidebarOpen = false
     }
 
     Timer {
@@ -2269,7 +2277,135 @@ Window {
     /// they want in this window, so the width-class automation stops
     /// overriding it — including when a narrow window had folded the column
     /// away and the switch asks for it back.
+    /// Visible M3 Desktop pane drag handle with spring pill feedback and keyboard resizing.
+    component PaneDragHandle: Item {
+        id: dragHandle
+
+        property bool live: false
+        property string accessibleName: ""
+        property string tip: ""
+        property int currentWidth: 240
+        property int minWidth: 180
+        property int maxWidth: 300
+        property int defaultWidth: 240
+        property bool inverted: false
+
+        signal resized(int width)
+
+        z: 10
+        width: 12
+        visible: dragHandle.live
+
+        activeFocusOnTab: dragHandle.live || dragHandle.activeFocus
+        Accessible.role: Accessible.Slider
+        Accessible.name: dragHandle.accessibleName
+        Accessible.description: dragHandle.tip
+
+        Keys.onLeftPressed: function (event) {
+            const delta = dragHandle.inverted ? 16 : -16
+            dragHandle.resized(Math.max(dragHandle.minWidth,
+                Math.min(dragHandle.maxWidth, dragHandle.currentWidth + delta)))
+            event.accepted = true
+        }
+        Keys.onRightPressed: function (event) {
+            const delta = dragHandle.inverted ? -16 : 16
+            dragHandle.resized(Math.max(dragHandle.minWidth,
+                Math.min(dragHandle.maxWidth, dragHandle.currentWidth + delta)))
+            event.accepted = true
+        }
+        Keys.onPressed: function (event) {
+            if (event.key === Qt.Key_Home || event.key === Qt.Key_0) {
+                dragHandle.resized(dragHandle.defaultWidth)
+                event.accepted = true
+            }
+        }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Theme.ruleWidth(Screen.devicePixelRatio)
+            height: parent.height
+            color: (handleMouse.containsMouse || handleMouse.pressed || dragHandle.activeFocus)
+                ? Theme.accent : "transparent"
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: pill.width + 6
+            height: pill.height + 6
+            radius: width / 2
+            color: "transparent"
+            border.width: dragHandle.activeFocus ? 2 : 0
+            border.color: Theme.primary
+            Accessible.ignored: true
+        }
+
+        Rectangle {
+            id: pill
+            anchors.centerIn: parent
+            width: handleMouse.pressed ? 6 : 4
+            height: handleMouse.pressed ? 52
+                : ((handleMouse.containsMouse || dragHandle.activeFocus) ? 48 : 36)
+            radius: width / 2
+            color: handleMouse.pressed ? Theme.primary
+                : ((handleMouse.containsMouse || dragHandle.activeFocus)
+                    ? Theme.inkOnSurfaceVariant : Theme.outlineVariant)
+            opacity: (handleMouse.containsMouse || handleMouse.pressed || dragHandle.activeFocus)
+                ? 1 : 0.65
+            Accessible.ignored: true
+
+            Behavior on width {
+                enabled: Theme.motion
+                SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+            }
+            Behavior on height {
+                enabled: Theme.motion
+                SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+            }
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
+        }
+
+        ToolTip { text: dragHandle.tip }
+
+        MouseArea {
+            id: handleMouse
+            Accessible.ignored: true
+            anchors.fill: parent
+            enabled: dragHandle.live
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+
+            property real startX: 0
+            property int startWidth: 0
+
+            onPressed: function (mouse) {
+                startX = mapToItem(null, mouse.x, 0).x
+                startWidth = dragHandle.currentWidth
+            }
+            onPositionChanged: function (mouse) {
+                if (!pressed)
+                    return
+                const dx = mapToItem(null, mouse.x, 0).x - startX
+                const raw = dragHandle.inverted ? (startWidth - dx) : (startWidth + dx)
+                dragHandle.resized(Math.max(dragHandle.minWidth,
+                    Math.min(dragHandle.maxWidth, Math.round(raw))))
+            }
+            onDoubleClicked: dragHandle.resized(dragHandle.defaultWidth)
+        }
+    }
+
     function setSidebarVisible(shown: bool): void {
+        if (root.narrowWindow) {
+            root.narrowSidebarOpen = shown
+            return
+        }
         root.sidebarUserToggled = true
         root.sidebarVisible = shown
     }
@@ -2995,103 +3131,16 @@ Window {
                 id: bodyRow
                 anchors.fill: parent
 
-            Sidebar {
-                id: sidebar
-                // The settings tab carries its own navigation; the places
-                // sidebar beside it would be a second, competing one.
-                readonly property bool wanted: root.sidebarShown && !root.settingsActive
-                /// §B2: the column's show and hide travel its own width, so the
-                /// duration scales with it. Dragging the handle writes the
-                /// preference and never touches this factor, so a drag is not
-                /// animated behind the pointer.
-                property real reveal: sidebar.wanted ? 1 : 0
-                width: Math.round(root.sidebarTargetWidth * sidebar.reveal)
-                height: parent.height
-                visible: width > 0
-
-                Behavior on reveal {
-                    enabled: Theme.motion
-                    NumberAnimation {
-                        duration: Theme.motionFor(root.sidebarTargetWidth,
-                                                  root.sidebarTargetWidth)
-                        easing.type: Easing.OutCubic
-                    }
+                Item {
+                    id: sidebarSlot
+                    width: root.sidebarModalMode ? 0
+                        : Math.round(root.sidebarTargetWidth * sidebar.reveal)
+                    height: parent.height
                 }
-
-                dark: root.dark
-                material: root.material
-                dpr: root.dpr
-                activePath: root.activePath
-                remoteActive: root.remoteLocation
-                trashActive: root.trashActive
-                trashCount: trashModel.count
-                onNavigateRequested: function (path) {
-                    root.navigate(path)
-                }
-                onShelfCopyHereRequested: function (paths) {
-                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
-                        Workspace.transferEntries(paths, root.activePath, false)
-                }
-                onShelfMoveHereRequested: function (paths) {
-                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
-                        Workspace.transferEntries(paths, root.activePath, true)
-                }
-                onShelfCompressRequested: function (paths) {
-                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
-                        Workspace.compressEntries(paths, root.activePath, "zip", "")
-                }
-                onShelfBulkRenameRequested: function (paths) {
-                    if (paths.length > 0)
-                        dialogs.openBulkRename(paths)
-                }
-                onTrashRequested: root.openTrash()
-                onTagActivated: function (name) {
-                    root.searchTag(name)
-                }
-                onSavedSearchActivated: function (id) {
-                    root.applySavedSearch(id)
-                }
-                onSavedSearchRemoveRequested: function (id) {
-                    ExplorerPrefs.deleteSavedSearch(id)
-                }
-                onAddRequested: function (kind) {
-                    if (kind === "cloud")
-                        root.openCloudDialog()
-                    else
-                        root.openConnectDialog()
-                }
-                onRestorePlacesRequested: Workspace.showAllPlaces()
-                onMountRequested: function (device) {
-                    Workspace.mountDrive(device)
-                }
-                onContextRequested: function (kind, path, device, mounted, removable, x, y) {
-                    root.showSidebarMenu(kind, path, device, mounted, removable, x, y)
-                }
-                /// §A5: the row's trailing quick action. It seeds the same
-                /// context the row's menu would have left behind, so the verb
-                /// runs through `runMenuAction` and the two entries cannot
-                /// drift apart.
-                onQuickActionRequested: function (id, path) {
-                    root.contextBackgroundPath = ""
-                    root.contextKind = "sidebar"
-                    root.contextTab = null
-                    root.contextList = null
-                    root.contextPath = path
-                    root.contextDevice = ""
-                    root.contextIsDir = true
-                    root.runMenuAction(id)
-                }
-                onDiscoveredActivated: function (protocol, host, port) {
-                    dialogs.openConnectWith(protocol, host, port)
-                }
-                onErrorRequested: function (message) {
-                    toast.show(root.localizeBackend(message), true)
-                }
-            }
 
             Column {
                 id: contentColumn
-                width: parent.width - sidebar.width - inspector.width
+                width: parent.width - sidebarSlot.width - inspector.width
                 height: parent.height
 
                 Item {
@@ -3700,93 +3749,179 @@ Window {
             }
             }
 
-            // Drag handles sit directly over the 1 px pane seams so they
-            // offer a 6 px hit target without cutting a gap into headers.
-            Item {
-                id: sidebarHandle
-
-                readonly property bool live: root.sidebarShown && !root.settingsActive
-
-                z: 10
-                x: sidebar.width - 3
-                width: 6
-                height: parent.height
-                visible: live
-
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    height: parent.height
-                    color: sidebarHandleMouse.containsMouse ? root.accent : "transparent"
-                }
+            Rectangle {
+                id: sidebarScrim
+                anchors.fill: parent
+                z: 33
+                visible: root.sidebarModalMode && sidebar.reveal > 0.01
+                color: Theme.scrim
+                opacity: Math.max(0, Math.min(1, sidebar.reveal))
 
                 MouseArea {
-                    id: sidebarHandleMouse
-                    Accessible.ignored: true
                     anchors.fill: parent
-                    enabled: sidebarHandle.live
-                    hoverEnabled: true
-                    cursorShape: Qt.SizeHorCursor
-
-                    property real startX: 0
-                    property int startWidth: 0
-
-                    onPressed: function (mouse) {
-                        startX = mapToItem(null, mouse.x, 0).x
-                        startWidth = ExplorerPrefs.sidebarWidth
-                    }
-                    onPositionChanged: function (mouse) {
-                        if (!pressed)
-                            return
-                        const dx = mapToItem(null, mouse.x, 0).x - startX
-                        ExplorerPrefs.setNumber("sidebarWidth", Math.round(startWidth + dx))
-                    }
-                    onDoubleClicked: ExplorerPrefs.setNumber("sidebarWidth", 240)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("关闭侧栏")
+                    onClicked: root.narrowSidebarOpen = false
                 }
             }
 
-            Item {
-                id: inspectorHandle
-
-                readonly property bool live: root.inspectorVisible
-                    && (root.folderActive || root.trashActive)
-                    && root.width >= Theme.bpExpanded
-
-                z: 10
-                x: parent.width - inspector.width - 3
-                width: 6
+            Rectangle {
+                id: sidebarDrawerShadow
+                x: sidebar.x + sidebar.width
+                y: 0
+                width: 12
                 height: parent.height
-                visible: live
+                z: 34
+                visible: root.sidebarModalMode && sidebar.visible
+                Accessible.ignored: true
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: Theme.dark ? Qt.rgba(0, 0, 0, 0.36) : Qt.rgba(0, 0, 0, 0.14) }
+                    GradientStop { position: 1; color: "transparent" }
+                }
+            }
 
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: Theme.ruleWidth(Screen.devicePixelRatio)
-                    height: parent.height
-                    color: handleMouse.containsMouse ? root.accent : "transparent"
+            Sidebar {
+                id: sidebar
+                readonly property bool wanted: root.sidebarShown && !root.settingsActive
+                property real reveal: sidebar.wanted ? 1 : 0
+                readonly property int modalWidth: Math.min(root.sidebarTargetWidth,
+                    Math.max(220, body.width - 56))
+                x: root.sidebarModalMode ? Math.round((sidebar.reveal - 1) * width) : 0
+                y: 0
+                width: root.sidebarModalMode ? sidebar.modalWidth : sidebarSlot.width
+                height: parent.height
+                z: root.sidebarModalMode ? 35 : 5
+                visible: root.sidebarModalMode ? sidebar.reveal > 0.01 : width > 0
+                clip: !root.sidebarModalMode && width < root.sidebarTargetWidth
+
+                Behavior on reveal {
+                    enabled: Theme.motion
+                    NumberAnimation {
+                        duration: Theme.motionFor(root.sidebarTargetWidth,
+                                                  root.sidebarTargetWidth)
+                        easing.type: Easing.OutCubic
+                    }
                 }
 
-                MouseArea {
-                    id: handleMouse
-                    Accessible.ignored: true
-                    anchors.fill: parent
-                    enabled: inspectorHandle.live
-                    hoverEnabled: true
-                    cursorShape: Qt.SizeHorCursor
+                dark: root.dark
+                material: root.material
+                dpr: root.dpr
+                activePath: root.activePath
+                remoteActive: root.remoteLocation
+                trashActive: root.trashActive
+                trashCount: trashModel.count
+                onNavigateRequested: function (path) {
+                    root.navigate(path)
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onShelfCopyHereRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.transferEntries(paths, root.activePath, false)
+                }
+                onShelfMoveHereRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.transferEntries(paths, root.activePath, true)
+                }
+                onShelfCompressRequested: function (paths) {
+                    if (root.activePath !== "" && !root.remoteLocation && paths.length > 0)
+                        Workspace.compressEntries(paths, root.activePath, "zip", "")
+                }
+                onShelfBulkRenameRequested: function (paths) {
+                    if (paths.length > 0)
+                        dialogs.openBulkRename(paths)
+                }
+                onTrashRequested: {
+                    root.openTrash()
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onTagActivated: function (name) {
+                    root.searchTag(name)
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onSavedSearchActivated: function (id) {
+                    root.applySavedSearch(id)
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onSavedSearchRemoveRequested: function (id) {
+                    ExplorerPrefs.deleteSavedSearch(id)
+                }
+                onAddRequested: function (kind) {
+                    if (kind === "cloud")
+                        root.openCloudDialog()
+                    else
+                        root.openConnectDialog()
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onRestorePlacesRequested: Workspace.showAllPlaces()
+                onMountRequested: function (device) {
+                    Workspace.mountDrive(device)
+                }
+                onContextRequested: function (kind, path, device, mounted, removable, x, y) {
+                    root.showSidebarMenu(kind, path, device, mounted, removable, x, y)
+                }
+                /// §A5: the row's trailing quick action. It seeds the same
+                /// context the row's menu would have left behind, so the verb
+                /// runs through `runMenuAction` and the two entries cannot
+                /// drift apart.
+                onQuickActionRequested: function (id, path) {
+                    root.contextBackgroundPath = ""
+                    root.contextKind = "sidebar"
+                    root.contextTab = null
+                    root.contextList = null
+                    root.contextPath = path
+                    root.contextDevice = ""
+                    root.contextIsDir = true
+                    root.runMenuAction(id)
+                }
+                onDiscoveredActivated: function (protocol, host, port) {
+                    dialogs.openConnectWith(protocol, host, port)
+                    if (root.sidebarModalMode)
+                        root.narrowSidebarOpen = false
+                }
+                onErrorRequested: function (message) {
+                    toast.show(root.localizeBackend(message), true)
+                }
+            }
 
-                    property real startX: 0
-                    property int startWidth: 0
+            // Visible M3 Desktop pane drag handles sitting over the 1 px seams.
+            PaneDragHandle {
+                id: sidebarHandle
+                x: sidebar.width - 6
+                height: parent.height
+                live: root.sidebarShown && !root.settingsActive && !root.sidebarModalMode
+                accessibleName: qsTr("调整侧栏宽度")
+                tip: qsTr("拖动或使用左右方向键调整侧栏宽度，双击重置")
+                currentWidth: ExplorerPrefs.sidebarWidth
+                minWidth: Theme.sidebarMin
+                maxWidth: Theme.sidebarMax
+                defaultWidth: Theme.sidebarWidth
+                onResized: function (nextWidth) {
+                    ExplorerPrefs.setNumber("sidebarWidth", nextWidth)
+                }
+            }
 
-                    onPressed: function (mouse) {
-                        startX = mapToItem(null, mouse.x, 0).x
-                        startWidth = ExplorerPrefs.previewWidth
-                    }
-                    onPositionChanged: function (mouse) {
-                        if (!pressed)
-                            return
-                        const dx = mapToItem(null, mouse.x, 0).x - startX
-                        ExplorerPrefs.setNumber("previewWidth", Math.round(startWidth - dx))
-                    }
-                    onDoubleClicked: ExplorerPrefs.setNumber("previewWidth", 300)
+            PaneDragHandle {
+                id: inspectorHandle
+                x: parent.width - inspector.width - 6
+                height: parent.height
+                live: root.inspectorVisible
+                    && (root.folderActive || root.trashActive)
+                    && root.width >= Theme.bpExpanded
+                accessibleName: qsTr("调整检查器宽度")
+                tip: qsTr("拖动或使用左右方向键调整检查器宽度，双击重置")
+                currentWidth: ExplorerPrefs.previewWidth
+                minWidth: Theme.inspectorMin
+                maxWidth: Theme.inspectorMax
+                defaultWidth: Theme.inspectorWidth
+                inverted: true
+                onResized: function (nextWidth) {
+                    ExplorerPrefs.setNumber("previewWidth", nextWidth)
                 }
             }
             // Floating contextual selection toolbar hovering centred over the
@@ -4067,6 +4202,10 @@ Window {
                 id: sharedMenuItem
                 anchors.fill: parent
                 dark: root.dark
+                vibrant: Theme.expressive
+                    && (root.activeMenuKind === "new"
+                        || root.activeMenuKind === "tags"
+                        || root.activeMenuKind === "searchType")
 
                 onActionTriggered: function (id) {
                     root.dispatchSharedMenuAction(id)

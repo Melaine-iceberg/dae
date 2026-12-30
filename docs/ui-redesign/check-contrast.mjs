@@ -92,10 +92,19 @@ function hslToHex(hue, saturation, lightness) {
   );
 }
 
+const withLightness = (value, lightness) => {
+  const hsl = rgbToHsl(value);
+  return hslToHex(hsl.h, hsl.s, lightness);
+};
+
 const secondaryContainer = (accent, isDark) =>
   hslToHex(rgbToHsl(accent).h, isDark ? 0.36 : 0.72, isDark ? 0.25 : 0.90);
 const onSecondaryContainer = (accent, isDark) =>
   hslToHex(rgbToHsl(accent).h, 0.55, isDark ? 0.93 : 0.13);
+const tertiaryContainer = (accent, isDark) =>
+  hslToHex(rgbToHsl(accent).h + 60, isDark ? 0.38 : 0.52, isDark ? 0.27 : 0.90);
+const onTertiaryContainer = (accent, isDark) =>
+  hslToHex(rgbToHsl(accent).h + 60, isDark ? 0.65 : 0.60, isDark ? 0.90 : 0.14);
 
 function readableInk(background, preferred) {
   const candidate = preferred;
@@ -122,6 +131,10 @@ const light = {
   danger: "#ba2b2e",
   warning: "#8d5a00",
   success: "#227849",
+  inverseSurface: "#303134",
+  inverseOnSurface: "#f8f9fa",
+  inverseError: "#f47b74",
+  inverseSuccess: "#7bc495",
 };
 
 const dark = {
@@ -142,6 +155,10 @@ const dark = {
   danger: "#f47b74",
   warning: "#e6b55d",
   success: "#7bc495",
+  inverseSurface: "#e3e3e3",
+  inverseOnSurface: "#1f2020",
+  inverseError: "#ba2b2e",
+  inverseSuccess: "#227849",
 };
 
 // Literal file-family tables mirrored verbatim from `qml/Theme.qml`.
@@ -217,6 +234,10 @@ for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   console.log(`  ${pad("selection container", 34)} ${container}  ink ${containerInk}`);
   check("selectionInk / selection ≥ 4.5", containerInk, container, 4.5);
   check("inkTertiary / selection ≥ 4.5", t.inkTertiary, container, 4.5);
+  const tContainer = tertiaryContainer(t.accent, name === "DARK");
+  const tContainerInk = readableInk(tContainer, onTertiaryContainer(t.accent, name === "DARK"));
+  console.log(`  ${pad("tertiary container", 34)} ${tContainer}  ink ${tContainerInk}`);
+  check("inkOnTertiaryContainer / tertiaryContainer ≥ 4.5", tContainerInk, tContainer, 4.5);
 
   console.log(`\n${name} — semantic text`);
   for (const role of ["danger", "warning", "success"]) {
@@ -247,6 +268,13 @@ for (const [name, t] of [["LIGHT", light], ["DARK", dark]]) {
   check("inkOnError on dangerSolid",
           name === "LIGHT" ? dangerSolidInkLight : dangerSolidInkDark,
           name === "LIGHT" ? dangerSolidLight : dangerSolidDark, 4.5);
+
+  console.log(`\n${name} — inverse surfaces (Toast / ToolTip)`);
+  const inversePrimary = withLightness(t.accent, name === "DARK" ? 0.34 : 0.76);
+  check("inverseOnSurface / inverseSurface", t.inverseOnSurface, t.inverseSurface, 4.5);
+  check("inversePrimary / inverseSurface", inversePrimary, t.inverseSurface, 4.5);
+  check("inverseError / inverseSurface (non-text ≥3)", t.inverseError, t.inverseSurface, 3);
+  check("inverseSuccess / inverseSurface (non-text ≥3)", t.inverseSuccess, t.inverseSurface, 3);
 }
 
 console.log("\nFILE CATEGORIES — literal Theme.qml contrast on canvas");

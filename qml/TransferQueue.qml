@@ -695,7 +695,8 @@ Item {
                                 from: 0
                                 to: 100
                                 stepSize: 1
-                                label: qsTr("传输限速 (MB/s)")
+                                label: qsTr("传输限速")
+                                unit: "MB/s"
                                 Component.onCompleted: speedScrollField.value
                                     = Math.max(0, Math.min(100, Math.round(Workspace.transferSpeedLimit / 1024)))
                                 onMoved: function (mb) {

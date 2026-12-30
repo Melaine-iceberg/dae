@@ -72,6 +72,7 @@ Item {
         color: Theme.ink
         font.pixelSize: Theme.typeHeadlineSmall
         font.weight: Font.Medium
+        font.variableAxes: Theme.fontAxesHero
         textFormat: Text.PlainText
         elide: Text.ElideRight
         Accessible.role: Accessible.Heading
