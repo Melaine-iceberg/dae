@@ -48,7 +48,7 @@ FocusScope {
             }
         }
 
-        function onEntryRemoved(path) {
+        function onEntryRemoved(path: string): void {
             root.confirmingDeletePath = ""
             root.feedbackText = qsTr("已清理：%1").arg(root.baseNameOf(path))
             root.feedbackError = false

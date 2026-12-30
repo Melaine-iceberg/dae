@@ -6,7 +6,7 @@ import dae 1.0
 Rectangle {
     id: bar
 
-    property var fileList: null
+    property FileList fileList: null
 
     function setSeedAndFocus(seed: string): void {
         const initial = String(seed)

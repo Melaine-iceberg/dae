@@ -111,12 +111,12 @@ Window {
     /// holds a watcher.
     property var splitTabs: []
     property int splitActiveIndex: 0
-    readonly property var splitTab: (splitActiveIndex >= 0
+    readonly property Tab splitTab: (splitActiveIndex >= 0
         && splitActiveIndex < splitTabs.length) ? splitTabs[splitActiveIndex] : null
     property real splitRatio: 0.5
     property bool splitFocused: false
     property bool syncNavigating: false
-    property var archivePendingTab: null
+    property Tab archivePendingTab: null
     /// True while the second pane's locator shows its editor instead of the
     /// breadcrumb trail. The pane owns its own path, so it owns its own mode.
     property bool splitPathEditing: false
@@ -215,7 +215,7 @@ Window {
     /// sidebar instead of navigating away from what they are doing.
     property bool cloudPending: false
 
-    readonly property var activeTab: (activeIndex >= 0 && activeIndex < tabs.length)
+    readonly property Tab activeTab: (activeIndex >= 0 && activeIndex < tabs.length)
         ? tabs[activeIndex] : null
     readonly property string activePath: activeTab !== null ? activeTab.listing.path : ""
     /// The primary pane's Git view. The status bar and branch panel bind to the
@@ -280,15 +280,11 @@ Window {
     /// Built on first use so single-pane windows pay no second FileList/Locator.
     property bool splitLoaded: splitActive
     onSplitActiveChanged: if (splitActive) splitLoaded = true
-    readonly property var splitList: splitPaneLoader.item !== null
-        // qmllint disable missing-property
-        ? splitPaneLoader.item.list
-        // qmllint enable missing-property
+    readonly property FileList splitList: splitPaneLoader.item !== null
+        ? (splitPaneLoader.item as ShellSplitPane).list
         : null
-    readonly property var splitLocator: splitPaneLoader.item !== null
-        // qmllint disable missing-property
-        ? splitPaneLoader.item.locator
-        // qmllint enable missing-property
+    readonly property Locator splitLocator: splitPaneLoader.item !== null
+        ? (splitPaneLoader.item as ShellSplitPane).locator
         : null
     /// §11.4: F5/F6 only mean "send to the other pane" while both panes show a
     /// folder and no editor or dialog owns the keyboard. While they do, the
@@ -298,7 +294,7 @@ Window {
     /// The listing the footer's action bar acts on: the focused pane when
     /// split view is on, the primary one otherwise — the same rule a
     /// window-level shortcut follows.
-    readonly property var actionList: (splitActive && splitFocused && splitList !== null)
+    readonly property FileList actionList: (splitActive && splitFocused && splitList !== null)
         ? splitList : fileList
     readonly property int actionCount: actionList !== null ? actionList.selectionCount : 0
     /// The status strip stays pinned at `Theme.shellStatus`; selection actions
@@ -308,8 +304,8 @@ Window {
     readonly property int footerHeight: Theme.shellStatus
     /// The tab and list a context menu was opened from. `null` means the
     /// primary pane, which is also the only pane when split view is off.
-    property var contextTab: null
-    property var contextList: null
+    property Tab contextTab: null
+    property FileList contextList: null
     readonly property bool searchBusy: activeTab === null ? false
         : (searchMode === "content" ? activeTab.contentSearch.busy : activeTab.nameSearch.busy)
     /// What the filter row reports on the right. Name search counts rows;
@@ -558,14 +554,14 @@ Window {
         }
     }
 
-    readonly property var config: configLoader.item
+    readonly property AppConfig config: configLoader.item as AppConfig
     readonly property bool modalOpen: dialogs.anyShown || menu.shown
         // The toolbar and search-bar menus are overlays too: while one is
         // open, a click elsewhere dismisses it and no shortcut behind it runs.
         || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown
         || tagsMenu.shown || searchHistoryMenu.shown || searchTypeMenu.shown
 
-    function extraToolbarRepeater() {
+    function extraToolbarRepeater(): Repeater {
         return pathBar.extraToolbarRepeater
     }
 
@@ -834,7 +830,7 @@ Window {
             Workspace.refreshClipboard()
     }
 
-    function applyBackdrop() {
+    function applyBackdrop(): void {
         chrome.applyMaterial(Appearance.windowMaterial, Appearance.blurEnabled, root.dark)
     }
 
@@ -853,15 +849,15 @@ Window {
 
     Connections {
         target: Appearance
-        function onBlurEnabledChanged() {
+        function onBlurEnabledChanged(): void {
             if (chrome && chrome.attached)
                 root.applyBackdrop()
         }
-        function onWindowMaterialChanged() {
+        function onWindowMaterialChanged(): void {
             if (chrome && chrome.attached)
                 root.applyBackdrop()
         }
-        function onSystemTitlebarChanged() {
+        function onSystemTitlebarChanged(): void {
             if (root.isLinux && chrome && chrome.attached) {
                 Qt.callLater(function () {
                     if (root && root.closingDisposed === false && root.visible
@@ -912,7 +908,7 @@ Window {
         return Math.max(0, Math.min(1, fraction))
     }
 
-    function syncTaskbarProgress() {
+    function syncTaskbarProgress(): void {
         if (chrome && chrome.attached)
             chrome.setTaskbarProgress(root.taskbarState, root.taskbarFraction)
     }
@@ -937,16 +933,16 @@ Window {
     Connections {
         target: ExplorerPrefs
 
-        function onHiddenHomeSectionsChanged() {
+        function onHiddenHomeSectionsChanged(): void {
             overviewModelInstance.setHiddenSections(ExplorerPrefs.hiddenHomeSections)
         }
-        function onToolbarLeadingChanged() {
+        function onToolbarLeadingChanged(): void {
             root.syncToolbarOrder()
         }
-        function onToolbarTrailingChanged() {
+        function onToolbarTrailingChanged(): void {
             root.syncToolbarOrder()
         }
-        function onToolbarExtrasChanged() {
+        function onToolbarExtrasChanged(): void {
             root.syncToolbarOrder()
         }
     }
@@ -956,13 +952,13 @@ Window {
         Tab {}
     }
 
-    function createWindow(properties) { return tabController.createWindow(properties) }
+    function createWindow(properties: var): var { return tabController.createWindow(properties) }
 
-    function createTab(path) { return tabController.createTab(path) }
+    function createTab(path: string): Tab { return tabController.createTab(path) }
 
-    function insertTab(tab) { tabController.insertTab(tab) }
+    function insertTab(tab: Tab): void { tabController.insertTab(tab) }
 
-    function focusActiveSurface() {
+    function focusActiveSurface(): void {
         if (root.folderActive)
             Qt.callLater(fileList.takeFocus)
         else if (root.overviewActive)
@@ -971,18 +967,18 @@ Window {
             Qt.callLater(settingsView.takeFocus)
     }
 
-    function addTab(path) { tabController.addTab(path) }
+    function addTab(path: var): void { tabController.addTab(path) }
 
-    function addTabHere() { return tabController.addTabHere() }
+    function addTabHere(): void { tabController.addTabHere() }
 
-    function addSurfaceTab(kind) { return tabController.addSurfaceTab(kind) }
+    function addSurfaceTab(kind: string): void { tabController.addSurfaceTab(kind) }
 
     /// Handles an external `dae://` open (or a second launch with paths).
     ///
     /// The window is brought back first, together with every tab it already
     /// had. Each target then either restores an existing tab (in any window)
     /// or becomes a new tab here; it never replaces what the user was viewing.
-    function receiveActivation(paths, reveals, newWindows) {
+    function receiveActivation(paths: var, reveals: var, newWindows: var): void {
         const hasTabs = (paths && paths.length > 0) || (reveals && reveals.length > 0)
         const hasNewWindows = newWindows && newWindows.length > 0
         if (hasTabs || !hasNewWindows) {
@@ -1199,17 +1195,17 @@ Window {
 
     function moveTab(from: int, to: int): void { tabController.moveTab(from, to) }
 
-    function tabLabelOf(tab) { return tabController.tabLabelOf(tab) }
+    function tabLabelOf(tab: Tab): string { return tabController.tabLabelOf(tab) }
 
     function cycleTab(delta: int): void { tabController.cycleTab(delta) }
 
-    function adoptTab(tab, localX, slot) { return tabController.adoptTab(tab, localX, slot) }
+    function adoptTab(tab: Tab, localX: real, slot: var): void { tabController.adoptTab(tab, localX, slot) }
 
-    function detachTab(index, globalX, globalY) { return tabController.detachTab(index, globalX, globalY) }
+    function detachTab(index: int, globalX: real, globalY: real): void { tabController.detachTab(index, globalX, globalY) }
 
-    function dropTabOnWindow(index, token, targetLocalX, slot) { return tabController.dropTabOnWindow(index, token, targetLocalX, slot) }
+    function dropTabOnWindow(index: int, token: string, targetLocalX: real, slot: var): void { tabController.dropTabOnWindow(index, token, targetLocalX, slot) }
 
-    function newWindowAt(path) { return tabController.newWindowAt(path) }
+    function newWindowAt(path: string): var { return tabController.newWindowAt(path) }
 
     function isRemotePath(path: string): bool {
         // `archive:` has no `//` of its own, so it gets its own test: the
@@ -1293,34 +1289,34 @@ Window {
 
     function ensureSplitTab(): void { tabController.ensureSplitTab() }
 
-    function splitAddTab() { return tabController.splitAddTab() }
+    function splitAddTab(): void { tabController.splitAddTab() }
 
-    function splitSelectTab(index) { return tabController.splitSelectTab(index) }
+    function splitSelectTab(index: int): void { tabController.splitSelectTab(index) }
 
-    function splitCloseTab(index) { return tabController.splitCloseTab(index) }
+    function splitCloseTab(index: int): void { tabController.splitCloseTab(index) }
 
-    function closeSplitView() { return tabController.closeSplitView() }
+    function closeSplitView(): void { tabController.closeSplitView() }
 
-    function applySplitPreference() { return tabController.applySplitPreference() }
+    function applySplitPreference(): void { tabController.applySplitPreference() }
 
-    function navigatePane(tab, path) { tabController.navigatePane(tab, path) }
+    function navigatePane(tab: Tab, path: string): void { tabController.navigatePane(tab, path) }
 
-    function transferToOtherPane(mode) { return tabController.transferToOtherPane(mode) }
+    function transferToOtherPane(mode: string): void { tabController.transferToOtherPane(mode) }
 
     Connections {
         target: ExplorerPrefs
-        function onSplitEnabledChanged() {
+        function onSplitEnabledChanged(): void {
             root.applySplitPreference()
         }
     }
 
-    function openTrash() { return tabController.openTrash() }
+    function openTrash(): void { tabController.openTrash() }
 
-    function openOverview() { return tabController.openOverview() }
+    function openOverview(): void { tabController.openOverview() }
 
     function openSettingsTab(page) { return tabController.openSettingsTab(page) }
 
-    function trashTargetIds() { return actionRouter.trashTargetIds() }
+    function trashTargetIds(): list<string> { return actionRouter.trashTargetIds() }
 
     function restoreTrash(ids: list<string>): void { actionRouter.restoreTrash(ids) }
 
@@ -1338,9 +1334,9 @@ Window {
 
     function resetSearchState(): void { searchController.resetSearchState() }
 
-    function openSearch() { return searchController.openSearch() }
+    function openSearch(): void { searchController.openSearch() }
 
-    function closeSearch() { searchController.closeSearch() }
+    function closeSearch(): void { searchController.closeSearch() }
 
     // ── Toolbar model ─────────────────────────────────────────────────────
     // The bar is data, not a fixed row: `toolbarLeadingItems` and
@@ -1473,14 +1469,14 @@ Window {
                             root.moreMenuItems())
     }
 
-    function setSearchText(value) { searchController.setSearchText(value) }
+    function setSearchText(value: string): void { searchController.setSearchText(value) }
 
-    function focusSearchField() { searchController.focusSearchField() }
+    function focusSearchField(): void { searchController.focusSearchField() }
 
     /// `Image.source` wants a URL, and the stored preference is a native path
     /// from a file dialog. Windows drive paths need the third slash; a POSIX
     /// path already supplies it.
-    function backgroundImageSource(path) {
+    function backgroundImageSource(path: string): string {
         if (path === "")
             return ""
         const normalized = String(path).replace(/\\/g, "/")
@@ -1498,31 +1494,31 @@ Window {
     /// the alternative — trusting `Workspace.canUndo` at this instant — reads
     /// the flag before the backend's own event has landed and would show the
     /// button only after a visible pop.
-    function announceUndoable(message) {
+    function announceUndoable(message: string): void {
         toast.show(message, false, true)
     }
 
     /// §10.5: the clipboard chip is the one control that can drop what a menu
     /// put there. It clears the in-app clipboard, which is the one dae pastes
     /// from; the system clipboard belongs to the OS and is left alone.
-    function clearClipboard() {
+    function clearClipboard(): void {
         Workspace.clearClipboard()
         toast.show(qsTr("已清空剪贴板"), false)
     }
 
-    function acceptSearchText(value) { searchController.acceptSearchText(value) }
+    function acceptSearchText(value: string): void { searchController.acceptSearchText(value) }
 
-    function scheduleSearch() { searchController.scheduleSearch() }
+    function scheduleSearch(): void { searchController.scheduleSearch() }
 
-    function setSearchMode(mode) { return searchController.setSearchMode(mode) }
+    function setSearchMode(mode: string): void { searchController.setSearchMode(mode) }
 
-    function setSearchType(id) { return searchController.setSearchType(id) }
+    function setSearchType(id: string): void { searchController.setSearchType(id) }
 
-    function searchTypeMenuItems() { return searchController.searchTypeMenuItems() }
+    function searchTypeMenuItems(): var { return searchController.searchTypeMenuItems() }
 
-    function searchHistoryItems() { return searchController.searchHistoryItems() }
+    function searchHistoryItems(): var { return searchController.searchHistoryItems() }
 
-    function runHistoryEntry(id) { return searchController.runHistoryEntry(id) }
+    function runHistoryEntry(id: string): void { searchController.runHistoryEntry(id) }
 
     function searchTag(name: string): void { searchController.searchTag(name) }
 
@@ -1539,7 +1535,7 @@ Window {
     /// Pushes a tag write to every listing showing one of the paths, and to
     /// the split pane's model when it is a different one.
     /// The palette toggles a column by id; the preference owns the list.
-    function toggleColumn(id) {
+    function toggleColumn(id: string): void {
         const configured = (ExplorerPrefs.columns || "").split(",").filter(function (value) {
             return value.length > 0
         })
@@ -1555,35 +1551,35 @@ Window {
     /// the query, so the results have to follow without retyping.
     Connections {
         target: ExplorerPrefs
-        function onKindFilterChanged() {
+        function onKindFilterChanged(): void {
             if (root.searchActive && root.searchMode === "name")
                 searchTimer.restart()
         }
-        function onModifiedFilterChanged() {
+        function onModifiedFilterChanged(): void {
             if (root.searchActive && root.searchMode === "name")
                 searchTimer.restart()
         }
-        function onSizeFilterChanged() {
+        function onSizeFilterChanged(): void {
             if (root.searchActive && root.searchMode === "name")
                 searchTimer.restart()
         }
     }
 
-    function syncTagsToLists(paths) {
+    function syncTagsToLists(paths: var): void {
         if (root.activeTab !== null)
             root.activeTab.listing.refreshTags(paths)
         if (root.splitActive && root.splitTab !== null)
             root.splitTab.listing.refreshTags(paths)
     }
 
-    function syncTagDefinitions() {
+    function syncTagDefinitions(): void {
         if (root.activeTab !== null)
             root.activeTab.listing.refreshTagDefinitions()
         if (root.splitActive && root.splitTab !== null)
             root.splitTab.listing.refreshTagDefinitions()
     }
 
-    function syncLayoutForActiveTab() {
+    function syncLayoutForActiveTab(): void {
         const tab = root.activeTab
         if (tab === null || !tab.folder || tab.listing.path === "")
             return
@@ -1593,7 +1589,7 @@ Window {
     /// First visit to a directory with no stored layout: let the contents pick
     /// one. The mode is a suggestion the user can override with one menu
     /// click, which is why the rule stays this simple.
-    function applyAdaptiveForActiveTab() {
+    function applyAdaptiveForActiveTab(): void {
         if (!ExplorerPrefs.adaptiveLayout || ExplorerPrefs.syncLayout)
             return
         const tab = root.activeTab
@@ -1611,7 +1607,7 @@ Window {
     Connections {
         target: root.activeTab
         enabled: root.activeTab !== null
-        function onListingChanged() {
+        function onListingChanged(): void {
             root.syncLayoutForActiveTab()
         }
     }
@@ -1619,28 +1615,28 @@ Window {
     Connections {
         target: root.activeTab !== null ? root.activeTab.listing : null
         enabled: root.activeTab !== null
-        function onPathChanged() {
+        function onPathChanged(): void {
             root.syncLayoutForActiveTab()
         }
-        function onFinishedChanged() {
+        function onFinishedChanged(): void {
             root.applyAdaptiveForActiveTab()
         }
     }
 
-    function startContentSearch(value) { return searchController.startContentSearch(value) }
+    function startContentSearch(value: string): void { searchController.startContentSearch(value) }
 
-    function runSearch() { return searchController.runSearch() }
+    function runSearch(): void { searchController.runSearch() }
 
     /// Training driver only (see `trainingDriver`): the listing owns the
     /// scroll offset, so the request goes through FileList rather than a view
     /// id that only exists in one mode.
-    function fileListScroll(fraction) {
+    function fileListScroll(fraction: real): void {
         if (!root.folderActive || root.activeTab === null)
             return
         fileList.scrollToFraction(fraction)
     }
 
-    function acceptPreview(path, isDir) {
+    function acceptPreview(path: string, isDir: bool): void {
         if (isDir)
             root.navigate(path)
         else if (root.enterArchivePath(path))
@@ -1654,7 +1650,7 @@ Window {
     /// A local browsable archive enters the archive view instead of launching
     /// the container. Everything else answers false so the caller keeps its own
     /// behavior.
-    function enterArchivePath(path) {
+    function enterArchivePath(path: string): bool {
         if (root.isRemotePath(path) || !Workspace.isBrowsableArchive(path))
             return false
         root.navigate("archive:" + path + "!")
@@ -1664,27 +1660,27 @@ Window {
     /// Enter on a remote file cannot reach a local handler. Show the preview
     /// (the one operation that works over the VFS) and say what to do instead
     /// of letting the open call fail.
-    function acceptRemotePreview(path) {
+    function acceptRemotePreview(path: string): void {
         root.inspectorVisible = true
         inspector.showPaths([path])
         toast.show(qsTr("远程文件可预览；用本地应用打开前请先复制到本地"), false)
     }
 
-    function openConnectDialog() {
+    function openConnectDialog(): void {
         if (root.modalOpen)
             return
         dialogs.openConnect()
     }
 
-    function openCloudDialog() {
+    function openCloudDialog(): void {
         if (root.modalOpen)
             return
         dialogs.openCloud()
     }
 
-    function startConnectionTest(protocol, host, port, username, password,
-                                 identityFile, region, bucket, useTls, pathStyle,
-                                 previousId, keepExistingPassword) {
+    function startConnectionTest(protocol: string, host: string, port: int, username: string, password: string,
+                                 identityFile: string, region: string, bucket: string, useTls: bool, pathStyle: bool,
+                                 previousId: string, keepExistingPassword: bool): void {
         dialogs.setConnectTesting(true)
         Workspace.testConnection(
             protocol, host, port, username, password,
@@ -1693,9 +1689,9 @@ Window {
             previousId || "", keepExistingPassword === true)
     }
 
-    function startConnectionSave(protocol, host, port, username, password, remember,
-                                 identityFile, region, bucket, useTls, pathStyle,
-                                 previousId, keepExistingPassword) {
+    function startConnectionSave(protocol: string, host: string, port: int, username: string, password: string, remember: bool,
+                                 identityFile: string, region: string, bucket: string, useTls: bool, pathStyle: bool,
+                                 previousId: string, keepExistingPassword: bool): void {
         dialogs.setConnectSaving(true)
         Workspace.saveConnection(
             protocol, host, port, username, password, remember,
@@ -1749,7 +1745,7 @@ Window {
         sshKeyFileDialog.open()
     }
 
-    function startCloudAuthorize(provider, clientId, clientSecret) {
+    function startCloudAuthorize(provider: string, clientId: string, clientSecret: string): void {
         root.cloudPending = true
         dialogs.setCloudAuthorizing(true)
         Workspace.authorizeCloudAccount(provider, clientId, clientSecret)
@@ -1845,25 +1841,25 @@ Window {
         return paths.length > 0 ? paths[0] : root.activePath
     }
 
-    function shortcutDirectory() {
+    function shortcutDirectory(): string {
         if (root.activeTab !== null && root.activeTab.listing !== null)
             return root.activeTab.listing.path
         return root.activePath
     }
 
     /// List → grid → columns, the same order the view menu shows them in.
-    function cycleViewMode() {
+    function cycleViewMode(): void {
         const order = ["list", "grid", "column"]
         const next = (order.indexOf(ExplorerPrefs.viewMode) + 1) % order.length
         ExplorerPrefs.setString("viewMode", order[next])
     }
 
-    function toggleSizeUnits() {
+    function toggleSizeUnits(): void {
         ExplorerPrefs.setString("sizeUnits",
                                 ExplorerPrefs.sizeUnits === "binary" ? "decimal" : "binary")
     }
 
-    function contextDirectory() {
+    function contextDirectory(): string {
         // The menu can belong to a split pane or a deeper Miller column. Ask
         // that view for its active directory instead of assuming the tab's
         // root listing, which would create files in the wrong column.
@@ -1879,7 +1875,7 @@ Window {
     /// Hands the current selection to the platform's share sheet. The window
     /// handle comes from the native controller because QML's `Window` has no
     /// `winId`; a failure is reported instead of silently doing nothing.
-    function shareSelection() {
+    function shareSelection(): void {
         const paths = root.currentSelection()
         if (paths.length === 0)
             return
@@ -1903,7 +1899,7 @@ Window {
         return /\.(png|jpe?g|webp|gif|bmp|tiff?|ico|avif|heic|heif)$/i.test(path)
     }
 
-    function selectionAllImages(paths): bool {
+    function selectionAllImages(paths: var): bool {
         if (!paths || paths.length === 0)
             return false
         for (let i = 0; i < paths.length; i += 1) {
@@ -1930,7 +1926,7 @@ Window {
         return false
     }
 
-    function openCompareFiles(paths): void {
+    function openCompareFiles(paths: var): void {
         const list = (paths && paths.length > 0) ? paths : root.currentSelection()
         if (list.length === 2) {
             dialogs.openDiff(list[0], list[1])
@@ -1995,37 +1991,37 @@ Window {
         templateFolderDialog.open()
     }
 
-    function startCompress(format, encrypted) { return actionRouter.startCompress(format, encrypted) }
+    function startCompress(format: string, encrypted: bool): void { actionRouter.startCompress(format, encrypted) }
 
-    function startExtract(path) { return actionRouter.startExtract(path) }
+    function startExtract(path: string): void { actionRouter.startExtract(path) }
 
-    function startExtractTo(path) { return actionRouter.startExtractTo(path) }
+    function startExtractTo(path: string): void { actionRouter.startExtractTo(path) }
 
-    function requestArchivePassword(target, message) { return actionRouter.requestArchivePassword(target, message) }
+    function requestArchivePassword(target: string, message: string): void { actionRouter.requestArchivePassword(target, message) }
 
-    function requestArchiveBrowsePassword(target, message, tab) { return actionRouter.requestArchiveBrowsePassword(target, message, tab) }
+    function requestArchiveBrowsePassword(target: string, message: string, tab: Tab): void { actionRouter.requestArchiveBrowsePassword(target, message, tab) }
 
-    function acceptArchivePassword(password) { actionRouter.acceptArchivePassword(password) }
+    function acceptArchivePassword(password: string): void { actionRouter.acceptArchivePassword(password) }
 
-    function resetArchiveState() { actionRouter.resetArchiveState() }
+    function resetArchiveState(): void { actionRouter.resetArchiveState() }
 
     function recentFileChips(): var { return actionRouter.recentFileChips() }
 
-    function promptCreate(folder) { return actionRouter.promptCreate(folder) }
+    function promptCreate(folder: bool): void { actionRouter.promptCreate(folder) }
 
-    function promptCreateIn(path, folder) { return actionRouter.promptCreateIn(path, folder) }
+    function promptCreateIn(path: string, folder: bool): void { actionRouter.promptCreateIn(path, folder) }
 
     function builtinTemplateLabel(item: var): string { return actionRouter.builtinTemplateLabel(item) }
 
     function promptFromBuiltinTemplate(builtinId: string): void { actionRouter.promptFromBuiltinTemplate(builtinId) }
 
-    function promptFromTemplate(templatePath) { return actionRouter.promptFromTemplate(templatePath) }
+    function promptFromTemplate(templatePath: string): void { actionRouter.promptFromTemplate(templatePath) }
 
-    function promptRename(path, name) { return actionRouter.promptRename(path, name) }
+    function promptRename(path: string, name: string): void { actionRouter.promptRename(path, name) }
 
     /// The mount a path lives on, spelled the way a user would say it:
     /// `c:` for a drive, `\\server\share` for a UNC share, `/` elsewhere.
-    function volumeOf(path) {
+    function volumeOf(path: string): string {
         const text = String(path || "")
         const drive = /^([a-zA-Z]:)[\\/]/.exec(text)
         if (drive)
@@ -2041,54 +2037,54 @@ Window {
     /// the same rule the OS applies when the drag offers both actions, so the
     /// line under the drag ghost is a prediction, not a promise the drop can
     /// contradict.
-    function dropVerdict(source, destination) {
+    function dropVerdict(source: string, destination: string): string {
         if (source === undefined || destination === undefined
                 || source === "" || destination === "")
             return "move"
         return root.volumeOf(source) === root.volumeOf(destination) ? "move" : "copy"
     }
 
-    function promptSelectPattern() { return actionRouter.promptSelectPattern() }
+    function promptSelectPattern(): void { actionRouter.promptSelectPattern() }
 
-    function openSelectFamilyMenu() { return actionRouter.openSelectFamilyMenu() }
+    function openSelectFamilyMenu(): void { actionRouter.openSelectFamilyMenu() }
 
-    function renameInList(list, path) { return actionRouter.renameInList(list, path) }
+    function renameInList(list: var, path: string): void { actionRouter.renameInList(list, path) }
 
-    function dropFilesOnPath(paths, destination) { return actionRouter.dropFilesOnPath(paths, destination) }
+    function dropFilesOnPath(paths: var, destination: string): void { actionRouter.dropFilesOnPath(paths, destination) }
 
-    function dropFilesOnTab(index, paths) { return actionRouter.dropFilesOnTab(index, paths) }
+    function dropFilesOnTab(index: int, paths: var): void { actionRouter.dropFilesOnTab(index, paths) }
 
-    function handlePaletteActivation(kind, value) { return actionRouter.handlePaletteActivation(kind, value) }
+    function handlePaletteActivation(kind: string, value: string): void { actionRouter.handlePaletteActivation(kind, value) }
 
-    function runPaletteCommand(id) { return actionRouter.runPaletteCommand(id) }
+    function runPaletteCommand(id: string): void { actionRouter.runPaletteCommand(id) }
 
-    function foldedExtraItems() { return menuBuilder.foldedExtraItems() }
-    function moreMenuItems() { return menuBuilder.moreMenuItems() }
-    function sortMenuItems() { return menuBuilder.sortMenuItems() }
-    function groupMenuItems() { return menuBuilder.groupMenuItems() }
+    function foldedExtraItems(): var { return menuBuilder.foldedExtraItems() }
+    function moreMenuItems(): var { return menuBuilder.moreMenuItems() }
+    function sortMenuItems(): var { return menuBuilder.sortMenuItems() }
+    function groupMenuItems(): var { return menuBuilder.groupMenuItems() }
 
-    function runToolbarExtra(id) { return actionRouter.runToolbarExtra(id) }
+    function runToolbarExtra(id: string): void { actionRouter.runToolbarExtra(id) }
 
-    function runMoreAction(id) { actionRouter.runMoreAction(id) }
+    function runMoreAction(id: string): void { actionRouter.runMoreAction(id) }
 
-    function acceptName(text) { actionRouter.acceptName(text) }
+    function acceptName(text: string): void { actionRouter.acceptName(text) }
 
-    function showRowMenu(path, isDir, x, y) { actionRouter.showRowMenu(path, isDir, x, y) }
+    function showRowMenu(path: string, isDir: bool, x: real, y: real): void { actionRouter.showRowMenu(path, isDir, x, y) }
 
-    function showSplitRowMenu(path, isDir, x, y) { actionRouter.showSplitRowMenu(path, isDir, x, y) }
+    function showSplitRowMenu(path: string, isDir: bool, x: real, y: real): void { actionRouter.showSplitRowMenu(path, isDir, x, y) }
 
-    function openRowMenu(paneTab, paneList, path, isDir, x, y) { actionRouter.openRowMenu(paneTab, paneList, path, isDir, x, y) }
+    function openRowMenu(paneTab: Tab, paneList: FileList, path: string, isDir: bool, x: real, y: real): void { actionRouter.openRowMenu(paneTab, paneList, path, isDir, x, y) }
 
-    function rowMenuRemote() { return menuBuilder.rowMenuRemote() }
-    function selectionHasDirectory() { return menuBuilder.selectionHasDirectory() }
-    function compactMenuItems(items) { return menuBuilder.compactMenuItems(items) }
-    function rowQuickMenuItems() { return menuBuilder.rowQuickMenuItems() }
-    function rowMenuItems() { return menuBuilder.rowMenuItems() }
-    function templateSubmenu() { return menuBuilder.templateSubmenu() }
-    function rowMoreMenuItems() { return menuBuilder.rowMoreMenuItems() }
+    function rowMenuRemote(): bool { return menuBuilder.rowMenuRemote() }
+    function selectionHasDirectory(): bool { return menuBuilder.selectionHasDirectory() }
+    function compactMenuItems(items: var): var { return menuBuilder.compactMenuItems(items) }
+    function rowQuickMenuItems(): var { return menuBuilder.rowQuickMenuItems() }
+    function rowMenuItems(): var { return menuBuilder.rowMenuItems() }
+    function templateSubmenu(): var { return menuBuilder.templateSubmenu() }
+    function rowMoreMenuItems(): var { return menuBuilder.rowMoreMenuItems() }
 
     /// True when the inspector is already showing exactly this entry.
-    function inspectorShows(path) {
+    function inspectorShows(path: string): bool {
         return root.inspectorVisible && inspector.paths.length === 1
             && inspector.paths[0] === path
     }
@@ -2096,7 +2092,7 @@ Window {
     /// Feeds the inspector the selection and, for several entries, the list's
     /// own breakdown. The breakdown comes from the model that made the
     /// selection: in split view the other pane's model does not know it.
-    function syncInspector(paths, model) {
+    function syncInspector(paths: var, model: var): void {
         const several = paths.length > 1 && model !== null
             && typeof model.selectionBreakdown === "function"
         const neighbors = paths.length === 1 ? root.neighborPaths(paths[0], model) : []
@@ -2106,7 +2102,7 @@ Window {
     /// The rows the selection is likely to move to next: the two below and
     /// the one above, in that order. The preview controller reads them ahead
     /// at low priority, so arrowing through a folder finds them already read.
-    function neighborPaths(path, model) {
+    function neighborPaths(path: string, model: var): list<string> {
         if (model === null || model === undefined
                 || typeof model.indexOfPath !== "function")
             return []
@@ -2126,7 +2122,7 @@ Window {
     /// §8.3: F6's ring. Only regions that are on screen take turns, so a
     /// window without an inspector or a terminal cycles between two stops
     /// instead of parking focus on a hidden item.
-    function focusRegions() {
+    function focusRegions(): var {
         const regions = []
         if (root.sidebarShown)
             regions.push("sidebar")
@@ -2146,7 +2142,7 @@ Window {
     /// a terminal can all hold focus, and each belongs to one of these roots.
     /// The terminal lives in a loader, so it is matched by the item the loader
     /// created rather than by an id inside the component.
-    function regionOf(item) {
+    function regionOf(item: Item): string {
         const terminal = terminalLoader.item
         let node = item
         while (node !== null && node !== undefined) {
@@ -2165,7 +2161,7 @@ Window {
         return ""
     }
 
-    function focusRegion(name) {
+    function focusRegion(name: string): void {
         if (name === "sidebar") {
             sidebar.takeFocus()
         } else if (name === "list") {
@@ -2216,7 +2212,7 @@ Window {
 
     /// Ctrl+I and the status bar button (proposal §11.5). Opening with no
     /// selection describes the directory rather than showing an empty pane.
-    function toggleInspector() {
+    function toggleInspector(): void {
         if (!root.folderActive && !root.trashActive)
             return
         root.inspectorVisible = !root.inspectorVisible
@@ -2257,7 +2253,7 @@ Window {
         root.syncInspector(paths, root.actionList.selectionModel(paths))
     }
 
-    function toggleFlatten() {
+    function toggleFlatten(): void {
         const target = root.splitActive && root.splitFocused && root.splitTab !== null
             ? root.splitTab : root.activeTab
         if (target === null || target.listing === null || target.listing.remote)
@@ -2265,7 +2261,7 @@ Window {
         target.listing.toggleFlattened()
     }
 
-    function toggleShelf() {
+    function toggleShelf(): void {
         if (!ShelfStore.panelOpen && !root.sidebarShown)
             root.setSidebarVisible(true)
         ShelfStore.togglePanel()
@@ -2279,32 +2275,32 @@ Window {
         return root.activePath
     }
 
-    function openFindDuplicates(directory) { return actionRouter.openFindDuplicates(directory) }
+    function openFindDuplicates(directory: var): void { actionRouter.openFindDuplicates(directory) }
 
-    function openSpaceAnalyzer(directory) { return actionRouter.openSpaceAnalyzer(directory) }
+    function openSpaceAnalyzer(directory: var): void { actionRouter.openSpaceAnalyzer(directory) }
 
-    function openWorkspaceManager() { actionRouter.openWorkspaceManager() }
+    function openWorkspaceManager(): void { actionRouter.openWorkspaceManager() }
 
     function captureWorkspaceSnapshotJson(): string { return tabController.captureWorkspaceSnapshotJson() }
 
     function applyWorkspaceLayout(id: string, name: string, layoutJson: string): void { tabController.applyWorkspaceLayout(id, name, layoutJson) }
 
-    function openProperties(path) { return actionRouter.openProperties(path) }
+    function openProperties(path: var): void { actionRouter.openProperties(path) }
 
-    function openGenerateChecksums(paths, directory) { return actionRouter.openGenerateChecksums(paths, directory) }
+    function openGenerateChecksums(paths, directory) { actionRouter.openGenerateChecksums(paths, directory) }
 
-    function openVerifyChecksum(path) { return actionRouter.openVerifyChecksum(path) }
+    function openVerifyChecksum(path: var): void { actionRouter.openVerifyChecksum(path) }
 
     /// Applies a measured folder total to whichever listing shows that path.
     /// Both panes are told; a model ignores paths it does not list.
-    function applyFolderSize(path, size) {
+    function applyFolderSize(path: string, size: real): void {
         if (root.activeTab !== null)
             root.activeTab.listing.setDirectorySize(path, size)
         if (root.splitTab !== null)
             root.splitTab.listing.setDirectorySize(path, size)
     }
 
-    function previewContext(path) {
+    function previewContext(path: string): var {
         const list = root.actionList
         const model = list !== null && list.activeModel !== undefined
             ? list.activeModel()
@@ -2341,7 +2337,7 @@ Window {
                                  root.neighborPaths(nextPath, ctx.model))
     }
 
-    function togglePreview(path) {
+    function togglePreview(path: string): void {
         if (root.inspectorShows(path)) {
             root.inspectorVisible = false
             root.inspectorUserClosed = true
@@ -2363,25 +2359,25 @@ Window {
             root.activeTab !== null ? root.activeTab.listing : null))
     }
 
-    function openBreadcrumbMenu(x, y, names, paths, split) { return actionRouter.openBreadcrumbMenu(x, y, names, paths, split) }
+    function openBreadcrumbMenu(x: real, y: real, names: var, paths: var, split: bool): void { actionRouter.openBreadcrumbMenu(x, y, names, paths, split) }
 
-    function openCrumbChildrenMenu(x, y, path, split) { return actionRouter.openCrumbChildrenMenu(x, y, path, split) }
+    function openCrumbChildrenMenu(x: real, y: real, path: string, split: bool): void { actionRouter.openCrumbChildrenMenu(x, y, path, split) }
 
-    function openBreadcrumbBarMenu(x, y, split) { return actionRouter.openBreadcrumbBarMenu(x, y, split) }
+    function openBreadcrumbBarMenu(x: real, y: real, split: bool): void { actionRouter.openBreadcrumbBarMenu(x, y, split) }
 
-    property var pendingTrashRestoreIds: []
+    property list<string> pendingTrashRestoreIds: []
 
-    function requestTrashRestoreTo(ids) { return actionRouter.requestTrashRestoreTo(ids) }
+    function requestTrashRestoreTo(ids: var): void { actionRouter.requestTrashRestoreTo(ids) }
 
-    function showTrashRowMenu(id, originalParent, x, y) { actionRouter.showTrashRowMenu(id, originalParent, x, y) }
+    function showTrashRowMenu(id: string, originalParent: string, x: real, y: real): void { actionRouter.showTrashRowMenu(id, originalParent, x, y) }
 
-    function showEmptyMenu(x, y) { actionRouter.showEmptyMenu(x, y) }
+    function showEmptyMenu(x: real, y: real): void { actionRouter.showEmptyMenu(x, y) }
 
-    function showSplitEmptyMenu(x, y) { actionRouter.showSplitEmptyMenu(x, y) }
+    function showSplitEmptyMenu(x: real, y: real): void { actionRouter.showSplitEmptyMenu(x, y) }
 
-    function openEmptyMenu(paneTab, paneList, x, y) { actionRouter.openEmptyMenu(paneTab, paneList, x, y) }
+    function openEmptyMenu(paneTab: Tab, paneList: FileList, x: real, y: real): void { actionRouter.openEmptyMenu(paneTab, paneList, x, y) }
 
-    function emptyMenuItems(readOnlyPane) { return actionRouter.emptyMenuItems(readOnlyPane) }
+    function emptyMenuItems(readOnlyPane: bool): var { return actionRouter.emptyMenuItems(readOnlyPane) }
 
     /// What the drive menu may offer, read once from the shell. Eject and
     /// format are removable-only; unmount applies to any mounted volume except
@@ -2394,56 +2390,56 @@ Window {
         }
     }
 
-    function showSidebarMenu(kind, path, device, mounted, removable, x, y) { return actionRouter.showSidebarMenu(kind, path, device, mounted, removable, x, y) }
+    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool, x: real, y: real): void { actionRouter.showSidebarMenu(kind, path, device, mounted, removable, x, y) }
 
-    function clearContext() { actionRouter.clearContext() }
+    function clearContext(): void { actionRouter.clearContext() }
 
-    function runActionBarAction(id) { return actionRouter.runActionBarAction(id) }
+    function runActionBarAction(id: string): void { actionRouter.runActionBarAction(id) }
 
-    function openActionBarMenu(kind, x, y) { return actionRouter.openActionBarMenu(kind, x, y) }
+    function openActionBarMenu(kind: string, x: real, y: real): void { actionRouter.openActionBarMenu(kind, x, y) }
 
     function openNewMenu(x: real, y: real): void { actionRouter.openNewMenu(x, y) }
 
-    function runMenuAction(id) { return actionRouter.runMenuAction(id) }
+    function runMenuAction(id: string): void { actionRouter.runMenuAction(id) }
 
-    function reloadAfterOperation(kind, focus) { return actionRouter.reloadAfterOperation(kind, focus) }
+    function reloadAfterOperation(kind: string, focus: string): void { actionRouter.reloadAfterOperation(kind, focus) }
 
-    function modalClosed() { return actionRouter.modalClosed() }
+    function modalClosed(): void { actionRouter.modalClosed() }
 
-    function openSystemTerminal(path) { return actionRouter.openSystemTerminal(path) }
+    function openSystemTerminal(path: string): void { actionRouter.openSystemTerminal(path) }
 
-    function toggleTerminal() { return actionRouter.toggleTerminal() }
+    function toggleTerminal(): void { actionRouter.toggleTerminal() }
 
-    function focusTerminalPanel() { actionRouter.focusTerminalPanel() }
+    function focusTerminalPanel(): void { actionRouter.focusTerminalPanel() }
 
-    function jumpTerminalToFolder() { actionRouter.jumpTerminalToFolder() }
+    function jumpTerminalToFolder(): void { actionRouter.jumpTerminalToFolder() }
 
     Connections {
         target: Workspace
 
-        function onFavoritesChanged() {
+        function onFavoritesChanged(): void {
             root.syncFavorite()
             overviewModelInstance.refresh()
         }
 
-        function onPlacesChanged() {
+        function onPlacesChanged(): void {
             overviewModelInstance.refresh()
         }
 
-        function onVolumesChanged() {
+        function onVolumesChanged(): void {
             overviewModelInstance.refresh()
         }
 
-        function onDriveEncryptionReady(status) {
+        function onDriveEncryptionReady(status: string): void {
             dialogs.openConfirm(qsTr("磁盘加密状态"), status, qsTr("关闭"), false)
             root.confirmMode = ""
         }
 
-        function onChecksumVerifyRequested(path) {
+        function onChecksumVerifyRequested(path: string): void {
             dialogs.openChecksumVerify(path)
         }
 
-        function onOperationFinished(kind, focus) {
+        function onOperationFinished(kind: string, focus: string): void {
             if (ShelfStore.count > 0)
                 ShelfStore.refresh()
             if (kind === "openWith" && dialogs.openWithDialogShown) {
@@ -2503,13 +2499,13 @@ Window {
                 toast.show(root.localizeBackend(Workspace.status), false, reversible)
         }
 
-        function onCompareFinished(equal) {
+        function onCompareFinished(equal: bool): void {
             toast.show(equal
                 ? qsTr("SHA-256 相同：两个文件内容一致")
                 : qsTr("SHA-256 不同：两个文件内容不一致"), !equal)
         }
 
-        function onFolderSizesMeasured(sizes) {
+        function onFolderSizesMeasured(sizes: string): void {
             let entries = []
             try {
                 entries = JSON.parse(sizes)
@@ -2520,7 +2516,7 @@ Window {
                 root.applyFolderSize(entries[index].path, entries[index].size)
         }
 
-        function onOperationFailed(kind, message) {
+        function onOperationFailed(kind: string, message: string): void {
             if (kind === "openWith" && dialogs.openWithDialogShown) {
                 dialogs.showOpenWithError(message)
                 return
@@ -2534,7 +2530,7 @@ Window {
             toast.show(root.localizeBackend(message), true)
         }
 
-        function onOperationInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable) {
+        function onOperationInUse(recordId: string, kind: string, targetName: string, paths: list<string>, detail: string, holdersJson: string, retryable: bool): void {
             if (kind === "compress" || kind === "extract")
                 root.resetArchiveState()
             if (dialogs.passwordDialogShown && kind === root.archiveMode) {
@@ -2546,16 +2542,16 @@ Window {
             dialogs.openLocksmithInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
 
-        function onArchivePasswordRequired(target, message) {
+        function onArchivePasswordRequired(target: string, message: string): void {
             root.requestArchivePassword(target, message)
         }
 
-        function onConnectionTestFinished(ok, message) {
+        function onConnectionTestFinished(ok: bool, message: string): void {
             if (dialogs.connectDialogShown)
                 dialogs.applyConnectTestResult(ok, message)
         }
 
-        function onConnectionSaveFinished(ok, id, message) {
+        function onConnectionSaveFinished(ok: bool, id: string, message: string): void {
             if (!ok) {
                 if (dialogs.connectDialogShown)
                     dialogs.applyConnectSaveError(message)
@@ -2572,7 +2568,7 @@ Window {
                 root.navigate(id)
         }
 
-        function onCloudAuthorizeFinished(ok, message) {
+        function onCloudAuthorizeFinished(ok: bool, message: string): void {
             const pending = root.cloudPending
             root.cloudPending = false
             if (!ok) {
@@ -2598,7 +2594,7 @@ Window {
     Connections {
         target: root.gitListing
 
-        function onGitOperationFailed(operation, message) {
+        function onGitOperationFailed(operation: string, message: string): void {
             if (operation === "create" && dialogs.gitPanelShown && dialogs.gitPanelCreating)
                 return
             toast.show(root.localizeBackend(message), true)
@@ -2608,7 +2604,7 @@ Window {
     Connections {
         target: root.activeTab !== null ? root.activeTab.listing : null
 
-        function onArchivePasswordRequired(target, message) {
+        function onArchivePasswordRequired(target: string, message: string): void {
             if (!root.closingDisposed && root.activeTab !== null)
                 root.requestArchiveBrowsePassword(target, message, root.activeTab)
         }
@@ -2617,7 +2613,7 @@ Window {
     Connections {
         target: root.archivePendingTab !== null ? root.archivePendingTab.listing : null
 
-        function onFinishedChanged() {
+        function onFinishedChanged(): void {
             const pending = root.archivePendingTab
             if (!root.closingDisposed && pending !== null
                     && pending.listing.finished && pending.listing.status === ""
@@ -2725,7 +2721,7 @@ Window {
                 // right edge against the button columns. The chips and the
                 // pinned `+` are separate bands, so the blank strip between
                 // them stays a native drag handle.
-                function pushCaptionBand() {
+                function pushCaptionBand(): void {
                     if (chrome.attached)
                         chrome.setCaptionClient(clientLeft, clientRight,
                                                plusLeft, plusRight)
@@ -3453,17 +3449,17 @@ Window {
 
                         // Reached from keyboard handlers that can fire before
                         // the surface has ever been shown.
-                        readonly property int selectionCount: content !== null ? content.selectionCount : 0
-                        function selectedIdList() {
-                            return content !== null ? content.selectedIdList() : [];
+                        readonly property int selectionCount: content !== null ? (content as TrashView).selectionCount : 0
+                        function selectedIdList(): list<string> {
+                            return content !== null ? (content as TrashView).selectedIdList() : [];
                         }
-                        function clearSelection() {
+                        function clearSelection(): void {
                             if (content !== null)
-                                content.clearSelection();
+                                (content as TrashView).clearSelection();
                         }
-                        function takeFocus() {
+                        function takeFocus(): void {
                             if (content !== null)
-                                content.takeFocus();
+                                (content as TrashView).takeFocus();
                         }
                     }
 
@@ -3491,15 +3487,15 @@ Window {
                         // Read from the Escape and open-settings shortcuts'
                         // `enabled`, which have to answer before the page
                         // has ever been built.
-                        readonly property bool capturing: content !== null && content.capturing
+                        readonly property bool capturing: content !== null && (content as SettingsPanel).capturing
                         function activate(page: string): void {
-                            const panel = instantiate()
+                            const panel = instantiate() as SettingsPanel
                             if (panel !== null)
                                 panel.show(page)
                         }
-                        function takeFocus() {
+                        function takeFocus(): void {
                             if (content !== null)
-                                content.forceActiveFocus()
+                                (content as SettingsPanel).forceActiveFocus()
                         }
                     }
 
@@ -3534,9 +3530,9 @@ Window {
                             }
                         }
 
-                        function takeFocus() {
+                        function takeFocus(): void {
                             if (content !== null)
-                                content.takeFocus()
+                                (content as OverviewView).takeFocus()
                         }
                     }
 
@@ -3853,7 +3849,7 @@ Window {
         z: 1000
         keys: ["application/x-dae-tab"]
 
-        function draggedTab(drag) {
+        function draggedTab(drag: var): var {
             const payload = drag.getDataAsString("application/x-dae-tab")
             const split = payload.indexOf("\t")
             if (split < 0)
@@ -4028,7 +4024,7 @@ Window {
     /// "choose another app", and the applications' rows join it in place.
     Connections {
         target: openWithApps
-        function onLoadedChanged() {
+        function onLoadedChanged(): void {
             if (openWithApps.loaded && menu.shown
                     && root.contextKind === "row" && root.contextPath !== "")
                 menu.replaceActions(root.rowMenuMore
@@ -4038,10 +4034,10 @@ Window {
 
     Connections {
         target: TagStore
-        function onTagsChanged(paths) {
+        function onTagsChanged(paths: list<string>): void {
             root.syncTagsToLists(paths)
         }
-        function onDefinitionsChanged() {
+        function onDefinitionsChanged(): void {
             root.syncTagDefinitions()
         }
     }
@@ -4321,7 +4317,7 @@ Window {
     Connections {
         target: Activation
 
-        function onActivated() {
+        function onActivated(): void {
             if (!root.activationReady || ShellState.activationTarget() !== root)
                 return
             root.consumePendingActivation(true)
@@ -4331,13 +4327,13 @@ Window {
     Connections {
         target: FileChooser
 
-        function onRequested() {
+        function onRequested(): void {
             if (!root.activationReady || ShellState.activationTarget() !== root)
                 return
             root.servePortalRequest()
         }
 
-        function onDismissRequested(id) {
+        function onDismissRequested(id: string): void {
             if (root.portalPickerId === "" || root.portalPickerId !== String(id))
                 return
             root.portalPickerId = ""
@@ -4395,7 +4391,7 @@ Window {
     Connections {
         target: root
 
-        function onActivePathChanged() {
+        function onActivePathChanged(): void {
             if (root.closingDisposed)
                 return
             // A path that changed under the editor (a tab switch, a navigate
@@ -4405,7 +4401,7 @@ Window {
             root.applyRemotePolicy()
         }
 
-        function onSplitActiveIndexChanged() {
+        function onSplitActiveIndexChanged(): void {
             if (root.closingDisposed)
                 return
             root.splitPathEditing = false
@@ -4416,7 +4412,7 @@ Window {
             })
         }
 
-        function onActiveTabChanged() {
+        function onActiveTabChanged(): void {
             if (root.closingDisposed)
                 return
             root.syncCompareToModels()
@@ -4426,7 +4422,7 @@ Window {
             })
         }
 
-        function onSplitActiveChanged() {
+        function onSplitActiveChanged(): void {
             if (root.closingDisposed)
                 return
             if (!root.splitActive) {
@@ -4441,7 +4437,7 @@ Window {
             }
         }
 
-        function onTrashActiveChanged() {
+        function onTrashActiveChanged(): void {
             root.pathEditing = false
             if (root.trashActive) {
                 root.terminalActive = false

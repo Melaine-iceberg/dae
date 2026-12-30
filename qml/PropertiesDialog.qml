@@ -355,7 +355,7 @@ FocusScope {
     }
 
     /// Stable comparison for ACL drafts: fields the save writes only.
-    function aclFingerprint(entries): string {
+    function aclFingerprint(entries: var): string {
         try {
             return JSON.stringify((entries || []).map(function (entry) {
                 return [String(entry.principal || ""), String(entry.id || ""),
@@ -487,17 +487,17 @@ FocusScope {
 
         // `loading` is cleared once the snapshot is complete; that is the one
         // moment the draft can be taken from it.
-        function onLoadingChanged() {
+        function onLoadingChanged(): void {
             if (controller.loading)
                 return
             root.syncDraftFromController()
         }
 
-        function onAclEntriesJsonChanged() {
+        function onAclEntriesJsonChanged(): void {
             root.syncAclDraft()
         }
 
-        function onSaved() {
+        function onSaved(): void {
             root.changed()
             if (root.saveAclAfterAttributes) {
                 root.saveAclAfterAttributes = false
@@ -511,7 +511,7 @@ FocusScope {
             }
         }
 
-        function onSaveFailed(message) {
+        function onSaveFailed(message: string): void {
             root.closeAfterSave = false
             root.saveAclAfterAttributes = false
         }

@@ -8,7 +8,7 @@ import "Localize.js" as Localize
 Column {
     id: structuredWrap
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
 
     width: parent ? parent.width : 0
@@ -107,7 +107,7 @@ Column {
         width: parent.width
         height: structuredWrap.inspector !== null ? structuredWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: structuredWrap.inspector !== null ? structuredWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         border.width: 1
         border.color: structuredWrap.inspector !== null ? structuredWrap.inspector.accent : Theme.accent
         clip: true
@@ -125,7 +125,7 @@ Column {
                 id: editArea
                 width: editScroller.width
                 height: Math.max(editScroller.height, contentHeight)
-                color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                color: Theme.ink
                 selectionColor: structuredWrap.inspector !== null ? structuredWrap.inspector.accent : Theme.accent
                 selectedTextColor: Theme.inkOnAccent
                 font.family: Theme.monoFamily
@@ -160,7 +160,7 @@ Column {
             anchors.centerIn: parent
             visible: structuredWrap.controller !== null && structuredWrap.controller.editLoading
             text: qsTranslate("Inspector", "正在加载完整文件…")
-            color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }
@@ -170,7 +170,7 @@ Column {
         width: parent.width
         height: structuredWrap.inspector !== null ? structuredWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: structuredWrap.inspector !== null ? structuredWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         readonly property var headers: structuredWrap.inspector !== null && structuredWrap.inspector.parsedStructured
@@ -207,7 +207,7 @@ Column {
                         verticalAlignment: Text.AlignVCenter
                         horizontalAlignment: Text.AlignHCenter
                         text: "#"
-                        color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                        color: Theme.inkTertiary
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.typeMicro
                     }
@@ -223,7 +223,7 @@ Column {
                             rightPadding: 6
                             verticalAlignment: Text.AlignVCenter
                             text: modelData
-                            color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                            color: Theme.ink
                             font.pixelSize: Theme.typeMicro
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
@@ -261,7 +261,7 @@ Column {
                             verticalAlignment: Text.AlignVCenter
                             horizontalAlignment: Text.AlignHCenter
                             text: String(tableRowItem.index + 1)
-                            color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                            color: Theme.inkTertiary
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                         }
@@ -276,7 +276,7 @@ Column {
                                 rightPadding: 6
                                 verticalAlignment: Text.AlignVCenter
                                 text: modelData
-                                color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                                color: Theme.ink
                                 font.pixelSize: Theme.typeMicro
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
@@ -304,7 +304,7 @@ Column {
                         .arg((structuredWrap.inspector.parsedStructured.headers || []).length)
                         + (structuredWrap.inspector.parsedStructured.truncated ? " · " + qsTranslate("Inspector", "已截断") : "")
                     : ""
-                color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                color: Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
             }
         }
@@ -315,7 +315,7 @@ Column {
         width: parent.width
         height: structuredWrap.inspector !== null ? structuredWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: structuredWrap.inspector !== null ? structuredWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Row {
@@ -392,8 +392,7 @@ Column {
                             height: 10
                             kind: "chevron"
                             rotation: treeNodeRow.isCollapsed ? 0 : 90
-                            tint: structuredWrap.inspector !== null
-                                ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                            tint: Theme.inkTertiary
                             Accessible.ignored: true
 
                             Behavior on rotation {
@@ -408,7 +407,7 @@ Column {
 
                     Text {
                         text: treeNodeRow.modelData.key + ":"
-                        color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                        color: Theme.ink
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.typeMicro
                         font.weight: Font.Medium
@@ -447,7 +446,7 @@ Column {
         width: parent.width
         height: structuredWrap.inspector !== null ? structuredWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: structuredWrap.inspector !== null ? structuredWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         FontLoader {
@@ -480,7 +479,7 @@ Column {
                         return (info.family || fallback)
                             + (info.subfamily ? " · " + info.subfamily : "")
                     }
-                    color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                    color: Theme.ink
                     font.pixelSize: Theme.typeTitle
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -505,7 +504,7 @@ Column {
                             parts.push(info.version)
                         return parts.join(" · ")
                     }
-                    color: structuredWrap.inspector !== null ? structuredWrap.inspector.mutedColor : Theme.inkSecondary
+                    color: Theme.inkSecondary
                     font.pixelSize: Theme.typeMicro
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
@@ -526,7 +525,7 @@ Column {
                     visible: previewFontLoader.status !== FontLoader.Ready
                         && structuredWrap.controller !== null && structuredWrap.controller.fontUrl === ""
                     text: qsTranslate("Inspector", "当前格式仅显示字体元数据（未检测到 woff2_decompress）")
-                    color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                    color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     wrapMode: Text.Wrap
                 }
@@ -542,7 +541,7 @@ Column {
 
                         Text {
                             text: fontSizeSample.modelData + " px"
-                            color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                            color: Theme.inkTertiary
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                         }
@@ -550,7 +549,7 @@ Column {
                         Text {
                             width: parent.width
                             text: structuredWrap.inspector !== null ? structuredWrap.inspector.fontSampleText : ""
-                            color: structuredWrap.inspector !== null ? structuredWrap.inspector.textColor : Theme.ink
+                            color: Theme.ink
                             font.family: previewFontLoader.status === FontLoader.Ready
                                 ? previewFontLoader.name : Theme.uiFamily
                             font.pixelSize: fontSizeSample.modelData
@@ -563,7 +562,7 @@ Column {
                 Text {
                     width: parent.width
                     text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789 !@#$%^&*()-+=[]{}"
-                    color: structuredWrap.inspector !== null ? structuredWrap.inspector.mutedColor : Theme.inkSecondary
+                    color: Theme.inkSecondary
                     font.family: previewFontLoader.status === FontLoader.Ready
                         ? previewFontLoader.name : Theme.uiFamily
                     font.pixelSize: 16

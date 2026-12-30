@@ -94,7 +94,7 @@ Rectangle {
     // never shifts under the pointer. The action components are
     // declared first so both Repeaters can bind `sourceComponent`
     // directly during creation without `Qt.callLater`.
-    function toolbarComponent(id) {
+    function toolbarComponent(id: string): Component {
         switch (id) {
         case "back": return backToolbarComponent
         case "forward": return forwardToolbarComponent

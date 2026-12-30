@@ -7,7 +7,7 @@ import "Localize.js" as Localize
 Item {
     id: dialogs
 
-    property var shell: null
+    property ShellWindow shell: null
     property bool dark: true
     property color accent: Theme.accent
     property color textColor: Theme.ink
@@ -20,9 +20,9 @@ Item {
     property string scopePath: ""
     property var shortcutMap: ({})
     property OverviewModel overviewModel: null
-    property var gitListing: null
+    property DirectoryListModel gitListing: null
     property var captureWorkspaceSnapshot: null
-    property var toast: null
+    property Toast toast: null
 
     readonly property bool anyShown: namePrompt.shown
         || commandPalette.shown
@@ -117,10 +117,10 @@ Item {
     function closeCommandPalette(): void { commandPalette.closePalette() }
     function rebuildCommandPalette(): void { commandPalette.rebuild() }
     function openConnect(): void { connectDialog.open() }
-    function openConnectWith(protocol, host, port): void {
+    function openConnectWith(protocol: string, host: string, port: var): void {
         connectDialog.openWith(protocol, host, port)
     }
-    function openConnectEdit(details): void { connectDialog.openEdit(details) }
+    function openConnectEdit(details: var): void { connectDialog.openEdit(details) }
     function setConnectIdentityFile(path: string): void { connectDialog.setIdentityFile(path) }
     function loadConnectRcloneRemotes(path: string): void { connectDialog.loadRcloneRemotes(path) }
     function setConnectTesting(busy: bool): void { connectDialog.setTesting(busy) }
@@ -232,11 +232,11 @@ Item {
             }
         }
         function open(path: string): void {
-            instantiate().open(path)
+            (instantiate() as PropertiesDialog).open(path)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as PropertiesDialog).close()
         }
     }
 
@@ -254,11 +254,11 @@ Item {
             }
         }
         function open(paths: list<string>): void {
-            instantiate().open(paths)
+            (instantiate() as BulkRenameDialog).open(paths)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as BulkRenameDialog).close()
         }
     }
 
@@ -276,14 +276,14 @@ Item {
             }
         }
         function open(destination: string, moving: list<string>): void {
-            instantiate().open(destination, moving)
+            (instantiate() as MoveToDialog).open(destination, moving)
         }
         function openExtract(destination: string, source: string): void {
-            instantiate().openExtract(destination, source)
+            (instantiate() as MoveToDialog).openExtract(destination, source)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as MoveToDialog).close()
         }
     }
 
@@ -301,13 +301,13 @@ Item {
             }
         }
         function pick(options: var, onAccepted: var): void {
-            const picker = instantiate()
+            const picker = instantiate() as FilePicker
             if (picker !== null)
                 picker.pick(options, onAccepted)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as FilePicker).close()
         }
     }
 
@@ -328,7 +328,7 @@ Item {
             }
         }
         function open(paths: list<string>): void {
-            instantiate().open(paths)
+            (instantiate() as LocksmithDialog).open(paths)
         }
         function openInUse(
             recordId: string,
@@ -339,11 +339,11 @@ Item {
             holdersJson: string,
             retryable: bool
         ): void {
-            instantiate().openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
+            (instantiate() as LocksmithDialog).openInUse(recordId, kind, targetName, paths, detail, holdersJson, retryable)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as LocksmithDialog).close()
         }
     }
 
@@ -361,11 +361,11 @@ Item {
             }
         }
         function open(path: string): void {
-            instantiate().open(path)
+            (instantiate() as DuplicateFinderDialog).open(path)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as DuplicateFinderDialog).close()
         }
     }
 
@@ -383,14 +383,14 @@ Item {
             }
         }
         function openVerify(path: string): void {
-            instantiate().openVerify(path)
+            (instantiate() as ChecksumDialog).openVerify(path)
         }
         function openGenerate(paths: list<string>, directory: string): void {
-            instantiate().openGenerate(paths, directory)
+            (instantiate() as ChecksumDialog).openGenerate(paths, directory)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as ChecksumDialog).close()
         }
     }
 
@@ -419,11 +419,11 @@ Item {
             }
         }
         function open(path: string): void {
-            instantiate().open(path)
+            (instantiate() as SpaceAnalyzerDialog).open(path)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as SpaceAnalyzerDialog).close()
         }
     }
 
@@ -445,11 +445,11 @@ Item {
             }
         }
         function open(): void {
-            instantiate().open()
+            (instantiate() as WorkspaceManagerDialog).open()
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as WorkspaceManagerDialog).close()
         }
     }
 
@@ -466,14 +466,14 @@ Item {
             }
         }
         function open(leftPath: string, rightPath: string): void {
-            instantiate().open(leftPath, rightPath)
+            (instantiate() as DiffViewerDialog).open(leftPath, rightPath)
         }
         function openGitDiff(repoPath: string, relativePath: string, staged: bool): void {
-            instantiate().openGitDiff(repoPath, relativePath, staged)
+            (instantiate() as DiffViewerDialog).openGitDiff(repoPath, relativePath, staged)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as DiffViewerDialog).close()
         }
     }
 
@@ -490,11 +490,11 @@ Item {
             }
         }
         function open(paths: list<string>, hasDir: bool): void {
-            instantiate().open(paths, hasDir)
+            (instantiate() as TouchDialog).open(paths, hasDir)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as TouchDialog).close()
         }
     }
 
@@ -511,11 +511,11 @@ Item {
             }
         }
         function open(targetPath: string, dir: string): void {
-            instantiate().open(targetPath, dir)
+            (instantiate() as CreateLinkDialog).open(targetPath, dir)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as CreateLinkDialog).close()
         }
     }
 
@@ -532,11 +532,11 @@ Item {
             }
         }
         function open(paths: list<string>): void {
-            instantiate().open(paths)
+            (instantiate() as ImageToolsDialog).open(paths)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as ImageToolsDialog).close()
         }
     }
 
@@ -553,14 +553,14 @@ Item {
             }
         }
         function openSplit(path: string, dir: string): void {
-            instantiate().openSplit(path, dir)
+            (instantiate() as SplitCombineDialog).openSplit(path, dir)
         }
         function openCombine(partPath: string): void {
-            instantiate().openCombine(partPath)
+            (instantiate() as SplitCombineDialog).openCombine(partPath)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as SplitCombineDialog).close()
         }
     }
 
@@ -577,25 +577,25 @@ Item {
             }
         }
         function open(paths: list<string>, destDir: string, singleFile: bool): void {
-            instantiate().open(paths, destDir, singleFile)
+            (instantiate() as CompressDialog).open(paths, destDir, singleFile)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as CompressDialog).close()
         }
     }
 
     Connections {
         target: FileToolsBridge
 
-        function onOperationFinished(kind, message, outputs) {
+        function onOperationFinished(kind: string, message: string, outputs: list<string>): void {
             if (dialogs.shell !== null)
                 dialogs.shell.reloadVisiblePanes()
             if (message !== "" && dialogs.toast !== null)
                 dialogs.toast.show(Localize.message(message), false)
         }
 
-        function onOperationFailed(kind, message) {
+        function onOperationFailed(kind: string, message: string): void {
             if (message !== "" && dialogs.toast !== null)
                 dialogs.toast.show(Localize.message(message), true)
         }
@@ -604,22 +604,22 @@ Item {
     Connections {
         target: CompareBridge
 
-        function onActiveChanged() {
+        function onActiveChanged(): void {
             if (dialogs.shell !== null)
                 dialogs.shell.syncCompareToModels()
         }
 
-        function onDiffOnlyChanged() {
+        function onDiffOnlyChanged(): void {
             if (dialogs.shell !== null)
                 dialogs.shell.syncCompareToModels()
         }
 
-        function onStatusesChanged() {
+        function onStatusesChanged(): void {
             if (dialogs.shell !== null)
                 dialogs.shell.syncCompareToModels()
         }
 
-        function onSyncPlanReady(direction, copyToRight, copyToLeft) {
+        function onSyncPlanReady(direction: string, copyToRight: list<string>, copyToLeft: list<string>): void {
             if (copyToRight.length === 0 && copyToLeft.length === 0) {
                 if (dialogs.toast !== null)
                     dialogs.toast.show(
@@ -642,7 +642,7 @@ Item {
     Connections {
         target: SpaceAnalyzerBridge
 
-        function onEntryRemoved(path) {
+        function onEntryRemoved(path: string): void {
             if (dialogs.shell !== null)
                 dialogs.shell.reloadAfterSpaceRemoval()
         }
@@ -665,15 +665,15 @@ Item {
             }
         }
         function open(title: string, initial: string, placeholder: string): void {
-            instantiate().open(title, initial, placeholder)
+            (instantiate() as NamePrompt).open(title, initial, placeholder)
         }
         function openWithOptions(title: string, initial: string, placeholder: string,
                                  chips: var, confirmLabel: string): void {
-            instantiate().openWithOptions(title, initial, placeholder, chips, confirmLabel)
+            (instantiate() as NamePrompt).openWithOptions(title, initial, placeholder, chips, confirmLabel)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as NamePrompt).close()
         }
     }
 
@@ -694,11 +694,11 @@ Item {
             }
         }
         function open(title: string, text: string, label: string, isDanger: bool): void {
-            instantiate().open(title, text, label, isDanger)
+            (instantiate() as ConfirmDialog).open(title, text, label, isDanger)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as ConfirmDialog).close()
         }
     }
 
@@ -721,15 +721,15 @@ Item {
             }
         }
         function open(mode: string, archiveName: string, error: string): void {
-            instantiate().open(mode, archiveName, error)
+            (instantiate() as ArchivePasswordDialog).open(mode, archiveName, error)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as ArchivePasswordDialog).close()
         }
         function showError(message: string): void {
             if (content !== null)
-                content.showError(message)
+                (content as ArchivePasswordDialog).showError(message)
         }
     }
 
@@ -760,15 +760,15 @@ Item {
             }
         }
         function openPalette(): void {
-            instantiate().openPalette()
+            (instantiate() as CommandPalette).openPalette()
         }
         function closePalette(): void {
             if (content !== null)
-                content.closePalette()
+                (content as CommandPalette).closePalette()
         }
         function rebuild(): void {
             if (content !== null)
-                content.rebuild()
+                (content as CommandPalette).rebuild()
         }
     }
 
@@ -804,45 +804,45 @@ Item {
             }
         }
         function open(): void {
-            instantiate().open()
+            (instantiate() as ConnectDialog).open()
         }
-        function openWith(protocol, host, port): void {
-            instantiate().openWith(protocol, host, port)
+        function openWith(protocol: string, host: string, port: var): void {
+            (instantiate() as ConnectDialog).openWith(protocol, host, port)
         }
-        function openEdit(details): void {
-            instantiate().openEdit(details)
+        function openEdit(details: var): void {
+            (instantiate() as ConnectDialog).openEdit(details)
         }
         function setIdentityFile(path: string): void {
             if (content !== null)
-                content.setIdentityFile(path)
+                (content as ConnectDialog).setIdentityFile(path)
         }
         function loadRcloneRemotes(path: string): void {
             if (content !== null)
-                content.loadRcloneRemotes(path)
+                (content as ConnectDialog).loadRcloneRemotes(path)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as ConnectDialog).close()
         }
         function dismiss(): void {
             if (content !== null)
-                content.dismiss()
+                (content as ConnectDialog).dismiss()
         }
         function setTesting(busy: bool): void {
             if (content !== null)
-                content.setTesting(busy)
+                (content as ConnectDialog).setTesting(busy)
         }
         function setSaving(busy: bool): void {
             if (content !== null)
-                content.setSaving(busy)
+                (content as ConnectDialog).setSaving(busy)
         }
         function applyTestResult(ok: bool, message: string): void {
             if (content !== null)
-                content.applyTestResult(ok, message)
+                (content as ConnectDialog).applyTestResult(ok, message)
         }
         function applySaveError(message: string): void {
             if (content !== null)
-                content.applySaveError(message)
+                (content as ConnectDialog).applySaveError(message)
         }
     }
 
@@ -866,23 +866,23 @@ Item {
             }
         }
         function open(): void {
-            instantiate().open()
+            (instantiate() as CloudAccountDialog).open()
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as CloudAccountDialog).close()
         }
         function dismiss(): void {
             if (content !== null)
-                content.dismiss()
+                (content as CloudAccountDialog).dismiss()
         }
         function setAuthorizing(busy: bool): void {
             if (content !== null)
-                content.setAuthorizing(busy)
+                (content as CloudAccountDialog).setAuthorizing(busy)
         }
         function applyError(message: string): void {
             if (content !== null)
-                content.applyError(message)
+                (content as CloudAccountDialog).applyError(message)
         }
     }
 
@@ -900,19 +900,19 @@ Item {
             }
         }
         function open(targetPath: string): void {
-            instantiate().open(targetPath)
+            (instantiate() as OpenWithDialog).open(targetPath)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as OpenWithDialog).close()
         }
         function dismiss(): void {
             if (content !== null)
-                content.dismiss()
+                (content as OpenWithDialog).dismiss()
         }
         function showError(message: string): void {
             if (content !== null)
-                content.showError(message)
+                (content as OpenWithDialog).showError(message)
         }
     }
 
@@ -930,15 +930,15 @@ Item {
             }
         }
         function open(): void {
-            instantiate().open()
+            (instantiate() as UpdateDialog).open()
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as UpdateDialog).close()
         }
         function dismiss(): void {
             if (content !== null)
-                content.dismiss()
+                (content as UpdateDialog).dismiss()
         }
     }
 
@@ -989,11 +989,11 @@ Item {
             }
         }
         function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y)
+            (instantiate() as StatusCenter).openAbove(x, y)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as StatusCenter).close()
         }
     }
 
@@ -1014,11 +1014,11 @@ Item {
             }
         }
         function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y)
+            (instantiate() as TransferQueue).openAbove(x, y)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as TransferQueue).close()
         }
     }
 
@@ -1046,13 +1046,13 @@ Item {
                 }
             }
         }
-        readonly property bool creating: content !== null && content.creating
+        readonly property bool creating: content !== null && (content as GitPanel).creating
         function openAbove(x: real, y: real): void {
-            instantiate().openAbove(x, y)
+            (instantiate() as GitPanel).openAbove(x, y)
         }
         function close(): void {
             if (content !== null)
-                content.close()
+                (content as GitPanel).close()
         }
     }
 
@@ -1062,11 +1062,11 @@ Item {
         target: Updater
         enabled: dialogs.firstWindow
 
-        function onRestartRequested() {
+        function onRestartRequested(): void {
             Qt.quit()
         }
 
-        function onAvailableChanged() {
+        function onAvailableChanged(): void {
             if (Updater.available && !updateDialog.shown && dialogs.toast !== null)
                 dialogs.toast.show(qsTranslate("ShellWindow", "发现新版本 v") + Updater.latestVersion, false)
         }

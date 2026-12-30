@@ -10,7 +10,7 @@ import "Localize.js" as Localize
 Item {
     id: root
 
-    property var model: null
+    property ContentSearchModel model: null
     property color headerColor: Theme.canvas
     property int currentIndex: -1
     property bool globBarOpen: false
@@ -70,7 +70,7 @@ Item {
     Connections {
         target: root.model
         function onReplacePreviewJsonChanged(): void { root.syncReplacePreview() }
-        function onReplaceApplied(filesUpdated, replacements, error): void {
+        function onReplaceApplied(filesUpdated: int, replacements: int, error: string): void {
             root.replaceAppliedNotice(filesUpdated, replacements, error)
         }
     }

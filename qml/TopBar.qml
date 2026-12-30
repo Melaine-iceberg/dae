@@ -772,10 +772,12 @@ Item {
         }
 
         TapHandler {
+            id: stripContextTap
             enabled: root.isLinux
             acceptedButtons: Qt.RightButton
-            onTapped: function (eventPoint) {
-                root.stripContextRequested(eventPoint.position.x, eventPoint.position.y)
+            onTapped: {
+                const pos = stripContextTap.point.position
+                root.stripContextRequested(pos.x, pos.y)
             }
         }
     }

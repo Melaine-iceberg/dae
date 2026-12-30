@@ -8,7 +8,7 @@ import "Localize.js" as Localize
 Item {
     id: nativeWrap
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
     property PropertiesController detailsController: null
     property Item headerItem: null
@@ -29,7 +29,7 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            color: nativeWrap.inspector !== null ? nativeWrap.inspector.wellColor : Theme.surfaceContainerLowest
+            color: Theme.surfaceContainerLowest
         }
 
         NativePreviewHost {
@@ -39,9 +39,9 @@ Item {
             active: nativeWrap.inspector !== null && nativeWrap.inspector.showsNativePreview && nativeWrap.inspector.visible
             occluded: (nativeWrap.inspector !== null && nativeWrap.inspector.occluded) || nativeWrap.initialLoadingVisible
             dark: nativeWrap.inspector !== null ? nativeWrap.inspector.dark : true
-            backgroundColor: nativeWrap.inspector !== null ? nativeWrap.inspector.wellColor : Theme.surfaceContainerLowest
-            onEscapePressed: if (nativeWrap.inspector !== null) nativeWrap.inspector.escapePressed()
-            onSpacePressed: if (nativeWrap.inspector !== null) nativeWrap.inspector.spacePressed()
+            backgroundColor: Theme.surfaceContainerLowest
+            onEscapePressed: if (nativeWrap.inspector !== null) nativeWrap.inspector.emitEscapePressed()
+            onSpacePressed: if (nativeWrap.inspector !== null) nativeWrap.inspector.emitSpacePressed()
             onStateChanged: {
                 if (nativeWrap.inspector === null || nativeWrap.controller === null)
                     return
@@ -87,7 +87,7 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTranslate("Inspector", "正在加载原生预览…")
-                color: nativeWrap.inspector !== null ? nativeWrap.inspector.textColor : Theme.ink
+                color: Theme.ink
                 font.family: Theme.uiFamily
                 font.pixelSize: Theme.typeBody
                 font.weight: Font.Medium
@@ -117,7 +117,7 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             height: Theme.ruleWidth(nativeWrap.inspector !== null ? nativeWrap.inspector.previewDpr : 1)
-            color: nativeWrap.inspector !== null ? nativeWrap.inspector.hairline : Theme.hairline
+            color: Theme.hairline
         }
 
         Column {
@@ -146,7 +146,7 @@ Item {
                             ? nativeWrap.controller.name
                             : (nativeWrap.inspector !== null && nativeWrap.inspector.paths.length === 1
                                 ? nativeWrap.inspector.paths[0].split(/[\\/]/).pop() : "")
-                        color: nativeWrap.inspector !== null ? nativeWrap.inspector.textColor : Theme.ink
+                        color: Theme.ink
                         font.family: Theme.uiFamily
                         font.pixelSize: Theme.typeCaption
                         font.weight: Font.Medium
@@ -164,7 +164,7 @@ Item {
                                 nativeWrap.detailsController.modifiedText
                             ].filter(function (part) { return part !== "" }).join(" · ")
                             : ""
-                        color: nativeWrap.inspector !== null ? nativeWrap.inspector.faintColor : Theme.inkTertiary
+                        color: Theme.inkTertiary
                         font.pixelSize: Theme.typeMicro
                         font.features: { "tnum": 1 }
                         elide: Text.ElideRight
@@ -198,7 +198,7 @@ Item {
                     size: "sm"
                     label: qsTranslate("Inspector", "打开")
                     enabled: nativeWrap.inspector !== null && !nativeWrap.inspector.remote
-                    onClicked: if (nativeWrap.inspector !== null && nativeWrap.controller !== null) nativeWrap.inspector.openRequested(nativeWrap.controller.path, false)
+                    onClicked: if (nativeWrap.inspector !== null && nativeWrap.controller !== null) nativeWrap.inspector.requestOpen(nativeWrap.controller.path, false)
                 }
 
                 M3Button {
@@ -223,7 +223,7 @@ Item {
                     size: "sm"
                     label: qsTranslate("Inspector", "全部属性")
                     trailingGlyph: "chevron"
-                    onClicked: if (nativeWrap.inspector !== null && nativeWrap.controller !== null) nativeWrap.inspector.propertiesRequested(nativeWrap.controller.path)
+                    onClicked: if (nativeWrap.inspector !== null && nativeWrap.controller !== null) nativeWrap.inspector.requestProperties(nativeWrap.controller.path)
                 }
             }
         }

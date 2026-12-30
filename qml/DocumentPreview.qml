@@ -282,7 +282,7 @@ Item {
                         anchors.centerIn: parent
                         visible: pageImage.status === Image.Error
                         text: qsTr("无法渲染第 %1 页").arg(pageRow.index + 1)
-                        color: Theme.readableInk(Theme.white)
+                        color: Theme.readableInk(Theme.white, "transparent")
                         font.pixelSize: Theme.typeCaption
                     }
 
@@ -418,7 +418,7 @@ Item {
                             anchors.centerIn: parent
                             visible: slideImage.status === Image.Error
                             text: qsTr("无法渲染当前页")
-                            color: Theme.readableInk(Theme.white)
+                            color: Theme.readableInk(Theme.white, "transparent")
                             font.pixelSize: Theme.typeCaption
                         }
                     }

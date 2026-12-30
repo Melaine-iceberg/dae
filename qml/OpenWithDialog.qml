@@ -489,7 +489,7 @@ FocusScope {
         }
     }
 
-    function moveSelectionTo(appId) {
+    function moveSelectionTo(appId: string): void {
         if (appId === "")
             return
         for (let index = 0; index < appList.count; index++) {

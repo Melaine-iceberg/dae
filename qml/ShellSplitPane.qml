@@ -18,7 +18,7 @@ Item {
     property bool splitPathEditing: false
     property int splitActiveIndex: 0
     property var splitTabs: []
-    property var splitTab: null
+    property Tab splitTab: null
     property var shortcutMap: ({})
     property var enterArchivePath: null
     property var compareOpenHook: null
@@ -66,7 +66,7 @@ Item {
         height: 32
         color: splitPane.chromeColor
 
-        function reveal(chip) {
+        function reveal(chip: Item): void {
             if (chip.x < splitTabFlick.contentX)
                 splitTabFlick.contentX = chip.x
             else if (chip.x + chip.width

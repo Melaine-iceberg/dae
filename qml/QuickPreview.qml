@@ -53,7 +53,7 @@ Item {
         }
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
         root.paths = []
         root.neighbors = []
@@ -74,7 +74,7 @@ Item {
     onVisibleChanged: if (visible)
         root.plateLoaded = true
 
-    function scrollPreview(distance) {
+    function scrollPreview(distance: real): void {
         if (plateLoader.item !== null) {
             // qmllint disable missing-property
             plateLoader.item.scrollBy(distance)
@@ -82,7 +82,7 @@ Item {
         }
     }
 
-    function pagePreview(direction) {
+    function pagePreview(direction: int): void {
         if (plateLoader.item !== null) {
             // qmllint disable missing-property
             plateLoader.item.pageBy(direction)
@@ -165,18 +165,18 @@ Item {
                     focus: true
 
                     readonly property bool editingText: panelContent.editingText
-                    function cancelEditing() {
+                    function cancelEditing(): void {
                         panelContent.cancelEdit()
                     }
-                    function takeFocus() {
+                    function takeFocus(): void {
                         previewContainer.forceActiveFocus()
                     }
 
-                    function scrollBy(distance) {
+                    function scrollBy(distance: real): void {
                         panelContent.scrollBy(distance)
                     }
 
-                    function pageBy(direction) {
+                    function pageBy(direction: int): void {
                         panelContent.pageBy(direction)
                     }
 

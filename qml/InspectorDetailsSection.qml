@@ -8,7 +8,7 @@ import "Localize.js" as Localize
 Column {
     id: singleDetails
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
     property PropertiesController detailsController: null
     property bool mediaLoadError: false
@@ -76,7 +76,7 @@ Column {
                 visible: action.chevron
                 kind: "chevron"
                 tint: actionMouse.containsMouse && action.available
-                    ? Theme.accent : (singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary)
+                    ? Theme.accent : Theme.inkTertiary
             }
         }
 
@@ -94,7 +94,7 @@ Column {
         width: parent.width
         visible: singleDetails.mediaLoadError
         text: qsTranslate("Inspector", "当前构建不支持媒体播放")
-        color: singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary
+        color: Theme.inkTertiary
         font.pixelSize: Theme.typeCaption
         wrapMode: Text.Wrap
     }
@@ -105,7 +105,7 @@ Column {
             && (singleDetails.inspector.showsMedia || singleDetails.inspector.showsThumbnail)
             && singleDetails.controller.mediaText !== ""
         text: singleDetails.controller !== null ? Localize.message(singleDetails.controller.mediaText) : ""
-        color: singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary
+        color: Theme.inkTertiary
         font.pixelSize: Theme.typeCaption
         lineHeight: Theme.leadingBody
         wrapMode: Text.Wrap
@@ -117,7 +117,7 @@ Column {
             ? singleDetails.controller.name
             : (singleDetails.inspector !== null && singleDetails.inspector.paths.length === 1
                 ? singleDetails.inspector.paths[0].split(/[\\/]/).pop() : "")
-        color: singleDetails.inspector !== null ? singleDetails.inspector.textColor : Theme.ink
+        color: Theme.ink
         font.family: Theme.uiFamily
         font.pixelSize: Theme.typeHeading
         font.weight: Font.Medium
@@ -128,7 +128,7 @@ Column {
     Text {
         width: parent.width
         text: singleDetails.controller !== null ? singleDetails.controller.path : ""
-        color: singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary
+        color: Theme.inkTertiary
         font.family: Theme.monoFamily
         font.pixelSize: Theme.typeCaption
         elide: Text.ElideMiddle
@@ -191,9 +191,9 @@ Column {
             && !singleDetails.inspector.plate
         height: visible ? verifyColumn.implicitHeight + 20 : 0
         radius: Theme.radiusSm
-        color: singleDetails.inspector !== null ? singleDetails.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         border.width: Theme.ruleWidth(1)
-        border.color: singleDetails.inspector !== null ? singleDetails.inspector.hairline : Theme.hairline
+        border.color: Theme.hairline
 
         Column {
             id: verifyColumn
@@ -215,7 +215,7 @@ Column {
                         : (singleDetails.detailsController !== null && singleDetails.detailsController.hashing
                             ? qsTranslate("Inspector", "正在计算校验值…")
                             : qsTranslate("Inspector", "MD5 / SHA-1 / SHA-256"))
-                    color: singleDetails.inspector !== null ? singleDetails.inspector.mutedColor : Theme.inkSecondary
+                    color: Theme.inkSecondary
                     font.pixelSize: Theme.typeMicro
                     elide: Text.ElideRight
                 }
@@ -290,7 +290,7 @@ Column {
                             Text {
                                 id: algNameText
                                 text: hashLine.modelData.alg
-                                color: singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary
+                                color: Theme.inkTertiary
                                 font.pixelSize: Theme.typeMicro
                             }
                             Item {
@@ -313,7 +313,7 @@ Column {
                         Text {
                             width: parent.width
                             text: hashLine.modelData.val !== "" ? hashLine.modelData.val : "—"
-                            color: singleDetails.inspector !== null ? singleDetails.inspector.textColor : Theme.ink
+                            color: Theme.ink
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             elide: Text.ElideMiddle
@@ -360,7 +360,7 @@ Column {
                 color: singleDetails.inspector !== null && singleDetails.inspector.expectedMatches ? Theme.success
                     : (singleDetails.detailsController !== null && singleDetails.detailsController.hashDone
                         ? Theme.danger
-                        : (singleDetails.inspector !== null ? singleDetails.inspector.mutedColor : Theme.inkSecondary))
+                        : Theme.inkSecondary)
                 font.pixelSize: Theme.typeMicro
                 wrapMode: Text.Wrap
             }
@@ -370,7 +370,7 @@ Column {
                 visible: singleDetails.detailsController !== null && singleDetails.detailsController.signatureDetail !== ""
                 text: singleDetails.detailsController !== null ? Localize.message(singleDetails.detailsController.signatureDetail) : ""
                 color: singleDetails.detailsController !== null && singleDetails.detailsController.signatureStatus === "valid"
-                    ? Theme.success : (singleDetails.inspector !== null ? singleDetails.inspector.faintColor : Theme.inkTertiary)
+                    ? Theme.success : Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
                 wrapMode: Text.Wrap
             }
@@ -414,7 +414,7 @@ Column {
                         ? qsTranslate("Inspector", "远程文件") : qsTranslate("Inspector", "打开")))
             enabled: singleDetails.inspector !== null && singleDetails.controller !== null
                 && (!singleDetails.inspector.remote || singleDetails.controller.isDirectory)
-            onClicked: if (singleDetails.inspector !== null && singleDetails.controller !== null) singleDetails.inspector.openRequested(singleDetails.controller.path, singleDetails.controller.isDirectory)
+            onClicked: if (singleDetails.inspector !== null && singleDetails.controller !== null) singleDetails.inspector.requestOpen(singleDetails.controller.path, singleDetails.controller.isDirectory)
         }
 
         M3Button {
@@ -439,7 +439,7 @@ Column {
             size: "md"
             label: qsTranslate("Inspector", "全部属性")
             trailingGlyph: "chevron"
-            onClicked: if (singleDetails.inspector !== null && singleDetails.controller !== null) singleDetails.inspector.propertiesRequested(singleDetails.controller.path)
+            onClicked: if (singleDetails.inspector !== null && singleDetails.controller !== null) singleDetails.inspector.requestProperties(singleDetails.controller.path)
         }
     }
 }

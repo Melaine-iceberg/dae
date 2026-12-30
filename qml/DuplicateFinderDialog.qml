@@ -41,11 +41,11 @@ FocusScope {
     Connections {
         target: DuplicateBridge
 
-        function onResultJsonChanged() {
+        function onResultJsonChanged(): void {
             root.applyScanResult()
         }
 
-        function onHardlinkFinished(ok, message) {
+        function onHardlinkFinished(ok: bool, message: string): void {
             root.feedbackText = Localize.message(message)
             root.feedbackError = !ok
             if (ok && root.visible && root.rootPath !== "")
@@ -56,7 +56,7 @@ FocusScope {
     Connections {
         target: Workspace
 
-        function onOperationFinished(kind, _focus) {
+        function onOperationFinished(kind: string, _focus: string): void {
             if (root.visible && kind === "trash" && root.rootPath !== "") {
                 root.feedbackText = qsTr("已将选中的重复文件移入回收站（支持撤销）")
                 root.feedbackError = false

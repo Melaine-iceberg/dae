@@ -10,8 +10,8 @@ Item {
     height: 0
     visible: false
 
-    property var fileList: null
-    property var listView: null
+    property FileList fileList: null
+    property ListView listView: null
 
     property bool dragArmed: false
     property bool dragStarted: false
@@ -43,7 +43,7 @@ Item {
             const path = dragCtrl.springPath
             dragCtrl.springPath = ""
             if (path !== "" && dragCtrl.fileList !== null)
-                dragCtrl.fileList.navigateRequested(path)
+                dragCtrl.fileList.requestNavigate(path)
         }
     }
 

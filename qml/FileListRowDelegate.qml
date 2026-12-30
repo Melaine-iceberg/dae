@@ -10,9 +10,9 @@ import "Localize.js" as Localize
 Item {
     id: row
 
-    property var fileList: null
-    property var listView: null
-    property var cellToolTip: null
+    property FileList fileList: null
+    property ListView listView: null
+    property ToolTip cellToolTip: null
 
     required property int index
     required property string fileName
@@ -940,7 +940,7 @@ Item {
                 if (!row.selected)
                     row.fileList.handleClick(row.index, false, false)
                 const point = row.mapToItem(null, mouse.x, mouse.y)
-                row.fileList.contextRequested(row.filePath, row.isDir, point.x, point.y)
+                row.fileList.requestContext(row.filePath, row.isDir, point.x, point.y)
                 return
             }
             const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0

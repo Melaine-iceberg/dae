@@ -7,25 +7,25 @@ import "Localize.js" as Localize
 QtObject {
     id: actionRouter
 
-    property var shell: null
-    property var commandManager: null
-    property var dialogs: null
-    property var fileList: null
-    property var menu: null
-    property var menuBuilder: null
-    property var newMenu: null
-    property var openWithApps: null
+    property ShellWindow shell: null
+    property ShellCommandManager commandManager: null
+    property ShellDialogs dialogs: null
+    property FileList fileList: null
+    property Menu menu: null
+    property ShellContextMenus menuBuilder: null
+    property Menu newMenu: null
+    property OpenWithModel openWithApps: null
     property var overviewView: null
-    property var pathBar: null
+    property ShellToolbar pathBar: null
     property var settingsView: null
-    property var shellCommands: null
+    property ShellCommandModel shellCommands: null
     property var terminalLoader: null
-    property var toast: null
-    property var trashModel: null
+    property Toast toast: null
+    property TrashModel trashModel: null
     property var trashRestoreFolderDialog: null
     property var trashView: null
 
-    function trashTargetIds() {
+    function trashTargetIds(): list<string> {
         const ids = actionRouter.trashView.selectedIdList()
         if (ids.length > 0)
             return ids
@@ -130,7 +130,7 @@ QtObject {
         actionRouter.shell.modalClosed()
     }
 
-    function startCompress(format, encrypted) {
+    function startCompress(format: string, encrypted: bool): void {
         const paths = actionRouter.shell.currentSelection()
         const destination = actionRouter.shell.contextDirectory()
         if (paths.length === 0 || destination === "")
@@ -147,7 +147,7 @@ QtObject {
         Workspace.compressEntries(paths, destination, format, "")
     }
 
-    function startExtract(path) {
+    function startExtract(path: string): void {
         if (!actionRouter.shell.isArchivePath(path))
             return
         actionRouter.shell.archiveMode = "extract"
@@ -158,7 +158,7 @@ QtObject {
 
     /// "Extract to…": the same folder picker the move dialog uses, with the
     /// confirm wired to `extractArchive` instead of the transfer queue.
-    function startExtractTo(path) {
+    function startExtractTo(path: string): void {
         if (!actionRouter.shell.isArchivePath(path))
             return
         actionRouter.shell.archiveMode = "extract"
@@ -167,7 +167,7 @@ QtObject {
         actionRouter.dialogs.openMoveToExtract(actionRouter.shell.contextDirectory(), path)
     }
 
-    function requestArchivePassword(target, message) {
+    function requestArchivePassword(target: string, message: string): void {
         actionRouter.shell.archiveMode = "extract"
         actionRouter.shell.archiveTarget = target
         actionRouter.shell.archiveDestination = ""
@@ -179,7 +179,7 @@ QtObject {
         actionRouter.dialogs.openPassword("extract", actionRouter.shell.displayNameOfPath(target), "")
     }
 
-    function requestArchiveBrowsePassword(target, message, tab) {
+    function requestArchiveBrowsePassword(target: string, message: string, tab: Tab): void {
         actionRouter.shell.archiveMode = "browse"
         actionRouter.shell.archiveTarget = target
         actionRouter.shell.archiveDestination = ""
@@ -191,7 +191,7 @@ QtObject {
         actionRouter.dialogs.openPassword("browse", actionRouter.shell.displayNameOfPath(target), message)
     }
 
-    function acceptArchivePassword(password) {
+    function acceptArchivePassword(password: string): void {
         if (actionRouter.shell.archiveMode === "compress")
             Workspace.compressEntries(actionRouter.shell.archivePaths, actionRouter.shell.archiveDestination,
                                       actionRouter.shell.archiveFormat, password)
@@ -205,7 +205,7 @@ QtObject {
         }
     }
 
-    function resetArchiveState() {
+    function resetArchiveState(): void {
         actionRouter.shell.archiveMode = ""
         actionRouter.shell.archiveTarget = ""
         actionRouter.shell.archiveDestination = ""
@@ -216,7 +216,7 @@ QtObject {
 
     function recentFileChips(): var {
         const merged = []
-        function pushExt(raw) {
+        function pushExt(raw: string): void {
             const clean = String(raw || "").trim().replace(/^\.+/, "").toLowerCase()
             if (clean === "")
                 return
@@ -238,7 +238,7 @@ QtObject {
         return merged
     }
 
-    function promptCreate(folder) {
+    function promptCreate(folder: bool): void {
         if (actionRouter.shell.modalOpen)
             return
         actionRouter.shell.promptMode = folder ? "folder" : "file"
@@ -256,7 +256,7 @@ QtObject {
             qsTranslate("ShellWindow", "确定"))
     }
 
-    function promptCreateIn(path, folder) {
+    function promptCreateIn(path: string, folder: bool): void {
         if (actionRouter.shell.modalOpen || path === "")
             return
         actionRouter.shell.promptMode = folder ? "folder" : "file"
@@ -323,7 +323,7 @@ QtObject {
     /// "从模板新建": the suggested name is the template's own name, which is
     /// what makes a file called `Meeting notes.txt` a useful template. The
     /// directory is the one the menu was opened in, exactly like "新建文件".
-    function promptFromTemplate(templatePath) {
+    function promptFromTemplate(templatePath: string): void {
         if (actionRouter.shell.modalOpen || templatePath === "")
             return
         if (actionRouter.shell.rowMenuRemote()) {
@@ -340,7 +340,7 @@ QtObject {
         actionRouter.dialogs.openNamePrompt(qsTranslate("ShellWindow", "从模板新建"), name, qsTranslate("ShellWindow", "模板：%1").arg(name))
     }
 
-    function promptRename(path, name) {
+    function promptRename(path: string, name: string): void {
         if (actionRouter.shell.modalOpen)
             return
         actionRouter.shell.promptMode = "rename"
@@ -351,7 +351,7 @@ QtObject {
     /// §10.1's 按类型选择: one menu built from the families the listing
     /// actually contains, so a folder with no images in it does not offer
     /// "图片". A selection of zero is reported rather than silent.
-    function promptSelectPattern() {
+    function promptSelectPattern(): void {
         if (actionRouter.shell.modalOpen)
             return
         actionRouter.shell.promptMode = "selectPattern"
@@ -364,7 +364,7 @@ QtObject {
             qsTranslate("ShellWindow", "选中"))
     }
 
-    function openSelectFamilyMenu() {
+    function openSelectFamilyMenu(): void {
         const list = actionRouter.shell.actionList
         if (list === null)
             return
@@ -391,7 +391,7 @@ QtObject {
     /// request came from; a surface without rows (grid, column, overview) or a
     /// network listing still needs a field somewhere, so that path keeps the
     /// modal prompt as its fallback and nothing else changes.
-    function renameInList(list, path) {
+    function renameInList(list: var, path: string): void {
         if (path === "")
             return
         if (list !== null && list !== undefined)
@@ -400,7 +400,7 @@ QtObject {
 
     /// §10.3: a drop on a breadcrumb segment or a tab. Both name a directory,
     /// so they share the rule: same volume moves, anything else copies.
-    function dropFilesOnPath(paths, destination) {
+    function dropFilesOnPath(paths: var, destination: string): void {
         if (!paths || paths.length === 0 || destination === "")
             return
         Workspace.transferEntries(paths, destination,
@@ -410,7 +410,7 @@ QtObject {
     /// §10.3: a drop on a tab moves the files into the folder that tab shows.
     /// A surface tab (overview or recycle bin) has no directory to take them,
     /// so it refuses instead of guessing one.
-    function dropFilesOnTab(index, paths) {
+    function dropFilesOnTab(index: int, paths: var): void {
         if (index < 0 || index >= actionRouter.shell.tabs.length)
             return
         const tab = actionRouter.shell.tabs[index]
@@ -422,7 +422,7 @@ QtObject {
     /// One entry point for the palette. It closes first, then the surface
     /// switch runs against a clean modal state (the palette itself is part of
     /// `modalOpen`).
-    function handlePaletteActivation(kind, value) {
+    function handlePaletteActivation(kind: string, value: string): void {
         if (kind === "command") {
             actionRouter.shell.runPaletteCommand(value)
             return
@@ -454,14 +454,14 @@ QtObject {
 
     /// Delegated to `ShellCommandManager` so shortcuts, palette, toolbar
     /// overflow, and menus share one execution path.
-    function runPaletteCommand(id) {
+    function runPaletteCommand(id: string): void {
         if (actionRouter.commandManager !== null)
             actionRouter.commandManager.execute(id)
     }
 
     /// A folded row runs the live delegate rather than a second copy of the
     /// action, so the bar and the menu cannot drift apart.
-    function runToolbarExtra(id) {
+    function runToolbarExtra(id: string): void {
         for (let index = 0; index < actionRouter.pathBar.extraToolbarRepeater.count; index += 1) {
             const loader = actionRouter.pathBar.extraToolbarRepeater.itemAt(index)
             if (loader === null || loader.modelData !== id)
@@ -474,7 +474,7 @@ QtObject {
         }
     }
 
-    function runMoreAction(id) {
+    function runMoreAction(id: string): void {
         if (id.indexOf("extra:") === 0) {
             actionRouter.shell.runToolbarExtra(id.substring(6))
         } else if (id.indexOf("folderOrder:") === 0) {
@@ -495,7 +495,7 @@ QtObject {
         }
     }
 
-    function acceptName(text) {
+    function acceptName(text: string): void {
         const mode = actionRouter.shell.promptMode
         const path = actionRouter.shell.promptPath
         const template = actionRouter.shell.promptTemplate
@@ -544,15 +544,15 @@ QtObject {
         }
     }
 
-    function showRowMenu(path, isDir, x, y) {
+    function showRowMenu(path: string, isDir: bool, x: real, y: real): void {
         actionRouter.shell.openRowMenu(null, null, path, isDir, x, y)
     }
 
-    function showSplitRowMenu(path, isDir, x, y) {
+    function showSplitRowMenu(path: string, isDir: bool, x: real, y: real): void {
         actionRouter.shell.openRowMenu(actionRouter.shell.splitTab, actionRouter.shell.splitList, path, isDir, x, y)
     }
 
-    function openRowMenu(paneTab, paneList, path, isDir, x, y) {
+    function openRowMenu(paneTab: Tab, paneList: FileList, path: string, isDir: bool, x: real, y: real): void {
         actionRouter.shell.contextTab = paneTab
         actionRouter.shell.contextList = paneList
         actionRouter.shell.contextPath = path
@@ -570,7 +570,7 @@ QtObject {
         actionRouter.menu.openAt(x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems())
     }
 
-    function openFindDuplicates(directory) {
+    function openFindDuplicates(directory: var): void {
         const targetDir = directory !== undefined && directory !== ""
             ? directory : actionRouter.shell.activeDirectory()
         if (targetDir === "" || actionRouter.shell.remoteLocation || actionRouter.shell.isRemotePath(targetDir)) {
@@ -580,7 +580,7 @@ QtObject {
         actionRouter.dialogs.openDuplicateFinder(targetDir)
     }
 
-    function openSpaceAnalyzer(directory) {
+    function openSpaceAnalyzer(directory: var): void {
         const targetDir = directory !== undefined && directory !== ""
             ? directory : actionRouter.shell.activeDirectory()
         if (targetDir === "" || actionRouter.shell.isRemotePath(targetDir)) {
@@ -590,14 +590,14 @@ QtObject {
         actionRouter.dialogs.openSpaceAnalyzer(targetDir)
     }
 
-    function openWorkspaceManager() {
+    function openWorkspaceManager(): void {
         actionRouter.dialogs.openWorkspaceManager()
     }
 
     /// The one path for the "属性" verb. The built-in sheet is the default;
     /// the native Windows property sheet is opt-in from settings and falls
     /// back to the built-in sheet when the shell has nothing to show.
-    function openProperties(path) {
+    function openProperties(path: var): void {
         if (path === undefined || path === null || path === "")
             return
         if (ExplorerPrefs.nativeProperties && Workspace.showNativeProperties(path))
@@ -620,7 +620,7 @@ QtObject {
         actionRouter.dialogs.openChecksumGenerate(list, dir)
     }
 
-    function openVerifyChecksum(path) {
+    function openVerifyChecksum(path: var): void {
         const sel = path !== undefined && path !== ""
             ? path : (actionRouter.shell.shortcutSelection().length === 1 ? actionRouter.shell.shortcutSelection()[0] : "")
         if (sel === "" || actionRouter.shell.remoteLocation || actionRouter.shell.isRemotePath(sel)
@@ -635,7 +635,7 @@ QtObject {
     /// button; the menu is the window's, the way every other menu here is.
     /// `split` says which pane the chosen ancestor belongs to, because the two
     /// panes keep separate trails.
-    function openBreadcrumbMenu(x, y, names, paths, split) {
+    function openBreadcrumbMenu(x: real, y: real, names: var, paths: var, split: bool): void {
         actionRouter.shell.expandedCrumbPath = ""
         actionRouter.shell.contextKind = "breadcrumb"
         const items = []
@@ -649,7 +649,7 @@ QtObject {
 
     /// A segment's `>` lists the subdirectories inside it and flips to `⌄`
     /// while open.
-    function openCrumbChildrenMenu(x, y, path, split) {
+    function openCrumbChildrenMenu(x: real, y: real, path: string, split: bool): void {
         actionRouter.shell.expandedCrumbPath = ""
         if (!path || path === "")
             return
@@ -684,7 +684,7 @@ QtObject {
     /// copy its path or name, open a terminal there, or turn the bar into the
     /// path editor. `split` says which pane's trail was clicked; only the
     /// primary bar has an editor to open.
-    function openBreadcrumbBarMenu(x, y, split) {
+    function openBreadcrumbBarMenu(x: real, y: real, split: bool): void {
         const tab = split ? actionRouter.shell.splitTab : actionRouter.shell.activeTab
         if (tab === null)
             return
@@ -702,7 +702,7 @@ QtObject {
         actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.breadcrumbBarMenuItems(remote, split), [], true)
     }
 
-    function requestTrashRestoreTo(ids) {
+    function requestTrashRestoreTo(ids: var): void {
         if (!ids || ids.length === 0)
             return
         actionRouter.shell.pendingTrashRestoreIds = ids.slice(0)
@@ -722,22 +722,22 @@ QtObject {
         actionRouter.trashRestoreFolderDialog.open()
     }
 
-    function showTrashRowMenu(id, originalParent, x, y) {
+    function showTrashRowMenu(id: string, originalParent: string, x: real, y: real): void {
         actionRouter.shell.contextKind = "trash"
         actionRouter.shell.contextTrashId = id
         actionRouter.shell.contextTrashParent = originalParent
         actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.trashRowMenuItems(originalParent), [], true)
     }
 
-    function showEmptyMenu(x, y) {
+    function showEmptyMenu(x: real, y: real): void {
         actionRouter.shell.openEmptyMenu(null, null, x, y)
     }
 
-    function showSplitEmptyMenu(x, y) {
+    function showSplitEmptyMenu(x: real, y: real): void {
         actionRouter.shell.openEmptyMenu(actionRouter.shell.splitTab, actionRouter.shell.splitList, x, y)
     }
 
-    function openEmptyMenu(paneTab, paneList, x, y) {
+    function openEmptyMenu(paneTab: Tab, paneList: FileList, x: real, y: real): void {
         actionRouter.shell.contextKind = "empty"
         actionRouter.shell.contextTab = paneTab
         actionRouter.shell.contextList = paneList
@@ -763,11 +763,11 @@ QtObject {
         actionRouter.menu.openAt(x, y, actionRouter.shell.emptyMenuItems(actionRouter.shell.contextBackgroundReadOnly))
     }
 
-    function emptyMenuItems(readOnlyPane) {
+    function emptyMenuItems(readOnlyPane: bool): var {
         return actionRouter.menuBuilder.emptyMenuItems(readOnlyPane)
     }
 
-    function showSidebarMenu(kind, path, device, mounted, removable, x, y) {
+    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool, x: real, y: real): void {
         actionRouter.shell.contextBackgroundPath = ""
         if (kind === "volume") {
             actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.sidebarVolumeMenuItems(path, mounted, removable))
@@ -800,7 +800,7 @@ QtObject {
     /// Forgets which entry the menu was opened on. Every action that reaches
     /// the window through the menu ends here, including the ones that only
     /// needed the path for a moment.
-    function clearContext() {
+    function clearContext(): void {
         actionRouter.shell.contextTab = null
         actionRouter.shell.contextList = null
         actionRouter.shell.contextKind = ""
@@ -813,7 +813,7 @@ QtObject {
     /// captured target: the bar describes what is selected right now, and a
     /// click that opened a menu a moment ago must not redirect it. The long
     /// tail stays in the context menu; this runs only what the footer shows.
-    function runActionBarAction(id) {
+    function runActionBarAction(id: string): void {
         const list = actionRouter.shell.actionList
         if (list === null)
             return
@@ -891,7 +891,7 @@ QtObject {
     /// folded away at this width. The menu's target is seeded from the live
     /// selection first, because `runMenuAction` resolves against the captured
     /// context, not against the bar.
-    function openActionBarMenu(kind, x, y) {
+    function openActionBarMenu(kind: string, x: real, y: real): void {
         const list = actionRouter.shell.actionList
         if (list === null)
             return
@@ -942,7 +942,7 @@ QtObject {
         actionRouter.newMenu.openAt(x, y, items)
     }
 
-    function runMenuAction(id) {
+    function runMenuAction(id: string): void {
         if (id.indexOf("context:") === 0) {
             Workspace.invokeContextAction(id.substring("context:".length),
                                           actionRouter.shell.currentSelection())
@@ -1395,7 +1395,7 @@ QtObject {
         actionRouter.shell.clearContext()
     }
 
-    function reloadAfterOperation(kind, focus) {
+    function reloadAfterOperation(kind: string, focus: string): void {
         if (actionRouter.shell.activeTab === null)
             return
         const trashKinds = ["trash", "restore_trash", "purge_trash", "empty_trash"]
@@ -1421,7 +1421,7 @@ QtObject {
         }
     }
 
-    function modalClosed() {
+    function modalClosed(): void {
         Qt.callLater(function () {
             if (actionRouter.shell.modalOpen)
                 return
@@ -1445,7 +1445,7 @@ QtObject {
         })
     }
 
-    function openSystemTerminal(path) {
+    function openSystemTerminal(path: string): void {
         if (actionRouter.shell.remoteLocation) {
             actionRouter.toast.show(qsTranslate("ShellWindow", "终端只能打开本地目录"), false)
             return
@@ -1455,7 +1455,7 @@ QtObject {
             Workspace.openTerminal(target)
     }
 
-    function toggleTerminal() {
+    function toggleTerminal(): void {
         if (!actionRouter.shell.folderActive)
             return
         if (actionRouter.shell.remoteLocation) {
@@ -1473,13 +1473,13 @@ QtObject {
         }
     }
 
-    function focusTerminalPanel() {
+    function focusTerminalPanel(): void {
         const panel = actionRouter.terminalLoader.item as TerminalPanel
         if (panel !== null)
             panel.focusTerminal()
     }
 
-    function jumpTerminalToFolder() {
+    function jumpTerminalToFolder(): void {
         const panel = actionRouter.terminalLoader.item as TerminalPanel
         if (panel !== null)
             panel.jumpToFolder()

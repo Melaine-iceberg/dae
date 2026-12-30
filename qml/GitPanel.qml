@@ -308,12 +308,12 @@ Item {
     Connections {
         target: root.repo
 
-        function onGitRootChanged() { root.syncBranches() }
-        function onGitLocalBranchesChanged() { root.syncBranches() }
-        function onGitRemoteBranchesChanged() { root.syncBranches() }
-        function onGitCurrentBranchChanged() { root.syncBranches() }
+        function onGitRootChanged(): void { root.syncBranches() }
+        function onGitLocalBranchesChanged(): void { root.syncBranches() }
+        function onGitRemoteBranchesChanged(): void { root.syncBranches() }
+        function onGitCurrentBranchChanged(): void { root.syncBranches() }
 
-        function onGitOperationFinished(operation, message) {
+        function onGitOperationFinished(operation: string, message: string): void {
             if (operation !== "create" || !root.createPending)
                 return
             root.createPending = false
@@ -321,7 +321,7 @@ Item {
             branchInput.text = ""
         }
 
-        function onGitOperationFailed(operation, message) {
+        function onGitOperationFailed(operation: string, message: string): void {
             if (operation !== "create")
                 return
             root.createPending = false

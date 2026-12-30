@@ -9,10 +9,10 @@ Item {
     width: 0
     height: 0
 
-    property var shell: null
-    property var commandManager: null
-    property var dialogs: null
-    property var toast: null
+    property ShellWindow shell: null
+    property ShellCommandManager commandManager: null
+    property ShellDialogs dialogs: null
+    property Toast toast: null
     property bool settingsCapturing: false
 
     function seq(id: string): string {

@@ -8,14 +8,14 @@ import dae.m3 1.0
 Rectangle {
     id: thumbnailCard
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
 
     visible: thumbnailCard.inspector !== null && thumbnailCard.inspector.showsThumbnail
     width: parent ? parent.width : 0
     height: thumbnailCard.inspector !== null ? thumbnailCard.inspector.contentWellHeight : 128
     radius: Theme.radiusMd
-    color: thumbnailCard.inspector !== null ? thumbnailCard.inspector.wellColor : Theme.surfaceContainerLowest
+    color: Theme.surfaceContainerLowest
     clip: true
 
     readonly property bool showsImage: thumbnail.status === Image.Ready
@@ -172,7 +172,7 @@ Rectangle {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTranslate("Inspector", "正在渲染完整版面…")
-                color: thumbnailCard.inspector !== null ? thumbnailCard.inspector.textColor : Theme.ink
+                color: Theme.ink
                 font.pixelSize: Theme.typeCaption
                 font.weight: Font.Medium
             }
@@ -220,7 +220,7 @@ Rectangle {
                 id: imgLoadLabel
                 anchors.centerIn: parent
                 text: qsTranslate("Inspector", "正在加载高清图片…")
-                color: thumbnailCard.inspector !== null ? thumbnailCard.inspector.mutedColor : Theme.inkSecondary
+                color: Theme.inkSecondary
                 font.pixelSize: Theme.typeCaption
             }
         }
@@ -230,7 +230,7 @@ Rectangle {
         anchors.centerIn: parent
         visible: !thumbnailCard.showsImage && thumbnail.status === Image.Error
         text: qsTranslate("Inspector", "无法生成缩略图")
-        color: thumbnailCard.inspector !== null ? thumbnailCard.inspector.faintColor : Theme.inkTertiary
+        color: Theme.inkTertiary
         font.pixelSize: Theme.typeCaption
     }
 }

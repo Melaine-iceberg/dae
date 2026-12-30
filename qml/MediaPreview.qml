@@ -131,7 +131,7 @@ Item {
         }
     }
 
-    function durationLabel(milliseconds) {
+    function durationLabel(milliseconds: real): string {
         if (!(milliseconds > 0))
             return "0:00"
         const total = Math.floor(milliseconds / 1000)
@@ -144,7 +144,7 @@ Item {
             : minutes + ":" + pad(seconds)
     }
 
-    function togglePlayback() {
+    function togglePlayback(): void {
         if (unplayable)
             return
         if (playing) {
@@ -157,7 +157,7 @@ Item {
         player.play()
     }
 
-    function seekTo(x, width) {
+    function seekTo(x: real, width: real): void {
         if (!player.seekable || !(player.duration > 0) || width <= 0)
             return
         const ratio = Math.max(0, Math.min(1, x / width))

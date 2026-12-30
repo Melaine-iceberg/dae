@@ -1274,7 +1274,7 @@ FocusScope {
 
         signal edited(int value)
 
-        function reset(value) {
+        function reset(value: int): void {
             numberInput.text = String(value)
         }
 

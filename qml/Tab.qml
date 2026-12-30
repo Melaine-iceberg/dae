@@ -65,7 +65,7 @@ QtObject {
     readonly property bool canGoBack: backStack.length > 0
     readonly property bool canGoForward: forwardStack.length > 0
 
-    function historyEntry() {
+    function historyEntry(): var {
         // One compact string of relative row keys, not an array of full paths:
         // a large selection used to keep a JS string object per row in every
         // back/forward stack entry.
@@ -76,7 +76,7 @@ QtObject {
         }
     }
 
-    function pushHistory(stack, entry) {
+    function pushHistory(stack: var, entry: var): var {
         const next = stack.slice()
         next.push(entry)
         while (next.length > historyLimit)
@@ -87,19 +87,19 @@ QtObject {
     /// The one place that puts a folder on screen. `keepSelection` is how a
     /// history move restores what was selected there rather than arriving with
     /// an empty selection the way a fresh navigation does.
-    function goLockedRoot() {
+    function goLockedRoot(): void {
         if (lockedRoot !== "")
             loadFolder(lockedRoot, false)
     }
 
-    function toggleLock() {
+    function toggleLock(): void {
         if (locked)
             lockedRoot = ""
         else if (folder && listing.path !== "")
             lockedRoot = listing.path
     }
 
-    function loadFolder(path, keepSelection) {
+    function loadFolder(path: string, keepSelection: bool): void {
         surface = "folder"
         cancelSearch()
         listing.load(path)
@@ -107,7 +107,7 @@ QtObject {
             listing.clearSelection()
     }
 
-    function loadHistoryEntry(entry) {
+    function loadHistoryEntry(entry: var): void {
         loadFolder(entry.path, true)
         selectionAnchor = entry.anchor ? entry.anchor : ""
         // The entry was captured in another visit, so the rows in it may have
@@ -117,7 +117,7 @@ QtObject {
         listing.restoreSelectionSnapshot(entry.selection ? entry.selection : "")
     }
 
-    function navigate(path) {
+    function navigate(path: string): void {
         if (!path || path.length === 0)
             return
         // Only a step away from a folder is worth remembering. Arriving here
@@ -130,7 +130,7 @@ QtObject {
         loadFolder(path, false)
     }
 
-    function goBack() {
+    function goBack(): void {
         if (backStack.length === 0)
             return
         const target = backStack[backStack.length - 1]
@@ -139,7 +139,7 @@ QtObject {
         loadHistoryEntry(target)
     }
 
-    function goForward() {
+    function goForward(): void {
         if (forwardStack.length === 0)
             return
         const target = forwardStack[forwardStack.length - 1]
@@ -150,14 +150,14 @@ QtObject {
 
     /// Shows the system recycle bin in this tab. The window owns the model and
     /// refreshes it when the surface becomes active.
-    function openTrash() {
+    function openTrash(): void {
         cancelSearch()
         listing.clearSelection()
         surface = "trash"
     }
 
     /// Shows the landing page. Its data lives in the window's OverviewModel.
-    function openOverview() {
+    function openOverview(): void {
         cancelSearch()
         listing.clearSelection()
         surface = "overview"
@@ -165,18 +165,18 @@ QtObject {
 
     /// Shows the settings page. Like the overview it owns no listing of its
     /// own; the window hosts one `SettingsPanel` for whichever tab shows it.
-    function openSettings() {
+    function openSettings(): void {
         cancelSearch()
         listing.clearSelection()
         surface = "settings"
     }
 
-    function cancelSearch() {
+    function cancelSearch(): void {
         nameSearch.cancel()
         contentSearch.cancel()
     }
 
-    function dispose() {
+    function dispose(): void {
         cancelSearch()
         listing.dispose()
         nameSearch.dispose()

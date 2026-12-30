@@ -6,8 +6,8 @@ import dae 1.0
 MouseArea {
     id: listMarquee
 
-    property var fileList: null
-    property var listView: null
+    property FileList fileList: null
+    property ListView listView: null
 
     Accessible.ignored: true
     anchors.fill: parent

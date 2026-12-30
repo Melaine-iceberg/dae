@@ -12,7 +12,7 @@ import "Shortcut.js" as ShortcutJS
 Item {
     id: root
 
-    property var tab: null
+    property Tab tab: null
     /// Action id -> canonical binding, supplied by the shell from
     /// `settings.toml`. The keys below consult it instead of hardcoding
     /// modifiers; an empty value means the action is deliberately unbound.
@@ -736,8 +736,8 @@ Item {
 
     /// The deferred views. Null until their mode has been shown once, which is
     /// also the only time they exist at all (see the `LazySurface`s below).
-    readonly property var gridView: gridSurface.content
-    readonly property var columnView: columnSurface.content
+    readonly property FileGrid gridView: gridSurface.content as FileGrid
+    readonly property ColumnView columnView: columnSurface.content as ColumnView
 
     property string pendingFocus: ""
     /// The path whose row paints the one-shot paste/create highlight, and the
@@ -875,6 +875,10 @@ Item {
     property double lastClickTime: 0
 
     signal navigateRequested(string path)
+    // Typed forwarding wrappers avoid Qt 6.12.1 AOT validation failures on
+    // cross-file composite signal lookups (`IsComposite::Yes`, `IsSignal::Yes`).
+    function requestNavigate(path: string): void { navigateRequested(path) }
+    function requestContext(path: string, isDir: bool, x: real, y: real): void { contextRequested(path, isDir, x, y) }
     signal upRequested()
     signal renameRequested(string path, string name)
     /// The inline field was confirmed. The shell runs the rename, because the
@@ -1106,22 +1110,29 @@ Item {
     function updateVisibleTags(): void {
         if (root.model === null || root.searchModel !== null || root.tab === null)
             return
-        const view = root.viewMode === "grid" ? root.gridView
-            : (root.viewMode === "list" ? list : null)
-        if (view === null || view.height <= 0 || root.model.loaded <= 0)
+        const isGrid = root.viewMode === "grid"
+        if (isGrid && (root.gridView === null || root.gridView.height <= 0))
             return
-        const top = view.contentY + 2
-        const bottom = view.contentY + view.height - 2
+        if (!isGrid && (root.viewMode !== "list" || list.height <= 0))
+            return
+        if (root.model.loaded <= 0)
+            return
+        const viewHeight = isGrid ? root.gridView.height : list.height
+        const top = (isGrid ? root.gridView.contentY : list.contentY) + 2
+        const bottom = top - 2 + viewHeight - 2
         // `indexAt` is exact but returns -1 over a section header or past the
         // last row. The arithmetic fallback over-approximates by the section
         // heights, which is fine: reading tags for a row just below the fold
         // is cheaper than a second request when it scrolls in.
-        let first = view.indexAt(4, top)
-        if (first < 0)
-            first = view.indexAt(4, top + root.headerHeight + 2)
+        let first = isGrid ? root.gridView.indexAt(4, top) : list.indexAt(4, top)
+        if (first < 0) {
+            first = isGrid
+                ? root.gridView.indexAt(4, top + root.headerHeight + 2)
+                : list.indexAt(4, top + root.headerHeight + 2)
+        }
         if (first < 0)
             first = Math.max(0, Math.floor(top / root.rowHeight) - 2)
-        let last = view.indexAt(4, bottom)
+        let last = isGrid ? root.gridView.indexAt(4, bottom) : list.indexAt(4, bottom)
         if (last < 0)
             last = Math.min(root.model.loaded - 1,
                             Math.floor(bottom / root.rowHeight) + 1)

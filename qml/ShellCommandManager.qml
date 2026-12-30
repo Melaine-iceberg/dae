@@ -8,11 +8,11 @@ import dae 1.0
 QtObject {
     id: manager
 
-    property var shell: null
-    property var actionRouter: null
-    property var dialogs: null
-    property var fileList: null
-    property var toast: null
+    property ShellWindow shell: null
+    property ShellActionRouter actionRouter: null
+    property ShellDialogs dialogs: null
+    property FileList fileList: null
+    property Toast toast: null
 
     function resolveId(id: string): string {
         const canonical = CommandRegistry.resolveId(id)

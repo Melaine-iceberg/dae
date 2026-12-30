@@ -1152,26 +1152,26 @@ FocusScope {
     Connections {
         target: Workspace
 
-        function onFavoritesChanged() {
+        function onFavoritesChanged(): void {
             if (root.visible)
                 placesModel.refresh()
         }
 
-        function onPlacesChanged() {
+        function onPlacesChanged(): void {
             if (root.visible)
                 placesModel.refresh()
         }
 
-        function onVolumesChanged() {
+        function onVolumesChanged(): void {
             if (root.visible)
                 placesModel.refresh()
         }
 
-        function onOperationFinished(kind, focus) {
+        function onOperationFinished(kind: string, focus: string): void {
             root.handleOperationFinished(String(kind), String(focus))
         }
 
-        function onOperationFailed(kind, message) {
+        function onOperationFailed(kind: string, message: string): void {
             root.handleOperationFailed(String(kind), String(message))
         }
     }

@@ -1044,5 +1044,136 @@ qml-first-list      716.4
 `qml-first-list` 落在 `first-frame` 之后 0.3 ms：布局不是首帧的前置阻塞项；尾部剩余主要
 是首次真实窗口的 show/交换链管线，QML 侧没有可继续压缩的数据或布局开销。
 
+## 24. `module dae.qml` 构建集成与 `TopBar.qml` 校验修复（2026-12-30）
+
+§13 曾尝试把兄弟 `.qml` 组件塞进 Rust 的 `module dae`，结果受限于 `Validator::getTypeFromModule`
+不解析 `prefer`，被迫引入私有挂载根与全树 `import dae 1.0`。本项目原本就把全部 `.qml` 和
+`qmldir` 挂在 `qrc:/qt/qml/dae/qml/` 下，恰好位于 Qt 6 默认 import 根的标准模块路径
+`module dae.qml` 上——将其正式声明为独立 QML 模块即可绕开 §13 的全部约束：
+
+1. **构建期生成 `module dae.qml` 的 `qmldir`**：[`apps/dae/build.rs`](../apps/dae/build.rs)
+   的 `qml_module_qmldir_contents()` 按 `QML_FILES` 生成 `module dae.qml` 清单
+   （`singleton Theme 1.0 Theme.qml` + 全部 129 个其余 `.qml` 类型），并在
+   `compile_resources` 中仅将 `alias="qml/qmldir"` 指向生成文件，其余 `.qml`/`.js` 仍指向
+   工作区路径，保证 `scripts/qml-preview.py` 原位热更新不受影响；磁盘上的 `qml/qmldir` 保持
+   精简（仅声明 `Theme` 单例），`qmllint -i qml/qmldir` 与 `windeployqt --qmldir qml` 无需改动。
+2. **AOT 编译期 staging**：`mod aot` 在 `<OUT_DIR>/qmlcache/module/dae/qml/` 使用真实文件拷贝
+   （不使用符号链接，兼容未开启开发者模式的 Windows）并清理过期文件，生成 `aot_resources.qrc`，
+   向 `qmlcachegen` 传入 `--resource`、`-I <stage_root>`、`-i <staged_qmldir>`，**零 `.qml`
+   import 改动**。
+3. **修复既有的 `TopBar.qml` 运行时 AOT 校验失败**：Qt 6.12.1 下
+   `TapHandler.onTapped(eventPoint)` 会生成 `QEventPoint::position` 查表签名，运行时
+   `validateLookupSignature` 返回失败并在 `QV4_FAIL_ON_INVALID_AOT=1` 下中止整个单元。
+   [`qml/TopBar.qml`](../qml/TopBar.qml) 改为读取 `stripContextTap.point.position`
+   （`QQuickHandlerPoint`）后通过校验。
+
+### 实测结果（Linux x86_64，Qt 6.12.1，release + AOT）
+
+| 指标 | 改造前 | 改造后 | 变化 |
+|---|---:|---:|---:|
+| 全树 AOT 覆盖率（130 `.qml`） | `9,171 / 18,894`（`48.54%`） | **`16,179 / 18,893`（`85.63%`）** | **+37.09 个百分点** |
+| 回退到字节码 | `9,723`（`51.46%`） | **`2,714`（`14.37%`）** | **−7,009（−72.1%）** |
+| `target/release/dae` 体积 | `137,170,296` B（`130.82 MiB`） | `156,960,944` B（`149.69 MiB`） | `+19,790,648` B（`+18.87 MiB`，`+14.43%`） |
+
+验证项：
+
+- `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app`：通过（`1m56s`，
+  零 `qmllint` 警告与 `qmltc`/`qmlcachegen` 错误）。
+- `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：322 passed，0 failed，11 ignored。
+- `DAE_QML_AOT=1 cargo build --release --package dae-app`：通过（`3m53s`）。
+- `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 ./target/release/dae`：
+  完整到达 `first-frame`（`165.78 ms`；`qml-root-completed` `141.98 ms`、`qml-loaded` `148.67 ms`），
+  无 `AOT lookup signatures validation failed`，事件循环正常挂起（`timeout` 退出码 `124`）。
+- debug 与 release 的 `dae_resources.qrc` 均已确认仅 `qml/qmldir` 指向 `OUT_DIR` 生成文件，其余 `.qml`
+  保持工作区路径。
+
+剩余 `2,714` 条回退中，大头为未标注类型的 JS 函数调用/定义（`485 + 240 = 725`）、
+`Repeater` 的 `QVariant modelData`（`434`）、组件间 `property var`（`549`）以及数组写入非序列属性（`140`）。
+
+## 25. 热路径与控制器类型收紧及跨文件信号转发（2026-12-30）
+
+在 §24 的 `module dae.qml` 基础上，继续收紧组件属性与固定参数个数函数类型，并规避 Qt 6.12.1
+的跨文件复合类型信号校验缺陷：
+
+1. **`property var` 收紧为具体 QML / Rust / Qt 类型**：
+   - `FileList` 家族（`FileListRowDelegate`、`FileListInstantFilter`、`FileListDragController`、
+     `FileListMarquee`、`FileList` 的 `tab` / `gridView` / `columnView`；`model` 因联合类型保留 `var`）。
+   - `Inspector` 家族（7 个 `Inspector*Well/Section/Stage.qml` 的 `inspector: Inspector` 及
+     `ShellInspector.listing: DirectoryListModel`），并将 92 处指向 `Theme.*` 的冗余颜色三元表达式
+     简化为直连 `Theme.*`。
+   - 共享组件与壳层控制器（`ScrollBar.target: Flickable`、`ContentResults.model: ContentSearchModel`、
+     `TerminalPanel` 的 `tab`/`session`、`ResizeHandles.window: Window` 并改为传 `real localX, localY`
+     避免事件对象校验风险、`ShellSplitPane.splitTab`、`ShellShortcuts`、`ShellTabController`、
+     `ShellSearchController`、`ShellContextMenus`、`ShellActionRouter`、`ShellCommandManager`、
+     `ShellDialogs`、`ShellWindow` 的 `activeTab`/`splitTab`/`archivePendingTab`/`contextTab`/
+     `contextList`/`splitList`/`splitLocator`/`actionList`/`config`/`pendingTrashRestoreIds`）。
+     保留 `tabs`/`splitTabs`/`closedTabs`/`initialTabs`（依赖 `.slice()`）及带内联扩展方法的
+     `LazySurface` 引用为 `var`。
+2. **`LazySurface` 包装层类型化**：[`qml/LazySurface.qml`](../qml/LazySurface.qml) 的
+   `content`/`instantiate()` 返回 `QtObject`；[`qml/ShellDialogs.qml`](../qml/ShellDialogs.qml) 与
+   [`qml/ShellWindow.qml`](../qml/ShellWindow.qml) 全部按 `as <DialogType>` / `as <ViewType>` 显式转换，
+   并补齐 [`qml/NamePrompt.qml`](../qml/NamePrompt.qml)、[`qml/CloudAccountDialog.qml`](../qml/CloudAccountDialog.qml)
+   的类型签名。
+3. **固定参数个数 JS 函数与信号处理器标注**：覆盖 `Theme.qml`（`_installedFamiliesCache: list<string>`、
+   `readableInk(color, color): color`）、`Tab.qml`、`TerminalPanel.qml`、`MediaPreview.qml`、
+   `QuickPreview.qml`、`ShellInspector.qml`、`Inspector.qml`、`ShellToolbar.qml`、`SearchFilterBar.qml`、
+   `ShellSplitPane.qml`、`ScrollBar.qml`、`ResizeHandles.qml`、`GitPanel.qml`、`PropertiesDialog.qml`、
+   `FilePicker.qml`、`DuplicateFinderDialog.qml`、`LocksmithDialog.qml`、`WorkspaceManagerDialog.qml`、
+   `BulkRenameDialog.qml`、`OpenWithDialog.qml`、`SpaceAnalyzerDialog.qml`、`ImageToolsDialog.qml`、
+   `SplitCombineDialog.qml`、`ChecksumDialog.qml`、`ContentResults.qml`、`SidebarTree.qml`、
+   `SettingsPanel.qml`、`ShellSearchController.qml`、`ShellTabController.qml`、`ShellContextMenus.qml`、
+   `ShellActionRouter.qml` 与 `ShellWindow.qml`（保留 `QuickPreview.show`、`showPaths`、`openSettingsTab`、
+   `openGenerateChecksums`、`cycleFocus`、`Toast.show` 等可变参数函数不变）。
+   同时在 `FileList.updateVisibleTags` 消除 `FileGrid`/`ListView` 联合变量以保持 `qmllint` 零警告。
+4. **规避 Qt 6.12.1 跨文件复合信号 AOT 校验失败**：`QV4_FAIL_ON_INVALID_AOT=1` 实测发现
+   `IsComposite::Yes` + `IsSignal::Yes`（跨文件直接调用其他 QML 文件的 `signal`）在运行时
+   `validateLookupSignature` 中失败（`FileListDragController.qml` 的 `FileList::navigateRequested`），
+   而同文件复合类型普通 `function`（`IsSignal::No`）全部通过。排查全树生成 `.cpp` 共 9 处
+   （仅 `FileList` 与 `Inspector`），在 [`qml/FileList.qml`](../qml/FileList.qml) 与
+   [`qml/Inspector.qml`](../qml/Inspector.qml) 增加一行强类型转发函数（`requestNavigate`、
+   `requestContext`、`requestOpen`、`requestProperties`、`emitEscapePressed`、`emitSpacePressed`）后，
+   生成 `.cpp` 中 `IsSignal::Yes` 归零（`0`）。
+
+### 实测结果（Linux x86_64，Qt 6.12.1，release + AOT）
+
+| 阶段 | AOT 覆盖率（130 `.qml`） | 回退到字节码 | `target/release/dae` | 生成 `qmlcache` `.cpp` |
+|---|---:|---:|---:|---:|
+| 基线（§24 前） | `9,171 / 18,894`（`48.54%`） | `9,723`（`51.46%`） | `137,170,296` B（`130.82 MiB`） | `47.22 MiB` |
+| 第一步（`module dae.qml`） | `16,179 / 18,893`（`85.63%`） | `2,714`（`14.37%`） | `156,960,944` B（`149.69 MiB`） | `65.39 MiB` |
+| **第二步（类型收紧 + 信号转发）** | **`16,936 / 18,900`（`89.61%`）** | **`1,964`（`10.39%`）** | **`159,484,080` B（`152.10 MiB`）** | **`68.71 MiB`** |
+
+相对第一步：覆盖率 **+3.98 个百分点**（回退 `−750`，**−27.6%**），体积 **`+2,523,136` B（`+2.41 MiB`，`+1.61%`）**。
+相对基线：覆盖率 **+41.07 个百分点**（回退 `−7,759`，**−79.8%**），体积 **`+22,313,784` B（`+21.28 MiB`，`+16.27%`）**。
+
+重点文件覆盖率：`ScrollBar.qml` `100.0%`（36/36）、`ResizeHandles.qml` `99.0%`（100/101）、
+`InspectorTextWell.qml` `98.5%`（264/268）、`InspectorImageWell.qml` `97.8%`（91/93）、
+`FileListRowDelegate.qml` `95.3%`（343/360）、`InspectorNativeStage.qml` `95.2%`（79/83）、
+`InspectorOfficeWell.qml` `95.1%`（77/81）、`ShellDialogs.qml` `94.7%`（323/341）、
+`ShellShortcuts.qml` `92.9%`（143/154）、`FileGrid.qml` `92.7%`（304/328）、
+`Sidebar.qml` `92.7%`（568/613）、`TerminalPanel.qml` `92.5%`（322/348）、
+`TopBar.qml` `89.9%`（366/407）、`InspectorContainerWell.qml` `89.8%`（132/147）、
+`InspectorStructuredWell.qml` `89.5%`（204/228）、`ColumnView.qml` `89.0%`（258/290）、
+`Inspector.qml` `88.9%`（353/397）、`InspectorDetailsSection.qml` `87.0%`（141/162）、
+`ShellWindow.qml` `86.2%`（951/1103）、`Theme.qml` `76.9%`（103/134）、
+`FileList.qml` `76.2%`（378/496）。
+
+验证项：
+
+- `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app`：通过（`2m11s`，
+  零 `qmllint` 警告与 `qmltc`/`qmlcachegen`/C++ 错误）。
+- `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：322 passed，0 failed，11 ignored。
+- `DAE_QML_AOT=1 cargo build --release --package dae-app`：通过（`4m01s`，零编译警告）。
+- `grep -rn 'IsSignal::Yes' <release_out>/qmlcache/*.cpp`：`0` 命中。
+- `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 QT_LOGGING_RULES="qt.qml.typeresolution.cycle=true" ./target/release/dae`：
+  完整到达 `first-frame`（`169.86 ms`；`qml-root-completed` `145.99 ms`、`qml-loaded` `152.15 ms`、
+  `qml-first-model` `153.27 ms`、`qml-first-list` `161.53 ms`），无 `AOT lookup signatures validation failed`
+  与 `typeresolution.cycle` 告警，事件循环正常挂起（`timeout` 退出码 `124`）。
+
+剩余 `1,964` 条回退主要集中在长尾：未标注 JS 函数调用（`219`）、数组写入非序列属性（`159`）、
+`.js` 脚本导入（`76`）、函数属性回调（`67`）、闭包（`38`）、`shadowable base type`（含 `Tab::listing`
+`35`）、正则（`35`）、`try/catch/unwind`（`33`）及 `Repeater` 的 `QVariant modelData`。
+
+
+
 
 

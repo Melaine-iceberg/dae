@@ -72,7 +72,7 @@ Dialog {
             input.select(0, nextDot)
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 

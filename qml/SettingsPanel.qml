@@ -501,7 +501,7 @@ FocusScope {
         })
     }
 
-    function openShellMenu(anchor): void {
+    function openShellMenu(anchor: Item): void {
         const point = anchor.mapToItem(null, 0, anchor.height)
         shellMenu.openAt(point.x, point.y, root.shellMenuItems())
     }

@@ -323,7 +323,7 @@ Item {
                 root.loadingEditContent = false
             }
         }
-        function onEditSaved(ok, message): void {
+        function onEditSaved(ok: bool, message: string): void {
             if (ok) {
                 root.editingText = false
                 root.editDirty = false
@@ -432,6 +432,12 @@ Item {
     signal propertiesRequested(string path)
     signal escapePressed()
     signal spacePressed()
+    // Typed forwarding wrappers avoid Qt 6.12.1 AOT validation failures on
+    // cross-file composite signal lookups (`IsComposite::Yes`, `IsSignal::Yes`).
+    function requestOpen(path: string, isDir: bool): void { openRequested(path, isDir) }
+    function requestProperties(path: string): void { propertiesRequested(path) }
+    function emitEscapePressed(): void { escapePressed() }
+    function emitSpacePressed(): void { spacePressed() }
 
     onDarkChanged: previewCtrl.setDark(root.dark)
     onDirectoryPathChanged: {
@@ -510,7 +516,7 @@ Item {
         scroller.forceActiveFocus()
     }
 
-    function samePathList(left, right): bool {
+    function samePathList(left: var, right: var): bool {
         if (left.length !== right.length)
             return false
         for (let index = 0; index < left.length; index += 1) {
@@ -1418,11 +1424,11 @@ Item {
     Connections {
         target: previewCtrl
 
-        function onPathChanged() {
+        function onPathChanged(): void {
             scroller.contentY = 0
         }
 
-        function onMarkdownRevisionChanged() {
+        function onMarkdownRevisionChanged(): void {
             mdModel.loadRevision(previewCtrl.markdownRevision)
             textWell.markdownList.positionViewAtBeginning()
         }

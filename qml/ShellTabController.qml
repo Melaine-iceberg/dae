@@ -7,17 +7,17 @@ import "Shell.js" as ShellState
 QtObject {
     id: tabController
 
-    property var shell: null
-    property var fileList: null
-    property var inspector: null
-    property var menu: null
-    property var overviewModelInstance: null
+    property ShellWindow shell: null
+    property FileList fileList: null
+    property ShellInspector inspector: null
+    property Menu menu: null
+    property OverviewModel overviewModelInstance: null
     property var overviewView: null
     property var settingsView: null
-    property var tabComponent: null
-    property var toast: null
-    property var topBar: null
-    property var trashModel: null
+    property Component tabComponent: null
+    property Toast toast: null
+    property TopBar topBar: null
+    property TrashModel trashModel: null
     property var trashView: null
 
     // Loaded by URL rather than declared as a `TearOffWindow {}` component:
@@ -25,7 +25,7 @@ QtObject {
     // the QML engine refuses at load time. PreferSynchronous keeps the
     // `createObject` below returning a live window, which is what makes the
     // "close the source only after the new window exists" ordering work.
-    function createWindow(properties) {
+    function createWindow(properties: var): var {
         const created = ShellState.createWindowObject(properties)
         if (created !== null)
             return created
@@ -39,7 +39,7 @@ QtObject {
         return component.createObject(null, properties)
     }
 
-    function createTab(path) {
+    function createTab(path: string): Tab {
         const raw = ShellState.createTabObject()
         const tab = (raw !== null ? raw : tabController.tabComponent.createObject(null)) as Tab
         if (tab === null)
@@ -49,7 +49,7 @@ QtObject {
         return tab
     }
 
-    function insertTab(tab) {
+    function insertTab(tab: Tab): void {
         const next = tabController.shell.tabs.slice()
         const at = Math.max(0, Math.min(tabController.shell.activeIndex + 1, next.length))
         next.splice(at, 0, tab)
@@ -59,7 +59,7 @@ QtObject {
         tabController.shell.focusActiveSurface()
     }
 
-    function addTab(path) {
+    function addTab(path: var): void {
         const tab = createTab(path !== undefined ? path : tabController.shell.activePath)
         if (tab !== null)
             tabController.shell.insertTab(tab)
@@ -69,7 +69,7 @@ QtObject {
     /// the start page. A surface tab (overview or recycle bin) still knows its
     /// directory, so the new tab is a folder tab there too; only a window that
     /// has never shown a folder falls back to the home directory.
-    function addTabHere() {
+    function addTabHere(): void {
         const target = ExplorerPrefs.newTabTarget
         if (target === "overview") {
             const tab = createTab("")
@@ -91,7 +91,7 @@ QtObject {
         tabController.shell.addTab(path)
     }
 
-    function addSurfaceTab(kind) {
+    function addSurfaceTab(kind: string): void {
         const tab = createTab("")
         if (tab === null)
             return
@@ -477,7 +477,7 @@ QtObject {
     /// A tab's chip label: the directory name, with its parent in front when
     /// the pane shows the same name twice (§7.3.1). The second pane's strip
     /// uses it, because it cannot reach the primary strip's helper.
-    function tabLabelOf(tab) {
+    function tabLabelOf(tab: Tab): string {
         if (tab === null || tab === undefined)
             return ""
         const text = String(tab.title || "")
@@ -515,7 +515,7 @@ QtObject {
     /// Receives a tab from another window's drag. `localX` is in this window's
     /// logical coordinates; `slot` is the insertion point the strip previewed,
     /// or -1 when the drop landed off the strip.
-    function adoptTab(tab, localX, slot) {
+    function adoptTab(tab: Tab, localX: real, slot: var): void {
         if (!tab)
             return
         tabController.topBar.clearDrop()
@@ -534,7 +534,7 @@ QtObject {
     /// Creates the gate-4 window and moves this tab into it. The source window
     /// closes only after the new one exists, so quitting on the last window
     /// closed cannot race the tear-off.
-    function detachTab(index, globalX, globalY) {
+    function detachTab(index: int, globalX: real, globalY: real): void {
         if (tabController.shell.tabs.length <= 1 || index < 0 || index >= tabController.shell.tabs.length)
             return
         const tab = tabController.shell.tabs[index]
@@ -569,7 +569,7 @@ QtObject {
             tabController.shell.close()
     }
 
-    function dropTabOnWindow(index, token, targetLocalX, slot) {
+    function dropTabOnWindow(index: int, token: string, targetLocalX: real, slot: var): void {
         if (index < 0 || index >= tabController.shell.tabs.length)
             return
         const target = ShellState.windowFor(token)
@@ -599,7 +599,7 @@ QtObject {
                         typeof slot === "number" ? slot : -1)
     }
 
-    function newWindowAt(path) {
+    function newWindowAt(path: string): var {
         return tabController.shell.createWindow({
             "token": Shell.newToken(),
             "firstWindow": false,
@@ -746,7 +746,7 @@ QtObject {
 
     /// The second pane's `+`: a new tab at the same directory, like the
     /// primary strip's plus.
-    function splitAddTab() {
+    function splitAddTab(): void {
         if (!tabController.shell.splitActive)
             return
         const tab = tabController.shell.createTab(tabController.shell.splitTab !== null
@@ -764,7 +764,7 @@ QtObject {
         })
     }
 
-    function splitSelectTab(index) {
+    function splitSelectTab(index: int): void {
         if (index < 0 || index >= tabController.shell.splitTabs.length)
             return
         tabController.shell.splitActiveIndex = index
@@ -776,7 +776,7 @@ QtObject {
         })
     }
 
-    function splitCloseTab(index) {
+    function splitCloseTab(index: int): void {
         if (index < 0 || index >= tabController.shell.splitTabs.length)
             return
         const closing = tabController.shell.splitTabs[index]
@@ -804,7 +804,7 @@ QtObject {
 
     /// One way out of split view for the header, the menu and the keyboard.
     /// It leaves focus on the primary listing instead of a disposed pane.
-    function closeSplitView() {
+    function closeSplitView(): void {
         if (!tabController.shell.splitActive)
             return
         tabController.shell.splitFocused = false
@@ -812,7 +812,7 @@ QtObject {
         Qt.callLater(tabController.fileList.takeFocus)
     }
 
-    function applySplitPreference() {
+    function applySplitPreference(): void {
         if (ExplorerPrefs.splitEnabled) {
             tabController.shell.ensureSplitTab()
             return
@@ -827,7 +827,7 @@ QtObject {
         tabController.shell.splitFocused = false
     }
 
-    function navigatePane(tab, path) {
+    function navigatePane(tab: Tab, path: string): void {
         if (tab === null)
             tabController.shell.navigate(path)
         else
@@ -838,7 +838,7 @@ QtObject {
     /// directory and F6 moves it. The in-app clipboard is the transfer
     /// mechanism the rest of the shell already uses, so a remote destination
     /// behaves exactly like Paste.
-    function transferToOtherPane(mode) {
+    function transferToOtherPane(mode: string): void {
         if (!tabController.shell.splitActive || tabController.shell.splitTab === null)
             return
         const source = tabController.shell.splitFocused && tabController.shell.splitList !== null ? tabController.shell.splitList : tabController.fileList
@@ -856,7 +856,7 @@ QtObject {
             : qsTranslate("ShellWindow", "正在复制到 %1").arg(destination))
     }
 
-    function openTrash() {
+    function openTrash(): void {
         if (tabController.shell.activeTab === null || tabController.shell.modalOpen)
             return
         tabController.shell.pathEditing = false
@@ -869,7 +869,7 @@ QtObject {
 
     /// Opens the landing page. The model's cheap sections rebuild synchronously
     /// so the page is usable in the same event; the project scan fills in later.
-    function openOverview() {
+    function openOverview(): void {
         if (tabController.shell.activeTab === null || tabController.shell.modalOpen)
             return
         tabController.shell.pathEditing = false

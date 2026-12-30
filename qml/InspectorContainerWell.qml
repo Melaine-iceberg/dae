@@ -7,7 +7,7 @@ import "Localize.js" as Localize
 Column {
     id: containerWrap
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
     property PropertiesController detailsController: null
 
@@ -21,7 +21,7 @@ Column {
         width: parent.width
         height: containerWrap.inspector !== null ? containerWrap.inspector.wellHeight : 128
         radius: Theme.radiusMd
-        color: containerWrap.inspector !== null ? containerWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Column {
@@ -43,7 +43,7 @@ Column {
                     : (containerWrap.controller !== null && containerWrap.controller.childCount === 0
                         ? qsTranslate("Inspector", "空文件夹")
                         : qsTranslate("Inspector", "%n 项", "", containerWrap.controller !== null ? containerWrap.controller.childCount : 0))
-                color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+                color: Theme.inkTertiary
                 font.pixelSize: Theme.typeCaption
                 font.features: { "tnum": 1 }
             }
@@ -56,7 +56,7 @@ Column {
         width: parent.width
         height: containerWrap.inspector !== null ? containerWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: containerWrap.inspector !== null ? containerWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Item {
@@ -71,7 +71,7 @@ Column {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: Theme.ruleWidth(Screen.devicePixelRatio)
-                color: containerWrap.inspector !== null ? containerWrap.inspector.hairline : Theme.hairline
+                color: Theme.hairline
             }
 
             Row {
@@ -94,7 +94,7 @@ Column {
                         id: formatLabel
                         anchors.centerIn: parent
                         text: containerWrap.controller !== null ? containerWrap.controller.archiveFormat : ""
-                        color: containerWrap.inspector !== null ? containerWrap.inspector.mutedColor : Theme.inkSecondary
+                        color: Theme.inkSecondary
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.typeMicro
                         font.weight: Font.Medium
@@ -106,7 +106,7 @@ Column {
                     width: Math.max(0, parent.width - (containerWrap.controller !== null && containerWrap.controller.archiveFormat !== "" ? formatLabel.implicitWidth + 16 : 0))
                     anchors.verticalCenter: parent.verticalCenter
                     text: containerWrap.inspector !== null ? containerWrap.inspector.archiveSummaryText() : ""
-                    color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+                    color: Theme.inkTertiary
                     font.pixelSize: Theme.typeCaption
                     font.features: { "tnum": 1 }
                     elide: Text.ElideRight
@@ -136,7 +136,7 @@ Column {
                     anchors.margins: -4
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: if (containerWrap.inspector !== null && containerWrap.controller !== null) containerWrap.inspector.openRequested("archive:" + containerWrap.controller.path + "!", true)
+                    onClicked: if (containerWrap.inspector !== null && containerWrap.controller !== null) containerWrap.inspector.requestOpen("archive:" + containerWrap.controller.path + "!", true)
                 }
             }
         }
@@ -166,7 +166,7 @@ Column {
                     : (containerWrap.controller !== null && containerWrap.controller.archiveError !== ""
                         ? Localize.message(containerWrap.controller.archiveError)
                         : qsTranslate("Inspector", "空压缩包"))
-                color: containerWrap.inspector !== null ? containerWrap.inspector.mutedColor : Theme.inkSecondary
+                color: Theme.inkSecondary
                 font.pixelSize: Theme.typeCaption
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
@@ -177,7 +177,7 @@ Column {
                 visible: containerWrap.controller !== null && containerWrap.controller.archiveEncrypted
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTranslate("Inspector", "解压时输入密码后即可查看内容")
-                color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+                color: Theme.inkTertiary
                 font.pixelSize: Theme.typeMicro
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
@@ -233,7 +233,7 @@ Column {
                                                                    archiveRow.modelData.category)
                         : "file"
                     tint: archiveRow.modelData.isDir ? Theme.folderOutline
-                        : (containerWrap.inspector !== null ? containerWrap.inspector.mutedColor : Theme.inkSecondary)
+                        : Theme.inkSecondary
                 }
 
                 Text {
@@ -242,7 +242,7 @@ Column {
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
                     text: archiveRow.modelData.sizeText || ""
-                    color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+                    color: Theme.inkTertiary
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }
                     textFormat: Text.PlainText
@@ -258,8 +258,8 @@ Column {
                         ? archiveRow.modelData.name + "/"
                         : archiveRow.modelData.name
                     color: archiveRow.modelData.isDir
-                        ? (containerWrap.inspector !== null ? containerWrap.inspector.textColor : Theme.ink)
-                        : (containerWrap.inspector !== null ? containerWrap.inspector.mutedColor : Theme.inkSecondary)
+                        ? Theme.ink
+                        : Theme.inkSecondary
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeCaption
                     elide: Text.ElideRight
@@ -279,11 +279,11 @@ Column {
                             return
                         const inner = String(archiveRow.modelData.innerPath || "")
                         if (archiveRow.modelData.isDir) {
-                            containerWrap.inspector.openRequested("archive:" + containerWrap.controller.path + "!/" + inner, true)
+                            containerWrap.inspector.requestOpen("archive:" + containerWrap.controller.path + "!/" + inner, true)
                         } else {
                             const slash = inner.lastIndexOf("/")
                             const parentInner = slash >= 0 ? "/" + inner.slice(0, slash) : ""
-                            containerWrap.inspector.openRequested("archive:" + containerWrap.controller.path + "!" + parentInner, true)
+                            containerWrap.inspector.requestOpen("archive:" + containerWrap.controller.path + "!" + parentInner, true)
                         }
                     }
                 }
@@ -304,7 +304,7 @@ Column {
             anchors.margins: 6
             visible: containerWrap.controller !== null && containerWrap.controller.archiveTruncated
             text: qsTranslate("Inspector", "仅显示前 200 项")
-            color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }
@@ -314,7 +314,7 @@ Column {
         width: parent.width
         height: containerWrap.inspector !== null ? containerWrap.inspector.wellHeight : 128
         radius: Theme.radiusMd
-        color: containerWrap.inspector !== null ? containerWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Column {
@@ -336,7 +336,7 @@ Column {
                 horizontalAlignment: Text.AlignHCenter
                 text: containerWrap.controller !== null && Localize.message(containerWrap.controller.kindText) !== ""
                     ? Localize.message(containerWrap.controller.kindText) : qsTranslate("Inspector", "文件")
-                color: containerWrap.inspector !== null ? containerWrap.inspector.faintColor : Theme.inkTertiary
+                color: Theme.inkTertiary
                 font.pixelSize: Theme.typeCaption
                 elide: Text.ElideRight
                 textFormat: Text.PlainText

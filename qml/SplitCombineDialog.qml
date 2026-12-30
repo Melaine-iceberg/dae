@@ -70,7 +70,7 @@ FocusScope {
 
     Connections {
         target: FileToolsBridge
-        function onOperationFinished(kind): void {
+        function onOperationFinished(kind: string): void {
             if (root.visible && (kind === "splitFile" || kind === "combineFiles"))
                 root.close()
         }

@@ -49,7 +49,7 @@ FocusScope {
             }
         }
 
-        function onGenerated(outputPath, count) {
+        function onGenerated(outputPath: string, count: int): void {
             root.lastGeneratedPath = outputPath
             root.statusNote = qsTr("已生成校验文件（共 %1 项）：%2").arg(count).arg(outputPath)
         }

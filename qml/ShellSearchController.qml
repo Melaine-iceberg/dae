@@ -6,14 +6,14 @@ import dae 1.0
 QtObject {
     id: searchController
 
-    property var shell: null
-    property var dialogs: null
-    property var inspector: null
-    property var pathBar: null
-    property var searchFilterBar: null
-    property var searchTimer: null
-    property var tagsMenu: null
-    property var toast: null
+    property ShellWindow shell: null
+    property ShellDialogs dialogs: null
+    property ShellInspector inspector: null
+    property ShellToolbar pathBar: null
+    property SearchFilterBar searchFilterBar: null
+    property Timer searchTimer: null
+    property Menu tagsMenu: null
+    property Toast toast: null
 
     function resetSearchState(): void {
         searchController.searchTimer.stop()
@@ -34,7 +34,7 @@ QtObject {
         searchController.shell.setSearchText("")
     }
 
-    function openSearch() {
+    function openSearch(): void {
         if (!searchController.shell.folderActive)
             return
         // One frame, one mode: entering search takes the locator out of the
@@ -48,7 +48,7 @@ QtObject {
 
     /// Escape, or the icon again: drop the query *and* the field, because
     /// leaving a live query with no field would strand the results on screen.
-    function closeSearch() {
+    function closeSearch(): void {
         if (searchController.shell.searchQuery !== "")
             searchController.shell.acceptSearchText("")
         searchController.shell.searchOpen = false
@@ -57,20 +57,20 @@ QtObject {
 
     /// The search field lives in the locator now, so the shell reaches it
     /// directly instead of through the toolbar model (proposal §7.2).
-    function setSearchText(value) {
+    function setSearchText(value: string): void {
         searchController.pathBar.locator.setSearchText(value)
     }
 
-    function focusSearchField() {
+    function focusSearchField(): void {
         searchController.pathBar.locator.focusSearch()
     }
 
-    function acceptSearchText(value) {
+    function acceptSearchText(value: string): void {
         searchController.shell.searchQuery = value
         searchController.shell.scheduleSearch()
     }
 
-    function scheduleSearch() {
+    function scheduleSearch(): void {
         if (searchController.shell.searchActive)
             searchController.searchTimer.restart()
         else
@@ -80,7 +80,7 @@ QtObject {
     /// The field's trailing chip is the one entry point now (§A3): the field
     /// types and the filter row narrows, so a mode cannot be switched by two
     /// different controls that disagree about which one is lit.
-    function setSearchMode(mode) {
+    function setSearchMode(mode: string): void {
         if (mode === "content" && searchController.shell.remoteLocation) {
             searchController.toast.show(qsTranslate("ShellWindow", "内容搜索只支持本地目录"), false)
             return
@@ -92,7 +92,7 @@ QtObject {
             searchController.searchTimer.restart()
     }
 
-    function setSearchType(id) {
+    function setSearchType(id: string): void {
         if (searchController.shell.searchType === id && searchController.shell.searchFilter === searchController.searchFilterBar.typeGlob(id))
             return
         searchController.shell.searchType = id
@@ -101,7 +101,7 @@ QtObject {
             searchController.searchTimer.restart()
     }
 
-    function searchTypeMenuItems() {
+    function searchTypeMenuItems(): var {
         const options = searchController.searchFilterBar.typeOptions
         const items = []
         for (let index = 0; index < options.length; index += 1)
@@ -112,7 +112,7 @@ QtObject {
         return items
     }
 
-    function searchHistoryItems() {
+    function searchHistoryItems(): var {
         const entries = searchController.shell.searchHistoryEntries
         const items = []
         for (let index = 0; index < entries.length; index += 1)
@@ -124,7 +124,7 @@ QtObject {
         return items
     }
 
-    function runHistoryEntry(id) {
+    function runHistoryEntry(id: string): void {
         const value = id.substring("history:".length)
         if (value === "clear") {
             ExplorerPrefs.clearSearchHistory()
@@ -237,7 +237,7 @@ QtObject {
     /// The palette's "search inside files" fallback: the same field and the
     /// same bar, only the mode and the query arrive already filled in, so the
     /// user lands where the query is running instead of in a second search UI.
-    function startContentSearch(value) {
+    function startContentSearch(value: string): void {
         if (!searchController.shell.folderActive || searchController.shell.remoteLocation || value.length === 0)
             return
         searchController.shell.openSearch()
@@ -246,7 +246,7 @@ QtObject {
         searchController.shell.acceptSearchText(value)
     }
 
-    function runSearch() {
+    function runSearch(): void {
         const tab = searchController.shell.activeTab
         if (tab === null)
             return

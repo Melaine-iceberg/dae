@@ -1100,9 +1100,59 @@ fn bake_shaders(out_dir: &Path, manifest: &Path) -> Vec<(String, String)> {
     entries
 }
 
+fn normalize_qrc_path(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    // Strip Windows UNC prefix `//?/` if canonicalize produced one.
+    normalized
+        .strip_prefix("//?/")
+        .unwrap_or(&normalized)
+        .to_owned()
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
+}
+
+/// Generates a `module dae.qml` `qmldir` listing every `.qml` component in
+/// `QML_FILES`. The checked-in `qml/qmldir` stays minimal (`singleton Theme
+/// 1.0 Theme.qml`) so `qmllint -i qml/qmldir` and `windeployqt --qmldir qml`
+/// keep working unchanged; the generated file is mounted at
+/// `qrc:/qt/qml/dae/qml/qmldir` and staged for `qmlcachegen` so sibling types
+/// and `Theme` compile into C++ AOT units with zero `.qml` import changes.
+fn qml_module_qmldir_contents() -> String {
+    let mut lines = String::from("module dae.qml\nsingleton Theme 1.0 Theme.qml\n");
+    for (_source, alias) in QML_FILES {
+        if !alias.ends_with(".qml") {
+            continue;
+        }
+        let filename = alias.strip_prefix("qml/").unwrap_or(alias);
+        if filename == "Theme.qml" {
+            continue;
+        }
+        if let Some(type_name) = filename.strip_suffix(".qml") {
+            lines.push_str(&format!("{type_name} 1.0 {filename}\n"));
+        }
+    }
+    lines
+}
+
 fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
     let rcc = find_qt_tool("DAE_RCC", "rcc")
         .expect("rcc was not found (set QMAKE or DAE_RCC)");
+
+    let generated_qmldir_dir = out_dir.join("dae_qml_qmldir");
+    std::fs::create_dir_all(&generated_qmldir_dir)
+        .expect("create dae_qml_qmldir output directory");
+    let generated_qmldir = generated_qmldir_dir.join("qmldir");
+    write_if_changed(&generated_qmldir, qml_module_qmldir_contents().as_bytes())
+        .expect("write generated module dae.qml qmldir");
+    let generated_qmldir_qrc = std::fs::canonicalize(&generated_qmldir)
+        .map(|path| normalize_qrc_path(&path))
+        .unwrap_or_else(|_| normalize_qrc_path(&generated_qmldir));
 
     const TRANSLATIONS: &[(&str, &str)] = &[
         ("../../qml/i18n/dae_en.ts", "dae_en.ts"),
@@ -1138,21 +1188,43 @@ fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
 
     let mut qrc = String::from("<RCC>\n");
 
-    fn push_group(qrc: &mut String, manifest: &Path, prefix: &str, entries: &[(&str, &str)]) {
+    fn push_group(
+        qrc: &mut String,
+        manifest: &Path,
+        prefix: &str,
+        entries: &[(&str, &str)],
+        qmldir_override: Option<&str>,
+    ) {
         qrc.push_str(&format!("  <qresource prefix=\"{prefix}\">\n"));
         for (source, alias) in entries {
             println!("cargo:rerun-if-changed={source}");
+            if *alias == "qml/qmldir"
+                && let Some(override_path) = qmldir_override
+            {
+                qrc.push_str(&format!(
+                    "    <file alias=\"{alias}\">{override_path}</file>\n"
+                ));
+                continue;
+            }
             let full = std::fs::canonicalize(manifest.join(source))
                 .unwrap_or_else(|error| panic!("missing resource {source}: {error}"));
-            let normalized = full.to_string_lossy().replace('\\', "/");
-            // Strip Windows UNC prefix `//?/` if canonicalize produced one.
-            let clean = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+            let clean = normalize_qrc_path(&full);
             qrc.push_str(&format!("    <file alias=\"{alias}\">{clean}</file>\n"));
         }
         qrc.push_str("  </qresource>\n");
     }
 
-    push_group(&mut qrc, manifest, QML_PREFIX, QML_FILES);
+    // Keep all `.qml`/`.js` entries pointing at the workspace files so
+    // `scripts/qml-preview.py` (`qmlpreview --resource dae_resources.qrc`)
+    // preserves live in-place hot reloading; only `qml/qmldir` swaps in the
+    // generated `module dae.qml` manifest.
+    push_group(
+        &mut qrc,
+        manifest,
+        QML_PREFIX,
+        QML_FILES,
+        Some(&generated_qmldir_qrc),
+    );
     // The baked shaders are mounted beside the QML that resolves them, so
     // `Qt.resolvedUrl("shaders/shimmer.frag.qsb")` inside `qml/` finds them.
     let shaders = bake_shaders(out_dir, manifest);
@@ -1163,8 +1235,8 @@ fn compile_resources(out_dir: &Path, manifest: &Path) -> PathBuf {
         }
         qrc.push_str("  </qresource>\n");
     }
-    push_group(&mut qrc, manifest, "/i18n", TRANSLATIONS);
-    push_group(&mut qrc, manifest, "/fonts", FONTS);
+    push_group(&mut qrc, manifest, "/i18n", TRANSLATIONS, None);
+    push_group(&mut qrc, manifest, "/fonts", FONTS, None);
     qrc.push_str("</RCC>\n");
 
     let qrc_path = out_dir.join("dae_resources.qrc");
@@ -1321,12 +1393,16 @@ fn main() {
 /// every QML edit costs far more than the debug launch it would speed up.
 /// `DAE_QML_AOT=1` forces it on (and makes a failure fatal), `=0` turns it off.
 mod aot {
+    use std::collections::HashSet;
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::{QML_FILES, QML_PREFIX, run_tool};
+    use super::{
+        QML_FILES, QML_PREFIX, normalize_qrc_path, qml_module_qmldir_contents, run_tool,
+        write_if_changed,
+    };
 
     /// Name the loader registers under. Only has to be unique; it ends up in
     /// the generated `qInitResources_<name>` symbols.
@@ -1386,16 +1462,86 @@ mod aot {
             );
         }
 
-        let mut units = Vec::with_capacity(QML_FILES.len() + 1);
-        let mut resource_paths = Vec::with_capacity(QML_FILES.len());
+        // Stage `module dae.qml` under `<OUT_DIR>/qmlcache/module/dae/qml/` with
+        // real file copies (no symlinks, which fail on Windows without Developer
+        // Mode) and a generated `aot_resources.qrc`. Because `qrc:/qt/qml/dae/qml/`
+        // matches the runtime resource prefix, `Validator::getTypeFromModule`
+        // finds both `qmldir` and each `.qml` directly with no `prefer` entry
+        // and no edits to the `.qml` imports.
+        let stage_root = out_dir.join("module");
+        let stage_mod_dir = stage_root.join("dae").join("qml");
+        if let Err(error) = fs::create_dir_all(&stage_mod_dir) {
+            return degraded(
+                strict,
+                &format!("could not create {}: {error}", stage_mod_dir.display()),
+            );
+        }
+        let staged_qmldir = stage_mod_dir.join("qmldir");
+        if let Err(error) =
+            write_if_changed(&staged_qmldir, qml_module_qmldir_contents().as_bytes())
+        {
+            return degraded(strict, &error);
+        }
+
+        let mut expected_files = HashSet::with_capacity(QML_FILES.len());
+        let mut staged_docs = Vec::with_capacity(QML_FILES.len());
+        let mut aot_qrc_body = String::from("<RCC>\n");
+        aot_qrc_body.push_str(&format!("  <qresource prefix=\"{QML_PREFIX}\">\n"));
+        aot_qrc_body.push_str(&format!(
+            "    <file alias=\"qml/qmldir\">{}</file>\n",
+            normalize_qrc_path(&staged_qmldir)
+        ));
         for (source, alias) in QML_FILES {
-            // `qml/qmldir` is a resource the engine reads, not a document: the
-            // type declaration has no compilation unit, and handing it to
-            // `qmlcachegen` leaves a unit in the list with no file behind it.
+            // `qml/qmldir` is a module manifest, not a document: it has no
+            // compilation unit.
             if !(alias.ends_with(".qml") || alias.ends_with(".js")) {
                 continue;
             }
+            let filename = alias.strip_prefix("qml/").unwrap_or(alias);
+            let staged_file = stage_mod_dir.join(filename);
+            let src_path = manifest.join(source);
+            let bytes = match fs::read(&src_path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return degraded(
+                        strict,
+                        &format!("could not read {}: {error}", src_path.display()),
+                    );
+                }
+            };
+            if let Err(error) = write_if_changed(&staged_file, &bytes) {
+                return degraded(strict, &error);
+            }
+            expected_files.insert(filename.to_owned());
+            aot_qrc_body.push_str(&format!(
+                "    <file alias=\"{alias}\">{}</file>\n",
+                normalize_qrc_path(&staged_file)
+            ));
+            staged_docs.push((*source, *alias, staged_file));
+        }
+        aot_qrc_body.push_str("  </qresource>\n</RCC>\n");
 
+        // Drop stale staged `.qml`/`.js` files left behind after removals or renames.
+        if let Ok(entries) = fs::read_dir(&stage_mod_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if (name.ends_with(".qml") || name.ends_with(".js"))
+                    && !expected_files.contains(name.as_ref())
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+
+        let aot_qrc = out_dir.join("aot_resources.qrc");
+        if let Err(error) = write_if_changed(&aot_qrc, aot_qrc_body.as_bytes()) {
+            return degraded(strict, &error);
+        }
+
+        let mut units = Vec::with_capacity(staged_docs.len() + 1);
+        let mut resource_paths = Vec::with_capacity(staged_docs.len());
+        for (source, alias, staged_source) in staged_docs {
             let resource_path = format!("{QML_PREFIX}/{alias}");
             // `qrc:/` URLs have slashes in them and the alias is unique, so the
             // flattened alias is already a unique file name.
@@ -1405,15 +1551,21 @@ mod aot {
             command
                 .arg("--resource-path")
                 .arg(&resource_path)
+                .arg("--resource")
+                .arg(&aot_qrc)
                 .arg("-I")
                 .arg(modules)
-                .arg("-i")
-                .arg(&qmldir)
+                .arg("-I")
+                .arg(&stage_root)
                 .arg("-I")
                 .arg(&qml_dir)
+                .arg("-i")
+                .arg(&qmldir)
+                .arg("-i")
+                .arg(&staged_qmldir)
                 .arg("-o")
                 .arg(&unit)
-                .arg(source);
+                .arg(&staged_source);
 
             if let Err(error) = run_tool(&mut command) {
                 return degraded(strict, &format!("qmlcachegen failed on {source}: {error}"));

@@ -13,7 +13,7 @@ import QtQuick
 Item {
     id: root
 
-    property var window: null
+    property Window window: null
     /// How close to the edge a press must land. Wide enough for a pointer,
     /// narrow enough not to swallow clicks on content that sits at the frame.
     property int thickness: 6
@@ -38,9 +38,9 @@ Item {
     /// The pointer in screen coordinates. `mouse.x` is relative to the handle,
     /// which sits on the window edge, so the handle's offset inside the window
     /// has to be added before the window origin.
-    function pointerGlobal(edges, mouse) {
-        let x = mouse.x
-        let y = mouse.y
+    function pointerGlobal(edges: int, localX: real, localY: real): point {
+        let x = localX
+        let y = localY
         if (edges & Qt.RightEdge)
             x += root.width - root.thickness
         if (edges & Qt.BottomEdge)
@@ -48,7 +48,7 @@ Item {
         return Qt.point(root.window.x + x, root.window.y + y)
     }
 
-    function begin(edges, mouse) {
+    function begin(edges: int, localX: real, localY: real): bool {
         if (root.window === null)
             return false
 
@@ -63,13 +63,13 @@ Item {
         root.startWindowY = root.window.y
         root.startWindowWidth = root.window.width
         root.startWindowHeight = root.window.height
-        const start = root.pointerGlobal(edges, mouse)
+        const start = root.pointerGlobal(edges, localX, localY)
         root.startGlobalX = start.x
         root.startGlobalY = start.y
         return true
     }
 
-    function move(mouse) {
+    function move(localX: real, localY: real): void {
         if (!root.manualActive || root.window === null)
             return
 
@@ -77,7 +77,7 @@ Item {
         // moves that handle (and the window) under the pointer. The global
         // reading keeps the delta in screen space instead of letting it feed
         // back into itself.
-        const point = root.pointerGlobal(root.manualEdges, mouse)
+        const point = root.pointerGlobal(root.manualEdges, localX, localY)
         const dx = point.x - root.startGlobalX
         const dy = point.y - root.startGlobalY
 
@@ -115,7 +115,7 @@ Item {
         root.window.height = Math.round(height)
     }
 
-    function finish() {
+    function finish(): void {
         root.manualActive = false
     }
 
@@ -126,8 +126,8 @@ Item {
         width: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeHorCursor
-        onPressed: (mouse) => root.begin(Qt.LeftEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.LeftEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -139,8 +139,8 @@ Item {
         width: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeHorCursor
-        onPressed: (mouse) => root.begin(Qt.RightEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.RightEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -152,8 +152,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeVerCursor
-        onPressed: (mouse) => root.begin(Qt.TopEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.TopEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -165,8 +165,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeVerCursor
-        onPressed: (mouse) => root.begin(Qt.BottomEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.BottomEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -180,8 +180,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeFDiagCursor
-        onPressed: (mouse) => root.begin(Qt.LeftEdge | Qt.TopEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.LeftEdge | Qt.TopEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -193,8 +193,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeBDiagCursor
-        onPressed: (mouse) => root.begin(Qt.RightEdge | Qt.TopEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.RightEdge | Qt.TopEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -206,8 +206,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeBDiagCursor
-        onPressed: (mouse) => root.begin(Qt.LeftEdge | Qt.BottomEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.LeftEdge | Qt.BottomEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }
@@ -219,8 +219,8 @@ Item {
         height: root.thickness
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.SizeFDiagCursor
-        onPressed: (mouse) => root.begin(Qt.RightEdge | Qt.BottomEdge, mouse)
-        onPositionChanged: (mouse) => root.move(mouse)
+        onPressed: (mouse) => root.begin(Qt.RightEdge | Qt.BottomEdge, mouse.x, mouse.y)
+        onPositionChanged: (mouse) => root.move(mouse.x, mouse.y)
         onReleased: root.finish()
         onCanceled: root.finish()
     }

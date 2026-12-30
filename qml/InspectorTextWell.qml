@@ -8,7 +8,7 @@ import dae 1.0
 Column {
     id: textWrap
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
     property MarkdownModel markdownModel: null
 
@@ -27,7 +27,7 @@ Column {
         width: parent.width
         height: textWrap.inspector !== null ? textWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: textWrap.inspector !== null ? textWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Rectangle {
@@ -43,7 +43,7 @@ Column {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: textWrap.controller !== null ? textWrap.controller.extensionPreviewProvider : ""
-                color: textWrap.inspector !== null ? textWrap.inspector.mutedColor : Theme.inkSecondary
+                color: Theme.inkSecondary
                 font.pixelSize: Theme.typeMicro
                 font.weight: Font.Medium
                 elide: Text.ElideRight
@@ -55,7 +55,7 @@ Column {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: Theme.ruleWidth(textWrap.inspector !== null ? textWrap.inspector.previewDpr : 1)
-                color: textWrap.inspector !== null ? textWrap.inspector.hairline : Theme.hairline
+                color: Theme.hairline
             }
         }
 
@@ -80,7 +80,7 @@ Column {
                 y: 8
                 visible: textWrap.controller !== null && textWrap.controller.extensionPreviewKind !== "html"
                 text: textWrap.controller !== null ? textWrap.controller.extensionPreviewText : ""
-                color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                color: Theme.ink
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.typeCaption
                 lineHeight: Theme.leadingProse
@@ -98,7 +98,7 @@ Column {
                 readOnly: true
                 selectByMouse: true
                 text: textWrap.controller !== null ? textWrap.controller.extensionPreviewText : ""
-                color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                color: Theme.ink
                 selectionColor: textWrap.inspector !== null ? textWrap.inspector.accent : Theme.accent
                 selectedTextColor: Theme.inkOnAccent
                 font.pixelSize: Theme.typeCaption
@@ -115,7 +115,7 @@ Column {
             anchors.margins: 6
             visible: textWrap.controller !== null && textWrap.controller.extensionPreviewTruncated
             text: qsTranslate("Inspector", "内容过长，仅显示开头部分")
-            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }
@@ -125,7 +125,7 @@ Column {
         width: parent.width
         height: textWrap.inspector !== null ? textWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: textWrap.inspector !== null ? textWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Flickable {
@@ -147,7 +147,7 @@ Column {
                 Text {
                     width: 24
                     text: textWrap.inspector !== null ? textWrap.inspector.lineNumbers : ""
-                    color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+                    color: Theme.inkTertiary
                     horizontalAlignment: Text.AlignRight
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeCaption
@@ -157,7 +157,7 @@ Column {
 
                 Text {
                     text: textWrap.inspector !== null ? textWrap.inspector.plainText : ""
-                    color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                    color: Theme.ink
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeCaption
                     lineHeight: Theme.leadingProse
@@ -176,7 +176,7 @@ Column {
             text: textWrap.controller !== null && textWrap.controller.truncated
                 ? qsTranslate("Inspector", "仅显示前 64 KB")
                 : qsTranslate("Inspector", "仅显示前 500 行")
-            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }
@@ -187,7 +187,7 @@ Column {
         width: parent.width
         height: textWrap.inspector !== null ? textWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: textWrap.inspector !== null ? textWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         ListView {
@@ -219,7 +219,7 @@ Column {
 
                         width: markdownList.width
                         text: mdParagraph.html
-                        color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                        color: Theme.ink
                         font.family: Theme.uiFamily
                         font.pixelSize: Theme.typeCaption
                         lineHeight: 1.5
@@ -242,7 +242,7 @@ Column {
 
                         width: markdownList.width
                         text: mdHeading.html
-                        color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                        color: Theme.ink
                         font.family: Theme.uiFamily
                         font.pixelSize: mdHeading.level === 1 ? 18
                             : mdHeading.level === 2 ? 15.5
@@ -277,7 +277,7 @@ Column {
                             width: 2
                             height: Math.max(12, mdQuoteText.implicitHeight - 4)
                             radius: 1
-                            color: textWrap.inspector !== null ? textWrap.inspector.hairline : Theme.hairline
+                            color: Theme.hairline
                         }
 
                         Text {
@@ -285,7 +285,7 @@ Column {
                             x: mdQuoteRow.indent + 10
                             width: Math.max(0, mdQuoteRow.width - x)
                             text: mdQuoteRow.html
-                            color: textWrap.inspector !== null ? textWrap.inspector.mutedColor : Theme.inkSecondary
+                            color: Theme.inkSecondary
                             font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
                             lineHeight: 1.5
@@ -319,7 +319,7 @@ Column {
                             text: mdListRow.marker
                             color: mdListRow.marker === "☑"
                                 ? (textWrap.inspector !== null ? textWrap.inspector.accent : Theme.accent)
-                                : (textWrap.inspector !== null ? textWrap.inspector.mutedColor : Theme.inkSecondary)
+                                : Theme.inkSecondary
                             horizontalAlignment: Text.AlignRight
                             font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
@@ -332,7 +332,7 @@ Column {
                             x: mdListRow.indent + 24
                             width: Math.max(0, mdListRow.width - x)
                             text: mdListRow.html
-                            color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                            color: Theme.ink
                             font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
                             lineHeight: 1.5
@@ -357,7 +357,7 @@ Column {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width
                             height: Theme.ruleWidth(Screen.devicePixelRatio)
-                            color: textWrap.inspector !== null ? textWrap.inspector.hairline : Theme.hairline
+                            color: Theme.hairline
                         }
                     }
                 }
@@ -399,7 +399,7 @@ Column {
                             visible: mdImage.status === Image.Error
                             width: mdImageBox.width
                             text: mdImageBox.alt !== "" ? mdImageBox.alt : qsTranslate("Inspector", "图片无法加载")
-                            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+                            color: Theme.inkTertiary
                             font.pixelSize: Theme.typeCaption
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
@@ -420,7 +420,7 @@ Column {
                         radius: Theme.radiusSm
                         color: Theme.terminalCanvas
                         border.width: 1
-                        border.color: textWrap.inspector !== null ? textWrap.inspector.hairline : Theme.hairline
+                        border.color: Theme.hairline
                         clip: true
 
                         onHtmlChanged: codeFlick.contentX = 0
@@ -465,7 +465,7 @@ Column {
                                 readOnly: true
                                 selectByMouse: true
                                 text: codeCard.html
-                                color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                                color: Theme.ink
                                 selectionColor: textWrap.inspector !== null ? textWrap.inspector.accent : Theme.accent
                                 selectedTextColor: Theme.inkOnAccent
                                 font.pixelSize: Theme.typeCaption
@@ -479,7 +479,7 @@ Column {
                             anchors.margins: 6
                             visible: codeCard.language !== ""
                             text: codeCard.language
-                            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+                            color: Theme.inkTertiary
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             textFormat: Text.PlainText
@@ -509,7 +509,7 @@ Column {
                             id: tableText
                             width: Math.max(tableFlick.width, tableText.contentWidth)
                             text: tableFlick.html
-                            color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                            color: Theme.ink
                             font.family: Theme.uiFamily
                             font.pixelSize: Theme.typeCaption
                             textFormat: Text.RichText
@@ -549,7 +549,7 @@ Column {
                 id: mdProviderText
                 anchors.centerIn: parent
                 text: textWrap.controller !== null ? textWrap.controller.extensionPreviewProvider : ""
-                color: textWrap.inspector !== null ? textWrap.inspector.mutedColor : Theme.inkSecondary
+                color: Theme.inkSecondary
                 font.pixelSize: Theme.typeMicro
                 textFormat: Text.PlainText
             }
@@ -561,7 +561,7 @@ Column {
             anchors.margins: 6
             visible: textWrap.controller !== null && textWrap.controller.truncated
             text: qsTranslate("Inspector", "仅显示前 64 KB")
-            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }
@@ -571,7 +571,7 @@ Column {
         width: parent.width
         height: textWrap.inspector !== null ? textWrap.inspector.contentWellHeight : 128
         radius: Theme.radiusMd
-        color: textWrap.inspector !== null ? textWrap.inspector.wellColor : Theme.surfaceContainerLowest
+        color: Theme.surfaceContainerLowest
         clip: true
 
         Flickable {
@@ -611,7 +611,7 @@ Column {
                 readOnly: true
                 selectByMouse: true
                 text: textWrap.controller !== null ? textWrap.controller.contentHtml : ""
-                color: textWrap.inspector !== null ? textWrap.inspector.textColor : Theme.ink
+                color: Theme.ink
                 selectionColor: textWrap.inspector !== null ? textWrap.inspector.accent : Theme.accent
                 selectedTextColor: Theme.inkOnAccent
                 font.pixelSize: Theme.typeCaption
@@ -630,7 +630,7 @@ Column {
             anchors.margins: 6
             visible: textWrap.controller !== null && textWrap.controller.truncated
             text: qsTranslate("Inspector", "仅显示前 64 KB")
-            color: textWrap.inspector !== null ? textWrap.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
     }

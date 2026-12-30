@@ -90,7 +90,7 @@ Item {
     Connections {
         target: treeModel
 
-        function onReadFailed(path, message) {
+        function onReadFailed(path: string, message: string): void {
             root.errorRequested(message !== ""
                 ? qsTr("无法展开“%1”：%2").arg(root.leafName(path)).arg(message)
                 : qsTr("无法展开“%1”").arg(root.leafName(path)))

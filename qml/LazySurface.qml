@@ -29,14 +29,14 @@ Item {
     /// Whether the surface has been created.
     property bool everLoaded: false
 
-    readonly property var content: loader.item
+    readonly property QtObject content: loader.item
     /// Whether the wrapped surface is showing.
     // qmllint disable missing-property
     readonly property bool shown: loader.item !== null && loader.item.visible
 
     /// Creates the surface if needed and returns it. Synchronous: `loader.item`
     /// is ready by the time this returns.
-    function instantiate() {
+    function instantiate(): QtObject {
         everLoaded = true;
         return loader.item;
     }

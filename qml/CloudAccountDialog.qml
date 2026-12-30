@@ -37,7 +37,7 @@ Item {
     readonly property color hairline: Theme.hairline
     readonly property color dangerColor: Theme.danger
 
-    function open() {
+    function open(): void {
         root.provider = "google_drive"
         clientIdField.text = ""
         secretField.text = ""
@@ -54,7 +54,7 @@ Item {
         })
     }
 
-    function close() {
+    function close(): void {
         root.visible = false
     }
 

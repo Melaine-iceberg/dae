@@ -17,10 +17,10 @@ Item {
 
     /// The tab whose folder a *new* session starts in. Existing sessions
     /// are never moved or restarted on a tab switch.
-    property var tab: null
+    property Tab tab: null
     property var sessions: []
     property int activeIndex: 0
-    readonly property var session: activeIndex >= 0 && activeIndex < sessions.length
+    readonly property TerminalSession session: activeIndex >= 0 && activeIndex < sessions.length
         ? sessions[activeIndex] : null
     readonly property bool running: session !== null && session.running
     property bool dark: true
@@ -91,19 +91,19 @@ Item {
     /// scrollback included; closing it clears the needle.
     property bool searchOpen: false
 
-    function openSearch() {
+    function openSearch(): void {
         root.searchOpen = true
         Qt.callLater(() => searchField.forceActiveFocus())
     }
 
-    function closeSearch() {
+    function closeSearch(): void {
         root.searchOpen = false
         if (root.session !== null)
             root.session.setSearch("")
         view.focusTerminal()
     }
 
-    function start() {
+    function start(): void {
         if (!root.active || session === null)
             return
         if (session.running) {
@@ -223,7 +223,7 @@ Item {
         view.focusTerminal()
     }
 
-    function jumpToFolder() {
+    function jumpToFolder(): void {
         if (!root.running || root.session === null || root.tab === null)
             return
         if (!root.tab.folder)
@@ -241,7 +241,7 @@ Item {
 
     /// §11.6's 清屏: the shell's own clear command, so the scrollback that
     /// goes away is the one the shell owns.
-    function clearScreen() {
+    function clearScreen(): void {
         if (!root.running || root.session === null)
             return
         const shell = root.shellName.toLowerCase()
@@ -250,7 +250,7 @@ Item {
         root.session.write(command + "\r")
     }
 
-    function focusTerminal() {
+    function focusTerminal(): void {
         if (root.sessions.length === 0) {
             newSession()
             return
@@ -264,7 +264,7 @@ Item {
         view.focusTerminal()
     }
 
-    function stop() {
+    function stop(): void {
         if (session !== null)
             session.kill()
     }
@@ -1042,7 +1042,7 @@ Item {
     Connections {
         target: root.session
 
-        function onExited(code) {
+        function onExited(code: int): void {
             // The grid keeps the last frame; only the header changes. The
             // window moves focus back to the listing so the next keystroke is
             // not swallowed by a dead shell.

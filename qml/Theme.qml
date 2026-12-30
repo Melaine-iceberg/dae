@@ -125,11 +125,11 @@ QtObject {
     readonly property color inkOnPrimary: inkOnAccent
     readonly property color inkOnPrimaryContainer: readableInk(primaryContainer,
         dark ? mix(accent, white, 0.82) : mix(accent, black, 0.72))
-    readonly property color inkOnSecondary: readableInk(secondary)
+    readonly property color inkOnSecondary: readableInk(secondary, "transparent")
     readonly property color inkOnSecondaryContainer: readableInk(secondaryContainer,
         dark ? hslColor(accentHue, 0.55, 0.93, 1)
              : hslColor(accentHue, 0.55, 0.13, 1))
-    readonly property color inkOnTertiary: readableInk(tertiary)
+    readonly property color inkOnTertiary: readableInk(tertiary, "transparent")
     readonly property color inkOnTertiaryContainer: readableInk(tertiaryContainer,
         dark ? hslColor(accentHue + 60, 0.65, 0.90, 1)
              : hslColor(accentHue + 60, 0.60, 0.14, 1))
@@ -513,11 +513,14 @@ QtObject {
 
     /// Populated lazily so cold startup skips enumerating the full OS font
     /// database unless custom font validation or the settings font picker asks.
-    property var _installedFamiliesCache: null
+    property list<string> _installedFamiliesCache: []
+    property bool _installedFamiliesLoaded: false
 
-    function installedFontFamilies() {
-        if (theme._installedFamiliesCache === null)
+    function installedFontFamilies(): list<string> {
+        if (!theme._installedFamiliesLoaded) {
             theme._installedFamiliesCache = Qt.fontFamilies()
+            theme._installedFamiliesLoaded = true
+        }
         return theme._installedFamiliesCache
     }
 
@@ -775,8 +778,8 @@ QtObject {
 
     /// Picks an ink for `background` that clears 4.5:1. `preferred` is the
     /// role-correct choice; the fallback is the opposite pole.
-    function readableInk(background, preferred) {
-        const candidate = preferred !== undefined
+    function readableInk(background: color, preferred: color): color {
+        const candidate = preferred.a > 0
             ? preferred : (luminance(background) > 0.45 ? ink : "#ffffff")
         if (contrastRatio(background, candidate) >= 4.5)
             return candidate

@@ -16,7 +16,7 @@ Item {
 
     /// The flickable to observe. Assign `null` while this surface is hidden so
     /// the bar disappears with it.
-    property var target: null
+    property Flickable target: null
 
     readonly property bool scrollable: target !== null
         && target.contentHeight > target.height + 1
@@ -37,7 +37,7 @@ Item {
     z: 10
     Accessible.ignored: true
 
-    function scrollTo(pointerY, grabOffset) {
+    function scrollTo(pointerY: real, grabOffset: real): void {
         if (!scrollable)
             return
         const runway = travel - thumbLength

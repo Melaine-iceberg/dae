@@ -37,22 +37,22 @@ FocusScope {
     Connections {
         target: WorkspaceStore
 
-        function onWorkspacesJsonChanged() {
+        function onWorkspacesJsonChanged(): void {
             root.reloadList()
         }
 
-        function onWorkspaceSaved(id, name) {
+        function onWorkspaceSaved(id: string, name: string): void {
             nameInput.text = ""
             root.feedbackText = qsTr("已保存工作区“%1”").arg(name)
             root.feedbackError = false
         }
 
-        function onWorkspaceLoaded(id, name, layoutJson) {
+        function onWorkspaceLoaded(id: string, name: string, layoutJson: string): void {
             root.applyLayoutRequested(id, name, layoutJson)
             root.close()
         }
 
-        function onErrorChanged() {
+        function onErrorChanged(): void {
             if (WorkspaceStore.error !== "") {
                 root.feedbackText = Localize.message(WorkspaceStore.error)
                 root.feedbackError = true

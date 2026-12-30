@@ -12,7 +12,7 @@ Item {
     property color accent: Theme.accent
     property bool inTrash: false
     property bool occluded: false
-    property var listing: null
+    property DirectoryListModel listing: null
     property int trashCount: 0
 
     signal closeRequested()
@@ -50,7 +50,7 @@ Item {
     Component.onCompleted: if (visible)
         onceShown = true
 
-    function samePathList(left, right): bool {
+    function samePathList(left: var, right: var): bool {
         if (left.length !== right.length)
             return false
         for (let index = 0; index < left.length; index += 1) {
@@ -82,7 +82,7 @@ Item {
         }
     }
 
-    function showTrash(item) {
+    function showTrash(item: var): void {
         inspector.pendingPaths = []
         inspector.pendingBreakdown = ""
         inspector.pendingNeighbors = []
@@ -95,7 +95,7 @@ Item {
         }
     }
 
-    function takeFocus() {
+    function takeFocus(): void {
         if (loader.item !== null) {
             // qmllint disable missing-property
             loader.item.takeFocus()

@@ -176,7 +176,7 @@ Dialog {
 
     /// The first click arms confirmation; the second ends the process (and
     /// optionally retries the blocked file operation once it exits).
-    function requestEnd(holder, retryAfterEnd: bool): void {
+    function requestEnd(holder: var, retryAfterEnd: bool): void {
         if (root.busyPid >= 0)
             return
         const pid = Number(holder.pid)
@@ -220,11 +220,11 @@ Dialog {
     Connections {
         target: Workspace
 
-        function onFileHoldersFound(request, report, error) {
+        function onFileHoldersFound(request: string, report: string, error: string): void {
             root.applyReport(request, report, error)
         }
 
-        function onProcessEnded(pid, ok, message) {
+        function onProcessEnded(pid: int, ok: bool, message: string): void {
             if (pid !== root.busyPid)
                 return
             root.busyPid = -1

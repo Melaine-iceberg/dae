@@ -83,7 +83,7 @@ Item {
     /// True while the content-only controls have something to act on.
     readonly property bool contentMode: root.mode === "content"
 
-    function optionAt(id) {
+    function optionAt(id: string): var {
         for (let index = 0; index < root.typeOptions.length; index += 1) {
             if (root.typeOptions[index].id === id)
                 return root.typeOptions[index]
@@ -91,18 +91,18 @@ Item {
         return root.typeOptions[0]
     }
 
-    function typeLabel(id) {
+    function typeLabel(id: string): string {
         return root.optionAt(id).label
     }
 
-    function typeGlob(id) {
+    function typeGlob(id: string): string {
         return root.optionAt(id).glob
     }
 
     /// Keeps a keyboard-focused chip inside the horizontally scrolling filter
     /// strip. The row is wider than the pane on small windows, and a focused
     /// control that is scrolled out of view is a control nobody can see.
-    function revealChip(item) {
+    function revealChip(item: Item): void {
         if (item === null || item === undefined || item.width <= 0)
             return
         const left = item.x
@@ -113,7 +113,7 @@ Item {
             filterFlick.contentX = right - filterFlick.width
     }
 
-    function openTypeMenu() {
+    function openTypeMenu(): void {
         const point = typeChip.mapToItem(null, 0, 0)
         root.typeMenuRequested(point.x, point.y + typeChip.height + 4)
     }

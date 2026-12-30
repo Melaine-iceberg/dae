@@ -8,7 +8,7 @@ import "Localize.js" as Localize
 Rectangle {
     id: officeCard
 
-    property var inspector: null
+    property Inspector inspector: null
     property PreviewController controller: null
 
     readonly property alias scroller: officeScroller
@@ -17,7 +17,7 @@ Rectangle {
     width: parent ? parent.width : 0
     height: officeCard.inspector !== null ? officeCard.inspector.contentWellHeight : 128
     radius: Theme.radiusMd
-    color: officeCard.inspector !== null ? officeCard.inspector.wellColor : Theme.surfaceContainerLowest
+    color: Theme.surfaceContainerLowest
     clip: true
 
     Rectangle {
@@ -53,8 +53,8 @@ Rectangle {
                     ? qsTranslate("Inspector", "正在渲染完整版面，先显示文本内容…")
                     : qsTranslate("Inspector", "当前显示提取的纯文本")
                 color: officeCard.controller !== null && officeCard.controller.documentLoading
-                    ? (officeCard.inspector !== null ? officeCard.inspector.textColor : Theme.ink)
-                    : (officeCard.inspector !== null ? officeCard.inspector.mutedColor : Theme.inkSecondary)
+                    ? Theme.ink
+                    : Theme.inkSecondary
                 font.pixelSize: Theme.typeCaption
                 font.weight: officeCard.controller !== null && officeCard.controller.documentLoading
                     ? Font.Medium : Font.Normal
@@ -100,7 +100,7 @@ Rectangle {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             height: Theme.ruleWidth(officeCard.inspector !== null ? officeCard.inspector.previewDpr : 1)
-            color: officeCard.inspector !== null ? officeCard.inspector.hairline : Theme.hairline
+            color: Theme.hairline
         }
     }
 
@@ -121,7 +121,7 @@ Rectangle {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTranslate("Inspector", "正在渲染完整版面")
-            color: officeCard.inspector !== null ? officeCard.inspector.textColor : Theme.ink
+            color: Theme.ink
             font.family: Theme.uiFamily
             font.pixelSize: Theme.typeBody
             font.weight: Font.Medium
@@ -130,7 +130,7 @@ Rectangle {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTranslate("Inspector", "大文件可能需要几秒钟")
-            color: officeCard.inspector !== null ? officeCard.inspector.faintColor : Theme.inkTertiary
+            color: Theme.inkTertiary
             font.pixelSize: Theme.typeCaption
         }
 
@@ -168,7 +168,7 @@ Rectangle {
                 ? (officeCard.controller.hasOffice ? officeCard.controller.officeHtml
                     : Localize.message(officeCard.controller.officeError))
                 : ""
-            color: officeCard.inspector !== null ? officeCard.inspector.textColor : Theme.ink
+            color: Theme.ink
             selectionColor: officeCard.inspector !== null ? officeCard.inspector.accent : Theme.accent
             selectedTextColor: Theme.inkOnAccent
             font.pixelSize: Theme.typeCaption
@@ -190,7 +190,7 @@ Rectangle {
         anchors.margins: 6
         visible: officeCard.controller !== null && officeCard.controller.hasOffice && officeCard.controller.officeTruncated
         text: qsTranslate("Inspector", "内容过长，仅显示开头部分")
-        color: officeCard.inspector !== null ? officeCard.inspector.faintColor : Theme.inkTertiary
+        color: Theme.inkTertiary
         font.pixelSize: Theme.typeCaption
     }
 }

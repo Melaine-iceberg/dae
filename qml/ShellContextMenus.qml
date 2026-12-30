@@ -8,14 +8,14 @@ import "Localize.js" as Localize
 QtObject {
     id: builder
 
-    property var shell: null
+    property ShellWindow shell: null
     property ShellCommandModel shellCommands: null
     property OpenWithModel openWithApps: null
-    property var fileList: null
+    property FileList fileList: null
 
     /// Toolbar extras folded into the overflow menu when search is open or the
     /// window is narrow.
-    function foldedExtraItems() {
+    function foldedExtraItems(): var {
         if (!builder.shell.searchOpen && !builder.shell.narrowWindow)
             return []
         const items = []
@@ -24,9 +24,9 @@ QtObject {
             return []
         for (let index = 0; index < repeater.count; index += 1) {
             const loader = repeater.itemAt(index)
+            // qmllint disable missing-property
             if (loader === null || loader.modelData === "hidden")
                 continue
-            // qmllint disable missing-property
             const item = loader.item
             if (item === null || !item.present)
                 continue
@@ -41,7 +41,7 @@ QtObject {
     }
 
     /// The nav bar's overflow menu.
-    function moreMenuItems() {
+    function moreMenuItems(): var {
         const items = [
             { id: "toggleHidden",
               glyph: "eye",
@@ -91,12 +91,12 @@ QtObject {
         return items
     }
 
-    function sortMenuItems() {
-        function key(id, label) {
+    function sortMenuItems(): var {
+        function key(id: string, label: string): var {
             return { id: "sort:" + id, label: label,
                      checked: ExplorerPrefs.sortKey === id }
         }
-        function order(id, label) {
+        function order(id: string, label: string): var {
             return { id: "order:" + id, label: label,
                      checked: ExplorerPrefs.sortOrder === id }
         }
@@ -123,12 +123,12 @@ QtObject {
 
     /// The grouping submenu: one key at a time, and the two date keys carry a
     /// precision. `group:` with nothing after it turns grouping off.
-    function groupMenuItems() {
-        function key(id, label) {
+    function groupMenuItems(): var {
+        function key(id: string, label: string): var {
             return { id: "group:" + id, label: label,
                      checked: ExplorerPrefs.groupKey === id }
         }
-        function date(id, label) {
+        function date(id: string, label: string): var {
             return { id: "groupDate:" + id, label: label,
                      checked: ExplorerPrefs.groupDate === id }
         }
@@ -151,14 +151,14 @@ QtObject {
     }
 
     /// Whether the right-clicked row lives on a remote listing.
-    function rowMenuRemote() {
+    function rowMenuRemote(): bool {
         return builder.shell.contextTab !== null
             ? (builder.shell.contextTab.listing.remote
                || builder.shell.isRemotePath(builder.shell.contextTab.listing.path))
             : builder.shell.remoteLocation
     }
 
-    function compressSubmenu() {
+    function compressSubmenu(): var {
         return [
             { id: "compressZip", label: qsTranslate("ShellWindow", "ZIP 压缩包") },
             { id: "compressZipEncrypted", label: qsTranslate("ShellWindow", "ZIP 压缩包（加密）") },
@@ -174,7 +174,7 @@ QtObject {
         ]
     }
 
-    function imageToolsSubmenu() {
+    function imageToolsSubmenu(): var {
         return [
             { id: "imgRotateCw", label: qsTranslate("ShellWindow", "顺时针旋转 90°") },
             { id: "imgRotateCcw", label: qsTranslate("ShellWindow", "逆时针旋转 90°") },
@@ -185,7 +185,7 @@ QtObject {
         ]
     }
 
-    function contextActionLabel(id, count) {
+    function contextActionLabel(id: string, count: int): string {
         switch (id) {
         case "installFontUser":
             return count > 1
@@ -223,7 +223,7 @@ QtObject {
         }
     }
 
-    function contextActionsForSelection(path, isDir) {
+    function contextActionsForSelection(path: string, isDir: bool): var {
         if (path === "" || builder.rowMenuRemote())
             return { primary: [], secondary: [] }
         let entries = []
@@ -253,7 +253,7 @@ QtObject {
         return { primary: primary, secondary: secondary }
     }
 
-    function selectionHasDirectory() {
+    function selectionHasDirectory(): bool {
         if (builder.shell.contextIsDir)
             return true
         const list = builder.shell.contextList !== null
@@ -269,7 +269,7 @@ QtObject {
 
     /// Removes unavailable entries (`enabled === false`) and collapses leading,
     /// trailing, or duplicate separators so the context menu stays compact.
-    function compactMenuItems(items) {
+    function compactMenuItems(items: var): var {
         const result = []
         for (let index = 0; index < items.length; index += 1) {
             const entry = items[index]
@@ -290,7 +290,7 @@ QtObject {
     }
 
     /// The horizontal quick-action strip at the top of the row context menu.
-    function rowQuickMenuItems() {
+    function rowQuickMenuItems(): var {
         const path = builder.shell.contextPath
         if (path === "")
             return []
@@ -361,7 +361,7 @@ QtObject {
     }
 
     /// The row menu's first page.
-    function rowMenuItems() {
+    function rowMenuItems(): var {
         const path = builder.shell.contextPath
         const isDir = builder.shell.contextIsDir
         const many = builder.manySelection()
@@ -445,7 +445,7 @@ QtObject {
     }
 
     /// The templates submenu, rebuilt every time the menu opens.
-    function templateSubmenu() {
+    function templateSubmenu(): var {
         let templates = []
         try {
             templates = JSON.parse(Workspace.templatesJson())
@@ -497,7 +497,7 @@ QtObject {
     }
 
     /// The tag rows, rebuilt from the singleton every time the menu opens.
-    function tagSubmenu() {
+    function tagSubmenu(): var {
         let tags = []
         try {
             tags = JSON.parse(TagStore.tagsJson)
@@ -515,7 +515,7 @@ QtObject {
     }
 
     /// Partitions matching `[[actions]]` entries by `placement`.
-    function partitionedCustomActions() {
+    function partitionedCustomActions(): var {
         let entries = []
         try {
             entries = JSON.parse(Workspace.customActionsFor(
@@ -545,12 +545,12 @@ QtObject {
         return { top: top, inline: inline, submenu: submenu }
     }
 
-    function customActionSubmenu() {
+    function customActionSubmenu(): var {
         return builder.partitionedCustomActions().submenu
     }
 
     /// The row menu's second page.
-    function rowMoreMenuItems() {
+    function rowMoreMenuItems(): var {
         const path = builder.shell.contextPath
         const isDir = builder.shell.contextIsDir
         const hasPath = path !== ""
@@ -634,7 +634,7 @@ QtObject {
         return builder.compactMenuItems(items)
     }
 
-    function manySelection() {
+    function manySelection(): bool {
         const list = builder.shell.contextList !== null
             ? builder.shell.contextList : builder.fileList
         return list !== null && list.selectionCount > 1
@@ -642,7 +642,7 @@ QtObject {
 
     /// Splits `shellCommands` into up to three type-specific commands promoted to
     /// page 1 and the remaining commands kept under `应用扩展`.
-    function partitionedShellCommands() {
+    function partitionedShellCommands(): var {
         const promoted = []
         const promotedIndices = ({})
         const groupIcons = ({})
@@ -678,7 +678,7 @@ QtObject {
         return { promoted: promoted, submenu: submenu }
     }
 
-    function shellCommandEntry(index) {
+    function shellCommandEntry(index: int): var {
         const icon = builder.shellCommands.iconAt(index)
         const entry = {
             id: "shell:" + builder.shellCommands.idAt(index),
@@ -695,14 +695,14 @@ QtObject {
         return entry
     }
 
-    function appendShellCommand(items, index) {
+    function appendShellCommand(items: var, index: int): void {
         if (builder.shellCommands.separatorBeforeAt(index) && items.length > 0
                 && items[items.length - 1].separator !== true)
             items.push({ separator: true })
         items.push(builder.shellCommandEntry(index))
     }
 
-    function shellFlyout(index) {
+    function shellFlyout(index: int): var {
         const encoded = builder.shellCommands.submenuAt(index)
         if (encoded === "")
             return []
@@ -715,7 +715,7 @@ QtObject {
         return builder.flattenShellFlyout(children)
     }
 
-    function flattenShellFlyout(entries) {
+    function flattenShellFlyout(entries: var): var {
         const items = []
         for (let index = 0; index < entries.length; index += 1) {
             const entry = entries[index]
@@ -732,11 +732,11 @@ QtObject {
         return items
     }
 
-    function shellCommandSubmenu() {
+    function shellCommandSubmenu(): var {
         return builder.partitionedShellCommands().submenu
     }
 
-    function openWithSubmenu() {
+    function openWithSubmenu(): var {
         const items = []
         if (builder.openWithApps !== null) {
             for (let index = 0; index < builder.openWithApps.count; index += 1) {
@@ -760,7 +760,7 @@ QtObject {
         return items
     }
 
-    function emptyMenuItems(readOnlyPane) {
+    function emptyMenuItems(readOnlyPane: bool): var {
         const panePath = builder.shell.contextBackgroundPath
         const remote = builder.shell.contextBackgroundReadOnly
             || builder.shell.isRemotePath(panePath)
@@ -818,7 +818,7 @@ QtObject {
         return builder.compactMenuItems(items)
     }
 
-    function trashRowMenuItems(originalParent) {
+    function trashRowMenuItems(originalParent: string): var {
         return builder.compactMenuItems([
             { id: "trashRestore", glyph: "undo", label: qsTranslate("ShellWindow", "恢复"),
               shortcut: builder.shell.chord("Enter") },
@@ -831,7 +831,7 @@ QtObject {
         ])
     }
 
-    function breadcrumbBarMenuItems(remote, split) {
+    function breadcrumbBarMenuItems(remote: bool, split: bool): var {
         const items = [
             { id: "copyPath", glyph: "copy", label: qsTranslate("ShellWindow", "复制路径") },
             { id: "copyName", glyph: "text", label: qsTranslate("ShellWindow", "复制名称") },
@@ -844,7 +844,7 @@ QtObject {
         return builder.compactMenuItems(items)
     }
 
-    function sidebarVolumeMenuItems(path, mounted, removable) {
+    function sidebarVolumeMenuItems(path: string, mounted: bool, removable: bool): var {
         const caps = builder.shell.driveCapabilities
         const items = []
         if (mounted) {
@@ -880,7 +880,7 @@ QtObject {
         return items
     }
 
-    function sidebarConnectionMenuItems(kind) {
+    function sidebarConnectionMenuItems(kind: string): var {
         const items = [
             { id: "open", glyph: kind === "connection" ? "network" : "cloud",
               label: qsTranslate("ShellWindow", "打开") },
@@ -900,7 +900,7 @@ QtObject {
         return items
     }
 
-    function sidebarPlaceMenuItems(rowKind, placeKind, path) {
+    function sidebarPlaceMenuItems(rowKind: string, placeKind: string, path: string): var {
         const items = []
         if (rowKind === "favorite")
             items.push({ id: "removeFavorite", glyph: "star", label: qsTranslate("ShellWindow", "取消固定"),
