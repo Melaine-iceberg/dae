@@ -118,7 +118,7 @@ bun run test:rust
 
 ## CI & Releases
 
-- **`qt-check.yml`** builds the shell on Linux and macOS on every push to
+- **`qt-check.yml`** builds the shell on Linux on every push to
   `main` with `DAE_QML_AOT=1`, `DAE_QML_TYPEC=1`, and `DAE_QML_LINT=1`, then
   runs `cargo test --package dae-qt --lib` to catch platform-specific Rust, C++,
   and QML tooling regressions before release day.

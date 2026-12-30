@@ -20,8 +20,8 @@ on:
   # Developer ID signed and notarized on a runner, and nothing on this side
   # could tell whether the result actually started on a Mac. Shipping a
   # platform nobody can launch is worse than not shipping it — see
-  # `docs/packaging.md` §1. The macOS-only Rust is still compiled by
-  # `qt-check.yml`, so the code does not rot; only the artifact is gone.
+  # `docs/packaging.md` §1. The macOS CI check in `qt-check.yml` was also
+  # removed on 2026-12-30; macOS is currently unmaintained.
   workflow_dispatch:
     inputs:
       platform_key:

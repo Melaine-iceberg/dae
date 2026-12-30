@@ -44,9 +44,9 @@ Every release ships artifacts built from the Qt shell (`apps/dae` + `qml/`):
 | Linux | `dae_<version>_amd64.deb`, `dae-<version>-1.x86_64.rpm` | Install with `apt`, `dnf`, or `zypper`. Recommends GStreamer plugins for media previews. |
 | Linux | `dae-<version>-linux-x86_64.zip` | Portable build; install system GStreamer plugins separately if media playback is needed. |
 
-**No macOS release artifact is currently shipped** (the macOS Rust code still
-compiles in CI via `qt-check.yml`, but release bundles were removed on
-2026-11-01). See [`docs/packaging.md`](docs/packaging.md) §1 for details,
+**No macOS release artifact or CI check is currently active** (release bundles
+were removed on 2026-11-01, and the macOS leg in `qt-check.yml` was removed on
+2026-12-30). See [`docs/packaging.md`](docs/packaging.md) §1 for details,
 Linux GStreamer package names, and installer verification steps.
 
 ## Quick start

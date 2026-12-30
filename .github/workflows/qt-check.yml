@@ -1,11 +1,10 @@
-# Compiles the Qt Quick shell on Linux and macOS on every push to main.
+# Compiles the Qt Quick shell on Linux on every push to main.
 #
 # Why this exists: the native half of `crates/dae-qt` is Windows-first, but the
-# C++ seam has portable fallbacks for the other platforms and the release
-# workflow ships Qt artifacts there. Until this job existed, the first compiler
-# those platforms saw was the release tag itself — a missing `windows.h` guard
-# or a platform-specific `cfg` would only fail after Windows had already
-# published its installers.
+# C++ seam has portable fallbacks for Linux and the release workflow ships Qt
+# artifacts there. Until this job existed, the first compiler Linux saw was the
+# release tag itself — a missing `windows.h` guard or a platform-specific `cfg`
+# would only fail after Windows had already published its installers.
 #
 # This is a real `cargo build`, not `cargo check`: `cxx-qt-build` compiles the
 # C++ bridge from the build script either way, but only the build proves the
@@ -29,25 +28,7 @@ concurrency:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: ubuntu-26.04
-            qt_arch: linux_gcc_64
-            target: ""
-            vt_target: x86_64-unknown-linux-gnu
-            zig_arch: x86_64-linux
-            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
-          # Matches the release legs: Apple Silicon only.
-          - platform: macos-latest
-            qt_arch: clang_64
-            target: aarch64-apple-darwin
-            vt_target: aarch64-apple-darwin
-            zig_arch: aarch64-macos
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
-
-    runs-on: ${{ matrix.platform }}
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v7
@@ -55,7 +36,6 @@ jobs:
       # Qt's Linux binaries need both the runtime XCB/Wayland packages and the
       # development headers used by cxx-qt.
       - name: Install Linux Qt build dependencies
-        if: matrix.platform == 'ubuntu-26.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -75,23 +55,21 @@ jobs:
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.1"
-          arch: ${{ matrix.qt_arch }}
+          arch: linux_gcc_64
           cache: true
-          cache-key-prefix: qt-check-6.12.1-${{ matrix.platform }}
+          cache-key-prefix: qt-check-6.12.1-ubuntu-26.04
           modules: qtmultimedia qtshadertools
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          key: qt-check-6.12.1-${{ matrix.platform }}
+          key: qt-check-6.12.1-ubuntu-26.04
           cache-on-failure: true
 
       # libghostty-vt is vendored for Windows as the official DLL and import
-      # library; the Unix legs build a static archive from the pinned release (see
+      # library; Linux builds a static archive from the pinned release (see
       # scripts/build-ghostty-vt.sh). The cache key covers everything that
       # changes the artifact: the Zig version, the target, the VERSION pin and
       # the script (which carries the tarball checksums). release.yml uses the
@@ -100,8 +78,8 @@ jobs:
         id: vt-cache
         uses: actions/cache@v5
         with:
-          path: crates/dae-core/ghostty-vt/lib/${{ matrix.vt_target }}
-          key: ghostty-vt-0.17.1-${{ matrix.vt_target }}-${{ hashFiles('crates/dae-core/ghostty-vt/VERSION', 'scripts/build-ghostty-vt.sh') }}
+          path: crates/dae-core/ghostty-vt/lib/x86_64-unknown-linux-gnu
+          key: ghostty-vt-0.17.1-x86_64-unknown-linux-gnu-${{ hashFiles('crates/dae-core/ghostty-vt/VERSION', 'scripts/build-ghostty-vt.sh') }}
 
       # Zig's major.minor must match the pinned ghostty's minimum_zig_version
       # (0.17.0); 0.17.1 is the latest patch of that series.
@@ -112,15 +90,10 @@ jobs:
           ZIG_VERSION: "0.17.1"
         run: |
           set -euo pipefail
-          archive="zig-${{ matrix.zig_arch }}-$ZIG_VERSION.tar.xz"
+          archive="zig-x86_64-linux-$ZIG_VERSION.tar.xz"
           curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$archive" \
             "https://ziglang.org/download/$ZIG_VERSION/$archive"
-          # sha256sum is Linux-only; macOS runners ship shasum instead.
-          if command -v sha256sum >/dev/null 2>&1; then
-            echo "${{ matrix.zig_sha256 }}  $RUNNER_TEMP/$archive" | sha256sum -c -
-          else
-            echo "${{ matrix.zig_sha256 }}  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          fi
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $RUNNER_TEMP/$archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
@@ -129,16 +102,16 @@ jobs:
         if: steps.vt-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
-          RUST_TARGET: ${{ matrix.vt_target }}
+          RUST_TARGET: x86_64-unknown-linux-gnu
         run: bash scripts/build-ghostty-vt.sh
 
       - name: Build the Qt shell
         shell: bash
         # `DAE_QML_AOT=1` compiles the QML ahead of time even in this debug
         # build, and makes a failure fatal. This job exists so the release tag
-        # is not the first compiler Linux and macOS see; the precompiled units
-        # are C++ that only these platforms would otherwise compile at release
-        # time. See docs/qml-aot.md.
+        # is not the first compiler Linux sees; the precompiled units are C++
+        # that only Linux would otherwise compile at release time. See
+        # docs/qml-aot.md.
         #
         # `DAE_QML_TYPEC=1` runs qmltc over the same documents and makes a
         # failure fatal. Nothing is linked from it yet: the job only proves the
@@ -152,23 +125,13 @@ jobs:
           DAE_QML_AOT: "1"
           DAE_QML_TYPEC: "1"
           DAE_QML_LINT: "1"
-        run: |
-          if [ -n "${{ matrix.target }}" ]; then
-            cargo build --package dae-app --target ${{ matrix.target }}
-          else
-            cargo build --package dae-app
-          fi
+        run: cargo build --package dae-app
 
       # The bridge tests are platform-agnostic, but compiling and running them
-      # on the target platform is what exercises the `cfg(target_os)` modules
-      # (Linux portal, macOS readers) that Windows never sees.
+      # on Linux is what exercises the `cfg(target_os)` modules (Linux portal)
+      # that Windows never sees.
       - name: Test the Qt bridge
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: |
-          if [ -n "${{ matrix.target }}" ]; then
-            cargo test --package dae-qt --lib --target ${{ matrix.target }}
-          else
-            cargo test --package dae-qt --lib
-          fi
+        run: cargo test --package dae-qt --lib
