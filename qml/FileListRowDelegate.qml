@@ -91,6 +91,10 @@ Item {
     onIconSourceChanged: if (ExplorerPrefs.iconStyle === "system" && !row.showThumbnail) row.externalIconReady = false
     onThumbnailSourceChanged: if (row.showThumbnail) row.externalIconReady = false
 
+    function finishReuse(): void {
+        row.reusing = false
+    }
+
     ListView.onPooled: {
         row.pooled = true
         row.reusing = true
@@ -102,10 +106,7 @@ Item {
     ListView.onReused: {
         row.pooled = false
         row.reusing = true
-        Qt.callLater(function () {
-            if (row !== null)
-                row.reusing = false
-        })
+        Qt.callLater(row.finishReuse)
     }
 
     readonly property bool dropTarget: row.fileList !== null && row.fileList.dropTargetPath !== ""

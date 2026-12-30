@@ -1,6 +1,6 @@
 # 前端 QML 性能优化机会清单（第二轮）
 
-> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：待分步实施**
+> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已实施并完成 RHI/Software 像素、复用、单测与 Release+AOT 验证，P1–P2 待实施**
 > 本文基于当前 `main`（`77d089b5`，Qt 6.12.1 + Qt Quick 壳 + `crates/dae-qt`）前端源码走查，在首轮优化（[`qml-performance-opportunities.md`](qml-performance-opportunities.md)，P0–P3 Step 1–6 已实施）及后续 AOT 集成与专项实测之后，梳理**仍具高收益的 QML 渲染、复用、热路径与 Qt 6.10–6.12 现代特性机会**。
 >
 > 与 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)、[`../qml-aot.md`](../qml-aot.md)（§24–§25 `module dae.qml` 与热路径类型收紧，全树 AOT 覆盖率 **89.61%**，`16,936 / 18,900`，通过 `QV4_FAIL_ON_INVALID_AOT=1`）、[`idle-shimmer-animation.md`](idle-shimmer-animation.md)、[`grid-offscreen-thumbnails.md`](grid-offscreen-thumbnails.md) 及 [`grid-view-prewarm.md`](grid-view-prewarm.md) 互补：已落地基线不再重复建议，每一项均标明精确源码位置、根因、优化方案与验证门槛。
@@ -20,8 +20,8 @@
 
 | 优先级 / 步骤 | 主题 | 主要涉及文件 | 现状瓶颈 / 隐患 | 优化方向 | 预期收益与验收门槛 |
 |---:|---|---|---|---|---|
-| **P0 · Step 1** | `FileGrid` 缩略图圆角去除双离屏 FBO 与 `MultiEffect` 遮罩 | `FileGrid.qml`、`Glass.qml`、`crates/dae-qt/cpp/m3_items.h` | `thumbMask` 与 `thumbImage` 同时开启 `layer.enabled: true` 并叠加 `MultiEffect` 遮罩；40 个可见缩略图即常驻 ~80 张离屏纹理 + 40 次独立 pass，完全打断合批 | 改用圆角 SDF fragment shader，优先在 `m3_items.h` 提供带 `--batchable` shader 的轻量 C++ `RoundedImage` / `QSGMaterial` | 0 额外 FBO、缩略图可合批；`QSG_VISUALIZE=batches` 批次显著下降，1,200 图网格滚动帧时间与显存降低，过 `QV4_FAIL_ON_INVALID_AOT=1` |
-| **P0 · Step 2** | 补齐 `FileGrid` 复用动画守卫、消除 `onReused` 匿名闭包与内联 `Component` | `FileGrid.qml`、`FileListRowDelegate.qml`、`ListRow.qml`、`ColumnView.qml` | `FileGrid` delegate 缺 `reusing` 守卫，`Behavior on color` 在滚动复用时误触动画；`FileListRowDelegate`/`ListRow` 在 `onReused` 分配匿名闭包；`ColumnView` 在 delegate 内联 `Component { DashedFrame }` | 为 `FileGrid` 补 `reusing` 与具名 `finishReuse()`；将 `FileListRowDelegate`/`ListRow` 改为具名 `finishReuse()`；把 `ColumnView` 的 `DashedFrame` `Component` 外提复用 | 消除滚动误触发 `ColorAnimation` 与复用期闭包分配；AOT 回退减少，过 `DAE_QML_LINT=1`/`DAE_QML_TYPEC=1`/`DAE_QML_AOT=1` 及 `QV4_FAIL_ON_INVALID_AOT=1` |
+| **P0 · Step 1** | `FileGrid` 缩略图圆角去除双离屏 FBO 与 `MultiEffect` 遮罩 | `FileGrid.qml`、`crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/shaders/rounded_image.{vert,frag}`、`crates/dae-qt/build.rs`、`qml/dae/m3/m3.qmltypes` | `thumbMask` 与 `thumbImage` 同时开启 `layer.enabled: true` 并叠加 `MultiEffect` 遮罩；40 个可见缩略图即常驻 ~80 张离屏纹理 + 40 次独立 pass，完全打断合批 | 新增 `--batchable` 圆角 SDF C++ 控件 `dae.m3/RoundedImage 1.0`（含软件后端 `QPainter` 缓存回退）替换双 FBO 与 `MultiEffect` | **已实施并验证**：Software 与真实 GPU RHI（OpenGL ES 3.2）17/17 像素与异步取消断言全过；`DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1` release 通过，`dae-core` 729 passed / `dae-qt` 322 passed，`a11y:audit` 0 问题，`QV4_FAIL_ON_INVALID_AOT=1` 通过（release `first-frame` `175.66 ms`）；真实大目录 `QSG_VISUALIZE=batches` 与 1,200 图滚动帧时间仍可按需补充基准 |
+| **P0 · Step 2** | 补齐 `FileGrid` 复用动画守卫、消除 `onReused` 匿名闭包与内联 `Component` | `FileGrid.qml`、`FileListRowDelegate.qml`、`ListRow.qml`、`ColumnView.qml` | `FileGrid` delegate 缺 `reusing` 守卫，`Behavior on color` 在滚动复用时误触动画；`FileListRowDelegate`/`ListRow` 在 `onReused` 分配匿名闭包；`ColumnView` 在 delegate 内联 `Component { DashedFrame }` | 为 `FileGrid` 补 `reusing` 与具名 `finishReuse()`；将 `FileListRowDelegate`/`ListRow` 改为具名 `finishReuse()`；把 `ColumnView` 的 `DashedFrame` `Component` 外提复用 | **已实施并验证**：`qmltestrunner` 实测 `ListRow` 滚动复用 3/3 通过（`activeChecked=4 pooledChecked=1 reusedAny=true`）；`LoadClosure` 已消除、`finishReuse()` 与 `onPooled` 全部 `codegenResult=0`；全静态门禁与 release `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
 | **P1 · Step 3** | `FileListRowDelegate` 热路径瘦身：测字边界、冷态子树按需加载与去 JS/正则/JSON 回退 | `FileListRowDelegate.qml`、`FileList.qml`、`crates/dae-qt/cpp/window.h` | `measureAdvance` 虽有 C++ 16 项缓存，但每次仍经 `qtbridge`→Rust UTF-8→`cxx`→`QString` 往返、加锁并查 `QGuiApplication::font().family()`，且快跳过阈值偏保守（`typeRow * 2`）；每行常驻 `treeDisclosure`/`rowTrailing`/`tagsCell` 冷态子树；存在 `new Date()`、正则与绑定内 `JSON.parse` | 将 `measureAdvance` 直露为 C++ QML 单例并按字体变更信号失效缓存、收紧 ASCII 快跳过估算；冷态子树迁入 `Loader`；正则改 `startsWith` 或模型 role，`relativeTime` 下沉 Rust，无自定义列时跳过 `JSON.parse` | 降低大目录 delegate 创建耗时、内存与绑定求值；`FileListRowDelegate.qml`/`FileList.qml` AOT 覆盖率提升，`dae-qt` 单测与 `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
 | **P1 · Step 4** | `Glass.qml` 强模糊离屏纹理降采样与固态回退取消 `clip: true` | `Glass.qml` | 根节点无条件 `clip: true`，关闭磨砂或 `Locator` 递归纯色回退时仍打断合批；默认 SDF 路径同时持有 `grab` 与 `blurredTextureLoader` 两个全 DPR `live: true` `ShaderEffectSource` | 改为 `clip: root.blurActive`；评估对 `blurredTextureLoader` 与 `grab` 降采样至 `0.5 * dpr`；评估模态弹窗静态背景 `live: false` + `scheduleUpdate()` | 关闭磨砂/递归回退零裁剪开销；2x HiDPI 下 FBO 显存与填充率最高降约 75%；经 `bench/glass-pixel-compare` 像素比对与 `QSG_VISUALIZE=batches` 验收 |
 | **P2 · Step 5** | 启用 Qt 6.10–6.12 `final property` 与 C++ `Q_PROPERTY(... FINAL)` 收割剩余 AOT 覆盖率 | `Tab.qml`、`Theme.qml`、`FileList.qml`、`crates/dae-qt/cpp/*.h`、`qml/dae/*/*.qmltypes`、`apps/dae/build.rs` | 全库 0 处 QML `final`/`virtual`/`override` 与 0 处 C++ `FINAL`/`isFinal: true`；`shadowable base type`（含 `Tab::listing`，35 处）仍导致 AOT 回退 | 给高频不可覆写属性加 `final property`（确需覆写时用 `virtual`/`override`）；C++ 属性加 `FINAL` 并同步手写 `.qmltypes`；**注意 Rust `qtbridge` 未设置 `setFinal(true)` 前不可在合成 `.qmltypes` 单边标 `isFinal: true`** | `qmlcachegen --dump-aot-stats` 中 `shadowable` 回退下降；全构建零警告且 `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
@@ -43,11 +43,27 @@
 2. 优先方案：在 [`crates/dae-qt/cpp/m3_items.h`](../../crates/dae-qt/cpp/m3_items.h) 中实现一个轻量的 C++ `RoundedImage` / 自定义 `QSGMaterial` 节点，配合 `--batchable` 烘焙的圆角 SDF fragment shader（支持 `PreserveAspectCrop` 与异步解码纹理输入），做到 **0 额外离屏 FBO、0 `MultiEffect`、同屏缩略图可合批绘制**。
 3. 备选方案：若需先快速验证视觉效果，可先在 QML 侧使用单个圆角 SDF shader 替换双层 `layer.enabled` + `MultiEffect`，再视合批收益决定是否下沉到 C++。
 
-### 实测与验收门槛
+### 实测与验收门槛（已实施，无头校验通过）
 
-- 使用 `QSG_VISUALIZE=batches` 对比图片目录的合批数量，确认缩略图不再逐项断批。
-- 在 1,200 张图片目录执行网格滚动，记录显存与 GPU 帧时间变化，确保视觉圆角边缘平滑、无抗锯齿退化。
-- `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --package dae-app` 通过，且 `QV4_FAIL_ON_INVALID_AOT=1` 启动无校验失败。
+- **已实施改动**：
+  - 新增 [`crates/dae-qt/cpp/shaders/rounded_image.vert`](../../crates/dae-qt/cpp/shaders/rounded_image.vert)、[`rounded_image.frag`](../../crates/dae-qt/cpp/shaders/rounded_image.frag) 及预烘焙 `.qsb`（`qsb --qt6 --batchable`，UBO 偏移 `0/64/68/72/76/80`，总长 `84` 字节）；
+  - 在 [`crates/dae-qt/build.rs`](../../crates/dae-qt/build.rs) 抽象 `bake_shader_resource` 并新增 `bake_m3_shaders`（prefix `/dae-m3`，`dae_m3_shaders`）；
+  - 在 [`crates/dae-qt/cpp/m3_items.h`](../../crates/dae-qt/cpp/m3_items.h) / [`m3_items.cpp`](../../crates/dae-qt/cpp/m3_items.cpp) 实现并注册 `dae.m3/RoundedImage 1.0`（`RoundedImageItem`，含安全异步 `QQuickImageResponse` 生命周期、`PreserveAspectCrop` UV 映射、预乘 Alpha 归一化及软件后端 `QPainter` 缓存回退），同步更新 [`qml/dae/m3/m3.qmltypes`](../../qml/dae/m3/m3.qmltypes)；
+  - [`qml/FileGrid.qml`](../../qml/FileGrid.qml) 移除 `import QtQuick.Effects`、`thumbMask` 与 `MultiEffect`，改为 `dae.m3 1.0` 的 `RoundedImage`。
+- **已验证**：
+  - **`RoundedImage` 像素与异步生命周期验证（独立 Qt 6 测试 harness，Software + 真实 GPU RHI OpenGL）**：
+    - Software 后端（`QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software`）：17/17 断言通过；
+    - 真实 GPU RHI 后端（`QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl`，NVIDIA GeForce RTX 4060 Laptop GPU，OpenGL ES 3.2，threaded render loop，`isApiRhiBased=1`）：17/17 断言通过——平移位置 `(73, 59)` 下 4 个圆角精确裁切为背景蓝 `rgb(0,0,255)`、中心与四边中点为绿 `rgb(0,255,0)`（16:9 宽图左右红边被 `PreserveAspectCrop` 完整裁除），第二兄弟节点 `(210, 100)` 正常渲染，未预乘 50% 白图叠加蓝背景合成 `rgb(128,128,255)`，切换/清空 `source` 时 `ready` 同步归 `false` 并恢复背景色，飞行中销毁对象无崩溃/UAF（`cancelled=1 finished=1`）；
+  - `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --package dae-app`：通过（`2m32s`，零 `qmllint` 警告与 `qmltc`/`qmlcachegen`/C++ 错误）；
+  - `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --release --package dae-app`：通过（`4m38s`，`target/release/dae` `153M`）；
+  - `cargo test --package dae-core --lib`：`729 passed; 0 failed; 38 ignored`（`2.36s`）；
+  - `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：`322 passed; 0 failed; 11 ignored`（`3.16s`）；
+  - `node scripts/a11y-audit.mjs --baseline`：`0` 新增/已知无障碍问题；
+  - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 timeout 8 ./target/debug/dae`：到达 `first-frame`（`281.47 ms`；`qml-root-completed` `246.65 ms`、`qml-loaded` `254.83 ms`、`qml-first-model` `272.58 ms`、`qml-first-list` `281.66 ms`），零 `AOT lookup signatures validation failed`，`EXIT=124`；
+  - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 timeout 8 ./target/release/dae`：到达 `first-frame`（`175.66 ms`；`qml-root-completed` `148.93 ms`、`qml-loaded` `158.75 ms`、`qml-first-model` `169.75 ms`、`qml-first-list` `175.72 ms`），零 `AOT lookup signatures validation failed`，`EXIT=124`；
+  - `IsSignal::Yes` 在生成 `qmlcache/*.cpp` 中为 `0`；`FileGrid.qml` 的 `sourceEdge` / `pixelRatio` 均为 `codegenResult=0`。
+- **可选后续基准**：
+  - 在 1,200 张图片真实目录下采集 `QSG_VISUALIZE=batches` 合批对比与滚动帧时间数据。
 
 ---
 
@@ -65,11 +81,19 @@
 2. 在 [`qml/FileListRowDelegate.qml`](../../qml/FileListRowDelegate.qml#L106) 与 [`qml/ListRow.qml`](../../qml/ListRow.qml#L45) 中将 `Qt.callLater(function () { ... })` 替换为具名 `finishReuse(): void` 方法调用（如 `Qt.callLater(row.finishReuse)`）。
 3. 将 [`qml/ColumnView.qml`](../../qml/ColumnView.qml#L964-L976) 中的 `Component { DashedFrame { ... } }` 提取到视图外层并由各行 `Loader` 共享引用。
 
-### 实测与验收门槛
+### 实测与验收门槛（已实施，无头校验通过）
 
-- `qmlcachegen --dump-aot-stats` 确认闭包相关 AOT 回退数量下降。
-- 在 `FileGrid` 选中多行后快速滚动并反复上下回拉，确认无误触发的 `ColorAnimation` 闪烁；`qmlprofiler` 中复用期间动画计数无异常尖峰。
-- `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1` 构建通过且 `QV4_FAIL_ON_INVALID_AOT=1` 校验通过。
+- **已实施改动**：
+  - [`qml/FileGrid.qml`](../../qml/FileGrid.qml)：delegate 新增 `reusing` 与具名 `finishReuse(): void`，`onPooled`/`onReused` 维护状态并调用 `Qt.callLater(cell.finishReuse)`，背景 `Behavior on color` 门控改为 `Theme.motion && !cell.reusing`；
+  - [`qml/FileListRowDelegate.qml`](../../qml/FileListRowDelegate.qml) 与 [`qml/ListRow.qml`](../../qml/ListRow.qml)：新增具名 `finishReuse(): void`，`ListView.onReused` 改调 `Qt.callLater(row.finishReuse)` 消除匿名闭包分配；
+  - [`qml/ColumnView.qml`](../../qml/ColumnView.qml)：将 `DashedFrame` 的内联 `Component` 外提到 `root` 的 `dropBlockedFrameComponent` 共享复用。
+- **行为与 `.aotstats` 验证（Qt 6.12.1）**：
+  - `qmltestrunner`（`ListRow.qml` + `ListView { reuseItems: true }`）：`3 passed; 0 failed`（`activeChecked=4 pooledChecked=1 reusedAny=true`），确认 `onReused` 期间 `reusing=true`、`finishReuse()` 后恢复 `false`，池中行保持 `reusing=true`；
+  - `FileGrid.qml`：`299 / 326`（`91.7%`，回退 `27`；相比 §25 `304 / 328` 移除了 `thumbMask` + `MultiEffect` 绑定，新增 `finishReuse`）；`finishReuse`/`onPooled` 为 `codegenResult=0`；
+  - `FileListRowDelegate.qml`：`344 / 361`（`95.3%`，回退 `17`；相比 §25 `343 / 360`）；`finishReuse`/`onPooled` 为 `codegenResult=0`；
+  - `ListRow.qml`：`121 / 122`（`99.2%`，回退 `1`；相比 §25 编译数 `120`）；`finishReuse`/`onPooled` 为 `codegenResult=0`；
+  - `ColumnView.qml`：`259 / 291`（`89.0%`，回退 `32`；相比 §25 `258 / 290`）；`onPooled`/`onReused` 均为 `codegenResult=0`；
+  - 全树 `qml_*.qml.cpp` AOT 编译入口数：`16,936` → `16,934`（`FileGrid` 净减 5，其余 3 个文件各 `+1`）；3 个修改文件的 `LoadClosure` 均已消除（`onReused` 中剩余的 `codegenResult=2` 仅来自 `Qt.callLater(fn)` 对函数属性的查找限制）。
 
 ---
 

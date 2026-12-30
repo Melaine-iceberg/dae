@@ -1,17 +1,40 @@
 #include "m3_items.h"
 
+#include <QMatrix4x4>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointF>
+#include <QQmlEngine>
+#include <QQuickAsyncImageProvider>
+#include <QQuickImageProvider>
+#include <QQuickTextureFactory>
 #include <QQuickWindow>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
+#include <QSGMaterial>
+#include <QSGMaterialShader>
+#include <QSGRendererInterface>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
 #include <QSGVertexColorMaterial>
 #include <QVector>
 
+#include <QtCore/qtresource.h>
 #include <QtMath>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
+
+static void initM3ShaderResources()
+{
+    static const bool initialized = [] {
+        Q_INIT_RESOURCE(dae_m3_shaders);
+        return true;
+    }();
+    Q_UNUSED(initialized);
+}
 
 namespace dae_qt {
 
@@ -1367,6 +1390,514 @@ QSGNode *RowSelectionLayerItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNod
                              m_color, feather);
     }
     return updateMeshNode(oldNode, mesh);
+}
+
+namespace {
+
+struct RoundedImageVertex
+{
+    float x, y;
+    float u, v;
+    float lx, ly;
+};
+
+const QSGGeometry::Attribute kRoundedImageAttributes[] = {
+    QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
+    QSGGeometry::Attribute::createWithAttributeType(
+        1, 2, QSGGeometry::FloatType, QSGGeometry::TexCoordAttribute),
+    QSGGeometry::Attribute::createWithAttributeType(
+        2, 2, QSGGeometry::FloatType, QSGGeometry::UnknownAttribute),
+};
+
+const QSGGeometry::AttributeSet kRoundedImageAttributeSet = {
+    3, sizeof(RoundedImageVertex), kRoundedImageAttributes
+};
+
+class RoundedImageMaterial final : public QSGMaterial
+{
+public:
+    RoundedImageMaterial() { setFlag(QSGMaterial::Blending, true); }
+
+    QSGMaterialType *type() const override
+    {
+        static QSGMaterialType materialType;
+        return &materialType;
+    }
+
+    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode) const override;
+
+    int compare(const QSGMaterial *other) const override
+    {
+        if (other == this)
+            return 0;
+        const auto *rhs = static_cast<const RoundedImageMaterial *>(other);
+        const qint64 lk = m_texture ? m_texture->comparisonKey() : 0;
+        const qint64 rk = rhs->m_texture ? rhs->m_texture->comparisonKey() : 0;
+        if (lk != rk)
+            return lk < rk ? -1 : 1;
+        if (m_width != rhs->m_width)
+            return m_width < rhs->m_width ? -1 : 1;
+        if (m_height != rhs->m_height)
+            return m_height < rhs->m_height ? -1 : 1;
+        if (m_radius != rhs->m_radius)
+            return m_radius < rhs->m_radius ? -1 : 1;
+        if (m_dpr != rhs->m_dpr)
+            return m_dpr < rhs->m_dpr ? -1 : 1;
+        return 0;
+    }
+
+    QSGTexture *texture() const { return m_texture; }
+    void setTexture(QSGTexture *texture) { m_texture = texture; }
+
+    float width() const { return m_width; }
+    float height() const { return m_height; }
+    float radius() const { return m_radius; }
+    float dpr() const { return m_dpr; }
+
+    bool setParams(float width, float height, float radius, float dpr)
+    {
+        if (m_width == width && m_height == height && m_radius == radius && m_dpr == dpr)
+            return false;
+        m_width = width;
+        m_height = height;
+        m_radius = radius;
+        m_dpr = dpr;
+        return true;
+    }
+
+private:
+    QSGTexture *m_texture = nullptr;
+    float m_width = 0.0f;
+    float m_height = 0.0f;
+    float m_radius = 0.0f;
+    float m_dpr = 1.0f;
+};
+
+class RoundedImageShader final : public QSGMaterialShader
+{
+public:
+    RoundedImageShader()
+    {
+        initM3ShaderResources();
+        setFlag(UpdatesGraphicsPipelineState);
+        setShaderFileName(VertexStage, QStringLiteral(":/dae-m3/rounded_image.vert.qsb"));
+        setShaderFileName(FragmentStage, QStringLiteral(":/dae-m3/rounded_image.frag.qsb"));
+    }
+
+    bool updateUniformData(RenderState &state, QSGMaterial *newMaterial,
+                           QSGMaterial *oldMaterial) override
+    {
+        QByteArray *data = state.uniformData();
+        if (data->size() < 84)
+            return false;
+        bool changed = false;
+        auto *mat = static_cast<RoundedImageMaterial *>(newMaterial);
+        auto *oldMat = static_cast<RoundedImageMaterial *>(oldMaterial);
+        if (!oldMat || state.isMatrixDirty()) {
+            const QMatrix4x4 matrix = state.combinedMatrix();
+            std::memcpy(data->data(), matrix.constData(), 64);
+            changed = true;
+        }
+        if (!oldMat || state.isOpacityDirty()) {
+            const float opacity = state.opacity();
+            std::memcpy(data->data() + 64, &opacity, sizeof(float));
+            changed = true;
+        }
+        const bool matChanged = !oldMat
+            || oldMat->width() != mat->width()
+            || oldMat->height() != mat->height()
+            || oldMat->radius() != mat->radius()
+            || oldMat->dpr() != mat->dpr();
+        if (matChanged) {
+            const float params[4] = { mat->width(), mat->height(), mat->radius(), mat->dpr() };
+            std::memcpy(data->data() + 68, params, sizeof(params));
+            changed = true;
+        }
+        return changed;
+    }
+
+    void updateSampledImage(RenderState &state, int binding, QSGTexture **texture,
+                            QSGMaterial *newMaterial, QSGMaterial *) override
+    {
+        if (binding != 1)
+            return;
+        auto *mat = static_cast<RoundedImageMaterial *>(newMaterial);
+        *texture = mat->texture();
+        if (*texture)
+            (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+    }
+
+    bool updateGraphicsPipelineState(RenderState &, GraphicsPipelineState *ps,
+                                     QSGMaterial *, QSGMaterial *) override
+    {
+        ps->blendEnable = true;
+        ps->srcColor = GraphicsPipelineState::One;
+        ps->dstColor = GraphicsPipelineState::OneMinusSrcAlpha;
+        ps->srcAlpha = GraphicsPipelineState::One;
+        ps->dstAlpha = GraphicsPipelineState::OneMinusSrcAlpha;
+        ps->opColor = GraphicsPipelineState::BlendOp::Add;
+        ps->opAlpha = GraphicsPipelineState::BlendOp::Add;
+        ps->separateBlendFactors = false;
+        ps->cullMode = GraphicsPipelineState::CullNone;
+        return true;
+    }
+};
+
+QSGMaterialShader *RoundedImageMaterial::createShader(QSGRendererInterface::RenderMode) const
+{
+    return new RoundedImageShader;
+}
+
+class RoundedImageNode final : public QSGGeometryNode
+{
+public:
+    std::unique_ptr<QSGTexture> texture;
+    quint64 generation = 0;
+    QQuickWindow *ownerWindow = nullptr;
+    QSizeF itemSize;
+    QRectF subRect;
+};
+
+class RoundedImageSoftwareNode final : public QSGSimpleTextureNode
+{
+public:
+    RoundedImageSoftwareNode() { setOwnsTexture(true); }
+
+    quint64 generation = 0;
+    QQuickWindow *ownerWindow = nullptr;
+    QSizeF itemSize;
+    qreal radius = 0.0;
+    qreal dpr = 1.0;
+};
+
+QImage normalizePremultiplied(QImage image)
+{
+    if (!image.isNull()
+        && image.hasAlphaChannel()
+        && image.format() != QImage::Format_ARGB32_Premultiplied
+        && image.format() != QImage::Format_RGBA8888_Premultiplied) {
+        return image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+    return image;
+}
+
+QRectF cropUnitRect(const QSize &imageSize, const QSizeF &itemSize)
+{
+    if (imageSize.width() <= 0 || imageSize.height() <= 0
+        || itemSize.width() <= 0.0 || itemSize.height() <= 0.0) {
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    }
+    const qreal imgAspect = qreal(imageSize.width()) / qreal(imageSize.height());
+    const qreal itemAspect = itemSize.width() / itemSize.height();
+    if (imgAspect > itemAspect) {
+        const qreal uSpan = itemAspect / imgAspect;
+        return QRectF((1.0 - uSpan) * 0.5, 0.0, uSpan, 1.0);
+    }
+    const qreal vSpan = imgAspect / itemAspect;
+    return QRectF(0.0, (1.0 - vSpan) * 0.5, 1.0, vSpan);
+}
+
+} // namespace
+
+RoundedImageItem::RoundedImageItem(QQuickItem *parent)
+    : QQuickItem(parent)
+{
+    setFlag(ItemHasContents, true);
+}
+
+RoundedImageItem::~RoundedImageItem()
+{
+    cancelPending();
+}
+
+void RoundedImageItem::setSource(const QString &source)
+{
+    if (m_source == source)
+        return;
+    m_source = source;
+    emit sourceChanged();
+    if (isComponentComplete())
+        reload();
+}
+
+void RoundedImageItem::setSourceEdge(int edge)
+{
+    if (m_sourceEdge == edge)
+        return;
+    m_sourceEdge = edge;
+    emit sourceEdgeChanged();
+    if (isComponentComplete())
+        reload();
+}
+
+void RoundedImageItem::setRadius(qreal radius)
+{
+    const qreal clamped = qMax(qreal(0.0), radius);
+    if (qFuzzyCompare(m_radius + 1.0, clamped + 1.0))
+        return;
+    m_radius = clamped;
+    emit radiusChanged();
+    update();
+}
+
+void RoundedImageItem::setPixelRatio(qreal ratio)
+{
+    const qreal clamped = qMax(qreal(1.0), ratio);
+    if (qFuzzyCompare(m_pixelRatio + 1.0, clamped + 1.0))
+        return;
+    m_pixelRatio = clamped;
+    emit pixelRatioChanged();
+    update();
+}
+
+void RoundedImageItem::setReady(bool ready)
+{
+    if (m_ready == ready)
+        return;
+    m_ready = ready;
+    emit readyChanged();
+}
+
+void RoundedImageItem::cancelPending()
+{
+    if (m_response) {
+        m_response->cancel();
+        // `m_response` deletes itself via `deleteLater()` connected to
+        // `QQuickImageResponse::finished` so background threads never hit a
+        // destroyed response.
+        m_response = nullptr;
+    }
+}
+
+void RoundedImageItem::reload()
+{
+    cancelPending();
+    m_needsReload = false;
+    m_image = QImage();
+    ++m_imageGeneration;
+    setReady(false);
+    update();
+
+    if (m_source.isEmpty())
+        return;
+    if (!m_source.startsWith(QLatin1String("image://")))
+        return;
+    const int slash = m_source.indexOf(QLatin1Char('/'), 8);
+    if (slash <= 8)
+        return;
+
+    QQmlEngine *engine = qmlEngine(this);
+    if (!engine) {
+        m_needsReload = true;
+        return;
+    }
+
+    const QString providerId = m_source.mid(8, slash - 8);
+    const QString imageId = m_source.mid(slash + 1);
+    QQmlImageProviderBase *baseProvider = engine->imageProvider(providerId);
+    if (!baseProvider)
+        return;
+
+    const QSize requestedSize = m_sourceEdge > 0
+        ? QSize(m_sourceEdge, m_sourceEdge)
+        : QSize();
+
+    if (baseProvider->imageType() == QQmlImageProviderBase::ImageResponse) {
+        auto *asyncProvider = static_cast<QQuickAsyncImageProvider *>(baseProvider);
+        QQuickImageResponse *response = asyncProvider->requestImageResponse(imageId, requestedSize);
+        if (!response)
+            return;
+        QObject::connect(response, &QQuickImageResponse::finished, response, &QObject::deleteLater);
+        QObject::connect(response, &QQuickImageResponse::finished, this, [this, response]() {
+            onResponseFinished(response);
+        });
+        m_response = response;
+        return;
+    }
+
+    if (baseProvider->imageType() == QQmlImageProviderBase::Image) {
+        auto *syncProvider = static_cast<QQuickImageProvider *>(baseProvider);
+        QSize actualSize;
+        QImage image = normalizePremultiplied(
+            syncProvider->requestImage(imageId, &actualSize, requestedSize));
+        if (!image.isNull()) {
+            m_image = std::move(image);
+            ++m_imageGeneration;
+            setReady(true);
+            update();
+        }
+    }
+}
+
+void RoundedImageItem::onResponseFinished(QQuickImageResponse *response)
+{
+    if (response != m_response)
+        return;
+    m_response = nullptr;
+    if (!response->errorString().isEmpty())
+        return;
+    std::unique_ptr<QQuickTextureFactory> factory(response->textureFactory());
+    if (!factory)
+        return;
+    QImage image = normalizePremultiplied(factory->image());
+    if (image.isNull())
+        return;
+    m_image = std::move(image);
+    ++m_imageGeneration;
+    setReady(true);
+    update();
+}
+
+void RoundedImageItem::componentComplete()
+{
+    QQuickItem::componentComplete();
+    reload();
+}
+
+void RoundedImageItem::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    QQuickItem::itemChange(change, data);
+    if (change == ItemSceneChange) {
+        if (data.window && m_needsReload && isComponentComplete())
+            reload();
+        update();
+    } else if (change == ItemDevicePixelRatioHasChanged) {
+        update();
+    }
+}
+
+QSGNode *RoundedImageItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
+{
+    QQuickWindow *win = window();
+    if (m_image.isNull() || width() <= 0.0 || height() <= 0.0 || !win) {
+        delete oldNode;
+        return nullptr;
+    }
+
+    const qreal effectiveDpr = qMax(qreal(1.0), m_pixelRatio);
+    const QSizeF itemSize(width(), height());
+    const QSGRendererInterface *ri = win->rendererInterface();
+    const bool useRhi = ri && QSGRendererInterface::isApiRhiBased(ri->graphicsApi());
+
+    if (!useRhi) {
+        auto *node = dynamic_cast<RoundedImageSoftwareNode *>(oldNode);
+        if (!node) {
+            delete oldNode;
+            node = new RoundedImageSoftwareNode;
+            node->setFiltering(QSGTexture::Linear);
+        }
+        const bool dirty = node->generation != m_imageGeneration
+            || node->ownerWindow != win
+            || node->itemSize != itemSize
+            || !qFuzzyCompare(node->radius + 1.0, m_radius + 1.0)
+            || !qFuzzyCompare(node->dpr + 1.0, effectiveDpr + 1.0);
+        if (dirty) {
+            const int pxW = qMax(1, int(std::ceil(itemSize.width() * effectiveDpr)));
+            const int pxH = qMax(1, int(std::ceil(itemSize.height() * effectiveDpr)));
+            QImage canvas(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
+            canvas.fill(Qt::transparent);
+            QPainter painter(&canvas);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            const qreal r = qBound(qreal(0.0), m_radius,
+                                   qMin(itemSize.width(), itemSize.height()) * 0.5);
+            if (r > 0.0) {
+                QPainterPath clipPath;
+                clipPath.addRoundedRect(QRectF(0.0, 0.0, pxW, pxH),
+                                        r * effectiveDpr, r * effectiveDpr);
+                painter.setClipPath(clipPath);
+            }
+            const QRectF unit = cropUnitRect(m_image.size(), itemSize);
+            const QRectF srcRect(unit.x() * m_image.width(),
+                                 unit.y() * m_image.height(),
+                                 unit.width() * m_image.width(),
+                                 unit.height() * m_image.height());
+            painter.drawImage(QRectF(0.0, 0.0, pxW, pxH), m_image, srcRect);
+            painter.end();
+
+            QSGTexture *tex = win->createTextureFromImage(
+                canvas, QQuickWindow::TextureHasAlphaChannel);
+            if (!tex) {
+                delete node;
+                return nullptr;
+            }
+            node->setTexture(tex);
+            node->setRect(QRectF(0.0, 0.0, itemSize.width(), itemSize.height()));
+            node->generation = m_imageGeneration;
+            node->ownerWindow = win;
+            node->itemSize = itemSize;
+            node->radius = m_radius;
+            node->dpr = effectiveDpr;
+        }
+        return node;
+    }
+
+    auto *node = dynamic_cast<RoundedImageNode *>(oldNode);
+    if (!node) {
+        delete oldNode;
+        auto *geometry = new QSGGeometry(kRoundedImageAttributeSet, 6, 0);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        auto *material = new RoundedImageMaterial;
+        node = new RoundedImageNode;
+        node->setGeometry(geometry);
+        node->setMaterial(material);
+        node->setFlag(QSGNode::OwnsGeometry, true);
+        node->setFlag(QSGNode::OwnsMaterial, true);
+    }
+
+    auto *material = static_cast<RoundedImageMaterial *>(node->material());
+    bool materialDirty = false;
+
+    if (node->generation != m_imageGeneration || node->ownerWindow != win || !node->texture) {
+        material->setTexture(nullptr);
+        QSGTexture *tex = win->createTextureFromImage(
+            m_image, QQuickWindow::TextureHasAlphaChannel);
+        if (!tex) {
+            node->texture.reset();
+            delete node;
+            return nullptr;
+        }
+        tex->setFiltering(QSGTexture::Linear);
+        tex->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+        tex->setVerticalWrapMode(QSGTexture::ClampToEdge);
+        node->texture.reset(tex);
+        material->setTexture(tex);
+        node->generation = m_imageGeneration;
+        node->ownerWindow = win;
+        node->subRect = QRectF();
+        materialDirty = true;
+    }
+
+    const QRectF sub = node->texture->normalizedTextureSubRect();
+    if (node->itemSize != itemSize || node->subRect != sub || materialDirty) {
+        const QRectF unit = cropUnitRect(m_image.size(), itemSize);
+        const float u0 = float(sub.x() + unit.x() * sub.width());
+        const float v0 = float(sub.y() + unit.y() * sub.height());
+        const float u1 = float(sub.x() + (unit.x() + unit.width()) * sub.width());
+        const float v1 = float(sub.y() + (unit.y() + unit.height()) * sub.height());
+        const float w = float(itemSize.width());
+        const float h = float(itemSize.height());
+
+        auto *verts = static_cast<RoundedImageVertex *>(node->geometry()->vertexData());
+        verts[0] = RoundedImageVertex{ 0.0f, 0.0f, u0, v0, 0.0f, 0.0f };
+        verts[1] = RoundedImageVertex{ w,    0.0f, u1, v0, w,    0.0f };
+        verts[2] = RoundedImageVertex{ w,    h,    u1, v1, w,    h    };
+        verts[3] = RoundedImageVertex{ 0.0f, 0.0f, u0, v0, 0.0f, 0.0f };
+        verts[4] = RoundedImageVertex{ w,    h,    u1, v1, w,    h    };
+        verts[5] = RoundedImageVertex{ 0.0f, h,    u0, v1, 0.0f, h    };
+        node->geometry()->markVertexDataDirty();
+        node->markDirty(QSGNode::DirtyGeometry);
+        node->itemSize = itemSize;
+        node->subRect = sub;
+    }
+
+    if (material->setParams(float(itemSize.width()), float(itemSize.height()),
+                            float(m_radius), float(effectiveDpr))) {
+        materialDirty = true;
+    }
+    if (materialDirty)
+        node->markDirty(QSGNode::DirtyMaterial);
+    return node;
 }
 
 } // namespace dae_qt

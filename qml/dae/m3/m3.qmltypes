@@ -158,4 +158,22 @@ Module {
             Parameter { name: "path"; type: "QString" }
         }
     }
+    Component {
+        file: "m3_items.h"
+        name: "dae_qt::RoundedImageItem"
+        accessSemantics: "reference"
+        prototype: "QQuickItem"
+        exports: ["dae.m3/RoundedImage 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "source"; type: "QString"; read: "source"; write: "setSource"; notify: "sourceChanged"; index: 0 }
+        Property { name: "sourceEdge"; type: "int"; read: "sourceEdge"; write: "setSourceEdge"; notify: "sourceEdgeChanged"; index: 1 }
+        Property { name: "radius"; type: "double"; read: "radius"; write: "setRadius"; notify: "radiusChanged"; index: 2 }
+        Property { name: "pixelRatio"; type: "double"; read: "pixelRatio"; write: "setPixelRatio"; notify: "pixelRatioChanged"; index: 3 }
+        Property { name: "ready"; type: "bool"; read: "ready"; notify: "readyChanged"; index: 4; isReadonly: true }
+        Signal { name: "sourceChanged" }
+        Signal { name: "sourceEdgeChanged" }
+        Signal { name: "radiusChanged" }
+        Signal { name: "pixelRatioChanged" }
+        Signal { name: "readyChanged" }
+    }
 }

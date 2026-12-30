@@ -20,6 +20,7 @@
 
 #include <QColor>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QPointer>
 #include <QQuickItem>
 #include <QVariantAnimation>
@@ -28,6 +29,8 @@
 #include <QtQml/qqml.h>
 
 #include "preview_host.h"
+
+class QQuickImageResponse;
 
 namespace dae_qt {
 
@@ -369,6 +372,61 @@ private:
     QVector<Run> m_runs;
 };
 
+/// Batchable rounded-corner thumbnail item rendered directly with an SDF
+/// fragment shader on RHI backends (zero offscreen FBOs, zero `MultiEffect`
+/// passes), with a cached `QPainter` fallback on the software backend.
+class RoundedImageItem : public QQuickItem
+{
+    Q_OBJECT
+    Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(int sourceEdge READ sourceEdge WRITE setSourceEdge NOTIFY sourceEdgeChanged)
+    Q_PROPERTY(qreal radius READ radius WRITE setRadius NOTIFY radiusChanged)
+    Q_PROPERTY(qreal pixelRatio READ pixelRatio WRITE setPixelRatio NOTIFY pixelRatioChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+
+public:
+    explicit RoundedImageItem(QQuickItem *parent = nullptr);
+    ~RoundedImageItem() override;
+
+    QString source() const { return m_source; }
+    void setSource(const QString &source);
+    int sourceEdge() const { return m_sourceEdge; }
+    void setSourceEdge(int edge);
+    qreal radius() const { return m_radius; }
+    void setRadius(qreal radius);
+    qreal pixelRatio() const { return m_pixelRatio; }
+    void setPixelRatio(qreal ratio);
+    bool ready() const { return m_ready; }
+
+signals:
+    void sourceChanged();
+    void sourceEdgeChanged();
+    void radiusChanged();
+    void pixelRatioChanged();
+    void readyChanged();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
+    void componentComplete() override;
+
+private:
+    void cancelPending();
+    void reload();
+    void setReady(bool ready);
+    void onResponseFinished(QQuickImageResponse *response);
+
+    QString m_source;
+    int m_sourceEdge = 0;
+    qreal m_radius = 0.0;
+    qreal m_pixelRatio = 1.0;
+    bool m_ready = false;
+    bool m_needsReload = false;
+    QImage m_image;
+    quint64 m_imageGeneration = 0;
+    QQuickImageResponse *m_response = nullptr;
+};
+
 inline void dae_qt_register_m3_items()
 {
     qmlRegisterType<M3ProgressItem>("dae.m3", 1, 0, "ProgressIndicator");
@@ -377,6 +435,7 @@ inline void dae_qt_register_m3_items()
     qmlRegisterType<InkRippleItem>("dae.m3", 1, 0, "InkRippleEffect");
     qmlRegisterType<ChromeSpinnerItem>("dae.m3", 1, 0, "ChromeSpinner");
     qmlRegisterType<RowSelectionLayerItem>("dae.m3", 1, 0, "RowSelectionLayer");
+    qmlRegisterType<RoundedImageItem>("dae.m3", 1, 0, "RoundedImage");
     qmlRegisterType<NativePreviewHost>("dae.m3", 1, 0, "NativePreviewHost");
 }
 

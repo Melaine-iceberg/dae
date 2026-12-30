@@ -95,18 +95,25 @@ fn find_rhi_include(headers: &Path, libs: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Bakes the terminal glyph shaders with `qsb` (falling back to the committed
-/// `.qsb` files) and compiles them into a Qt resource with `rcc`, so the C++
-/// bridge can load them through `QSGMaterialShader::setShaderFileName`.
-fn bake_terminal_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
+/// Bakes shader pairs with `qsb` (falling back to committed `.qsb` files) and
+/// compiles them into a Qt resource with `rcc`, so C++ bridges can load them
+/// through `QSGMaterialShader::setShaderFileName`.
+fn bake_shader_resource(
+    out_dir: &Path,
+    qmake_bin: &Path,
+    sub_dir: &str,
+    prefix: &str,
+    rcc_name: &str,
+    files: &[&str],
+) -> PathBuf {
     println!("cargo:rerun-if-env-changed=DAE_QSB");
     println!("cargo:rerun-if-env-changed=DAE_RCC");
     let qsb = find_tool(qmake_bin, "DAE_QSB", "qsb");
-    let shader_dir = out_dir.join("terminal_shaders");
-    std::fs::create_dir_all(&shader_dir).expect("create terminal shader output dir");
+    let shader_dir = out_dir.join(sub_dir);
+    std::fs::create_dir_all(&shader_dir).expect("create shader output dir");
 
-    let mut qrc = String::from("<RCC>\n  <qresource prefix=\"/dae-terminal\">\n");
-    for name in ["terminal.vert", "terminal.frag"] {
+    let mut qrc = format!("<RCC>\n  <qresource prefix=\"{prefix}\">\n");
+    for name in files {
         let source = format!("cpp/shaders/{name}");
         println!("cargo:rerun-if-changed={source}");
         let input = PathBuf::from(&source);
@@ -138,7 +145,7 @@ fn bake_terminal_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
                     "qsb was not found (install Qt Shader Tools or set DAE_QSB) and {} is not committed",
                     committed.display()
                 );
-                std::fs::copy(&committed, &output).expect("copy committed terminal shader");
+                std::fs::copy(&committed, &output).expect("copy committed shader");
             }
         }
         let path = output.to_string_lossy().replace('\\', "/");
@@ -149,22 +156,44 @@ fn bake_terminal_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
         qrc.push_str(&format!("    <file alias=\"{name}.qsb\">{escaped}</file>\n"));
     }
     qrc.push_str("  </qresource>\n</RCC>\n");
-    let qrc_path = shader_dir.join("terminal_shaders.qrc");
-    std::fs::write(&qrc_path, qrc).expect("write terminal shaders qrc");
+    let qrc_path = shader_dir.join(format!("{rcc_name}.qrc"));
+    std::fs::write(&qrc_path, qrc).expect("write shaders qrc");
 
     let rcc = find_tool(qmake_bin, "DAE_RCC", "rcc")
         .expect("Qt rcc was not found (set QMAKE or DAE_RCC)");
-    let output = out_dir.join("qrc_dae_terminal_shaders.cpp");
+    let output = out_dir.join(format!("qrc_{rcc_name}.cpp"));
     let status = Command::new(&rcc)
         .arg("--name")
-        .arg("dae_terminal_shaders")
+        .arg(rcc_name)
         .arg("-o")
         .arg(&output)
         .arg(&qrc_path)
         .status()
-        .unwrap_or_else(|error| panic!("failed to run rcc on terminal shaders: {error}"));
-    assert!(status.success(), "rcc failed on terminal shaders");
+        .unwrap_or_else(|error| panic!("failed to run rcc on {rcc_name}: {error}"));
+    assert!(status.success(), "rcc failed on {rcc_name}");
     output
+}
+
+fn bake_terminal_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
+    bake_shader_resource(
+        out_dir,
+        qmake_bin,
+        "terminal_shaders",
+        "/dae-terminal",
+        "dae_terminal_shaders",
+        &["terminal.vert", "terminal.frag"],
+    )
+}
+
+fn bake_m3_shaders(out_dir: &Path, qmake_bin: &Path) -> PathBuf {
+    bake_shader_resource(
+        out_dir,
+        qmake_bin,
+        "m3_shaders",
+        "/dae-m3",
+        "dae_m3_shaders",
+        &["rounded_image.vert", "rounded_image.frag"],
+    )
 }
 
 fn find_moc(qmake_bin: &Path) -> PathBuf {
@@ -357,6 +386,7 @@ fn main() {
     let moc = find_moc(&qmake_bin);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let terminal_shaders = bake_terminal_shaders(&out_dir, &qmake_bin);
+    let m3_shaders = bake_m3_shaders(&out_dir, &qmake_bin);
 
     let moc_headers = [
         "cpp/activation.h",
@@ -503,6 +533,7 @@ fn main() {
         build.file(moc_out);
     }
     build.file(&terminal_shaders);
+    build.file(&m3_shaders);
 
     apply_cxx_profile(&mut build);
     apply_cxx_target_cpu(&mut build);

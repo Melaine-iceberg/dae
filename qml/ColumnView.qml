@@ -41,6 +41,16 @@ Item {
     property list<string> chain: []
     readonly property list<string> emptyList: []
 
+    Component {
+        id: dropBlockedFrameComponent
+
+        DashedFrame {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            stroke: Theme.danger
+        }
+    }
+
     /// The column with the keyboard and the current command target. Miller
     /// columns keep selection in every column; this index says which one the
     /// footer and the keyboard mean when a path could be ambiguous.
@@ -967,13 +977,7 @@ Item {
                     anchors.topMargin: 1
                     anchors.bottomMargin: 1
                     z: 4
-                    sourceComponent: Component {
-                        DashedFrame {
-                            anchors.fill: parent
-                            radius: Theme.radiusSm
-                            stroke: Theme.danger
-                        }
-                    }
+                    sourceComponent: dropBlockedFrameComponent
                 }
 
                 ListView.onPooled: {

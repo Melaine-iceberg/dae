@@ -32,6 +32,10 @@ Item {
     property bool clickSuppressed: false
     property bool reusing: false
 
+    function finishReuse(): void {
+        row.reusing = false
+    }
+
     ListView.onPooled: {
         row.reusing = true
         row.clickSuppressed = false
@@ -39,10 +43,7 @@ Item {
     ListView.onReused: {
         row.reusing = true
         row.clickSuppressed = false
-        Qt.callLater(function () {
-            if (row !== null)
-                row.reusing = false
-        })
+        Qt.callLater(row.finishReuse)
     }
 
     property int rowHeight: Theme.rowSpacious

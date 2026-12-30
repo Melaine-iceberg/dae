@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
 import dae 1.0
+import dae.m3 1.0
 
 // The grid is the same listing with its rows laid out as tiles.
 //
@@ -346,18 +346,7 @@ Item {
                 color: root.cardInsetColor
                 Accessible.ignored: true
 
-                Rectangle {
-                    id: thumbMask
-                    anchors.fill: parent
-                    radius: root.cardInsetRadius
-                    color: "#ffffff"
-                    layer.enabled: root.cardInsetRadius > 0
-                        && thumbImage.status === Image.Ready
-                    visible: false
-                    Accessible.ignored: true
-                }
-
-                Image {
+                RoundedImage {
                     id: thumbImage
                     anchors.fill: parent
                     source: thumbCard.ownerSource
@@ -365,26 +354,17 @@ Item {
                     // square/4:3 tile. Request ~1.85x long-edge headroom so
                     // 16:9 / 1.84:1 videos and photos stay >= 1:1 after cropping
                     // instead of upscaling 256x139 to 471x256.
-                    sourceSize.width: Math.min(768,
+                    sourceEdge: Math.min(768,
                         Math.round(Math.max(root.thumbWidth, root.thumbHeight) * root.dpr * 1.85))
-                    sourceSize.height: Math.min(768,
-                        Math.round(Math.max(root.thumbWidth, root.thumbHeight) * root.dpr * 1.85))
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    smooth: true
-                    cache: true
-                    layer.enabled: root.cardInsetRadius > 0
-                        && thumbImage.status === Image.Ready
-                    layer.effect: MultiEffect {
-                        maskEnabled: true
-                        maskSource: thumbMask
-                        maskThresholdMin: 0.5
-                        maskSpreadAtMin: 0.08
-                        autoPaddingEnabled: false
-                    }
+                    radius: root.cardInsetRadius
+                    pixelRatio: root.dpr
                     Accessible.ignored: true
-                    onStatusChanged: if (thumbCard.ownerCell !== null)
-                        thumbCard.ownerCell.thumbReady = (status === Image.Ready)
+                    onReadyChanged: if (thumbCard.ownerCell !== null)
+                        thumbCard.ownerCell.thumbReady = ready
+                    Component.onCompleted: if (thumbCard.ownerCell !== null)
+                        thumbCard.ownerCell.thumbReady = ready
+                    Component.onDestruction: if (thumbCard.ownerCell !== null)
+                        thumbCard.ownerCell.thumbReady = false
                 }
             }
         }
@@ -804,9 +784,14 @@ Item {
             height: grid.cellHeight - root.gapY
 
             required property bool selected
+            property bool reusing: false
             property bool thumbReady: false
             onHasThumbnailChanged: if (!hasThumbnail) thumbReady = false
             onThumbnailSourceChanged: thumbReady = false
+
+            function finishReuse(): void {
+                cell.reusing = false
+            }
 
             readonly property bool dropTarget: root.dropTargetPath !== "" && cell.isDir
                 && cell.filePath === root.dropTargetPath
@@ -826,13 +811,16 @@ Item {
                 ? root.knownFolderFor(cell.filePath) : ""
 
             GridView.onPooled: {
+                cell.reusing = true
                 tileToolTip.hide()
                 if (root.dragIndex === cell.index)
                     root.resetDrag()
             }
             GridView.onReused: {
+                cell.reusing = true
                 if (root.dragIndex === cell.index)
                     root.resetDrag()
+                Qt.callLater(cell.finishReuse)
             }
 
             /// A tile is one row of the grid to a reader, even though it has
@@ -861,7 +849,7 @@ Item {
                 Accessible.ignored: true
 
                 Behavior on color {
-                    enabled: Theme.motion
+                    enabled: Theme.motion && !cell.reusing
                     ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
                 }
             }
