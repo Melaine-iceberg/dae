@@ -555,17 +555,21 @@ Item {
                     }
                 }
 
-                Flickable {
+                Item {
                     width: parent.width
                     height: Math.min(260, Math.max(40, changesCol.implicitHeight))
-                    contentWidth: width
-                    contentHeight: changesCol.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
 
-                    Column {
-                        id: changesCol
-                        width: parent.width
+                    Flickable {
+                        id: changesFlick
+                        anchors.fill: parent
+                        contentWidth: width
+                        contentHeight: changesCol.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: changesCol
+                            width: parent.width
                         spacing: 2
 
                         Text {
@@ -724,6 +728,14 @@ Item {
                             }
                         }
                     }
+                    }
+
+                    ScrollBar {
+                        target: root.activeTab === "changes" ? changesFlick : null
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        y: 0
+                    }
                 }
             }
 
@@ -771,17 +783,21 @@ Item {
                     }
                 }
 
-                Flickable {
+                Item {
                     width: parent.width
                     height: Math.min(220, Math.max(36, stashCol.implicitHeight))
-                    contentWidth: width
-                    contentHeight: stashCol.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
 
-                    Column {
-                        id: stashCol
-                        width: parent.width
+                    Flickable {
+                        id: stashFlick
+                        anchors.fill: parent
+                        contentWidth: width
+                        contentHeight: stashCol.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: stashCol
+                            width: parent.width
                         spacing: 2
 
                         Text {
@@ -847,6 +863,14 @@ Item {
                                 }
                             }
                         }
+                    }
+                    }
+
+                    ScrollBar {
+                        target: root.activeTab === "stash" ? stashFlick : null
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        y: 0
                     }
                 }
             }
@@ -1007,52 +1031,15 @@ Item {
                     }
                 }
 
-                Item {
+                M3CheckBox {
                     x: 8
-                    y: 34
-                    width: 110
-                    height: 14
-
-                    Rectangle {
-                        x: 0
-                        width: 12
-                        height: 12
-                        radius: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.createCheckout
-                            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
-                            : "transparent"
-                        border.width: 1
-                        border.color: root.createCheckout ? root.accent : root.borderColor
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 6
-                            height: 6
-                            radius: Theme.radiusFull
-                            visible: root.createCheckout
-                            color: root.accent
-                        }
-                    }
-
-                    Text {
-                        x: 18
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("创建后切换")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                        textFormat: Text.PlainText
-                    }
-
-                    MouseArea {
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("创建后切换")
-                        Accessible.checkable: true
-                        Accessible.checked: root.createCheckout
-                        anchors.fill: parent
-                        enabled: !root.createPending
-                        onClicked: root.createCheckout = !root.createCheckout
-                    }
+                    y: 31
+                    label: qsTr("创建后切换")
+                    labelColor: root.mutedColor
+                    labelPixelSize: Theme.typeMicro
+                    enabled: !root.createPending
+                    checked: root.createCheckout
+                    onToggled: root.createCheckout = !root.createCheckout
                 }
 
                 Text {
@@ -1068,16 +1055,19 @@ Item {
                 }
             }
 
-            ListView {
-                id: branchList
+            Item {
                 width: parent.width
                 height: root.listHeight
                 visible: root.activeTab === "branches" && height > 0
-                clip: true
-                reuseItems: true
-                cacheBuffer: 400
-                boundsBehavior: Flickable.StopAtBounds
-                model: branchModel
+
+                ListView {
+                    id: branchList
+                    anchors.fill: parent
+                    clip: true
+                    reuseItems: true
+                    cacheBuffer: 400
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: branchModel
 
                 delegate: DelegateChooser {
                     role: "kind"
@@ -1174,6 +1164,14 @@ Item {
                             }
                         }
                     }
+                }
+                }
+
+                ScrollBar {
+                    target: root.activeTab === "branches" ? branchList : null
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: 0
                 }
             }
 

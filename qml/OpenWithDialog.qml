@@ -353,6 +353,13 @@ FocusScope {
                     }
                 }
 
+                ScrollBar {
+                    target: appList.visible ? appList : null
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: appList.y
+                }
+
                 Column {
                     anchors.centerIn: parent
                     width: parent.width
@@ -436,54 +443,15 @@ FocusScope {
                 width: parent.width
                 height: Theme.controlLg
 
-                Item {
+                M3CheckBox {
                     id: defaultBox
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    width: defaultRow.width
-                    height: Theme.controlXs
-
-                    Row {
-                        id: defaultRow
-                        spacing: 6
-
-                        Rectangle {
-                            width: 14
-                            height: 14
-                            radius: Theme.radiusSm
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: root.setDefault ? root.accent : "transparent"
-                            border.width: 1
-                            border.color: root.setDefault ? root.accent
-                                : Theme.line
-
-                            Glyph {
-                                anchors.centerIn: parent
-                                visible: root.setDefault
-                                width: 10
-                                height: 10
-                                kind: "check"
-                                tint: Theme.inkOnAccent
-                            }
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("设为默认打开方式")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeMicro
-                        }
-                    }
-
-                    MouseArea {
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("设为默认打开方式")
-                        Accessible.checkable: true
-                        Accessible.checked: root.setDefault
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.setDefault = !root.setDefault
-                    }
+                    label: qsTr("设为默认打开方式")
+                    labelColor: root.mutedColor
+                    labelPixelSize: Theme.typeMicro
+                    checked: root.setDefault
+                    onToggled: root.setDefault = !root.setDefault
                 }
 
                 Row {
@@ -492,14 +460,14 @@ FocusScope {
                     spacing: 8
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         label: qsTr("取消")
                         onClicked: root.dismiss()
                     }
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "primary"
                         enabled: root.selectedId !== "" && !root.opening
                         label: root.opening ? qsTr("正在打开…") : qsTr("打开")

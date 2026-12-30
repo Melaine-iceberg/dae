@@ -877,8 +877,10 @@ FocusScope {
                         height: Theme.controlSm
                         spacing: 18
 
-                        Toggle {
+                        M3CheckBox {
                             label: qsTr("区分大小写")
+                            labelPixelSize: Theme.typeMicro
+                            labelColor: root.textColor
                             checked: root.caseSensitive
                             onToggled: {
                                 root.caseSensitive = !root.caseSensitive
@@ -886,8 +888,10 @@ FocusScope {
                             }
                         }
 
-                        Toggle {
+                        M3CheckBox {
                             label: qsTr("正则表达式")
+                            labelPixelSize: Theme.typeMicro
+                            labelColor: root.textColor
                             checked: root.useRegex
                             onToggled: {
                                 root.useRegex = !root.useRegex
@@ -1112,8 +1116,10 @@ FocusScope {
                 visible: root.mode !== "external"
                 spacing: 18
 
-                Toggle {
+                M3CheckBox {
                     label: qsTr("同时修改扩展名")
+                    labelPixelSize: Theme.typeMicro
+                    labelColor: root.textColor
                     checked: root.includeExtension
                     onToggled: {
                         root.includeExtension = !root.includeExtension
@@ -1217,6 +1223,13 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: previewList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: previewList.y
+                }
             }
 
             Item { width: 1; height: 10 }
@@ -1231,14 +1244,14 @@ FocusScope {
                     spacing: 8
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         label: qsTr("取消")
                         onClicked: root.close()
                     }
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "primary"
                         enabled: root.canApply
                         label: qsTr("重命名")
@@ -1308,57 +1321,6 @@ FocusScope {
             text: number.label
             color: root.mutedColor
             font.pixelSize: Theme.typeMicro
-        }
-    }
-
-    component Toggle: Item {
-        id: toggle
-
-        property string label: ""
-        property bool checked: false
-
-        signal toggled()
-
-        width: box.width + 8 + toggleLabel.width
-        height: Theme.controlSm
-
-        Rectangle {
-            id: box
-            width: 15
-            height: 15
-            anchors.verticalCenter: parent.verticalCenter
-            radius: Theme.radiusSm
-            color: toggle.checked ? root.accent : "transparent"
-            border.width: 1
-            border.color: toggle.checked ? root.accent : Theme.outline
-
-            Glyph {
-                anchors.centerIn: parent
-                visible: toggle.checked
-                width: 10
-                height: 10
-                kind: "check"
-                tint: Theme.inkOnAccent
-            }
-        }
-
-        Text {
-            id: toggleLabel
-            anchors.left: box.right
-            anchors.leftMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: toggle.label
-            color: root.textColor
-            font.pixelSize: Theme.typeMicro
-        }
-
-        MouseArea {
-            Accessible.role: Accessible.CheckBox
-            Accessible.name: toggle.label
-            Accessible.checked: toggle.checked
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: toggle.toggled()
         }
     }
 }

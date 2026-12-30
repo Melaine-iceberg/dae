@@ -173,93 +173,30 @@ FocusScope {
                 }
             }
 
-            Item {
+            M3CheckBox {
                 width: parent.width
-                height: visible ? 20 : 0
                 visible: root.remaining > 1
-
-                Accessible.role: Accessible.CheckBox
-                Accessible.name: applyAllLabel.text
-                Accessible.checkable: true
-                Accessible.checked: root.applyToAll
-                Accessible.onPressAction: root.applyToAll = !root.applyToAll
-
-                Rectangle {
-                    id: applyAllBox
-                    x: 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 14
-                    height: 14
-                    radius: 2
-                    color: root.applyToAll ? root.accent : "transparent"
-                    border.width: 1
-                    border.color: root.applyToAll ? root.accent
-                        : Theme.outline
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: root.applyToAll
-                        width: 10
-                        height: 10
-                        kind: "check"
-                        tint: Theme.inkOnAccent
-                    }
-                }
-
-                Text {
-                    id: applyAllLabel
-                    anchors.left: applyAllBox.right
-                    anchors.leftMargin: 7
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("应用到剩余全部（") + root.remaining + qsTr(" 个冲突）")
-                    color: root.bodyColor
-                    font.pixelSize: Theme.typeCaption
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: root.applyToAll = !root.applyToAll
-                }
+                height: visible ? Theme.controlSm : 0
+                label: qsTr("应用到剩余全部（") + root.remaining + qsTr(" 个冲突）")
+                labelColor: root.bodyColor
+                checked: root.applyToAll
+                onToggled: root.applyToAll = !root.applyToAll
             }
 
             Item {
                 width: parent.width
-                height: Theme.controlMd
+                height: Theme.controlLg
 
                 // "取消复制" cancels the batch rather than the one item: the
                 // Tauri shell's wording made the same promise.
-                Rectangle {
+                M3Button {
                     id: cancelButton
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    width: cancelLabel.implicitWidth + 24
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: cancelMouse.containsMouse
-                        ? Theme.hover : "transparent"
-                    border.width: 1
-                    border.color: Theme.outlineVariant
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: cancelLabel.text
-                    Accessible.onPressAction: Workspace.cancelConflict(Workspace.conflictJobId)
-
-                    Text {
-                        id: cancelLabel
-                        anchors.centerIn: parent
-                        text: qsTr("取消%1").arg(root.verb)
-                        color: Theme.inkSecondary
-                        font.pixelSize: Theme.typeCaption
-                    }
-
-                    MouseArea {
-                        id: cancelMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: Workspace.cancelConflict(Workspace.conflictJobId)
-                    }
+                    size: "lg"
+                    variant: "quiet"
+                    label: qsTr("取消%1").arg(root.verb)
+                    onClicked: Workspace.cancelConflict(Workspace.conflictJobId)
                 }
 
                 // One segmented choice instead of three loose buttons: the three
@@ -267,108 +204,39 @@ FocusScope {
                 // so they share a frame. Only a Replace that will also hit every
                 // remaining conflict wears the destructive red — a single
                 // replace is an ordinary action.
-                Rectangle {
+                Row {
                     id: choice
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    width: skipSegment.width + keepSegment.width + replaceSegment.width
-                    height: Theme.controlMd
-                    radius: Theme.radiusSm
-                    color: "transparent"
-                    border.width: 1
-                    border.color: Theme.outlineVariant
-                    clip: true
+                    spacing: 2
 
-                    Row {
-                        anchors.fill: parent
+                    M3Button {
+                        size: "lg"
+                        variant: "outlined"
+                        topRightCorner: Theme.radiusSegInner
+                        bottomRightCorner: Theme.radiusSegInner
+                        label: qsTr("跳过")
+                        onClicked: root.answer("skip")
+                    }
 
-                        Rectangle {
-                            id: skipSegment
-                            width: skipLabel.implicitWidth + 26
-                            height: parent.height
-                            color: skipMouse.containsMouse
-                                ? Theme.hover : "transparent"
-                            border.width: 1
-                            border.color: Theme.hairline
+                    M3Button {
+                        size: "lg"
+                        variant: "outlined"
+                        topLeftCorner: Theme.radiusSegInner
+                        bottomLeftCorner: Theme.radiusSegInner
+                        topRightCorner: Theme.radiusSegInner
+                        bottomRightCorner: Theme.radiusSegInner
+                        label: qsTr("两者保留")
+                        onClicked: root.answer("keepBoth")
+                    }
 
-                            Accessible.role: Accessible.Button
-                            Accessible.name: skipLabel.text
-                            Accessible.onPressAction: root.answer("skip")
-
-                            Text {
-                                id: skipLabel
-                                anchors.centerIn: parent
-                                text: qsTr("跳过")
-                                color: Theme.inkSecondary
-                                font.pixelSize: Theme.typeCaption
-                            }
-
-                            MouseArea {
-                                id: skipMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: root.answer("skip")
-                            }
-                        }
-
-                        Rectangle {
-                            id: keepSegment
-                            width: keepLabel.implicitWidth + 26
-                            height: parent.height
-                            color: keepMouse.containsMouse
-                                ? Theme.hover : "transparent"
-                            border.width: 1
-                            border.color: Theme.hairline
-
-                            Accessible.role: Accessible.Button
-                            Accessible.name: keepLabel.text
-                            Accessible.onPressAction: root.answer("keepBoth")
-
-                            Text {
-                                id: keepLabel
-                                anchors.centerIn: parent
-                                text: qsTr("两者保留")
-                                color: Theme.inkSecondary
-                                font.pixelSize: Theme.typeCaption
-                            }
-
-                            MouseArea {
-                                id: keepMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: root.answer("keepBoth")
-                            }
-                        }
-
-                        Rectangle {
-                            id: replaceSegment
-                            width: replaceLabel.implicitWidth + 30
-                            height: parent.height
-                            color: {
-                                if (root.applyToAll)
-                                    return replaceMouse.containsMouse ? Theme.dangerSolidHover : Theme.dangerSolid
-                                return replaceMouse.containsMouse ? Theme.accentHover : root.accent
-                            }
-
-                            Accessible.role: Accessible.Button
-                            Accessible.name: replaceLabel.text
-                            Accessible.onPressAction: root.answer("replace")
-
-                            Text {
-                                id: replaceLabel
-                                anchors.centerIn: parent
-                                text: qsTr("替换")
-                                color: root.applyToAll ? Theme.inkOnDanger : Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                            }
-
-                            MouseArea {
-                                id: replaceMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: root.answer("replace")
-                            }
-                        }
+                    M3Button {
+                        size: "lg"
+                        variant: root.applyToAll ? "danger" : "primary"
+                        topLeftCorner: Theme.radiusSegInner
+                        bottomLeftCorner: Theme.radiusSegInner
+                        label: qsTr("替换")
+                        onClicked: root.answer("replace")
                     }
                 }
             }

@@ -400,6 +400,13 @@ Item {
         }
     }
 
+    ScrollBar {
+        target: shelfList.visible ? shelfList : null
+        anchors.right: parent.right
+        anchors.rightMargin: 2
+        y: shelfList.y
+    }
+
     Row {
         visible: shelf.expanded && shelf.itemCount > 0
         anchors.left: parent.left

@@ -514,6 +514,7 @@ FocusScope {
 
                 // --- Binary diff ---
                 Flickable {
+                    id: binFlick
                     anchors.fill: parent
                     anchors.margins: 12
                     visible: !DiffBridge.busy && DiffBridge.error === "" && DiffBridge.kind === "binary"
@@ -591,6 +592,14 @@ FocusScope {
                             }
                         }
                     }
+                }
+
+                ScrollBar {
+                    target: diffList.visible ? diffList
+                        : (binFlick.visible ? binFlick : null)
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: 0
                 }
             }
         }

@@ -373,6 +373,13 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: verifyList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: verifyList.y
+                }
             }
 
             Item { width: 1; height: 10 }
@@ -388,8 +395,15 @@ FocusScope {
                     spacing: 8
 
                     M3Button {
+                        size: "lg"
+                        variant: "quiet"
+                        label: qsTr("关闭")
+                        onClicked: root.close()
+                    }
+
+                    M3Button {
                         visible: root.mode === "verify" && root.rows.length > 0
-                        size: "md"
+                        size: "lg"
                         variant: "outlined"
                         label: qsTr("复制报告")
                         onClicked: root.copyReport()
@@ -397,7 +411,7 @@ FocusScope {
 
                     M3Button {
                         visible: root.mode === "generate" && root.lastGeneratedPath !== ""
-                        size: "md"
+                        size: "lg"
                         variant: "tonal"
                         label: qsTr("立即校验")
                         onClicked: root.openVerify(root.lastGeneratedPath)
@@ -405,18 +419,11 @@ FocusScope {
 
                     M3Button {
                         visible: root.mode === "generate"
-                        size: "md"
+                        size: "lg"
                         variant: "primary"
                         enabled: !ChecksumBridge.busy
                         label: ChecksumBridge.busy ? qsTr("生成中…") : qsTr("生成清单")
                         onClicked: root.startGenerate()
-                    }
-
-                    M3Button {
-                        size: "md"
-                        variant: "quiet"
-                        label: qsTr("关闭")
-                        onClicked: root.close()
                     }
                 }
             }

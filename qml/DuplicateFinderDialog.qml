@@ -305,68 +305,20 @@ FocusScope {
                 height: 30
                 spacing: 10
 
-                component OptionToggle: Item {
-                    id: opt
-                    property string label: ""
-                    property bool checked: false
-                    signal toggled()
-
-                    width: optBox.width + 6 + optLabel.implicitWidth
-                    height: 24
+                M3CheckBox {
                     anchors.verticalCenter: parent.verticalCenter
-
-                    Accessible.role: Accessible.CheckBox
-                    Accessible.name: opt.label
-                    Accessible.checked: opt.checked
-                    Accessible.onPressAction: opt.toggled()
-
-                    Rectangle {
-                        id: optBox
-                        width: 14
-                        height: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Theme.radiusSm
-                        color: opt.checked ? root.accent : "transparent"
-                        border.width: 1
-                        border.color: opt.checked ? root.accent : Theme.outline
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            visible: opt.checked
-                            width: 10
-                            height: 10
-                            kind: "check"
-                            tint: Theme.inkOnAccent
-                            Accessible.ignored: true
-                        }
-                    }
-
-                    Text {
-                        id: optLabel
-                        anchors.left: optBox.right
-                        anchors.leftMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: opt.label
-                        color: root.textColor
-                        font.pixelSize: Theme.typeMicro
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        Accessible.ignored: true
-                        onClicked: opt.toggled()
-                    }
-                }
-
-                OptionToggle {
                     label: qsTr("包含子目录")
+                    labelPixelSize: Theme.typeMicro
+                    labelColor: root.textColor
                     checked: root.includeSubdirs
                     onToggled: root.includeSubdirs = !root.includeSubdirs
                 }
 
-                OptionToggle {
+                M3CheckBox {
+                    anchors.verticalCenter: parent.verticalCenter
                     label: qsTr("跳过隐藏文件")
+                    labelPixelSize: Theme.typeMicro
+                    labelColor: root.textColor
                     checked: root.skipHidden
                     onToggled: root.skipHidden = !root.skipHidden
                 }
@@ -694,6 +646,13 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: dupList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: dupList.y
+                }
             }
 
             Item { width: 1; height: 10 }
@@ -727,14 +686,14 @@ FocusScope {
                     spacing: 8
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         label: qsTr("关闭")
                         onClicked: root.close()
                     }
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "tonal"
                         enabled: root.canHardLink
                         label: qsTr("替换为硬链接")
@@ -742,7 +701,7 @@ FocusScope {
                     }
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "danger"
                         enabled: root.checkedCount > 0
                         label: qsTr("移至回收站")

@@ -351,7 +351,7 @@ Item {
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            size: "md"
+            size: "lg"
             variant: "primary"
             enabled: !root.authorizing
             label: root.authorizing ? qsTr("等待授权中…") : qsTr("在浏览器中授权…")
@@ -364,7 +364,7 @@ Item {
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            size: "md"
+            size: "lg"
             variant: "quiet"
             label: qsTr("取消")
             onClicked: root.dismiss()

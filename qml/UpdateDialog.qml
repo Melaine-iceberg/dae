@@ -139,26 +139,37 @@ FocusScope {
                         && !Updater.downloading ? 8 : 0
                 }
 
-                Flickable {
-                    id: notesArea
+                Item {
                     width: parent.width
-                    height: visible ? Math.min(contentHeight, 168) : 0
+                    height: visible ? Math.min(notesText.height, 168) : 0
                     visible: !Updater.checking && !Updater.restarting && Updater.available
                         && !Updater.downloading && Updater.notes !== ""
-                    clip: true
-                    contentWidth: width
-                    contentHeight: notesText.height
-                    boundsBehavior: Flickable.StopAtBounds
 
-                    Text {
-                        id: notesText
-                        width: notesArea.width
-                        text: Updater.notes
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                        lineHeight: Theme.leadingTight
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
+                    Flickable {
+                        id: notesArea
+                        anchors.fill: parent
+                        clip: true
+                        contentWidth: width
+                        contentHeight: notesText.height
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Text {
+                            id: notesText
+                            width: notesArea.width
+                            text: Updater.notes
+                            color: root.mutedColor
+                            font.pixelSize: Theme.typeMicro
+                            lineHeight: Theme.leadingTight
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+                    }
+
+                    ScrollBar {
+                        target: notesArea.visible ? notesArea : null
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        y: 0
                     }
                 }
 
@@ -231,7 +242,7 @@ FocusScope {
                 spacing: 8
 
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     enabled: !Updater.restarting
                     label: qsTr("关闭")
@@ -239,7 +250,7 @@ FocusScope {
                 }
 
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     visible: !Updater.downloading && !Updater.restarting
                     enabled: !root.busy
@@ -248,7 +259,7 @@ FocusScope {
                 }
 
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "primary"
                     visible: Updater.available && !Updater.restarting
                     enabled: !Updater.downloading && !Updater.restarting

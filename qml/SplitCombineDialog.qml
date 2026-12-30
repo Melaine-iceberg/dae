@@ -206,13 +206,13 @@ FocusScope {
                 anchors.right: parent.right
                 spacing: 8
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     label: FileToolsBridge.busy ? qsTr("取消") : qsTr("关闭")
                     onClicked: root.close()
                 }
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "primary"
                     enabled: !FileToolsBridge.busy
                         && (root.mode === "split"

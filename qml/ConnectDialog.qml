@@ -342,6 +342,7 @@ Item {
         onEscapePressed: root.dismiss()
 
         Flickable {
+            id: connectFlick
             anchors.fill: parent
             anchors.margins: 18
             contentWidth: width
@@ -647,51 +648,14 @@ Item {
                     }
                 }
 
-                Item {
+                M3CheckBox {
                     id: rememberRow
                     width: parent.width
-                    height: Theme.controlXs
-
-                    Rectangle {
-                        id: checkBox
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 16
-                        height: 16
-                        radius: Theme.radiusSm
-                        color: root.remember ? root.accent : "transparent"
-                        border.width: 1
-                        border.color: root.remember ? root.accent : root.hairline
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            visible: root.remember
-                            width: 10
-                            height: 10
-                            kind: "check"
-                            tint: Theme.inkOnAccent
-                        }
-                    }
-
-                    Text {
-                        anchors.left: checkBox.right
-                        anchors.leftMargin: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("记住密码（保存在系统钥匙串中）")
-                        color: root.mutedColor
-                        font.pixelSize: Theme.typeMicro
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("记住密码（保存在系统钥匙串中）")
-                        Accessible.checkable: true
-                        Accessible.checked: root.remember
-                        Accessible.onPressAction: root.remember = !root.remember
-                        onClicked: root.remember = !root.remember
-                    }
+                    label: qsTr("记住密码（保存在系统钥匙串中）")
+                    labelColor: root.mutedColor
+                    labelPixelSize: Theme.typeMicro
+                    checked: root.remember
+                    onToggled: root.remember = !root.remember
                 }
 
                 Text {
@@ -717,7 +681,7 @@ Item {
                         id: testButton
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         enabled: !root.testing && !root.saving
                         label: root.testing ? qsTr("测试中…") : qsTr("测试连接")
@@ -728,7 +692,7 @@ Item {
                         id: submitButton
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        size: "md"
+                        size: "lg"
                         variant: "primary"
                         enabled: !root.testing && !root.saving
                         label: root.saving ? qsTr("保存中…")
@@ -741,13 +705,20 @@ Item {
                         anchors.right: submitButton.left
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         label: qsTr("取消")
                         onClicked: root.dismiss()
                     }
                 }
             }
+        }
+
+        ScrollBar {
+            target: connectFlick
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            y: connectFlick.y
         }
     }
 

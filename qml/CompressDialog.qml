@@ -207,13 +207,13 @@ FocusScope {
                 anchors.right: parent.right
                 spacing: 8
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     label: qsTr("取消")
                     onClicked: root.close()
                 }
                 M3Button {
-                    size: "md"
+                    size: "lg"
                     variant: "primary"
                     label: qsTr("开始压缩")
                     onClicked: root.submit()

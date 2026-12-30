@@ -541,6 +541,13 @@ Item {
                 }
             }
         }
+
+        ScrollBar {
+            target: root.visible ? list : null
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            y: list.y
+        }
             }
         }
     }

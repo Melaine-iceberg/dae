@@ -363,6 +363,13 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: folderList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: folderList.y
+                }
             }
 
             Item { width: 1; height: 10 }
@@ -377,14 +384,14 @@ FocusScope {
                     spacing: 8
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "quiet"
                         label: qsTr("取消")
                         onClicked: root.close()
                     }
 
                     M3Button {
-                        size: "md"
+                        size: "lg"
                         variant: "primary"
                         label: root.confirmLabel
                         onClicked: root.accept()

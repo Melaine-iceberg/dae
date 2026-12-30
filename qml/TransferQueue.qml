@@ -805,6 +805,13 @@ Item {
                 }
             }
         }
+
+        ScrollBar {
+            target: root.visible ? scroller : null
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            y: scroller.y
+        }
             }
         }
     }

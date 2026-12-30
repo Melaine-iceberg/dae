@@ -504,8 +504,8 @@ FocusScope {
             Rectangle {
                 width: parent.width
                 height: root.activeTabMode === "treemap"
-                    ? Math.max(150, bodyCol.height - treemapArea.height - 156)
-                    : Math.max(260, bodyCol.height - 148)
+                    ? Math.max(150, bodyCol.height - treemapArea.height - 160)
+                    : Math.max(260, bodyCol.height - 152)
                 radius: Theme.radiusMd
                 color: Theme.field
                 border.width: 1
@@ -657,17 +657,24 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: rankList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: rankList.y
+                }
             }
 
             // ---- Footer ----------------------------------------------------
             Item {
                 width: parent.width
-                height: Theme.controlMd
+                height: Theme.controlLg
 
                 M3Button {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     label: qsTr("关闭")
                     onClicked: root.close()

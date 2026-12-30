@@ -90,6 +90,7 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/InkRipple.qml", "qml/InkRipple.qml"),
     ("../../qml/ButtonGroup.qml", "qml/ButtonGroup.qml"),
     ("../../qml/M3Switch.qml", "qml/M3Switch.qml"),
+    ("../../qml/M3CheckBox.qml", "qml/M3CheckBox.qml"),
     // The shared chip and text field (docs/ui-redesign/m3-2026.md §A1, §A2)
     // and the connected-fields group that hosts the field.
     ("../../qml/M3Chip.qml", "qml/M3Chip.qml"),

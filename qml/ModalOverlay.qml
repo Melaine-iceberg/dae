@@ -18,7 +18,7 @@ FocusScope {
     property real topRatio: -1
     property real radius: Theme.radiusXl
     property bool closeOnScrim: true
-    property bool animateIn: false
+    property bool animateIn: true
     property bool customTabHandler: false
     property bool interceptKeys: true
     property string accessibleTitle: ""

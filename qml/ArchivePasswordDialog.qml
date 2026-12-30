@@ -80,7 +80,7 @@ FocusScope {
         dark: root.dark
         accessibleTitle: root.Accessible.name
         panelWidth: Math.min(420, root.width - 48)
-        panelHeight: Math.max(236, contentColumn.implicitHeight + 78)
+        panelHeight: Math.max(240, contentColumn.implicitHeight + 82)
         radius: Theme.radiusXl
 
         onScrimCanceled: {
@@ -165,7 +165,7 @@ FocusScope {
             anchors.rightMargin: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            size: "md"
+            size: "lg"
             variant: "quiet"
             label: qsTr("取消")
             onClicked: {
@@ -180,7 +180,7 @@ FocusScope {
             anchors.rightMargin: 14
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
-            size: "md"
+            size: "lg"
             variant: "primary"
             label: root.compressMode ? qsTr("压缩")
                 : (root.browseMode ? qsTr("打开") : qsTr("解压"))

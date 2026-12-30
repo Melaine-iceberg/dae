@@ -888,12 +888,12 @@ FocusScope {
                             spacing: 28
                             visible: controller.platformKind === "windows" && controller.editable
 
-                            Toggle {
+                            M3CheckBox {
                                 label: qsTr("只读")
                                 checked: root.draftReadOnly
                                 onToggled: root.draftReadOnly = !root.draftReadOnly
                             }
-                            Toggle {
+                            M3CheckBox {
                                 label: qsTr("隐藏")
                                 checked: root.draftHidden
                                 onToggled: root.draftHidden = !root.draftHidden
@@ -912,12 +912,12 @@ FocusScope {
                             spacing: 28
                             visible: controller.platformKind === "windows" && controller.editable
 
-                            Toggle {
+                            M3CheckBox {
                                 label: qsTr("存档")
                                 checked: root.draftArchive
                                 onToggled: root.draftArchive = !root.draftArchive
                             }
-                            Toggle {
+                            M3CheckBox {
                                 label: qsTr("系统")
                                 checked: root.draftSystem
                                 onToggled: root.draftSystem = !root.draftSystem
@@ -964,17 +964,17 @@ FocusScope {
                         height: Theme.controlSm
                         spacing: 14
 
-                        Toggle {
+                        M3CheckBox {
                             label: "setuid"
                             checked: (root.draftMode & 0o4000) !== 0
                             onToggled: root.draftMode = root.draftMode ^ 0o4000
                         }
-                        Toggle {
+                        M3CheckBox {
                             label: "setgid"
                             checked: (root.draftMode & 0o2000) !== 0
                             onToggled: root.draftMode = root.draftMode ^ 0o2000
                         }
-                        Toggle {
+                        M3CheckBox {
                             label: "sticky"
                             checked: (root.draftMode & 0o1000) !== 0
                             onToggled: root.draftMode = root.draftMode ^ 0o1000
@@ -1046,7 +1046,7 @@ FocusScope {
                             wrapMode: Text.WordWrap
                         }
 
-                        Toggle {
+                        M3CheckBox {
                             label: qsTr("从父项继承权限")
                             visible: root.aclWindows
                             checked: root.draftInheritance
@@ -1815,16 +1815,26 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: root.tab === "general" ? generalFlick
+                        : (root.tab === "security" ? securityFlick
+                            : (root.tab === "details" ? detailsFlick : null))
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: 0
+                }
             }
 
             // ---- Footer ------------------------------------------------------
-            Row {
+            Item {
                 width: parent.width
                 height: Theme.controlLg
-                spacing: 8
 
-                Toggle {
+                M3CheckBox {
                     id: recursiveToggle
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
                     width: 180
                     height: parent.height
                     label: qsTr("应用于所有子项目")
@@ -1840,42 +1850,41 @@ FocusScope {
                     onToggled: root.recursive = !root.recursive
                 }
 
-                Item {
-                    width: Math.max(0, parent.width
-                        - (recursiveToggle.visible ? recursiveToggle.width + 8 : 0)
-                        - (root.canEditSomething ? 3 * 84 + 16 : 84)
-                        - 8)
-                    height: 1
-                }
+                Row {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
 
-                // Win32 order: OK, Cancel, Apply. A read-only entry has nothing
-                // to write and offers only Close.
-                SheetButton {
-                    visible: root.canEditSomething
-                    anchors.verticalCenter: parent.verticalCenter
-                    label: controller.saving ? qsTr("保存中…") : qsTr("确定")
-                    primary: true
-                    enabled: root.canSave
-                    onClicked: root.save()
-                }
-                SheetButton {
-                    visible: root.canEditSomething
-                    anchors.verticalCenter: parent.verticalCenter
-                    label: qsTr("取消")
-                    onClicked: root.close()
-                }
-                SheetButton {
-                    visible: root.canEditSomething
-                    anchors.verticalCenter: parent.verticalCenter
-                    label: qsTr("应用")
-                    enabled: root.canApply
-                    onClicked: root.apply()
-                }
-                SheetButton {
-                    visible: !root.canEditSomething
-                    anchors.verticalCenter: parent.verticalCenter
-                    label: qsTr("关闭")
-                    onClicked: root.close()
+                    M3Button {
+                        visible: root.canEditSomething
+                        size: "lg"
+                        variant: "quiet"
+                        label: qsTr("取消")
+                        onClicked: root.close()
+                    }
+                    M3Button {
+                        visible: root.canEditSomething
+                        size: "lg"
+                        variant: "tonal"
+                        label: qsTr("应用")
+                        enabled: root.canApply
+                        onClicked: root.apply()
+                    }
+                    M3Button {
+                        visible: root.canEditSomething
+                        size: "lg"
+                        variant: "primary"
+                        label: controller.saving ? qsTr("保存中…") : qsTr("确定")
+                        enabled: root.canSave
+                        onClicked: root.save()
+                    }
+                    M3Button {
+                        visible: !root.canEditSomething
+                        size: "lg"
+                        variant: "quiet"
+                        label: qsTr("关闭")
+                        onClicked: root.close()
+                    }
                 }
             }
 
@@ -1898,54 +1907,6 @@ FocusScope {
         ? Localize.message(controller.error) : Localize.message(controller.saveError)
 
     // ---- Inline components ------------------------------------------------
-
-    /// One button of the Win32-style property-sheet footer: a flat rectangle
-    /// with a hairline edge, highlighted only for the default OK action.
-    component SheetButton: Rectangle {
-        id: button
-
-        property string label: ""
-        property bool primary: false
-
-        signal clicked()
-
-        width: Math.max(84, sheetBtnLabel.implicitWidth + 24)
-        height: Theme.controlMd
-        radius: Theme.radiusSm
-        opacity: enabled ? 1 : 0.55
-        color: !button.enabled ? Theme.inset
-            : button.primary
-                ? (buttonMouse.containsMouse ? Theme.accentHover : Theme.accent)
-                : (buttonMouse.containsMouse ? Theme.hover : "transparent")
-        border.width: button.activeFocus ? 2 : (button.primary ? 0 : 1)
-        border.color: button.activeFocus ? Theme.primary : root.hairline
-        activeFocusOnTab: button.enabled || button.activeFocus
-        Accessible.role: Accessible.Button
-        Accessible.name: button.label
-        Accessible.onPressAction: if (button.enabled) button.clicked()
-        Keys.onReturnPressed: if (button.enabled) button.clicked()
-        Keys.onSpacePressed: if (button.enabled) button.clicked()
-
-        Text {
-            id: sheetBtnLabel
-            anchors.centerIn: parent
-            text: button.label
-            color: !button.enabled ? root.mutedColor
-                : (button.primary ? Theme.inkOnAccent : root.textColor)
-            font.pixelSize: Theme.typeCaption
-            font.weight: button.primary ? Theme.weightStrong : Font.Normal
-        }
-
-        MouseArea {
-            id: buttonMouse
-            anchors.fill: parent
-            enabled: button.enabled
-            hoverEnabled: true
-            cursorShape: button.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            Accessible.ignored: true
-            onClicked: button.clicked()
-        }
-    }
 
     /// `标签   值`, one row of the metadata table.
     component InfoRow: Item {
@@ -2004,7 +1965,7 @@ FocusScope {
             font.pixelSize: Theme.typeMicro
         }
 
-        Toggle {
+        M3CheckBox {
             x: 70
             anchors.verticalCenter: parent.verticalCenter
             width: 90
@@ -2013,7 +1974,7 @@ FocusScope {
             checked: (root.draftMode & permission.bit) !== 0
             onToggled: root.draftMode = root.draftMode ^ permission.bit
         }
-        Toggle {
+        M3CheckBox {
             x: 160
             anchors.verticalCenter: parent.verticalCenter
             width: 90
@@ -2022,7 +1983,7 @@ FocusScope {
             checked: (root.draftMode & (permission.bit >> 3)) !== 0
             onToggled: root.draftMode = root.draftMode ^ (permission.bit >> 3)
         }
-        Toggle {
+        M3CheckBox {
             x: 250
             anchors.verticalCenter: parent.verticalCenter
             width: 90
@@ -2030,70 +1991,6 @@ FocusScope {
             accessibleName: permission.label + " · " + qsTr("其他")
             checked: (root.draftMode & (permission.bit >> 6)) !== 0
             onToggled: root.draftMode = root.draftMode ^ (permission.bit >> 6)
-        }
-    }
-
-    /// A checkbox with a label. `showLabel` off leaves just the box, which is
-    /// how the permission matrix keeps its three columns aligned.
-    component Toggle: Item {
-        id: toggle
-
-        property string label: ""
-        property string accessibleName: ""
-        property bool checked: false
-        property bool showLabel: true
-
-        signal toggled()
-
-        width: box.width + (showLabel ? 8 + toggleLabel.width : 0)
-        height: Theme.controlSm
-        opacity: enabled ? 1 : 0.45
-        activeFocusOnTab: toggle.enabled || toggle.activeFocus
-        Accessible.role: Accessible.CheckBox
-        Accessible.name: toggle.accessibleName !== "" ? toggle.accessibleName : toggle.label
-        Accessible.checkable: true
-        Accessible.checked: toggle.checked
-        Accessible.onPressAction: if (toggle.enabled) toggle.toggled()
-        Keys.onReturnPressed: if (toggle.enabled) toggle.toggled()
-        Keys.onSpacePressed: if (toggle.enabled) toggle.toggled()
-
-        Rectangle {
-            id: box
-            width: 15
-            height: 15
-            anchors.verticalCenter: parent.verticalCenter
-            radius: 3
-            color: toggle.checked ? root.accent : "transparent"
-            border.width: toggle.activeFocus ? 2 : 1
-            border.color: toggle.activeFocus ? Theme.primary
-                : (toggle.checked ? root.accent : Theme.outline)
-
-            Glyph {
-                anchors.centerIn: parent
-                visible: toggle.checked
-                width: 10
-                height: 10
-                kind: "check"
-                tint: Theme.inkOnAccent
-            }
-        }
-
-        Text {
-            id: toggleLabel
-            anchors.left: box.right
-            anchors.leftMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            visible: toggle.showLabel
-            text: toggle.label
-            color: root.textColor
-            font.pixelSize: Theme.typeCaption
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            enabled: toggle.enabled
-            cursorShape: Qt.PointingHandCursor
-            onClicked: toggle.toggled()
         }
     }
 

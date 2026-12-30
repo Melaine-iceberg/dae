@@ -185,7 +185,7 @@ FocusScope {
             // ---- Saved workspaces list -------------------------------------
             Rectangle {
                 width: parent.width
-                height: Math.max(180, bodyCol.height - (root.feedbackText !== "" ? 176 : 152))
+                height: Math.max(180, bodyCol.height - (root.feedbackText !== "" ? 180 : 156))
                 radius: Theme.radiusMd
                 color: Theme.field
                 border.width: 1
@@ -340,17 +340,24 @@ FocusScope {
                         }
                     }
                 }
+
+                ScrollBar {
+                    target: wsList
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    y: wsList.y
+                }
             }
 
             // ---- Footer ----------------------------------------------------
             Item {
                 width: parent.width
-                height: Theme.controlMd
+                height: Theme.controlLg
 
                 M3Button {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    size: "md"
+                    size: "lg"
                     variant: "quiet"
                     label: qsTr("关闭")
                     onClicked: root.close()
