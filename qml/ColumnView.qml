@@ -21,6 +21,8 @@ Item {
     /// True while a floating contextual selection bar hovers over the bottom
     /// of the listing; every column reserves matching scroll clearance.
     property bool floatingBarActive: false
+    property string dropTargetPath: ""
+    property string dropBlockedPath: ""
     /// The shell's shared key handler. Navigation keys stay with the column
     /// (they mean drill and pop here); commands use the same bindings as the
     /// list and grid instead of a second, smaller shortcut set.
@@ -149,6 +151,28 @@ Item {
     /// The pane that owns `path`, searched from the deepest column outward.
     /// A selected path is unique to one directory listing, so the first hit is
     /// also its parent model.
+    function dropDirectoryAt(x: real, y: real): string {
+        const contentX = flick.contentX + x
+        const colIndex = Math.floor(contentX / root.columnWidth)
+        if (colIndex >= 0 && colIndex < panes.count) {
+            const pane = panes.itemAt(colIndex) as ColumnPane
+            if (pane !== null)
+                return pane.dropDirectoryAt(contentX - colIndex * root.columnWidth, y)
+        }
+        return root.tab !== null && root.tab.listing !== null ? root.tab.listing.path : ""
+    }
+
+    function dropPathAt(x: real, y: real): string {
+        const contentX = flick.contentX + x
+        const colIndex = Math.floor(contentX / root.columnWidth)
+        if (colIndex >= 0 && colIndex < panes.count) {
+            const pane = panes.itemAt(colIndex) as ColumnPane
+            if (pane !== null)
+                return pane.dropPathAt(contentX - colIndex * root.columnWidth, y)
+        }
+        return ""
+    }
+
     function paneForPath(path: string): ColumnPane {
         if (path === "")
             return null
@@ -354,6 +378,8 @@ Item {
     /// True while a floating contextual selection bar hovers over the bottom
     /// of the listing; every column reserves matching scroll clearance.
     property bool floatingBarActive: false
+    property string dropTargetPath: ""
+    property string dropBlockedPath: ""
         property int rowHeight: Theme.controlLg
         property real dpr: Screen.devicePixelRatio
         property bool keyboardCursor: false
@@ -491,6 +517,24 @@ Item {
 
         function currentIndex(): int {
             return list.currentIndex
+        }
+
+        function dropDirectoryAt(localX: real, localY: real): string {
+            const listY = localY - list.y
+            if (listY < 0)
+                return pane.listing.path
+            const idx = list.indexAt(localX, list.contentY + listY)
+            if (idx >= 0 && pane.listing.isDirectoryAt(idx))
+                return pane.listing.pathAt(idx)
+            return pane.listing.path
+        }
+
+        function dropPathAt(localX: real, localY: real): string {
+            const listY = localY - list.y
+            if (listY < 0)
+                return ""
+            const idx = list.indexAt(localX, list.contentY + listY)
+            return idx >= 0 ? pane.listing.pathAt(idx) : ""
         }
 
         function currentPath(): string {
@@ -737,6 +781,17 @@ Item {
             }
         }
 
+        M3Progress {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 8
+            indeterminate: true
+            visible: pane.depth > 0 && !pane.listing.finished
+            z: 12
+            Accessible.ignored: true
+        }
+
         ListView {
             id: list
             anchors.left: parent.left
@@ -865,6 +920,8 @@ Item {
                 titleColor: row.hidden ? Theme.inkTertiary : Theme.ink
                 isSelected: row.selected
                 highlighted: row.expanded
+                dropTarget: root.dropTargetPath !== "" && row.isDir
+                    && root.dropTargetPath === row.filePath
                 keyboardCursor: row.cursorActive
                 isCurrent: row.current
                 showFocusRail: false
@@ -900,6 +957,23 @@ Item {
                     dpr: pane.dpr
                     tint: Theme.inkTertiary
                     opacity: pane.dimmed ? 0.7 : 1
+                }
+
+                Loader {
+                    active: root.dropBlockedPath !== "" && root.dropBlockedPath === row.filePath
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    anchors.topMargin: 1
+                    anchors.bottomMargin: 1
+                    z: 4
+                    sourceComponent: Component {
+                        DashedFrame {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            stroke: Theme.danger
+                        }
+                    }
                 }
 
                 ListView.onPooled: {

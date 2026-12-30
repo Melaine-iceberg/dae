@@ -51,7 +51,7 @@ Item {
     Accessible.ignored: true
 
     readonly property color panelColor: Theme.raised
-    readonly property color borderColor: Theme.line
+    readonly property color borderColor: Theme.overlayLine
     readonly property color textColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
     readonly property color faintColor: Theme.inkTertiary
@@ -248,7 +248,7 @@ Item {
         readonly property real hostSpanH: root.hostWindow !== null
             ? root.hostWindow.height : 780
 
-        width: 326
+        width: 368
         height: Math.max(88, Math.min(320, Math.round(body.height + header.height + 8)))
         x: useNativePopup ? 0 : Math.round(Math.max(root.hostBounds.sx + 8,
                                Math.min(root.hostBounds.gx + (hostSpanW - width) / 2,
@@ -307,20 +307,20 @@ Item {
                 Item {
                     id: header
             width: parent.width
-            height: Theme.controlMd
+            height: Theme.shellTitle
 
             Text {
-                x: 10
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("传输队列")
-                color: root.faintColor
-                font.pixelSize: Theme.typeMicro
-                font.weight: Font.Medium
+                color: root.textColor
+                font.pixelSize: Theme.typeCaption
+                font.weight: Theme.weightEmphasis
             }
 
             Row {
                 anchors.right: parent.right
-                anchors.rightMargin: 8
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
 
@@ -353,6 +353,7 @@ Item {
 
                 Item {
                     id: speedButton
+                    anchors.verticalCenter: parent.verticalCenter
                     width: speedText.implicitWidth + 16
                     height: Theme.controlSm
 
@@ -410,6 +411,7 @@ Item {
 
                 Item {
                     id: cancelAll
+                    anchors.verticalCenter: parent.verticalCenter
                     width: 60
                     height: Theme.controlSm
                     visible: root.queuedCount > 0
@@ -458,8 +460,13 @@ Item {
 
                 Item {
                     id: closeButton
-                    width: Theme.controlSm
-                    height: Theme.controlSm
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.controlMd
+                    height: Theme.controlMd
+
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: { closeBtnRipple.pulse(); root.close() }
+                    Keys.onSpacePressed: { closeBtnRipple.pulse(); root.close() }
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("关闭传输队列")
@@ -469,7 +476,10 @@ Item {
                         id: closeBtnPlate
                         anchors.fill: parent
                         radius: closeMouse.pressed ? Theme.radiusButtonPress : height / 2
-                        color: closeMouse.containsMouse ? Theme.hover : "transparent"
+                        color: closeMouse.pressed ? Theme.ripple
+                            : (closeMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: closeButton.activeFocus ? 2 : 0
+                        border.color: Theme.accent
 
                         Behavior on color {
                             enabled: Theme.motion
@@ -504,6 +514,14 @@ Item {
                         onClicked: root.close()
                     }
                 }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                color: Theme.hairline
             }
         }
 

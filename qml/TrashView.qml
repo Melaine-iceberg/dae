@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import dae 1.0
 import "Localize.js" as Localize
 
@@ -21,7 +22,11 @@ Item {
     /// restore/purge command boundary and never outlive a reload.
     property int anchorIndex: -1
 
-    readonly property int rowHeight: Theme.rowSpacious
+    readonly property string density: ExplorerPrefs.density
+    readonly property int rowHeight: density === "compact" ? Theme.rowCompact
+        : (density === "spacious" ? Theme.rowSpacious : Theme.rowDefault)
+    readonly property int headerHeight: density === "compact" ? Theme.rowCompact
+        : (density === "spacious" ? 36 : Theme.rowDefault)
 
     /// Below this width the four columns cannot all be read: the name column
     /// would be squeezed under the original location and the two would paint on
@@ -163,16 +168,30 @@ Item {
             root.model.setFilterText("")
     }
 
-    function sortIndicator(key: string): string {
-        if (root.model === null || root.model.sortKey !== key)
-            return ""
-        return root.model.sortOrder === "asc" ? " ▲" : " ▼"
+    component SortCaret: Shape {
+        id: caret
+
+        property bool ascending: true
+        property color tint: Theme.ink
+
+        width: 7
+        height: 4
+        preferredRendererType: Shape.CurveRenderer
+
+        ShapePath {
+            strokeWidth: -1
+            fillColor: caret.tint
+            startX: 0
+            startY: caret.ascending ? 4 : 0
+            PathLine { x: 7; y: caret.ascending ? 4 : 0 }
+            PathLine { x: 3.5; y: caret.ascending ? 0 : 4 }
+        }
     }
 
     function handleKey(event: var): bool {
         const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
         if ((ctrl && event.key === Qt.Key_F) || (event.text === "/" && !ctrl)) {
-            trashFilterInput.forceActiveFocus()
+            trashFilterInput.focusInput()
             trashFilterInput.selectAll()
             return true
         }
@@ -248,102 +267,25 @@ Item {
             anchors.rightMargin: 12
             spacing: 8
 
-            Rectangle {
+            M3TextField {
+                id: trashFilterInput
                 Layout.fillWidth: true
                 Layout.maximumWidth: 360
-                Layout.preferredHeight: Theme.controlSm
-                radius: Theme.radiusSm
-                color: Theme.field
-                border.width: trashFilterInput.activeFocus ? 1.5 : 1
-                border.color: trashFilterInput.activeFocus ? Theme.accent : Theme.hairline
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 6
-                    spacing: 6
-
-                    Glyph {
-                        Layout.preferredWidth: 14
-                        Layout.preferredHeight: 14
-                        kind: "search"
-                        dpr: root.dpr
-                        tint: Theme.inkTertiary
-                    }
-
-                    TextInput {
-                        id: trashFilterInput
-                        Layout.fillWidth: true
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Theme.ink
-                        selectionColor: Theme.accent
-                        selectedTextColor: Theme.inkOnAccent
-                        font.family: Theme.uiFamily
-                        font.pixelSize: Theme.typeCaption
-                        selectByMouse: true
-                        clip: true
-
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("过滤回收站项目")
-
-                        onTextEdited: {
-                            if (root.model !== null)
-                                root.model.setFilterText(text)
-                        }
-
-                        Keys.onEscapePressed: {
-                            if (text !== "")
-                                root.clearFilter()
-                            else
-                                list.forceActiveFocus()
-                        }
-
-                        Text {
-                            anchors.fill: parent
-                            verticalAlignment: Text.AlignVCenter
-                            visible: trashFilterInput.text === ""
-                            text: qsTr("过滤回收站项目…")
-                            color: Theme.inkTertiary
-                            font.family: Theme.uiFamily
-                            font.pixelSize: Theme.typeCaption
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 18
-                        radius: 9
-                        visible: trashFilterInput.text !== ""
-                        color: clearFilterMouse.containsMouse ? Theme.hover : "transparent"
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("清除过滤")
-                        Accessible.onPressAction: {
-                            root.clearFilter()
-                            trashFilterInput.forceActiveFocus()
-                        }
-
-                        Glyph {
-                            anchors.centerIn: parent
-                            width: 10
-                            height: 10
-                            kind: "close"
-                            dpr: root.dpr
-                            tint: Theme.inkSecondary
-                        }
-
-                        MouseArea {
-                            id: clearFilterMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.clearFilter()
-                                trashFilterInput.forceActiveFocus()
-                            }
-                        }
-                    }
+                Layout.preferredHeight: Theme.controlMd
+                fieldHeight: Theme.controlMd
+                leadingGlyph: "search"
+                clearable: true
+                placeholder: qsTr("过滤回收站项目…")
+                accessibleName: qsTr("过滤回收站项目")
+                onEdited: {
+                    if (root.model !== null)
+                        root.model.setFilterText(text)
+                }
+                Keys.onEscapePressed: {
+                    if (text !== "")
+                        root.clearFilter()
+                    else
+                        list.forceActiveFocus()
                 }
             }
 
@@ -369,11 +311,11 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: filterStrip.bottom
-        height: Theme.rowCompact
+        height: root.headerHeight
 
         Rectangle {
             anchors.fill: parent
-            color: root.headerColor
+            color: Theme.surfaceContainerLow
 
             Rectangle {
                 anchors.left: parent.left
@@ -401,7 +343,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 14
                     height: 14
-                    radius: 2
+                    radius: Theme.radiusXs
                     border.width: 1
                     border.color: root.allSelected ? Theme.accent : Theme.outline
                     color: root.allSelected ? Theme.accent : "transparent"
@@ -442,16 +384,30 @@ Item {
                 Accessible.name: qsTr("按名称排序")
                 Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("name")
 
-                Text {
+                Row {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("名称") + root.sortIndicator("name")
-                    color: root.model !== null && root.model.sortKey === "name"
-                        ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    spacing: 5
+
+                    Text {
+                        id: nameHeaderLabel
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - 12))
+                        text: qsTr("名称")
+                        color: root.model !== null && root.model.sortKey === "name"
+                            ? Theme.ink : Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                    }
+
+                    SortCaret {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.model !== null && root.model.sortKey === "name"
+                        ascending: root.model !== null && root.model.sortOrder === "asc"
+                        tint: Theme.ink
+                    }
                 }
 
                 MouseArea {
@@ -471,16 +427,29 @@ Item {
                 Accessible.name: qsTr("按原位置排序")
                 Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("location")
 
-                Text {
+                Row {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("原位置") + root.sortIndicator("location")
-                    color: root.model !== null && root.model.sortKey === "location"
-                        ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    spacing: 5
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - 12))
+                        text: qsTr("原位置")
+                        color: root.model !== null && root.model.sortKey === "location"
+                            ? Theme.ink : Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                    }
+
+                    SortCaret {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.model !== null && root.model.sortKey === "location"
+                        ascending: root.model !== null && root.model.sortOrder === "asc"
+                        tint: Theme.ink
+                    }
                 }
 
                 MouseArea {
@@ -499,16 +468,26 @@ Item {
                 Accessible.name: qsTr("按大小排序")
                 Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("size")
 
-                Text {
-                    anchors.left: parent.left
+                Row {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    text: qsTr("大小") + root.sortIndicator("size")
-                    color: root.model !== null && root.model.sortKey === "size"
-                        ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.weight: Font.Medium
+                    spacing: 5
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("大小")
+                        color: root.model !== null && root.model.sortKey === "size"
+                            ? Theme.ink : Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Font.Medium
+                    }
+
+                    SortCaret {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.model !== null && root.model.sortKey === "size"
+                        ascending: root.model !== null && root.model.sortOrder === "asc"
+                        tint: Theme.ink
+                    }
                 }
 
                 MouseArea {
@@ -527,16 +506,26 @@ Item {
                 Accessible.name: qsTr("按删除时间排序")
                 Accessible.onPressAction: if (root.model !== null) root.model.toggleSort("deleted")
 
-                Text {
-                    anchors.left: parent.left
+                Row {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    text: qsTr("删除时间") + root.sortIndicator("deleted")
-                    color: root.model !== null && root.model.sortKey === "deleted"
-                        ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.weight: Font.Medium
+                    spacing: 5
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("删除时间")
+                        color: root.model !== null && root.model.sortKey === "deleted"
+                            ? Theme.ink : Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        font.weight: Font.Medium
+                    }
+
+                    SortCaret {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.model !== null && root.model.sortKey === "deleted"
+                        ascending: root.model !== null && root.model.sortOrder === "asc"
+                        tint: Theme.ink
+                    }
                 }
 
                 MouseArea {
@@ -547,6 +536,17 @@ Item {
                 }
             }
         }
+    }
+
+    M3Progress {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: columnHeader.bottom
+        height: 10
+        indeterminate: true
+        visible: root.model !== null && !root.model.loaded
+        z: 13
+        Accessible.ignored: true
     }
 
     EmptyState {
@@ -683,7 +683,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 14
                     height: 14
-                    radius: 2
+                    radius: Theme.radiusXs
                     border.width: 1
                     border.color: row.selected ? Theme.accent : Theme.outline
                     color: row.selected ? Theme.accent : "transparent"

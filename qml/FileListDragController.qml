@@ -27,6 +27,7 @@ Item {
 
     property string dropBlockedReason: ""
     property int dropBlockedRow: -1
+    property string dropBlockedPath: ""
     property real dropPointerX: 0
     property real dropPointerY: 0
     property bool dropBounce: false
@@ -54,6 +55,7 @@ Item {
             dragCtrl.dropBounce = false
             dragCtrl.dropBlockedReason = ""
             dragCtrl.dropBlockedRow = -1
+            dragCtrl.dropBlockedPath = ""
         }
     }
 
@@ -217,7 +219,9 @@ Item {
             return dragCtrl.fileList.gridView !== null
                 ? dragCtrl.fileList.gridView.dropDirectoryAt(x, y) : dragCtrl.fileList.model.path
         if (dragCtrl.fileList.viewMode === "column")
-            return dragCtrl.fileList.model.path
+            return dragCtrl.fileList.columnView !== null
+                ? dragCtrl.fileList.columnView.dropDirectoryAt(x, y)
+                : dragCtrl.fileList.model.path
         if (dragCtrl.listView === null)
             return dragCtrl.fileList.model.path
         const index = dragCtrl.listView.indexAt(x, dragCtrl.listView.contentY + y)
@@ -272,6 +276,7 @@ Item {
             dragCtrl.dropAction = ""
             dragCtrl.dropBlockedReason = dragCtrl.dropBlockedText("", "")
             dragCtrl.dropBlockedRow = -1
+            dragCtrl.dropBlockedPath = ""
             return false
         }
         const target = dragCtrl.dropTargetAt(drag.x, drag.y)
@@ -283,10 +288,14 @@ Item {
             springTimer.stop()
             dragCtrl.dropBlockedReason = dragCtrl.dropBlockedText(target, action)
             dragCtrl.dropBlockedRow = dragCtrl.dropRowAt(drag.x, drag.y)
+            dragCtrl.dropBlockedPath = (dragCtrl.fileList.viewMode === "column"
+                && dragCtrl.fileList.columnView !== null)
+                ? dragCtrl.fileList.columnView.dropPathAt(drag.x, drag.y) : ""
             return false
         }
         dragCtrl.dropBlockedReason = ""
         dragCtrl.dropBlockedRow = -1
+        dragCtrl.dropBlockedPath = ""
         dragCtrl.dropTargetPath = target
         dragCtrl.dropAction = action
         dragCtrl.armSpring(target)
@@ -322,6 +331,7 @@ Item {
             return
         dragCtrl.dropBlockedReason = ""
         dragCtrl.dropBlockedRow = -1
+        dragCtrl.dropBlockedPath = ""
     }
 
     function bounceDrop(): void {

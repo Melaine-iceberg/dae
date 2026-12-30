@@ -848,6 +848,7 @@ Item {
     property alias springPath: dragController.springPath
     property alias dropBlockedReason: dragController.dropBlockedReason
     property alias dropBlockedRow: dragController.dropBlockedRow
+    property alias dropBlockedPath: dragController.dropBlockedPath
     property alias dropPointerX: dragController.dropPointerX
     property alias dropPointerY: dragController.dropPointerY
     property alias dropBounce: dragController.dropBounce
@@ -2330,10 +2331,10 @@ Item {
         M3Progress {
             id: loadingLine
 
-            visible: root.loadingLineVisible && root.viewMode === "list"
+            visible: root.loadingLineVisible
             x: 0
             y: 0
-            width: root.contentWidth
+            width: root.viewMode === "list" ? root.contentWidth : parent.width
             height: 10
             indeterminate: true
             z: 13
@@ -2374,6 +2375,32 @@ Item {
                     /// own flag, which is also false when another view mode is
                     /// active.
                     running: skeletonRows.visible
+                }
+            }
+        }
+
+        Flow {
+            id: skeletonGrid
+
+            visible: root.listingLoading && root.loadingLineVisible
+                && root.viewMode === "grid"
+                && root.model !== null && root.model.loaded === 0
+            x: 16
+            y: 16
+            width: Math.max(0, parent.width - 32)
+            spacing: 12
+            z: 12
+            Accessible.ignored: true
+
+            Repeater {
+                model: 12
+
+                Shimmer {
+                    required property int index
+                    width: 128
+                    height: 112
+                    radius: Theme.radiusLg
+                    running: skeletonGrid.visible
                 }
             }
         }
@@ -2445,6 +2472,8 @@ Item {
                     tab: root.tab
                     dpr: root.dpr
                     floatingBarActive: root.selectionCount > 0
+                    dropTargetPath: root.dropTargetPath
+                    dropBlockedPath: root.dropBlockedPath
                     keyHandler: root.handleKey
                     renamePath: root.renamePath
                     renameOriginalName: root.renameOriginalName

@@ -223,20 +223,20 @@ Item {
                 Item {
                     id: headerRow
             width: parent.width
-            height: 44
+            height: Theme.shellTitle
 
             Text {
-                x: 16
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("状态中心")
-                color: root.mutedColor
+                color: root.textColor
                 font.pixelSize: Theme.typeCaption
                 font.weight: Theme.weightEmphasis
             }
 
             Row {
                 anchors.right: parent.right
-                anchors.rightMargin: 12
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
 
@@ -351,6 +351,14 @@ Item {
                     }
                 }
             }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.ruleWidth(Screen.devicePixelRatio)
+                color: Theme.hairline
+            }
         }
 
         ListView {
@@ -360,7 +368,7 @@ Item {
             anchors.top: headerRow.bottom
             anchors.bottom: parent.bottom
             anchors.margins: 8
-            anchors.topMargin: 0
+            anchors.topMargin: 4
             clip: true
             reuseItems: true
             cacheBuffer: 400

@@ -409,25 +409,25 @@ Item {
 
             Item {
                 width: parent.width
-                height: Theme.shellTitle
+                height: 48
 
                 Text {
-                    x: 10
-                    y: 5
-                    width: Math.max(0, parent.width - hint.width - 30)
+                    x: 12
+                    y: 7
+                    width: Math.max(0, parent.width - hint.width - closeGitBtn.width - 36)
                     text: "Git · " + root.currentBranch()
                     color: root.textColor
-                    font.pixelSize: Theme.typeMicro
-                    font.weight: Font.Medium
+                    font.pixelSize: Theme.typeCaption
+                    font.weight: Theme.weightEmphasis
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                 }
 
                 Text {
                     id: hint
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    y: 6
+                    anchors.right: closeGitBtn.left
+                    anchors.rightMargin: 6
+                    y: 8
                     text: root.branchHint()
                     color: root.mutedColor
                     font.pixelSize: Theme.typeMicro
@@ -435,15 +435,76 @@ Item {
                 }
 
                 Text {
-                    x: 10
-                    y: 25
-                    width: parent.width - 20
+                    x: 12
+                    y: 27
+                    width: Math.max(0, parent.width - closeGitBtn.width - 28)
                     text: root.hasRepo ? root.repo.gitRoot : ""
                     color: root.mutedColor
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeMicro
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
+                }
+
+                Item {
+                    id: closeGitBtn
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.controlMd
+                    height: Theme.controlMd
+
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: { closeGitRipple.pulse(); root.close() }
+                    Keys.onSpacePressed: { closeGitRipple.pulse(); root.close() }
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("关闭")
+                    Accessible.onPressAction: root.close()
+
+                    Rectangle {
+                        id: closeGitPlate
+                        anchors.fill: parent
+                        radius: closeGitMouse.pressed ? Theme.radiusButtonPress : height / 2
+                        color: closeGitMouse.pressed ? Theme.ripple
+                            : (closeGitMouse.containsMouse ? Theme.hover : "transparent")
+                        border.width: closeGitBtn.activeFocus ? 2 : 0
+                        border.color: Theme.accent
+
+                        Behavior on color {
+                            enabled: Theme.motion
+                            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                        }
+                        Behavior on radius {
+                            enabled: Theme.motion
+                            SpringAnimation { spring: Theme.springSpatialFast; damping: Theme.dampSpatialFast; epsilon: 0.25 }
+                        }
+
+                        InkRipple { id: closeGitRipple; radius: closeGitPlate.radius }
+                    }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        width: 12
+                        height: 12
+                        kind: "close"
+                        tint: closeGitMouse.containsMouse ? root.textColor : root.mutedColor
+                        Accessible.ignored: true
+                    }
+
+                    ToolTip { text: qsTr("关闭 (Esc)") }
+
+                    MouseArea {
+                        id: closeGitMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        Accessible.ignored: true
+                        onPressed: function (mouse) { closeGitRipple.burst(mouse.x, mouse.y) }
+                        onReleased: closeGitRipple.release()
+                        onCanceled: closeGitRipple.release()
+                        onClicked: root.close()
+                    }
                 }
             }
 
