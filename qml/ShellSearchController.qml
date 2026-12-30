@@ -12,7 +12,6 @@ QtObject {
     property ShellToolbar pathBar: null
     property SearchFilterBar searchFilterBar: null
     property Timer searchTimer: null
-    property Menu tagsMenu: null
     property Toast toast: null
 
     function resetSearchState(): void {
@@ -175,9 +174,8 @@ QtObject {
             items.push({ id: "tag:" + tags[index].name, label: tags[index].name })
         if (items.length === 0)
             items.push({ id: "tag:none", label: qsTranslate("ShellWindow", "尚无标签"), enabled: false })
-        searchController.tagsMenu.actions = items
         const point = anchor.mapToItem(null, 0, 0)
-        searchController.tagsMenu.openAbove(point.x, point.y)
+        searchController.shell.openSharedMenuAbove("tags", point.x, point.y, items)
     }
 
     /// The filter row's "保存" chip. The name comes from the shell's one-line

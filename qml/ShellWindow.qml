@@ -555,11 +555,23 @@ Window {
     }
 
     readonly property AppConfig config: configLoader.item as AppConfig
-    final readonly property bool modalOpen: dialogs.anyShown || menu.shown
-        // The toolbar and search-bar menus are overlays too: while one is
-        // open, a click elsewhere dismisses it and no shortcut behind it runs.
-        || displayMenu.shown || filterMenu.shown || moreMenu.shown || newMenu.shown
-        || tagsMenu.shown || searchHistoryMenu.shown || searchTypeMenu.shown
+    /// Active role owned by the shared lazy `Menu` host:
+    /// "" | "context" | "more" | "tags" | "searchHistory" | "new" | "searchType"
+    final property string activeMenuKind: ""
+    final readonly property Menu sharedMenu: sharedMenuSurface.content as Menu
+    final readonly property bool sharedMenuShown: sharedMenu !== null && sharedMenu.shown
+    final readonly property bool contextMenuShown: sharedMenuShown && activeMenuKind === "context"
+    final readonly property DisplayMenu displayMenu: displayMenuSurface.content as DisplayMenu
+    final readonly property bool displayMenuShown: displayMenu !== null && displayMenu.shown
+    final readonly property FilterMenu filterMenu: filterMenuSurface.content as FilterMenu
+    final readonly property bool filterMenuShown: filterMenu !== null && filterMenu.shown
+    final readonly property bool filterActive: ExplorerPrefs.kindFilter !== "all"
+        || ExplorerPrefs.modifiedFilter !== "any"
+        || ExplorerPrefs.sizeFilter !== "any"
+        || ExplorerPrefs.nameFilter !== ""
+        || !ExplorerPrefs.showHiddenFiles
+    final readonly property bool modalOpen: dialogs.anyShown
+        || root.sharedMenuShown || root.displayMenuShown || root.filterMenuShown
 
     function extraToolbarRepeater(): Repeater {
         return pathBar.extraToolbarRepeater
@@ -603,22 +615,12 @@ Window {
     }
 
     function dismissTopMenu(): void {
-        if (menu.shown)
-            menu.close()
-        else if (displayMenu.shown)
-            displayMenu.close()
-        else if (filterMenu.shown)
-            filterMenu.close()
-        else if (moreMenu.shown)
-            moreMenu.close()
-        else if (newMenu.shown)
-            newMenu.close()
-        else if (tagsMenu.shown)
-            tagsMenu.close()
-        else if (searchHistoryMenu.shown)
-            searchHistoryMenu.close()
-        else if (searchTypeMenu.shown)
-            searchTypeMenu.close()
+        if (root.sharedMenuShown)
+            root.sharedMenu.close()
+        else if (root.displayMenuShown)
+            root.displayMenu.close()
+        else if (root.filterMenuShown)
+            root.filterMenu.close()
     }
 
     Timer {
@@ -1442,6 +1444,65 @@ Window {
         root.moveToolbarItem(group, from, root.toolbarDropIndex(group, sceneX))
     }
 
+    function ensureSharedMenu(kind: string): Menu {
+        const prevKind = root.activeMenuKind
+        if (prevKind === "context" && kind !== "context")
+            root.expandedCrumbPath = ""
+        root.activeMenuKind = kind
+        const target = sharedMenuSurface.instantiate() as Menu
+        if (prevKind !== kind)
+            target.dismissedFromOutsideAt = 0
+        return target
+    }
+
+    function openSharedMenuAt(kind: string, x: real, y: real, items: var,
+                              quickItems: var, compact: bool): void {
+        root.ensureSharedMenu(kind).openAt(x, y, items, quickItems, compact)
+    }
+
+    function openSharedMenuAtRect(kind: string, x: real, y: real, w: real, h: real,
+                                  gap: real, rightAlign: bool, items: var,
+                                  quickItems: var, compact: bool): void {
+        root.ensureSharedMenu(kind).openAtRect(x, y, w, h, gap, rightAlign,
+                                               items, quickItems, compact)
+    }
+
+    function openSharedMenuAbove(kind: string, x: real, y: real, items: var): void {
+        const target = root.ensureSharedMenu(kind)
+        target.compact = false
+        target.actions = items || []
+        target.openAbove(x, y)
+    }
+
+    function reopenContextMenu(items: var, quickItems: var): void {
+        const target = root.ensureSharedMenu("context")
+        target.openAt(target.openX, target.openY, items, quickItems, false)
+    }
+
+    function dispatchSharedMenuAction(id: string): void {
+        const kind = root.activeMenuKind
+        if (kind === "more") {
+            root.runMoreAction(id)
+        } else if (kind === "tags") {
+            if (id.indexOf("tag:") === 0 && id !== "tag:none")
+                root.searchTag(id.substring(4))
+        } else if (kind === "searchHistory") {
+            root.runHistoryEntry(id)
+        } else if (kind === "new") {
+            if (id === "newTab")
+                root.addTabHere()
+            else if (id === "connectNetwork")
+                dialogs.openConnect()
+            else
+                root.runMenuAction(id)
+        } else if (kind === "searchType") {
+            root.setSearchType(id)
+        } else if (kind === "context") {
+            root.runMenuAction(id)
+            root.modalClosed()
+        }
+    }
+
     // The three menus the toolbar owns. They anchor to the live delegate so a
     // reordered or missing action cannot make a shortcut point at nothing.
     function openDisplayMenu(): void {
@@ -1449,7 +1510,8 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        displayMenu.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
+        const target = displayMenuSurface.instantiate() as DisplayMenu
+        target.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
     }
 
     function openFiltersMenu(): void {
@@ -1457,7 +1519,13 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        filterMenu.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
+        const target = filterMenuSurface.instantiate() as FilterMenu
+        target.openBelowRect(point.x, point.y, anchor.width, anchor.height, 4, true)
+    }
+
+    function openFilterMenuAbove(x: real, y: real): void {
+        const target = filterMenuSurface.instantiate() as FilterMenu
+        target.openAbove(x, y)
     }
 
     function openMoreMenu(): void {
@@ -1465,8 +1533,8 @@ Window {
         if (anchor === null)
             return
         const point = anchor.mapToItem(null, 0, 0)
-        moreMenu.openAtRect(point.x, point.y, anchor.width, anchor.height, 4, true,
-                            root.moreMenuItems())
+        root.openSharedMenuAtRect("more", point.x, point.y, anchor.width, anchor.height,
+                                  4, true, root.moreMenuItems(), [], false)
     }
 
     function setSearchText(value: string): void { searchController.setSearchText(value) }
@@ -2796,7 +2864,7 @@ Window {
             searchQuery: root.searchQuery
             activePath: root.activePath
             surfaceTitle: root.surfaceTitle
-            expandedCrumbPath: (menu.shown && root.contextKind === "breadcrumb"
+            expandedCrumbPath: (root.contextMenuShown && root.contextKind === "breadcrumb"
                 && !root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
             breadcrumbNames: root.activeTab !== null
                 ? root.activeTab.listing.breadcrumbNames : []
@@ -2806,9 +2874,9 @@ Window {
             toolbarExtraItems: root.toolbarExtraItems
             toolbarTrailingItems: root.toolbarTrailingItems
             searchFilterBarVisible: searchFilterBar.visible
-            displayMenuShown: displayMenu.shown
-            moreMenuShown: moreMenu.shown
-            newMenuShown: newMenu.shown
+            displayMenuShown: root.displayMenuShown
+            moreMenuShown: root.sharedMenuShown && root.activeMenuKind === "more"
+            newMenuShown: root.sharedMenuShown && root.activeMenuKind === "new"
             onGoBackRequested: root.goBack()
             onGoForwardRequested: root.goForward()
             onGoUpRequested: root.goUp()
@@ -2881,11 +2949,11 @@ Window {
             query: root.searchQuery.trim()
 
             onHistoryRequested: function (x, y) {
-                searchHistoryMenu.openAt(x, y, root.searchHistoryItems())
+                root.openSharedMenuAt("searchHistory", x, y, root.searchHistoryItems(), [], false)
             }
             onSaveRequested: root.requestSaveSearch()
             onFiltersRequested: function (x, y) {
-                filterMenu.openAbove(x, y)
+                root.openFilterMenuAbove(x, y)
             }
             onScopeRequested: function (scope) {
                 if (root.searchScope === scope)
@@ -2913,7 +2981,7 @@ Window {
                 root.searchReplaceBarOpen = !root.searchReplaceBarOpen
             }
             onTypeMenuRequested: function (x, y) {
-                searchTypeMenu.openAt(x, y, root.searchTypeMenuItems())
+                root.openSharedMenuAt("searchType", x, y, root.searchTypeMenuItems(), [], false)
             }
         }
 
@@ -3214,7 +3282,7 @@ Window {
                                 enterArchivePath: root.enterArchivePath
                                 compareOpenHook: root.tryCompareOpen
                                 tabLabelFn: root.tabLabelOf
-                                expandedCrumbPath: (menu.shown && root.contextKind === "breadcrumb"
+                                expandedCrumbPath: (root.contextMenuShown && root.contextKind === "breadcrumb"
                                     && root.expandedCrumbSplit) ? root.expandedCrumbPath : ""
                                 onTabSelected: function (index) { root.splitSelectTab(index) }
                                 onTabClosed: function (index) { root.splitCloseTab(index) }
@@ -3777,7 +3845,7 @@ Window {
             gitDetached: root.gitListing !== null && root.gitListing.gitDetached
             folderActive: root.folderActive
             trashActive: root.trashActive
-            filterActive: filterMenu.active
+            filterActive: root.filterActive
             flattenActive: root.flattenActive
             remoteLocation: root.remoteLocation
             inspectorVisible: root.inspectorVisible
@@ -3821,7 +3889,7 @@ Window {
             onTransferQueueRequested: function (x, y) { dialogs.openTransferQueueAbove(x, y) }
             onStatusCenterRequested: function (x, y) { dialogs.openStatusCenterAbove(x, y) }
             onGitPanelRequested: function (x, y) { dialogs.openGitPanelAbove(x, y) }
-            onFilterMenuRequested: function (x, y) { filterMenu.openAbove(x, y) }
+            onFilterMenuRequested: function (x, y) { root.openFilterMenuAbove(x, y) }
             onToggleFlattenRequested: root.toggleFlatten()
             onToggleShelfRequested: root.toggleShelf()
             onToggleInspectorRequested: root.toggleInspector()
@@ -3906,102 +3974,49 @@ Window {
         }
     }
 
-    DisplayMenu {
-        id: displayMenu
+    LazySurface {
+        id: displayMenuSurface
         anchors.fill: parent
-        dark: root.dark
-        accent: root.accent
-        sidebarVisible: root.sidebarShown
-        inspectorVisible: root.inspectorVisible
-        terminalVisible: root.terminalActive
-        flattenActive: root.flattenActive
+        surface: Component {
+            DisplayMenu {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                sidebarVisible: root.sidebarShown
+                inspectorVisible: root.inspectorVisible
+                terminalVisible: root.terminalActive
+                flattenActive: root.flattenActive
 
-        onToggleRequested: function (property) {
-            if (property === "sidebarVisible") {
-                root.toggleSidebar()
-            } else if (property === "inspectorVisible") {
-                root.toggleInspector()
-            } else if (property === "terminalVisible") {
-                root.toggleTerminal()
-            } else if (property === "flattenActive") {
-                root.toggleFlatten()
+                onToggleRequested: function (property) {
+                    if (property === "sidebarVisible") {
+                        root.toggleSidebar()
+                    } else if (property === "inspectorVisible") {
+                        root.toggleInspector()
+                    } else if (property === "terminalVisible") {
+                        root.toggleTerminal()
+                    } else if (property === "flattenActive") {
+                        root.toggleFlatten()
+                    }
+                }
+
+                onActionRequested: function (id) {
+                    if (id === "overview")
+                        root.openOverview()
+                }
             }
         }
-
-        onActionRequested: function (id) {
-            if (id === "overview")
-                root.openOverview()
-        }
     }
 
-    FilterMenu {
-        id: filterMenu
+    LazySurface {
+        id: filterMenuSurface
         anchors.fill: parent
-        dark: root.dark
-        accent: root.accent
-        hiddenShortcut: root.shortcutDisplay("explorer.toggleHidden")
-    }
-
-    Menu {
-        id: moreMenu
-        anchors.fill: parent
-        dark: root.dark
-
-        onActionTriggered: function (id) {
-            root.runMoreAction(id)
-        }
-    }
-
-    /// The status bar's tag filter. One row per defined tag; choosing one runs
-    /// the same `tag:` search the inspector's tag list uses, so there is one
-    /// meaning of "show me this tag" in the shell.
-    Menu {
-        id: tagsMenu
-        anchors.fill: parent
-        dark: root.dark
-
-        onActionTriggered: function (id) {
-            if (id.indexOf("tag:") === 0 && id !== "tag:none")
-                root.searchTag(id.substring(4))
-        }
-    }
-
-    /// The filter row's type categories. It is its own menu rather than a row
-    /// of chips because the catalogue is six entries long and the bar has to
-    /// stay one row; the entries are the categories the backend already
-    /// filters by, not a second taxonomy.
-    Menu {
-        id: searchHistoryMenu
-        anchors.fill: parent
-        dark: root.dark
-
-        onActionTriggered: function (id) {
-            root.runHistoryEntry(id)
-        }
-    }
-
-    Menu {
-        id: newMenu
-        anchors.fill: parent
-        dark: root.dark
-
-        onActionTriggered: function (id) {
-            if (id === "newTab")
-                root.addTabHere()
-            else if (id === "connectNetwork")
-                dialogs.openConnect()
-            else
-                root.runMenuAction(id)
-        }
-    }
-
-    Menu {
-        id: searchTypeMenu
-        anchors.fill: parent
-        dark: root.dark
-
-        onActionTriggered: function (id) {
-            root.setSearchType(id)
+        surface: Component {
+            FilterMenu {
+                anchors.fill: parent
+                dark: root.dark
+                accent: root.accent
+                hiddenShortcut: root.shortcutDisplay("explorer.toggleHidden")
+            }
         }
     }
 
@@ -4011,13 +4026,13 @@ Window {
     readonly property int shellCommandRevision: shellCommands.revision
 
     onShellCommandRevisionChanged: {
-        if (!menu.shown)
+        if (!root.contextMenuShown)
             return
         if (root.contextKind === "row" && root.contextPath !== "")
-            menu.replaceActions(root.rowMenuMore
+            root.sharedMenu.replaceActions(root.rowMenuMore
                 ? root.rowMoreMenuItems() : root.rowMenuItems())
         else if (root.contextKind === "empty")
-            menu.replaceActions(root.emptyMenuItems(root.contextBackgroundReadOnly))
+            root.sharedMenu.replaceActions(root.emptyMenuItems(root.contextBackgroundReadOnly))
     }
 
     /// The open-with handlers land the same way: the submenu already shows
@@ -4025,9 +4040,9 @@ Window {
     Connections {
         target: openWithApps
         function onLoadedChanged(): void {
-            if (openWithApps.loaded && menu.shown
+            if (openWithApps.loaded && root.contextMenuShown
                     && root.contextKind === "row" && root.contextPath !== "")
-                menu.replaceActions(root.rowMenuMore
+                root.sharedMenu.replaceActions(root.rowMenuMore
                     ? root.rowMoreMenuItems() : root.rowMenuItems())
         }
     }
@@ -4042,19 +4057,26 @@ Window {
         }
     }
 
-    Menu {
-        id: menu
+    /// One lazy menu host shared by the six homogeneous `Menu` roles
+    /// (`more`, `tags`, `searchHistory`, `new`, `searchType`, `context`).
+    LazySurface {
+        id: sharedMenuSurface
         anchors.fill: parent
-        dark: root.dark
+        surface: Component {
+            Menu {
+                id: sharedMenuItem
+                anchors.fill: parent
+                dark: root.dark
 
-        onActionTriggered: function (id) {
-            root.runMenuAction(id)
-            root.modalClosed()
-        }
-        onShownChanged: {
-            if (!menu.shown) {
-                root.expandedCrumbPath = ""
-                root.modalClosed()
+                onActionTriggered: function (id) {
+                    root.dispatchSharedMenuAction(id)
+                }
+                onShownChanged: {
+                    if (!sharedMenuItem.shown && root.activeMenuKind === "context") {
+                        root.expandedCrumbPath = ""
+                        root.modalClosed()
+                    }
+                }
             }
         }
     }
@@ -4083,7 +4105,6 @@ Window {
         shell: root
         fileList: fileList
         inspector: inspector
-        menu: menu
         overviewModelInstance: overviewModelInstance
         overviewView: overviewView
         settingsView: settingsView
@@ -4102,7 +4123,6 @@ Window {
         pathBar: pathBar
         searchFilterBar: searchFilterBar
         searchTimer: searchTimer
-        tagsMenu: tagsMenu
         toast: toast
     }
 
@@ -4121,9 +4141,7 @@ Window {
         commandManager: commandManager
         dialogs: dialogs
         fileList: fileList
-        menu: menu
         menuBuilder: menuBuilder
-        newMenu: newMenu
         openWithApps: openWithApps
         overviewView: overviewView
         pathBar: pathBar

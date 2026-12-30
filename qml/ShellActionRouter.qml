@@ -11,9 +11,7 @@ QtObject {
     property ShellCommandManager commandManager: null
     property ShellDialogs dialogs: null
     property FileList fileList: null
-    property Menu menu: null
     property ShellContextMenus menuBuilder: null
-    property Menu newMenu: null
     property OpenWithModel openWithApps: null
     property var overviewView: null
     property ShellToolbar pathBar: null
@@ -384,7 +382,7 @@ QtObject {
         }
         const x = Shell.cursorLogicalX() - actionRouter.shell.x
         const y = Shell.cursorLogicalY() - actionRouter.shell.y
-        actionRouter.menu.openAt(x, y, items)
+        actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
     }
 
     /// §10.4: a name is edited in the row it belongs to. `list` is the pane the
@@ -567,7 +565,7 @@ QtObject {
         if (Qt.platform.os === "windows" && path !== "" && !isDir
                 && !actionRouter.shell.rowMenuRemote())
             actionRouter.openWithApps.load(path)
-        actionRouter.menu.openAt(x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems())
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems(), false)
     }
 
     function openFindDuplicates(directory: var): void {
@@ -644,7 +642,7 @@ QtObject {
         if (items.length === 0)
             return
         actionRouter.shell.contextTab = split ? actionRouter.shell.splitTab : null
-        actionRouter.menu.openAt(x, y, items)
+        actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
     }
 
     /// A segment's `>` lists the subdirectories inside it and flips to `⌄`
@@ -676,7 +674,7 @@ QtObject {
         }
         actionRouter.shell.expandedCrumbSplit = split
         actionRouter.shell.expandedCrumbPath = path
-        actionRouter.menu.openAt(x, y, items)
+        actionRouter.shell.openSharedMenuAt("context", x, y, items, [], false)
     }
 
     /// A right-click anywhere on the breadcrumb bar. The trail is the folder
@@ -699,7 +697,7 @@ QtObject {
         actionRouter.shell.contextName = names.length > 0 ? names[names.length - 1] : path
         actionRouter.shell.contextIsDir = true
         const remote = tab.listing.remote || actionRouter.shell.isRemotePath(path)
-        actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.breadcrumbBarMenuItems(remote, split), [], true)
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.breadcrumbBarMenuItems(remote, split), [], true)
     }
 
     function requestTrashRestoreTo(ids: var): void {
@@ -726,7 +724,7 @@ QtObject {
         actionRouter.shell.contextKind = "trash"
         actionRouter.shell.contextTrashId = id
         actionRouter.shell.contextTrashParent = originalParent
-        actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.trashRowMenuItems(originalParent), [], true)
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.trashRowMenuItems(originalParent), [], true)
     }
 
     function showEmptyMenu(x: real, y: real): void {
@@ -760,7 +758,7 @@ QtObject {
             actionRouter.shellCommands.loadBackground(panePath)
         else
             actionRouter.shellCommands.clear()
-        actionRouter.menu.openAt(x, y, actionRouter.shell.emptyMenuItems(actionRouter.shell.contextBackgroundReadOnly))
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.shell.emptyMenuItems(actionRouter.shell.contextBackgroundReadOnly), [], false)
     }
 
     function emptyMenuItems(readOnlyPane: bool): var {
@@ -770,7 +768,7 @@ QtObject {
     function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool, x: real, y: real): void {
         actionRouter.shell.contextBackgroundPath = ""
         if (kind === "volume") {
-            actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.sidebarVolumeMenuItems(path, mounted, removable))
+            actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.sidebarVolumeMenuItems(path, mounted, removable), [], false)
             actionRouter.shell.contextPath = path
             actionRouter.shell.contextDevice = device !== undefined ? device : ""
             actionRouter.shell.contextIsDir = true
@@ -786,7 +784,7 @@ QtObject {
         actionRouter.shell.contextDevice = ""
         actionRouter.shell.contextIsDir = true
         if (kind === "connection" || kind === "cloud") {
-            actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.sidebarConnectionMenuItems(kind))
+            actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.sidebarConnectionMenuItems(kind), [], false)
             return
         }
         // Place rows carry their icon name after `place:`; the menu needs the
@@ -794,7 +792,7 @@ QtObject {
         const placeKind = kind.indexOf("place:") === 0
             ? kind.substring("place:".length) : ""
         const rowKind = placeKind !== "" ? "place" : kind
-        actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.sidebarPlaceMenuItems(rowKind, placeKind, path))
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.sidebarPlaceMenuItems(rowKind, placeKind, path), [], false)
     }
 
     /// Forgets which entry the menu was opened on. Every action that reaches
@@ -910,11 +908,11 @@ QtObject {
         actionRouter.shell.contextBackgroundPath = ""
         actionRouter.shell.rowMenuMore = false
         if (kind === "tags") {
-            actionRouter.menu.openAt(x, y, actionRouter.menuBuilder.tagSubmenu())
+            actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.tagSubmenu(), [], false)
             return
         }
         actionRouter.shellCommands.load(actionRouter.shell.currentSelection(), paths[0])
-        actionRouter.menu.openAt(x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems())
+        actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems(), false)
     }
 
     function openNewMenu(x: real, y: real): void {
@@ -939,7 +937,7 @@ QtObject {
               shortcut: actionRouter.shell.shortcutDisplay("app.newTab") },
             { id: "connectNetwork", glyph: "network", label: qsTranslate("ShellWindow", "连接网络存储…") }
         ]
-        actionRouter.newMenu.openAt(x, y, items)
+        actionRouter.shell.openSharedMenuAt("new", x, y, items, [], false)
     }
 
     function runMenuAction(id: string): void {
@@ -1040,12 +1038,12 @@ QtObject {
         // coordinates it already occupies.
         if (id === "moreMenu") {
             actionRouter.shell.rowMenuMore = true
-            actionRouter.menu.openAt(actionRouter.menu.openX, actionRouter.menu.openY, actionRouter.shell.rowMoreMenuItems(), [])
+            actionRouter.shell.reopenContextMenu(actionRouter.shell.rowMoreMenuItems(), [])
             return
         }
         if (id === "menuBack") {
             actionRouter.shell.rowMenuMore = false
-            actionRouter.menu.openAt(actionRouter.menu.openX, actionRouter.menu.openY, actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems())
+            actionRouter.shell.reopenContextMenu(actionRouter.shell.rowMenuItems(), actionRouter.shell.rowQuickMenuItems())
             return
         }
         if (id.indexOf("tabSwitch:") === 0) {

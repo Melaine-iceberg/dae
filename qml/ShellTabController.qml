@@ -10,7 +10,6 @@ QtObject {
     property ShellWindow shell: null
     property FileList fileList: null
     property ShellInspector inspector: null
-    property Menu menu: null
     property OverviewModel overviewModelInstance: null
     property var overviewView: null
     property var settingsView: null
@@ -283,7 +282,7 @@ QtObject {
             })
         }
         const point = tabController.topBar.mapToItem(null, x, y)
-        tabController.menu.openAt(point.x, point.y, entries)
+        tabController.shell.openSharedMenuAt("context", point.x, point.y, entries, [], false)
     }
 
     function showTabMenu(index: int, x: real, y: real): void {
@@ -316,7 +315,7 @@ QtObject {
               shortcut: tabController.shell.chord("Mod+Shift+T"),
               enabled: tabController.shell.closedTabs.length > 0 }
         )
-        tabController.menu.openAt(point.x, point.y, items)
+        tabController.shell.openSharedMenuAt("context", point.x, point.y, items, [], false)
     }
 
     function showTabStripMenu(x: real, y: real): void {
@@ -336,7 +335,7 @@ QtObject {
                   checked: Appearance.systemTitlebar }
             )
         }
-        tabController.menu.openAt(point.x, point.y, items)
+        tabController.shell.openSharedMenuAt("context", point.x, point.y, items, [], false)
     }
 
     /// The window's session record, written when it closes.

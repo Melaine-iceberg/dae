@@ -1,6 +1,6 @@
 # 前端 QML 性能优化机会清单（第二轮）
 
-> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已提交验证，P1 · Step 3 已实施并无头校验通过，P1 · Step 4 复核不适用，P2 · Step 5 已实施并无头校验通过，P2 · Step 6 待实施**
+> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0–P2（Step 1–6）已全部完成/收口（Step 4 复核不适用；Step 3、5、6 已实施并无头校验通过，Step 6 跨平台桌面菜单交互回归待手测）**
 > 本文基于当前 `main`（`77d089b5`，Qt 6.12.1 + Qt Quick 壳 + `crates/dae-qt`）前端源码走查，在首轮优化（[`qml-performance-opportunities.md`](qml-performance-opportunities.md)，P0–P3 Step 1–6 已实施）及后续 AOT 集成与专项实测之后，梳理**仍具高收益的 QML 渲染、复用、热路径与 Qt 6.10–6.12 现代特性机会**。
 >
 > 与 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)、[`../qml-aot.md`](../qml-aot.md)（§24–§25 `module dae.qml` 与热路径类型收紧，全树 AOT 覆盖率 **89.61%**，`16,936 / 18,900`，通过 `QV4_FAIL_ON_INVALID_AOT=1`）、[`idle-shimmer-animation.md`](idle-shimmer-animation.md)、[`grid-offscreen-thumbnails.md`](grid-offscreen-thumbnails.md) 及 [`grid-view-prewarm.md`](grid-view-prewarm.md) 互补：已落地基线不再重复建议，每一项均标明精确源码位置、根因、优化方案与验证门槛。
@@ -25,7 +25,7 @@
 | **P1 · Step 3** | `FileListRowDelegate` 热路径瘦身：测字边界、冷态子树按需加载与去 JS/正则/JSON 回退 | `crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/window.h`、`qml/dae/m3/m3.qmltypes`、`FileListRowDelegate.qml`、`FileList.qml` | `measureAdvance` 虽有 C++ 16 项缓存，但每次仍经 `qtbridge`→Rust UTF-8→`cxx`→`QString` 往返、加锁并查 `QGuiApplication::font().family()`，且快跳过阈值偏保守（`typeRow * 2`）；每行常驻 `treeDisclosure`/`rowTrailing`/`tagsCell` 冷态子树；存在 `new Date()`、正则与绑定内 `JSON.parse` | 新增 C++ QML 单例 `dae.m3/TextHelper 1.0`（缓存 `QFontMetricsF` + 字体变更失效、ASCII `1.0×` 保守快跳过、按天缓存本地相对时间、前缀远程协议判定及 JSON 对象解析）；冷态子树迁入 `Loader`；`parsedCustomValues` 在无自定义列时跳过解析 | **已实施并无头验证**：`TextHelper` 36/36 断言全过；`FileListRowDelegate.qml` AOT 升至 `354/369`（`95.9%`，回退 `17→15`），`parsedCustomValues`/`cloudPath`/`truncated` 全 `codegenResult=0`；`FileList.qml` 升至 `381/498`（`76.5%`），`relativeTime`/`fullTimestamp` 全 `codegenResult=0`；全静态门禁、`dae-qt` 322 passed、`a11y:audit` 0 问题及 `QV4_FAIL_ON_INVALID_AOT=1` 通过（大目录 `qmlprofiler` 对比可按需补测） |
 | **P1 · Step 4** | `Glass.qml` 强模糊离屏纹理降采样与固态回退取消 `clip: true` | `Glass.qml` | 根节点无条件 `clip: true`，关闭磨砂或 `Locator` 递归纯色回退时仍打断合批；默认 SDF 路径同时持有 `grab` 与 `blurredTextureLoader` 两个全 DPR `live: true` `ShaderEffectSource` | **复核不适用**：与 [`linux-performance-opportunities-round5.md`](linux-performance-opportunities-round5.md) §9.2 一致，全仓 0 处 `Glass { ... }` 实例，所有浮层均已迁移至顶层窗口原生背景模糊（`BackdropWindow.qml` / `Menu.qml`） | **复核不适用（N/A）**：未修改 `Glass.qml` 或 `apps/dae/build.rs`；`Glass.qml`/`glass.frag` 仅作为历史备用组件保留在打包列表中 |
 | **P2 · Step 5** | 启用 Qt 6.10–6.12 `final property` 与 C++ `Q_PROPERTY(... FINAL)` 收割剩余 AOT 覆盖率 | `Tab.qml`、`Theme.qml`、`FileList.qml`、`Inspector.qml`、`ShellWindow.qml`、`ColumnView.qml`、`OverviewView.qml`、`ShellToolbar.qml`、`crates/dae-qt/cpp/{m3_items,preview_host,terminal_item}.h`、`qml/dae/{m3,terminal}/*.qmltypes` | 全库 0 处 QML `final`/`virtual`/`override` 与 0 处 C++ `FINAL`/`isFinal: true`；QML 与 C++/Rust 侧共 122 处 `shadowable base type`（含 `Tab::listing` 35 处）导致 AOT 回退 | 给高频不可覆写 QML 属性加 `final`（`ShellToolbar.locator` 由 alias 改为 `final readonly property Locator locator: omniboxLocator`）；53 个 C++ `Q_PROPERTY` 加 `FINAL` 并同步手写 `.qmltypes`；未改动 `apps/dae/build.rs`（`qtbridge 0.4.1` 无 `setFinal(true)`） | **已实施并无头验证**：全树 AOT `16,947/18,911`（`89.61%`）→ **`17,007/18,912`（`89.93%`）**（回退 `1,964→1,905`）；`shadowable` **`122→51`**（QML 属性归零）；`DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1`、`IsSignal::Yes=0`、`dae-qt` 322 passed、`a11y:audit` 0 问题及 `QV4_FAIL_ON_INVALID_AOT=1`（`first-frame` `305.25 ms`）全过 |
-| **P2 · Step 6** | 收敛 `ShellWindow` 顶层预创建的 8 个菜单外壳（16 个常驻 `QQuickWindow`） | `ShellWindow.qml`、`Menu.qml` | 尽管内容已在 `everOpened` `Loader` 内，但每个 `Menu` 仍预建 2 个 `Window`（`popupWindow` 与 `submenuWindow`）、测量 `Text` 与定时器；每个 `ShellWindow` 声明 8 个菜单实例即预建 **16 个隐藏 `QQuickWindow`** 且首次打开后常驻 | 将 6 个同质 `Menu` 合并为按需 `LazySurface` 共享菜单宿主（按类型分发动作）；评估对 `DisplayMenu`/`FilterMenu` 同样按需创建，或将 `popupWindow`/`submenuWindow` 放入 `everOpened` 懒加载 | 压低冷启动与新开/撕出窗口的 `qml-root-completed` 耗时、对象数与常驻窗口句柄；覆盖 Wayland `xdg_popup`/X11/Windows 与子菜单/键盘导航手测 |
+| **P2 · Step 6** | 收敛 `ShellWindow` 顶层预创建的 8 个菜单外壳（16 个常驻 `QQuickWindow`） | `ShellWindow.qml`、`ShellTabController.qml`、`ShellSearchController.qml`、`ShellActionRouter.qml` | 尽管内容已在 `everOpened` `Loader` 内，但每个 `Menu` 仍预建 2 个 `Window`（`popupWindow` 与 `submenuWindow`）；每个 `ShellWindow` 声明 8 个菜单实例即预建 **16 个隐藏 `QQuickWindow`** 且首次打开后常驻 | 将 6 个同质 `Menu` 合并为一个 `LazySurface` 共享菜单宿主（`sharedMenuSurface`），`DisplayMenu`/`FilterMenu` 也接入 `LazySurface` 按需创建（未改动 `Menu.qml` 内部弹窗逻辑） | **已实施并无头验证**：每窗预建菜单 `QQuickWindow` **`16 → 0`**、最坏常驻 **`16 → 6`**；debug `DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1`、release `DAE_QML_AOT=1`、`IsSignal::Yes=0`、QML 自有 `shadowable=0`、`dae-qt` 322 passed、`a11y:audit` 0 问题及 debug/release `QV4_FAIL_ON_INVALID_AOT=1`（release `first-frame` `178.56 ms`）全过；跨平台桌面菜单交互回归待手测 |
 
 ---
 
@@ -230,10 +230,29 @@
 1. 同一时刻最多只会弹出一个菜单：先将 6 个同质 `Menu` 合并为一个由 `LazySurface` 按需创建的**共享菜单宿主**，记录当前激活的菜单类型（`more` / `tags` / `searchHistory` / `new` / `searchType` / `context`）并统一分发 `onActionTriggered` 与实时刷新回调。
 2. 进一步评估对 `DisplayMenu`、`FilterMenu` 也接入按需挂载，或在 `Menu.qml` 内部评估将 `popupWindow` / `submenuWindow` 也包装到 `everOpened` 门控之后（需仔细核对 Wayland `xdg_popup` attach 时机、瞬态父窗关系与焦点恢复）。
 
-### 实测与验收门槛
+### 实测与验收门槛（已实施，无头校验通过；桌面交互待手测）
 
-- 通过 `DAE_STARTUP_PERF=1` 对比冷启动及第二次实例化 `ShellWindow` 的 `qml-root-completed` 耗时；通过 `qmlprofiler` 统计首启对象创建数与隐藏窗口数量下降。
-- 在 Wayland（`xdg_popup`）、X11 与 Windows 上完整回归测试全部 8 个菜单（含子菜单、键盘导航、失焦关闭与外部异步项到达后的原位刷新）。
+- **已实施改动**（未改动 [`qml/Menu.qml`](../../qml/Menu.qml) 内部 `popupWindow`/`submenuWindow`、Wayland `xdg_popup`、DWM Acrylic、焦点恢复与安全三角逻辑）：
+  - [`qml/ShellWindow.qml`](../../qml/ShellWindow.qml)：将原本急切创建的 8 个顶层菜单（16 个 `QQuickWindow`）替换为 3 个 `LazySurface` 宿主：`sharedMenuSurface`（复用承载 `context`/`more`/`tags`/`searchHistory`/`new`/`searchType` 6 个同质 `Menu` 角色）、`displayMenuSurface`（`DisplayMenu`）与 `filterMenuSurface`（`FilterMenu`）。新增 `final` 状态/派生属性（`activeMenuKind`、`sharedMenu`、`sharedMenuShown`、`contextMenuShown`、`displayMenu`、`displayMenuShown`、`filterMenu`、`filterMenuShown`、`filterActive`）——统一读取 `Menu.shown`（而非 `LazySurface.shown`），并避免在 `onShownChanged` 清空 `activeMenuKind`（`Menu.qml` 先 `close()` 再发 `actionTriggered`）；新增 `ensureSharedMenu`、`openSharedMenuAt`、`openSharedMenuAtRect`、`openSharedMenuAbove`、`reopenContextMenu`、`dispatchSharedMenuAction` 与 `openFilterMenuAbove`；异步 `onShellCommandRevisionChanged` 与 `openWithApps` 刷新改为检查 `root.contextMenuShown` 并调 `root.sharedMenu.replaceActions(...)`。
+  - [`qml/ShellTabController.qml`](../../qml/ShellTabController.qml)：移除 `menu` 属性，3 处 `openAt` 改调 `tabController.shell.openSharedMenuAt("context", ...)`。
+  - [`qml/ShellSearchController.qml`](../../qml/ShellSearchController.qml)：移除 `tagsMenu` 属性，改调 `searchController.shell.openSharedMenuAbove("tags", ...)`。
+  - [`qml/ShellActionRouter.qml`](../../qml/ShellActionRouter.qml)：移除 `menu`/`newMenu` 属性，12 处右键/侧栏/面包屑/回收站菜单与 `openNewMenu` 改调 `openSharedMenuAt(...)`（显式 6 参保留 `compact`），`moreMenu`/`menuBack` 翻页改调 `reopenContextMenu(...)`。
+- **窗口实例数与启动基准对比（Linux offscreen debug，`DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1`，5 轮中位）**：
+  - 每窗口启动/撕出预建菜单 `QQuickWindow`：**`16 → 0`**；最坏情况常驻菜单 `QQuickWindow`：**`16 → 6`**（3 个 `LazySurface` 各含主菜单与子菜单窗口）。
+  - `qml-root-completed`：`206.41 ms`（范围 `202.78–215.80`）→ `208.17 ms`（范围 `204.00–267.17`，稳态 2–5 轮 `204.00–209.98 ms`，`+1.76 ms`）；
+  - `qml-loaded`：`215.07 ms`（范围 `211.70–224.84`）→ `218.91 ms`（范围 `212.26–278.45`，`+3.84 ms`）；
+  - `first-frame`：`237.51 ms`（范围 `233.72–247.27`）→ `244.90 ms`（范围 `234.87–305.98`，`+7.39 ms`）。无头离屏下启动时间仍主要受字体初始化与引擎加载噪声主导，主要收益在于减少对象创建与隐藏窗口句柄占用（每新开/撕出窗口省 16 个常驻窗口）。
+- **`.aotstats` 与静态/运行门禁**：
+  - `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app`：通过（`2m33s`，零 `qmllint` 警告与 `qmltc`/`qmlcachegen`/C++ 错误）；
+  - `IsSignal::Yes` 在生成 `qmlcache/*.cpp` 中为 `0`；
+  - 全树 `.aotstats`（130 个 staging `.qml` 文件）：`16,997 / 18,906`（`89.90%`，回退 `1,909`；相对 Step 5 `17,007 / 18,912` 减少 6 个冗余菜单绑定入口，新增 5 个共享菜单分发辅助函数）；QML 自有属性 `shadowable` 保持 **`0`**（总计 `54`，新增 3 处均为既有的 `mapToItem` / `subdirectories` / `selectedPathList` 方法返回值查找）；修改文件：`ShellWindow.qml` `960/1097`（`87.5%`）、`ShellTabController.qml` `7/50`（`14.0%`）、`ShellSearchController.qml` `7/18`（`38.9%`）、`ShellActionRouter.qml` `21/62`（`33.9%`）；
+  - `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：`322 passed; 0 failed; 11 ignored`（`3.16s`）；
+  - `node scripts/a11y-audit.mjs --baseline`：`0` 新增/已知无障碍问题；
+  - debug 5 轮 `QV4_FAIL_ON_INVALID_AOT=1` + `qt.qml.typeresolution.cycle=true`：零签名或循环依赖告警；
+  - `DAE_QML_AOT=1 cargo build --release --package dae-app`：通过（`4m31s`）；
+  - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 timeout 8 ./target/release/dae`：到达 `first-frame`（`178.56 ms`；`qml-root-completed` `152.89 ms`、`qml-loaded` `160.53 ms`、`qml-first-model` `171.92 ms`、`qml-first-list` `178.62 ms`），零 `AOT lookup signatures validation failed`，`EXIT=124`。
+- **待人工回归项（桌面环境）**：
+  - 在 Wayland（`xdg_popup`）、X11 与 Windows 上完整回归全部 8 个菜单角色（含子菜单、键盘导航、失焦关闭、同点点击防重开、`moreMenu`/`menuBack` 翻页及 `shellCommands`/`openWithApps` 异步到达原位刷新）。
 
 ---
 
