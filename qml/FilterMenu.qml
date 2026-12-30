@@ -110,24 +110,27 @@ Menu {
                 color: Theme.hairline
             }
 
-            TextInput {
+            M3TextField {
                 id: nameInput
                 anchors.left: parent.left
-                anchors.leftMargin: 12
-                anchors.right: clearBox.visible ? clearBox.left : parent.right
-                anchors.rightMargin: 8
+                anchors.leftMargin: Theme.space100
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space100
                 anchors.verticalCenter: parent.verticalCenter
-                color: Theme.ink
-                selectionColor: Theme.accent
-                selectedTextColor: Theme.inkOnAccent
-                font.pixelSize: Theme.typeBody
-                selectByMouse: true
-                clip: true
+                fieldHeight: Theme.controlMd
+                leadingGlyph: "search"
+                clearable: true
+                placeholder: qsTr("按名称筛选")
+                accessibleName: qsTr("按名称筛选")
 
-                Accessible.role: Accessible.EditableText
-                Accessible.name: qsTr("按名称筛选")
-
-                onTextChanged: nameDebounce.restart()
+                onEdited: {
+                    if (nameInput.text === "") {
+                        nameDebounce.stop()
+                        ExplorerPrefs.setString("nameFilter", "")
+                    } else {
+                        nameDebounce.restart()
+                    }
+                }
                 onAccepted: {
                     ExplorerPrefs.setString("nameFilter", nameInput.text)
                     root.close()
@@ -136,59 +139,6 @@ Menu {
                 // keyboard so the menu stays reachable without a pointer.
                 Keys.onDownPressed: root.focusRows()
                 Keys.onEscapePressed: root.close()
-
-                Text {
-                    visible: nameInput.text === ""
-                    text: qsTr("按名称筛选")
-                    color: Theme.inkTertiary
-                    font.pixelSize: Theme.typeBody
-                }
-            }
-
-            Item {
-                id: clearBox
-                visible: nameInput.text !== ""
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: 20
-                height: 20
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("清除名称筛选")
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: width / 2
-                    color: clearMouse.containsMouse ? Theme.hover : "transparent"
-
-                    Behavior on color {
-                        enabled: Theme.motion
-                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                    }
-                }
-
-                Glyph {
-                    anchors.centerIn: parent
-                    width: 12
-                    height: 12
-                    kind: "close"
-                    tint: clearMouse.containsMouse ? Theme.ink : Theme.inkTertiary
-                }
-
-                ToolTip { text: qsTr("清除名称筛选") }
-
-                MouseArea {
-                    id: clearMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        nameInput.text = ""
-                        ExplorerPrefs.setString("nameFilter", "")
-                        nameInput.forceActiveFocus()
-                    }
-                }
             }
 
             /// Typing rebuilds the listing on every change; the pause keeps
@@ -208,7 +158,7 @@ Menu {
                     // `Menu.show()` queues `list.takeFocus` first; a second
                     // hop lands after it, so the box wins the keyboard.
                     Qt.callLater(function () {
-                        Qt.callLater(function () { nameInput.forceActiveFocus() })
+                        Qt.callLater(function () { nameInput.focusInput() })
                     })
                 }
             }
@@ -218,7 +168,7 @@ Menu {
                 /// The clear row below also clears the box; the box follows
                 /// unless the user is the one typing into it.
                 function onNameFilterChanged() {
-                    if (!nameInput.activeFocus)
+                    if (!nameInput.focused)
                         nameInput.text = ExplorerPrefs.nameFilter
                 }
             }

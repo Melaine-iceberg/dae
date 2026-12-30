@@ -40,6 +40,9 @@ Item {
     property string trailingGlyph: ""
     property int fieldHeight: Theme.controlMd
     property int inputHints: Qt.ImhNone
+    property string inputObjectName: ""
+    property int intMin: 0
+    property int intMax: -1
     /// Whether the live input joins the Tab chain. Form fields should be
     /// reachable via Tab by default; callers that manage their own navigation
     /// may opt out explicitly.
@@ -106,6 +109,13 @@ Item {
         if (inputLoader.item !== null)
             // qmllint disable missing-property
             inputLoader.item.select(start, end)
+            // qmllint enable missing-property
+    }
+
+    function clearFocus(): void {
+        if (inputLoader.item !== null)
+            // qmllint disable missing-property
+            inputLoader.item.focus = false
             // qmllint enable missing-property
     }
 
@@ -220,6 +230,18 @@ Item {
                 width: Theme.controlSm
                 height: Theme.controlSm
 
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: clearMouse.containsMouse ? Theme.hover : "transparent"
+                    Accessible.ignored: true
+
+                    Behavior on color {
+                        enabled: Theme.motion
+                        ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+                    }
+                }
+
                 Glyph {
                     anchors.centerIn: parent
                     width: 12
@@ -229,6 +251,7 @@ Item {
                 }
 
                 MouseArea {
+                    id: clearMouse
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
@@ -279,6 +302,7 @@ Item {
         id: singleInput
 
         TextInput {
+            objectName: root.inputObjectName
             anchors.fill: parent
             verticalAlignment: TextInput.AlignVCenter
             color: Theme.ink
@@ -288,11 +312,18 @@ Item {
             font.family: root.mono ? Theme.monoFamily : Theme.uiFamily
             echoMode: root.password ? TextInput.Password : TextInput.Normal
             inputMethodHints: root.inputHints
+            validator: root.intMax >= root.intMin ? intValidator : null
             readOnly: root.readOnly
             selectByMouse: true
             clip: true
             activeFocusOnTab: root.tabStop
             text: root.text
+
+            IntValidator {
+                id: intValidator
+                bottom: root.intMin
+                top: Math.max(root.intMin, root.intMax)
+            }
 
             Accessible.role: Accessible.EditableText
             Accessible.name: root.accessibleName !== "" ? root.accessibleName

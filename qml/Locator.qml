@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import dae 1.0
-import dae.m3 1.0
 
 // The Chrome Desktop pill Omnibox: one capsule control that serves as the
 // breadcrumb trail, surface readout, path editor with autocompletion, and
@@ -1193,15 +1192,13 @@ Item {
             bar.searchCleared()
         }
 
-        ChromeSpinner {
+        M3Loader {
             anchors.centerIn: searchTrailing
             visible: bar.searchBusy
             width: 14
             height: 14
             running: bar.searchBusy
             color: bar.accent
-            strokeWidth: 1.8
-            reduceMotion: !Theme.motion
         }
 
         Rectangle {

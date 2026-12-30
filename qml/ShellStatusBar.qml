@@ -560,127 +560,25 @@ Rectangle {
             visible: filtersStatus.visible || flattenStatus.visible || shelfStatus.visible
         }
 
-        Item {
+        StatusChip {
             id: inspectorToggle
-            width: inspectorToggleRow.implicitWidth + 12
-            height: Theme.controlSm
+            label: statusBar.windowWidth >= 720 ? qsTr("检查器") : ""
+            glyph: "panel"
+            checked: statusBar.inspectorVisible
             visible: statusBar.folderActive || statusBar.trashActive
-
-            Accessible.role: Accessible.Button
-            Accessible.name: statusBar.inspectorVisible ? qsTr("隐藏检查器") : qsTr("显示检查器")
-
-            /// The status bar closes the tab chain, so its two pane
-            /// switches are the last stops: Enter flips them the way a
-            /// click does.
-            activeFocusOnTab: inspectorToggle.visible || inspectorToggle.activeFocus
-            Keys.onReturnPressed: statusBar.toggleInspectorRequested()
-            Keys.onSpacePressed: statusBar.toggleInspectorRequested()
-
-            Rectangle {
-                anchors.fill: parent
-                visible: inspectorToggle.activeFocus
-                color: "transparent"
-                border.width: 1
-                border.color: Theme.accent
-                radius: Theme.radiusSm
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: Theme.radiusSm
-                color: inspectorToggleMouse.containsMouse
-                    ? Theme.hover : "transparent"
-            }
-
-            Row {
-                id: inspectorToggleRow
-                anchors.centerIn: parent
-                spacing: 4
-
-                Glyph {
-                    anchors.verticalCenter: parent.verticalCenter
-                    kind: "panel"
-                    implicitWidth: 14
-                    implicitHeight: 14
-                    tint: statusBar.inspectorVisible ? Theme.ink : Theme.inkTertiary
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("检查器")
-                    visible: statusBar.windowWidth >= 720
-                    color: statusBar.inspectorVisible ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                }
-            }
-
-            MouseArea {
-                id: inspectorToggleMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                onClicked: statusBar.toggleInspectorRequested()
-            }
+            tip: statusBar.inspectorVisible ? qsTr("隐藏检查器") : qsTr("显示检查器")
+            onActivated: statusBar.toggleInspectorRequested()
         }
 
-        Item {
+        StatusChip {
             id: terminalToggle
-            width: terminalToggleRow.implicitWidth + 12
-            height: Theme.controlSm
+            label: statusBar.windowWidth >= 720 ? qsTr("终端") : ""
+            glyph: "terminal"
+            checked: statusBar.terminalActive
+            available: !statusBar.remoteLocation
             visible: statusBar.folderActive
-            opacity: statusBar.remoteLocation ? 0.35 : 1
-
-            Accessible.role: Accessible.Button
-            Accessible.name: statusBar.terminalActive ? qsTr("隐藏终端") : qsTr("显示终端")
-
-            activeFocusOnTab: (terminalToggle.visible && !statusBar.remoteLocation) || terminalToggle.activeFocus
-            Keys.onReturnPressed: statusBar.toggleTerminalRequested()
-            Keys.onSpacePressed: statusBar.toggleTerminalRequested()
-
-            Rectangle {
-                anchors.fill: parent
-                visible: terminalToggle.activeFocus
-                color: "transparent"
-                border.width: 1
-                border.color: Theme.accent
-                radius: Theme.radiusSm
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: Theme.radiusSm
-                color: terminalToggleMouse.containsMouse
-                    ? Theme.hover : "transparent"
-            }
-
-            Row {
-                id: terminalToggleRow
-                anchors.centerIn: parent
-                spacing: 4
-
-                Glyph {
-                    anchors.verticalCenter: parent.verticalCenter
-                    kind: "terminal"
-                    implicitWidth: 14
-                    implicitHeight: 14
-                    tint: statusBar.terminalActive ? Theme.ink : Theme.inkTertiary
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("终端")
-                    visible: statusBar.windowWidth >= 720
-                    color: statusBar.terminalActive ? Theme.ink : Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                }
-            }
-
-            MouseArea {
-                id: terminalToggleMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: !statusBar.remoteLocation
-                onClicked: statusBar.toggleTerminalRequested()
-            }
+            tip: statusBar.terminalActive ? qsTr("隐藏终端") : qsTr("显示终端")
+            onActivated: statusBar.toggleTerminalRequested()
         }
     }
 

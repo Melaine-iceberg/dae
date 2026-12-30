@@ -50,7 +50,7 @@ Item {
         ? Theme.radiusButtonPress
         : ((root.pill || root.active) && !root.square ? root.height / 2 : Theme.radiusMd)
 
-    implicitWidth: root.square ? 32 : content.implicitWidth + Theme.space200 + (root.active ? 2 : 0)
+    implicitWidth: root.square ? 32 : Math.max(root.height, content.implicitWidth + (root.label !== "" ? Theme.space200 : Theme.space100) + (root.active ? 2 : 0))
     implicitHeight: Theme.controlMd
     width: implicitWidth
     height: implicitHeight
@@ -127,6 +127,7 @@ Item {
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
+            visible: root.label !== ""
             text: root.label
             color: root.active ? root.containerInk : root.restInk
             font.pixelSize: Theme.typeCaption

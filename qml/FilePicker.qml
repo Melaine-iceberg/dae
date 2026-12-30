@@ -186,7 +186,7 @@ FocusScope {
                 return
             modalFrame.activateModal()
             if (root.saving) {
-                fileNameInput.forceActiveFocus()
+                fileNameInput.focusInput()
                 root.selectFileNameStem()
             } else {
                 fileList.forceActiveFocus()
@@ -583,7 +583,7 @@ FocusScope {
                 if (parent !== root.current)
                     root.browse(parent)
                 root.setFileNameFromRow(name)
-                fileNameInput.forceActiveFocus()
+                fileNameInput.focusInput()
                 return
             }
         }
@@ -653,7 +653,7 @@ FocusScope {
         newFolderInput.text = ""
         Qt.callLater(function () {
             if (root.newFolderOpen)
-                newFolderInput.forceActiveFocus()
+                newFolderInput.focusInput()
         })
     }
 
@@ -699,7 +699,7 @@ FocusScope {
         root.errorText = ""
         Qt.callLater(function () {
             if (root.visible && !root.sheetOpen) {
-                fileNameInput.forceActiveFocus()
+                fileNameInput.focusInput()
                 fileNameInput.selectAll()
             }
         })
@@ -795,7 +795,7 @@ FocusScope {
             return
         }
         if (ctrl && !alt && event.key === Qt.Key_F) {
-            searchInput.forceActiveFocus()
+            searchInput.focusInput()
             searchInput.selectAll()
             event.accepted = true
             return
@@ -1014,13 +1014,13 @@ FocusScope {
         const typed = String(fileNameInput.text || "").trim()
         if (typed === "") {
             root.errorText = qsTr("请输入文件名")
-            fileNameInput.forceActiveFocus()
+            fileNameInput.focusInput()
             return
         }
         if (typed === "." || typed === ".." || typed.indexOf("/") >= 0
                 || typed.indexOf("\\") >= 0) {
             root.errorText = qsTr("文件名无效")
-            fileNameInput.forceActiveFocus()
+            fileNameInput.focusInput()
             return
         }
         const name = root.withSuffix(typed)
@@ -1487,7 +1487,7 @@ FocusScope {
                         Rectangle {
                             id: pathField
                             width: parent.width - backButton.width - forwardButton.width
-                                - upButton.width - searchField.width - 24
+                                - upButton.width - searchInput.width - 24
                             height: parent.height
                             radius: Theme.radiusSm
                             color: root.fieldColor
@@ -1628,100 +1628,29 @@ FocusScope {
                             }
                         }
 
-                        Rectangle {
-                            id: searchField
+                        M3TextField {
+                            id: searchInput
                             width: 150
-                            height: parent.height
-                            radius: Theme.radiusSm
-                            color: root.fieldColor
-                            border.width: searchInput.activeFocus ? 1.5 : 1
-                            border.color: searchInput.activeFocus
-                                ? root.accent : root.hairline
+                            fieldHeight: parent.height
+                            leadingGlyph: "search"
+                            clearable: true
+                            inputObjectName: "filePickerSearch"
+                            placeholder: qsTr("搜索")
+                            accessibleName: qsTr("搜索当前文件夹")
 
-                            Glyph {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 12
-                                height: 12
-                                kind: "search"
-                                tint: Theme.inkTertiary
+                            onEdited: {
+                                root.searchText = searchInput.text
+                                root.errorText = ""
                             }
-
-                            TextInput {
-                                id: searchInput
-                                objectName: "filePickerSearch"
-                                anchors.fill: parent
-                                anchors.leftMargin: 26
-                                anchors.rightMargin: 24
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                                selectByMouse: true
-                                activeFocusOnTab: true
-                                clip: true
-
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("搜索当前文件夹")
-
-                                onTextEdited: {
-                                    root.searchText = text
-                                    root.errorText = ""
+                            onAccepted: fileList.forceActiveFocus()
+                            Keys.onEscapePressed: function (event) {
+                                if (searchInput.text !== "") {
+                                    root.setSearchText("")
+                                    searchInput.focusInput()
+                                } else {
+                                    root.dismiss()
                                 }
-                                onAccepted: fileList.forceActiveFocus()
-                                Keys.onEscapePressed: function (event) {
-                                    if (text !== "") {
-                                        root.setSearchText("")
-                                        searchInput.forceActiveFocus()
-                                    } else {
-                                        root.dismiss()
-                                    }
-                                    event.accepted = true
-                                }
-                            }
-
-                            Text {
-                                anchors.left: searchInput.left
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: searchInput.text === ""
-                                text: qsTr("搜索")
-                                color: Theme.inkTertiary
-                                font.pixelSize: Theme.typeCaption
-                                Accessible.ignored: true
-                            }
-
-                            Item {
-                                id: clearSearchButton
-                                anchors.right: parent.right
-                                anchors.rightMargin: 2
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 22
-                                height: parent.height
-                                visible: searchInput.text !== ""
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    width: 10
-                                    height: 10
-                                    kind: "close"
-                                    tint: clearSearchMouse.containsMouse
-                                        ? Theme.ink : Theme.inkTertiary
-                                }
-
-                                MouseArea {
-                                    id: clearSearchMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: {
-                                        root.setSearchText("")
-                                        searchInput.forceActiveFocus()
-                                    }
-
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("清除搜索")
-                                }
+                                event.accepted = true
                             }
                         }
                     }
@@ -2045,52 +1974,21 @@ FocusScope {
                             font.pixelSize: Theme.typeCaption
                         }
 
-                        Rectangle {
+                        M3TextField {
+                            id: fileNameInput
                             width: parent.width - 48 - 8
-                            height: Theme.controlMd
                             anchors.verticalCenter: parent.verticalCenter
-                            radius: Theme.radiusSm
-                            color: root.fieldColor
-                            border.width: fileNameInput.activeFocus ? 1.5 : 1
-                            border.color: fileNameInput.activeFocus
-                                ? root.accent : root.hairline
+                            fieldHeight: Theme.controlMd
+                            inputObjectName: "filePickerName"
+                            placeholder: qsTr("文件名")
+                            accessibleName: qsTr("文件名")
 
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 9
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: fileNameInput.text === ""
-                                text: qsTr("文件名")
-                                color: Theme.inkTertiary
-                                font.pixelSize: Theme.typeCaption
-                                Accessible.ignored: true
+                            onEdited: {
+                                root.overwritePath = ""
+                                root.overwriteName = ""
+                                root.errorText = ""
                             }
-
-                            TextInput {
-                                id: fileNameInput
-                                objectName: "filePickerName"
-                                anchors.fill: parent
-                                anchors.leftMargin: 9
-                                anchors.rightMargin: 9
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: root.textColor
-                                selectionColor: root.accent
-                                selectedTextColor: Theme.inkOnAccent
-                                font.pixelSize: Theme.typeCaption
-                                selectByMouse: true
-                                activeFocusOnTab: true
-                                clip: true
-
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("文件名")
-
-                                onTextEdited: {
-                                    root.overwritePath = ""
-                                    root.overwriteName = ""
-                                    root.errorText = ""
-                                }
-                                onAccepted: root.accept()
-                            }
+                            onAccepted: root.accept()
                         }
                     }
                 }
@@ -2261,49 +2159,16 @@ FocusScope {
                         font.weight: Theme.weightStrong
                     }
 
-                    Rectangle {
-                        id: newFolderField
+                    M3TextField {
+                        id: newFolderInput
                         visible: root.newFolderOpen
                         width: parent.width
-                        height: root.newFolderOpen ? Theme.controlMd : 0
-                        radius: Theme.radiusSm
-                        color: Theme.field
-                        border.width: 1
-                        border.color: newFolderInput.activeFocus
-                            ? root.accent : root.hairline
+                        fieldHeight: Theme.controlMd
+                        accessibleName: qsTr("新建文件夹")
+                        errorText: root.newFolderError
 
-                        TextInput {
-                            id: newFolderInput
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.textColor
-                            selectionColor: root.accent
-                            selectedTextColor: Theme.inkOnAccent
-                            font.pixelSize: Theme.typeCaption
-                            selectByMouse: true
-                            clip: true
-
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("新建文件夹")
-
-                            onTextEdited: root.newFolderError = ""
-                            onAccepted: root.submitNewFolder()
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: root.newFolderOpen && root.newFolderError !== ""
-                        height: visible ? 14 : 0
-                        text: root.newFolderError
-                        color: Theme.danger
-                        font.pixelSize: Theme.typeMicro
-                        elide: Text.ElideRight
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                        Accessible.ignored: !visible
+                        onEdited: root.newFolderError = ""
+                        onAccepted: root.submitNewFolder()
                     }
 
                     Text {

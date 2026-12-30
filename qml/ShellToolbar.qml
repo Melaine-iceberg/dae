@@ -113,329 +113,140 @@ Rectangle {
         return null
     }
 
+    component ToolbarIconButton: Rectangle {
+        id: iconBtn
+
+        property string glyph: ""
+        property string tip: ""
+        property string accessibleName: ""
+        property bool active: false
+        property bool toggleable: false
+        property bool available: true
+        property int iconSize: Theme.toolbarIcon
+        property int btnWidth: Theme.toolbarButton
+
+        signal triggered()
+
+        readonly property bool pressed: btnMouse.pressed && iconBtn.available
+
+        width: iconBtn.btnWidth
+        height: Theme.toolbarButton
+        implicitWidth: width
+        implicitHeight: height
+        radius: iconBtn.pressed ? Theme.radiusButtonPress : Math.min(width, height) / 2
+        color: iconBtn.active
+            ? (iconBtn.pressed || btnMouse.containsMouse
+                ? Theme.mix(Theme.inkOnSecondaryContainer, Theme.secondaryContainer, Theme.dark ? 0.12 : 0.08)
+                : Theme.secondaryContainer)
+            : (btnMouse.containsMouse && iconBtn.available ? Theme.hover : "transparent")
+        opacity: iconBtn.available ? 1 : 0.38
+        border.width: iconBtn.activeFocus ? 2 : 0
+        border.color: Theme.accent
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+        Behavior on radius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+
+        InkRipple {
+            id: btnRipple
+            radius: iconBtn.radius
+        }
+
+        activeFocusOnTab: (iconBtn.visible && iconBtn.available) || iconBtn.activeFocus
+        Keys.onReturnPressed: if (iconBtn.available) { btnRipple.pulse(); iconBtn.triggered() }
+        Keys.onEnterPressed: if (iconBtn.available) { btnRipple.pulse(); iconBtn.triggered() }
+        Keys.onSpacePressed: if (iconBtn.available) { btnRipple.pulse(); iconBtn.triggered() }
+
+        Accessible.role: Accessible.Button
+        Accessible.name: iconBtn.accessibleName !== "" ? iconBtn.accessibleName : iconBtn.tip
+        Accessible.checkable: iconBtn.toggleable
+        Accessible.checked: iconBtn.toggleable && iconBtn.active
+        Accessible.onPressAction: if (iconBtn.available) iconBtn.triggered()
+
+        Glyph {
+            anchors.centerIn: parent
+            width: iconBtn.iconSize
+            height: iconBtn.iconSize
+            kind: iconBtn.glyph
+            tint: iconBtn.active ? Theme.inkOnSecondaryContainer
+                : (btnMouse.containsMouse && iconBtn.available
+                    ? pathBar.textColor : pathBar.mutedColor)
+        }
+
+        ToolTip { text: iconBtn.tip }
+
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            enabled: iconBtn.available
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onPressed: function (mouse) { btnRipple.burst(mouse.x, mouse.y) }
+            onReleased: btnRipple.release()
+            onCanceled: btnRipple.release()
+            onClicked: iconBtn.triggered()
+        }
+    }
+
     Component {
         id: backToolbarComponent
-        Rectangle {
-            width: Theme.toolbarButton
-            height: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
-            radius: width / 2
-            color: pathBar.canGoBack && backMouse.containsMouse
-                ? Theme.hover : "transparent"
-            opacity: pathBar.canGoBack ? 1 : 0.34
-
-            Behavior on color {
-                enabled: Theme.motion
-                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-            }
-
-            InkRipple { id: backRipple; radius: Theme.toolbarButton / 2 }
-
-            readonly property bool canGo: pathBar.canGoBack
-
-            Glyph {
-                anchors.centerIn: parent
-                width: Theme.toolbarIcon
-                height: Theme.toolbarIcon
-                kind: "arrowLeft"
-                tint: backMouse.containsMouse && parent.canGo
-                    ? pathBar.textColor : pathBar.mutedColor
-            }
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("后退")
-
-            activeFocusOnTab: canGo || activeFocus
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.accent
-            Keys.onReturnPressed: {
-                if (canGo) {
-                    backRipple.pulse()
-                    pathBar.goBackRequested()
-                }
-            }
-            Keys.onSpacePressed: {
-                if (canGo) {
-                    backRipple.pulse()
-                    pathBar.goBackRequested()
-                }
-            }
-
-            MouseArea {
-                id: backMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                enabled: parent.canGo
-                onPressed: function (mouse) { backRipple.burst(mouse.x, mouse.y) }
-                onReleased: backRipple.release()
-                onCanceled: backRipple.release()
-                onClicked: pathBar.goBackRequested()
-            }
-
-            ToolTip { text: qsTr("后退") }
+        ToolbarIconButton {
+            glyph: "arrowLeft"
+            tip: qsTr("后退")
+            available: pathBar.canGoBack
+            onTriggered: pathBar.goBackRequested()
         }
     }
 
     Component {
         id: forwardToolbarComponent
-        Rectangle {
-            width: Theme.toolbarButton
-            height: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
-            radius: width / 2
-            color: pathBar.canGoForward && forwardMouse.containsMouse
-                ? Theme.hover : "transparent"
-            opacity: pathBar.canGoForward ? 1 : 0.34
-
-            Behavior on color {
-                enabled: Theme.motion
-                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-            }
-
-            InkRipple { id: forwardRipple; radius: Theme.toolbarButton / 2 }
-
-            readonly property bool canGo: pathBar.canGoForward
-
-            Glyph {
-                anchors.centerIn: parent
-                width: Theme.toolbarIcon
-                height: Theme.toolbarIcon
-                kind: "arrowRight"
-                tint: forwardMouse.containsMouse && parent.canGo
-                    ? pathBar.textColor : pathBar.mutedColor
-            }
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("前进")
-
-            activeFocusOnTab: canGo || activeFocus
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.accent
-            Keys.onReturnPressed: {
-                if (canGo) {
-                    forwardRipple.pulse()
-                    pathBar.goForwardRequested()
-                }
-            }
-            Keys.onSpacePressed: {
-                if (canGo) {
-                    forwardRipple.pulse()
-                    pathBar.goForwardRequested()
-                }
-            }
-
-            MouseArea {
-                id: forwardMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                enabled: parent.canGo
-                onPressed: function (mouse) { forwardRipple.burst(mouse.x, mouse.y) }
-                onReleased: forwardRipple.release()
-                onCanceled: forwardRipple.release()
-                onClicked: pathBar.goForwardRequested()
-            }
-
-            ToolTip { text: qsTr("前进") }
+        ToolbarIconButton {
+            glyph: "arrowRight"
+            tip: qsTr("前进")
+            available: pathBar.canGoForward
+            onTriggered: pathBar.goForwardRequested()
         }
     }
 
     Component {
         id: upToolbarComponent
-        Rectangle {
-            width: Theme.toolbarButton
-            height: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
-            radius: width / 2
-            color: pathBar.folderActive && upMouse.containsMouse
-                ? Theme.hover : "transparent"
-            opacity: pathBar.folderActive ? 1 : 0.34
-
-            Behavior on color {
-                enabled: Theme.motion
-                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-            }
-
-            InkRipple { id: upRipple; radius: Theme.toolbarButton / 2 }
-
-            Glyph {
-                anchors.centerIn: parent
-                width: Theme.toolbarIcon
-                height: Theme.toolbarIcon
-                kind: "arrowUp"
-                tint: upMouse.containsMouse && pathBar.folderActive
-                    ? pathBar.textColor : pathBar.mutedColor
-            }
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("上一级")
-
-            activeFocusOnTab: pathBar.folderActive || activeFocus
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.accent
-            Keys.onReturnPressed: {
-                if (pathBar.folderActive) {
-                    upRipple.pulse()
-                    pathBar.goUpRequested()
-                }
-            }
-            Keys.onSpacePressed: {
-                if (pathBar.folderActive) {
-                    upRipple.pulse()
-                    pathBar.goUpRequested()
-                }
-            }
-
-            MouseArea {
-                id: upMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                enabled: pathBar.folderActive
-                onPressed: function (mouse) { upRipple.burst(mouse.x, mouse.y) }
-                onReleased: upRipple.release()
-                onCanceled: upRipple.release()
-                onClicked: pathBar.goUpRequested()
-            }
-
-            ToolTip { text: qsTr("上一级") }
+        ToolbarIconButton {
+            glyph: "arrowUp"
+            tip: qsTr("上一级")
+            available: pathBar.folderActive
+            onTriggered: pathBar.goUpRequested()
         }
     }
 
     Component {
         id: refreshToolbarComponent
-        Rectangle {
-            id: refreshToolbarButton
-            width: Theme.toolbarButton
-            height: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
-            radius: width / 2
-            color: pathBar.folderActive && refreshMouse.containsMouse
-                ? Theme.hover : "transparent"
-            opacity: pathBar.folderActive ? 1 : 0.34
-
-            Behavior on color {
-                enabled: Theme.motion
-                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-            }
-
-            InkRipple { id: refreshRipple; radius: Theme.toolbarButton / 2 }
-
-            function trigger() {
-                pathBar.refreshRequested()
-            }
-
-            Glyph {
-                anchors.centerIn: parent
-                width: Theme.toolbarIcon
-                height: Theme.toolbarIcon
-                kind: "refresh"
-                tint: refreshMouse.containsMouse && pathBar.folderActive
-                    ? pathBar.textColor : pathBar.mutedColor
-            }
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("刷新")
-
-            activeFocusOnTab: pathBar.folderActive || activeFocus
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.accent
-            Keys.onReturnPressed: {
-                refreshRipple.pulse()
-                trigger()
-            }
-            Keys.onSpacePressed: {
-                refreshRipple.pulse()
-                trigger()
-            }
-
-            MouseArea {
-                id: refreshMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onPressed: function (mouse) { refreshRipple.burst(mouse.x, mouse.y) }
-                onReleased: refreshRipple.release()
-                onCanceled: refreshRipple.release()
-                onClicked: refreshToolbarButton.trigger()
-            }
-
-            ToolTip { text: qsTr("刷新") }
+        ToolbarIconButton {
+            glyph: "refresh"
+            tip: qsTr("刷新")
+            available: pathBar.folderActive
+            onTriggered: pathBar.refreshRequested()
         }
     }
 
     // ── Search ────────────────────────────────────────────────────
     Component {
         id: searchToolbarComponent
-        Item {
-            id: searchSlot
-
-            height: Theme.toolbarButton
-            width: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
+        ToolbarIconButton {
             visible: pathBar.folderActive
-
-            opacity: 1
-
-            activeFocusOnTab: true
-            Keys.onReturnPressed: {
-                searchRipple.pulse()
-                pathBar.openSearchRequested()
-            }
-            Keys.onSpacePressed: {
-                searchRipple.pulse()
-                pathBar.openSearchRequested()
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: width / 2
-                color: pathBar.searchOpen
-                    ? Theme.selection
-                    : (searchIconMouse.containsMouse ? Theme.hover : "transparent")
-                border.width: searchSlot.activeFocus ? 2 : 0
-                border.color: Theme.accent
-
-                Behavior on color {
-                    enabled: Theme.motion
-                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                }
-
-                InkRipple { id: searchRipple; radius: Theme.toolbarButton / 2 }
-
-                Glyph {
-                    anchors.centerIn: parent
-                    width: Theme.toolbarIcon
-                    height: Theme.toolbarIcon
-                    kind: "search"
-                    tint: pathBar.searchOpen ? Theme.selectionInk
-                        : (searchIconMouse.containsMouse
-                            ? pathBar.textColor : pathBar.mutedColor)
-                }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("搜索")
-
-                MouseArea {
-                    id: searchIconMouse
-                    anchors.fill: parent
-                    enabled: true
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onPressed: function (mouse) { searchRipple.burst(mouse.x, mouse.y) }
-                    onReleased: searchRipple.release()
-                    onCanceled: searchRipple.release()
-                    onClicked: pathBar.openSearchRequested()
-                }
-
-                ToolTip { text: qsTr("搜索") }
-            }
+            glyph: "search"
+            tip: qsTr("搜索")
+            toggleable: true
+            active: pathBar.searchOpen
+            onTriggered: pathBar.openSearchRequested()
         }
     }
 
@@ -447,15 +258,31 @@ Rectangle {
         id: trashToolbarComponent
         Rectangle {
             id: trashClear
+            readonly property bool pressed: trashClearMouse.pressed
             // Longer translations (e.g. "Очистить", "空にする") widen
             // this text action instead of overflowing a fixed 44 dp.
             width: visible ? Math.max(48, trashClearLabel.implicitWidth + 24) : 0
             height: Theme.toolbarButton
             implicitWidth: width
             implicitHeight: height
-            radius: height / 2
+            radius: trashClear.pressed ? Theme.radiusButtonPress : height / 2
             visible: pathBar.trashActive && pathBar.trashCount > 0
             color: trashClearMouse.containsMouse ? Theme.hover : "transparent"
+
+            Behavior on color {
+                enabled: Theme.motion
+                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+            }
+            Behavior on radius {
+                enabled: Theme.motion
+                SpringAnimation {
+                    spring: Theme.springSpatialFast
+                    damping: Theme.dampSpatialFast
+                    epsilon: 0.25
+                }
+            }
+
+            InkRipple { id: trashClearRipple; radius: trashClear.radius }
 
             Text {
                 id: trashClearLabel
@@ -471,8 +298,8 @@ Rectangle {
             activeFocusOnTab: trashClear.visible || trashClear.activeFocus
             border.width: trashClear.activeFocus ? 2 : 0
             border.color: Theme.accent
-            Keys.onReturnPressed: pathBar.emptyTrashRequested()
-            Keys.onSpacePressed: pathBar.emptyTrashRequested()
+            Keys.onReturnPressed: { trashClearRipple.pulse(); pathBar.emptyTrashRequested() }
+            Keys.onSpacePressed: { trashClearRipple.pulse(); pathBar.emptyTrashRequested() }
 
             ToolTip { text: qsTr("清空回收站…") }
 
@@ -480,6 +307,10 @@ Rectangle {
                 id: trashClearMouse
                 anchors.fill: parent
                 hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function (mouse) { trashClearRipple.burst(mouse.x, mouse.y) }
+                onReleased: trashClearRipple.release()
+                onCanceled: trashClearRipple.release()
                 onClicked: pathBar.emptyTrashRequested()
             }
         }
@@ -515,48 +346,17 @@ Rectangle {
                 onSelected: function (id) { ExplorerPrefs.setString("viewMode", id) }
             }
 
-            Item {
+            ToolbarIconButton {
                 id: viewMenuButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: 24
-                height: Theme.toolbarButton
-
-                activeFocusOnTab: pathBar.folderActive || activeFocus
-                Keys.onReturnPressed: pathBar.displayMenuRequested()
-                Keys.onSpacePressed: pathBar.displayMenuRequested()
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: width / 2
-                    color: viewMenuMouse.containsMouse || pathBar.displayMenuShown
-                        ? Theme.hover : "transparent"
-                    border.width: viewMenuButton.activeFocus ? 2 : 0
-                    border.color: Theme.accent
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        width: 11
-                        height: 11
-                        kind: "chevronDown"
-                        tint: viewMenuMouse.containsMouse || pathBar.displayMenuShown
-                            ? pathBar.textColor : pathBar.mutedColor
-                    }
-                }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("显示菜单")
-                Accessible.onPressAction: pathBar.displayMenuRequested()
-
-                MouseArea {
-                    id: viewMenuMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: pathBar.displayMenuRequested()
-                }
-
-                ToolTip { text: qsTr("排序、分组与密度") }
+                btnWidth: 24
+                iconSize: 11
+                glyph: "chevronDown"
+                active: pathBar.displayMenuShown
+                accessibleName: qsTr("显示菜单")
+                tip: qsTr("排序、分组与密度")
+                onTriggered: pathBar.displayMenuRequested()
             }
         }
     }
@@ -567,72 +367,15 @@ Rectangle {
     // gives up its settings text.
     Component {
         id: moreToolbarComponent
-        Item {
-            id: moreSlot
-            width: Theme.toolbarButton
-            height: Theme.toolbarButton
-            implicitWidth: width
-            implicitHeight: height
-
-            activeFocusOnTab: true
-            Keys.onReturnPressed: {
-                moreRipple.pulse()
-                moreSlot.openMenu()
-            }
-            Keys.onSpacePressed: {
-                moreRipple.pulse()
-                moreSlot.openMenu()
-            }
-
-            function openMenu() {
-                pathBar.moreMenuRequested()
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: width / 2
-                color: moreMouse.containsMouse || pathBar.moreMenuShown
-                    ? Theme.hover : "transparent"
-                border.width: moreSlot.activeFocus ? 2 : 0
-                border.color: Theme.accent
-
-                Behavior on color {
-                    enabled: Theme.motion
-                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-                }
-
-                InkRipple { id: moreRipple; radius: Theme.toolbarButton / 2 }
-
-                Glyph {
-                    anchors.centerIn: parent
-                    width: Theme.toolbarIcon
-                    height: Theme.toolbarIcon
-                    kind: "more"
-                    tint: moreMouse.containsMouse || pathBar.moreMenuShown
-                        ? pathBar.textColor : pathBar.mutedColor
-                }
-            }
-
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("更多")
-            Accessible.onPressAction: moreSlot.openMenu()
-
-            MouseArea {
-                id: moreMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onPressed: function (mouse) { moreRipple.burst(mouse.x, mouse.y) }
-                onReleased: moreRipple.release()
-                onCanceled: moreRipple.release()
-                onClicked: moreSlot.openMenu()
-            }
-
-            ToolTip { text: qsTr("更多") }
+        ToolbarIconButton {
+            glyph: "more"
+            tip: qsTr("更多")
+            active: pathBar.moreMenuShown
+            onTriggered: pathBar.moreMenuRequested()
         }
     }
 
-    component ToolbarExtraButton: Item {
+    component ToolbarExtraButton: Rectangle {
         id: extraBtn
         property string glyph: "folder"
         property string tip: ""
@@ -646,15 +389,41 @@ Rectangle {
         property bool present: true
         signal triggered()
 
+        readonly property bool pressed: extraMouse.pressed && extraBtn.available
+
         visible: present
         width: visible ? Theme.toolbarButton : 0
         height: Theme.toolbarButton
         implicitWidth: width
         implicitHeight: height
-        opacity: available ? 1 : 0.42
-        activeFocusOnTab: visible && available
+        radius: extraBtn.pressed ? Theme.radiusButtonPress : Math.min(width, height) / 2
+        color: extraBtn.active
+            ? (extraBtn.pressed || extraMouse.containsMouse
+                ? Theme.mix(Theme.inkOnSecondaryContainer, Theme.secondaryContainer, Theme.dark ? 0.12 : 0.08)
+                : Theme.secondaryContainer)
+            : (extraMouse.containsMouse && extraBtn.available ? Theme.hover : "transparent")
+        opacity: available ? 1 : 0.38
+        border.width: extraBtn.activeFocus ? 2 : 0
+        border.color: Theme.accent
+        activeFocusOnTab: (visible && available) || activeFocus
         Keys.onReturnPressed: if (available) { extraRipple.pulse(); triggered() }
+        Keys.onEnterPressed: if (available) { extraRipple.pulse(); triggered() }
         Keys.onSpacePressed: if (available) { extraRipple.pulse(); triggered() }
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+        Behavior on radius {
+            enabled: Theme.motion
+            SpringAnimation {
+                spring: Theme.springSpatialFast
+                damping: Theme.dampSpatialFast
+                epsilon: 0.25
+            }
+        }
+
+        InkRipple { id: extraRipple; radius: extraBtn.radius }
 
         Accessible.role: Accessible.Button
         Accessible.name: extraBtn.tip
@@ -662,24 +431,14 @@ Rectangle {
         Accessible.checked: extraBtn.active
         Accessible.onPressAction: if (extraBtn.available) extraBtn.triggered()
 
-        Rectangle {
-            anchors.fill: parent
-            radius: width / 2
-            color: extraBtn.active
-                ? Theme.accentSoft
-                : (extraMouse.containsMouse && extraBtn.available ? Theme.hover : "transparent")
-            border.width: extraBtn.activeFocus ? 2 : 0
-            border.color: Theme.accent
-
-            InkRipple { id: extraRipple; radius: Theme.toolbarButton / 2 }
-
-            Glyph {
-                anchors.centerIn: parent
-                width: Theme.toolbarIcon
-                height: Theme.toolbarIcon
-                kind: extraBtn.glyph
-                tint: extraBtn.active ? Theme.accent : pathBar.mutedColor
-            }
+        Glyph {
+            anchors.centerIn: parent
+            width: Theme.toolbarIcon
+            height: Theme.toolbarIcon
+            kind: extraBtn.glyph
+            tint: extraBtn.active ? Theme.inkOnSecondaryContainer
+                : (extraMouse.containsMouse && extraBtn.available
+                    ? pathBar.textColor : pathBar.mutedColor)
         }
 
         MouseArea {

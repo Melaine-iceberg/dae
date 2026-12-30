@@ -50,6 +50,7 @@ Item {
         ? root.model.selectedCount : 0
     readonly property bool allSelected: root.model !== null
         && root.model.count > 0 && root.selectionCount === root.model.count
+    readonly property bool someSelected: root.selectionCount > 0 && !root.allSelected
 
     signal restoreRequested(var ids)
     signal restoreToRequested(var ids)
@@ -336,42 +337,22 @@ Item {
 
             Item {
                 Layout.preferredWidth: 42
-                Layout.preferredHeight: 14
+                Layout.preferredHeight: Theme.controlSm
 
-                Rectangle {
+                M3CheckBox {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 14
-                    height: 14
-                    radius: Theme.radiusXs
-                    border.width: 1
-                    border.color: root.allSelected ? Theme.accent : Theme.outline
-                    color: root.allSelected ? Theme.accent : "transparent"
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: root.allSelected
-                        width: 9
-                        height: 9
-                        kind: "check"
-                        tint: Theme.inkOnAccent
-                    }
-
-                    MouseArea {
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("全选")
-                        Accessible.checkable: true
-                        Accessible.checked: root.allSelected
-                        anchors.fill: parent
-                        anchors.margins: -5
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (root.allSelected)
-                                root.clearSelection()
-                            else
-                                root.selectAll()
-                        }
+                    showLabel: false
+                    dpr: root.dpr
+                    checked: root.allSelected
+                    indeterminate: root.someSelected
+                    accessibleName: qsTr("全选")
+                    tip: root.allSelected ? qsTr("取消全选") : qsTr("全选")
+                    onToggled: {
+                        if (root.allSelected)
+                            root.clearSelection()
+                        else
+                            root.selectAll()
                     }
                 }
             }
@@ -676,43 +657,21 @@ Item {
 
             leading: Row {
                 width: 42
-                height: 18
-                spacing: 10
+                height: Theme.controlSm
+                spacing: 8
 
-                Rectangle {
+                M3CheckBox {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 14
-                    height: 14
-                    radius: Theme.radiusXs
-                    border.width: 1
-                    border.color: row.selected ? Theme.accent : Theme.outline
-                    color: row.selected ? Theme.accent : "transparent"
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: row.selected
-                        width: 9
-                        height: 9
-                        kind: "check"
-                        dpr: root.dpr
-                        tint: Theme.inkOnAccent
-                    }
-
-                    MouseArea {
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("选择此行")
-                        Accessible.checkable: true
-                        Accessible.checked: row.selected
-                        anchors.fill: parent
-                        anchors.margins: -5
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.takeFocus()
-                            list.currentIndex = row.index
-                            root.model.toggleAt(row.index)
-                            root.anchorIndex = row.index
-                        }
+                    showLabel: false
+                    tabStop: false
+                    dpr: root.dpr
+                    checked: row.selected
+                    accessibleName: qsTr("选择此行")
+                    onToggled: {
+                        root.takeFocus()
+                        list.currentIndex = row.index
+                        root.model.toggleAt(row.index)
+                        root.anchorIndex = row.index
                     }
                 }
 

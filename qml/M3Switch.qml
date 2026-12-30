@@ -16,16 +16,18 @@ Item {
     implicitHeight: 22
     width: implicitWidth
     height: implicitHeight
+    opacity: root.enabled ? 1 : 0.38
 
     Accessible.role: Accessible.CheckBox
     Accessible.checkable: true
     Accessible.checked: root.checked
     Accessible.name: qsTr("开关")
-    Accessible.onPressAction: root.clicked()
+    Accessible.onPressAction: if (root.enabled) root.clicked()
 
-    activeFocusOnTab: true
-    Keys.onSpacePressed: root.clicked()
-    Keys.onReturnPressed: root.clicked()
+    activeFocusOnTab: root.enabled || root.activeFocus
+    Keys.onSpacePressed: if (root.enabled) { switchRipple.pulse(); root.clicked() }
+    Keys.onReturnPressed: if (root.enabled) { switchRipple.pulse(); root.clicked() }
+    Keys.onEnterPressed: if (root.enabled) { switchRipple.pulse(); root.clicked() }
 
     readonly property real handleRest: root.checked ? 18 : 14
     readonly property real handleSize: mouse.pressed ? 20 : handleRest
@@ -39,11 +41,30 @@ Item {
         color: root.checked ? Theme.accent : Theme.surfaceContainerHighest
         border.width: root.checked ? 0 : 2
         border.color: Theme.outline
-        opacity: root.enabled ? 1 : 0.38
 
         Behavior on color {
             enabled: Theme.motion
             ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+    }
+
+    Rectangle {
+        id: stateHalo
+        anchors.centerIn: handle
+        width: Theme.controlMd
+        height: Theme.controlMd
+        radius: width / 2
+        color: mouse.containsMouse && root.enabled ? Theme.hover : "transparent"
+        Accessible.ignored: true
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+
+        InkRipple {
+            id: switchRipple
+            radius: stateHalo.width / 2
         }
     }
 
@@ -111,8 +132,17 @@ Item {
     MouseArea {
         id: mouse
         anchors.fill: parent
+        enabled: root.enabled
         hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
+        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onPressed: function (event) {
+            if (root.enabled) {
+                const pt = stateHalo.mapFromItem(mouse, event.x, event.y)
+                switchRipple.burst(pt.x, pt.y)
+            }
+        }
+        onReleased: switchRipple.release()
+        onCanceled: switchRipple.release()
         onClicked: root.clicked()
     }
 }

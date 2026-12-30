@@ -193,8 +193,8 @@ Item {
             color: Theme.raised
 
             ListView.onPooled: {
-                if (nameInput.activeFocus)
-                    nameInput.focus = false
+                if (nameInput.focused)
+                    nameInput.clearFocus()
             }
             ListView.onReused: nameInput.text = tagRow.modelData.name
 
@@ -207,36 +207,19 @@ Item {
                 color: Theme.tagColorFor(tagRow.modelData.color)
             }
 
-            Rectangle {
-                id: nameField
+            M3TextField {
+                id: nameInput
                 x: 38
                 width: Math.max(96, Math.min(200, tagRow.width - 436))
-                height: Theme.controlLg
+                fieldHeight: Theme.controlLg
                 anchors.verticalCenter: parent.verticalCenter
-                radius: Theme.radiusSm
-                color: Theme.surfaceContainer
-                border.width: nameInput.activeFocus ? 2 : 0
-                border.color: Theme.accent
-
-                TextInput {
-                    id: nameInput
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("标签名称")
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: Theme.ink
-                    font.pixelSize: Theme.typeBody
-                    selectByMouse: true
-                    activeFocusOnTab: true
-                    Component.onCompleted: text = tagRow.modelData.name
-                }
+                accessibleName: qsTr("标签名称")
+                text: tagRow.modelData.name
             }
 
             Row {
                 id: tagRowSwatches
-                x: nameField.x + nameField.width + 14
+                x: nameInput.x + nameInput.width + 14
                 height: parent.height
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8

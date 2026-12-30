@@ -11,12 +11,17 @@ Item {
     property string label: ""
     property string accessibleName: ""
     property bool checked: false
+    property bool indeterminate: false
     property bool showLabel: true
+    property bool tabStop: true
+    property real dpr: Screen.devicePixelRatio
     property int labelPixelSize: Theme.typeCaption
     property color labelColor: Theme.ink
     property string tip: ""
 
     signal toggled()
+
+    readonly property bool activeMark: root.checked || root.indeterminate
 
     implicitWidth: box.width
         + (root.showLabel && root.label !== "" ? Theme.space100 + labelText.implicitWidth : 0)
@@ -27,16 +32,37 @@ Item {
 
     /// Keep the tab stop while it has focus: flipping the binding to false on
     /// the focused item is the one transition Qt refuses.
-    activeFocusOnTab: root.enabled || root.activeFocus
-    Keys.onSpacePressed: if (root.enabled) root.toggled()
-    Keys.onReturnPressed: if (root.enabled) root.toggled()
-    Keys.onEnterPressed: if (root.enabled) root.toggled()
+    activeFocusOnTab: (root.tabStop && root.enabled) || root.activeFocus
+    Keys.onSpacePressed: if (root.enabled) { checkRipple.pulse(); root.toggled() }
+    Keys.onReturnPressed: if (root.enabled) { checkRipple.pulse(); root.toggled() }
+    Keys.onEnterPressed: if (root.enabled) { checkRipple.pulse(); root.toggled() }
 
     Accessible.role: Accessible.CheckBox
     Accessible.checkable: true
     Accessible.checked: root.checked
     Accessible.name: root.accessibleName !== "" ? root.accessibleName : root.label
+    Accessible.description: root.indeterminate ? qsTr("部分选中") : ""
     Accessible.onPressAction: if (root.enabled) root.toggled()
+
+    Rectangle {
+        id: stateHalo
+        anchors.centerIn: box
+        width: Theme.controlSm
+        height: Theme.controlSm
+        radius: width / 2
+        color: checkMouse.containsMouse && root.enabled ? Theme.hover : "transparent"
+        Accessible.ignored: true
+
+        Behavior on color {
+            enabled: Theme.motion
+            ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
+        }
+
+        InkRipple {
+            id: checkRipple
+            radius: stateHalo.width / 2
+        }
+    }
 
     Rectangle {
         id: box
@@ -44,10 +70,9 @@ Item {
         height: 16
         anchors.verticalCenter: parent.verticalCenter
         radius: Theme.radiusXs
-        color: root.checked ? Theme.accent
-            : (checkMouse.containsMouse && root.enabled ? Theme.hover : "transparent")
-        border.width: root.checked ? 0 : 1
-        border.color: root.checked ? Theme.accent
+        color: root.activeMark ? Theme.accent : "transparent"
+        border.width: root.activeMark ? 0 : 1
+        border.color: root.activeMark ? Theme.accent
             : (checkMouse.containsMouse && root.enabled ? Theme.inkSecondary : Theme.outline)
 
         Behavior on color {
@@ -57,10 +82,11 @@ Item {
 
         Glyph {
             anchors.centerIn: parent
-            visible: root.checked
+            visible: root.activeMark
             width: 11
             height: 11
-            kind: "check"
+            kind: root.indeterminate ? "minus" : "check"
+            dpr: root.dpr
             tint: Theme.inkOnAccent
             Accessible.ignored: true
         }
@@ -101,6 +127,14 @@ Item {
         hoverEnabled: true
         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         Accessible.ignored: true
+        onPressed: function (mouse) {
+            if (root.enabled) {
+                const pt = stateHalo.mapFromItem(checkMouse, mouse.x, mouse.y)
+                checkRipple.burst(pt.x, pt.y)
+            }
+        }
+        onReleased: checkRipple.release()
+        onCanceled: checkRipple.release()
         onClicked: root.toggled()
     }
 }

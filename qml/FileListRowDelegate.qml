@@ -468,12 +468,10 @@ Item {
         visible: active
         Accessible.ignored: true
 
-        sourceComponent: ChromeSpinner {
+        sourceComponent: M3Loader {
             anchors.fill: parent
             color: Theme.accent
-            strokeWidth: 1.5
             running: true
-            reduceMotion: !Theme.motion
         }
     }
 

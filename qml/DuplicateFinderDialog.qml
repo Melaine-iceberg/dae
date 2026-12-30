@@ -574,25 +574,14 @@ FocusScope {
 
                             readonly property bool isChecked: root.checkedPaths[rowItem.modelData.path] === true
 
-                            Rectangle {
+                            M3CheckBox {
                                 id: cb
                                 x: 10
-                                width: 15
-                                height: 15
                                 anchors.verticalCenter: parent.verticalCenter
-                                radius: Theme.radiusSm
-                                color: dupFileRow.isChecked ? root.accent : "transparent"
-                                border.width: 1
-                                border.color: dupFileRow.isChecked ? root.accent : Theme.scrim
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: dupFileRow.isChecked
-                                    text: "\u2713"
-                                    color: Theme.inkOnAccent
-                                    font.pixelSize: Theme.typeMicro
-                                    Accessible.ignored: true
-                                }
+                                showLabel: false
+                                tabStop: false
+                                checked: dupFileRow.isChecked
+                                Accessible.ignored: true
                             }
 
                             Text {

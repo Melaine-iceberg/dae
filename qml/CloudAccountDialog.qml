@@ -261,33 +261,15 @@ Item {
                     font.pixelSize: Theme.typeMicro
                 }
 
-                Rectangle {
+                M3TextField {
                     id: redirectFrame
                     x: 68
                     width: parent.width - 68 - 26
-                    height: Theme.controlSm
-                    radius: Theme.radiusSm
-                    color: Theme.canvas
-                    border.width: 1
-                    border.color: root.hairline
-
-                    TextInput {
-                        anchors.fill: parent
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 6
-                        verticalAlignment: TextInput.AlignVCenter
-                        readOnly: true
-                        selectByMouse: true
-                        text: root.redirectUri
-                        color: Theme.inkSecondary
-                        selectionColor: root.accent
-                        selectedTextColor: Theme.inkOnAccent
-                        font.pixelSize: Theme.typeMicro
-                        font.family: Theme.monoFamily
-
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: qsTr("重定向地址")
-                    }
+                    fieldHeight: Theme.controlSm
+                    readOnly: true
+                    mono: true
+                    text: root.redirectUri
+                    accessibleName: qsTr("重定向地址")
                 }
 
                 Item {

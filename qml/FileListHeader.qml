@@ -244,83 +244,28 @@ Rectangle {
         // Progressive-disclosure select-all checkbox: quiet until the
         // pointer hovers the header, the box is focused, or a selection
         // is active, so idle listings stay clean and uncluttered.
-        Rectangle {
+        M3CheckBox {
             id: headerSelectAll
-            x: 16
+            anchors.left: parent.left
+            anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            width: 16
-            height: 16
-            radius: Theme.radiusXs
             z: 4
+            showLabel: false
+            dpr: header.dpr
+            checked: headerTrack.allSelected
+            indeterminate: headerTrack.someSelected
             visible: headerHover.hovered || headerSelectAll.activeFocus
-                || header.selectionCount > 0 || selectAllMouse.containsMouse
-            opacity: headerTrack.allSelected || headerTrack.someSelected
-                || selectAllMouse.containsMouse || headerSelectAll.activeFocus
-                ? 1 : 0.72
-            color: (headerTrack.allSelected || headerTrack.someSelected)
-                ? Theme.accent : "transparent"
-            border.width: headerSelectAll.activeFocus ? 2 : 1
-            border.color: (headerTrack.allSelected || headerTrack.someSelected
-                || headerSelectAll.activeFocus)
-                ? Theme.accent : Theme.outline
-
-            Behavior on color {
-                enabled: Theme.motion
-                ColorAnimation { duration: Theme.motionFast; easing.type: Theme.motionEaseEffects }
-            }
-
-            activeFocusOnTab: header.totalRows > 0 || activeFocus
-            Accessible.role: Accessible.CheckBox
-            Accessible.name: qsTranslate("FileList", "全选")
-            Accessible.checkable: true
-            Accessible.checked: headerTrack.allSelected
-            Accessible.onPressAction: {
+                || header.selectionCount > 0
+            tabStop: header.totalRows > 0
+            accessibleName: qsTranslate("FileList", "全选")
+            tip: headerTrack.allSelected
+                ? qsTranslate("FileList", "取消全选")
+                : qsTranslate("FileList", "全选 (Ctrl+A)")
+            onToggled: {
                 if (headerTrack.allSelected)
                     header.clearSelectionRequested()
                 else
                     header.selectAllRequested()
-            }
-            Keys.onSpacePressed: {
-                if (headerTrack.allSelected)
-                    header.clearSelectionRequested()
-                else
-                    header.selectAllRequested()
-            }
-            Keys.onReturnPressed: {
-                if (headerTrack.allSelected)
-                    header.clearSelectionRequested()
-                else
-                    header.selectAllRequested()
-            }
-
-            Glyph {
-                anchors.centerIn: parent
-                width: 10
-                height: 10
-                visible: headerTrack.allSelected || headerTrack.someSelected
-                kind: headerTrack.allSelected ? "check" : "minus"
-                dpr: header.dpr
-                tint: Theme.inkOnAccent
-            }
-
-            ToolTip {
-                text: headerTrack.allSelected
-                    ? qsTranslate("FileList", "取消全选")
-                    : qsTranslate("FileList", "全选 (Ctrl+A)")
-            }
-
-            MouseArea {
-                id: selectAllMouse
-                anchors.fill: parent
-                anchors.margins: -4
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (headerTrack.allSelected)
-                        header.clearSelectionRequested()
-                    else
-                        header.selectAllRequested()
-                }
             }
         }
 

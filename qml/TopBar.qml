@@ -1264,13 +1264,11 @@ Item {
                         width: 16
                         height: 16
 
-                        ChromeSpinner {
+                        M3Loader {
                             anchors.fill: parent
                             visible: tabItem.listingLoading
                             running: visible
                             color: Theme.accent
-                            strokeWidth: 1.6
-                            reduceMotion: !Theme.motion
                         }
 
                         Glyph {

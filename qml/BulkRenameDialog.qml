@@ -793,13 +793,14 @@ FocusScope {
                 Row {
                     id: sequenceFields
                     width: parent.width
-                    height: Theme.controlLg
+                    height: implicitHeight
                     spacing: 10
                     visible: root.mode === "sequence"
 
                     M3TextField {
                         id: baseField
                         width: 190
+                        label: qsTr("基础名称")
                         placeholder: qsTr("基础名称")
                         onEdited: {
                             root.baseName = baseField.text
@@ -810,6 +811,7 @@ FocusScope {
                     NumberField {
                         id: startField
                         width: 64
+                        anchors.bottom: parent.bottom
                         label: qsTr("起始")
                         value: root.start
                         onEdited: function (value) {
@@ -821,6 +823,7 @@ FocusScope {
                     NumberField {
                         id: stepField
                         width: 64
+                        anchors.bottom: parent.bottom
                         label: qsTr("步长")
                         value: Math.max(1, root.step)
                         onEdited: function (value) {
@@ -832,6 +835,7 @@ FocusScope {
                     NumberField {
                         id: paddingField
                         width: 74
+                        anchors.bottom: parent.bottom
                         label: qsTr("位数")
                         value: root.padding
                         onEdited: function (value) {
@@ -1278,49 +1282,19 @@ FocusScope {
             numberInput.text = String(value)
         }
 
-        height: Theme.controlLg
+        implicitHeight: numberInput.implicitHeight
+        height: implicitHeight
 
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: Theme.controlSm
-            radius: Theme.radiusSm
-            color: root.fieldColor
-            border.width: numberInput.activeFocus ? 1.5 : 1
-            border.color: numberInput.activeFocus
-                ? Theme.accent
-                : root.hairline
-
-            TextInput {
-                id: numberInput
-                anchors.fill: parent
-                anchors.leftMargin: 7
-                anchors.rightMargin: 7
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.textColor
-                selectionColor: root.accent
-                selectedTextColor: Theme.inkOnAccent
-                font.pixelSize: Theme.typeCaption
-                selectByMouse: true
-                clip: true
-                text: String(number.value)
-                validator: IntValidator { bottom: 0; top: 99999 }
-
-                Accessible.role: Accessible.EditableText
-                Accessible.name: number.label
-
-                onTextEdited: number.edited(parseInt(text, 10) || 0)
-            }
-        }
-
-        Text {
-            x: 2
-            anchors.bottom: parent.top
-            anchors.bottomMargin: 1
-            text: number.label
-            color: root.mutedColor
-            font.pixelSize: Theme.typeMicro
+        M3TextField {
+            id: numberInput
+            width: parent.width
+            label: number.label
+            fieldHeight: Theme.controlSm
+            text: String(number.value)
+            inputHints: Qt.ImhDigitsOnly
+            intMin: 0
+            intMax: 99999
+            onEdited: number.edited(parseInt(text, 10) || 0)
         }
     }
 }
