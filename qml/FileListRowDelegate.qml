@@ -45,16 +45,9 @@ Item {
     required property string compareStatus
     required property string customValues
 
-    readonly property var parsedCustomValues: {
-        if (row.customValues === "")
-            return null
-        try {
-            const parsed = JSON.parse(row.customValues)
-            return parsed && typeof parsed === "object" ? parsed : null
-        } catch (error) {
-            return null
-        }
-    }
+    readonly property var parsedCustomValues: row.fileList !== null
+        && row.fileList.hasCustomColumns && row.customValues !== ""
+        ? TextHelper.parseJsonObject(row.customValues) : null
 
     readonly property real treeIndent: row.fileList !== null && row.fileList.treeActive
         ? (16 + Math.min(row.treeDepth * 16, Math.max(0, row.fileList.nameColumnWidth - 96))) : 0
@@ -133,8 +126,7 @@ Item {
         ? qsTranslate("FileList", "链接已失效")
         : (row.readOnly ? qsTranslate("FileList", "只读，无写入权限") : "")
     readonly property bool transferring: row.fileList !== null && row.fileList.transferSet[row.filePath] === true
-    readonly property bool cloudPath: row.transferring
-        && /^(cloud|webdav|webdavs|sftp|ftp|smb):\/\//i.test(row.filePath)
+    readonly property bool cloudPath: row.transferring && TextHelper.isRemoteUri(row.filePath)
     readonly property string statusMark: row.brokenLink
         ? "broken" : (row.readOnly ? "locked"
             : (row.cloudState !== "" ? "cloud"
@@ -176,9 +168,8 @@ Item {
             return false
         if (row.stemBudget <= 0)
             return row.stemText.length > 0
-        if (row.stemText.length * (Theme.typeRow * 2) <= row.stemBudget)
-            return false
-        return Shell.measureAdvance(row.stemText, Theme.typeRow, 450, Theme.uiFamily) > row.stemBudget
+        return TextHelper.textExceedsBudget(
+            row.stemText, Theme.typeRow, 450, Theme.uiFamily, row.stemBudget)
     }
     readonly property bool singleString: row.truncated
         && row.separateExtension && row.stemText.length < 14
@@ -249,48 +240,53 @@ Item {
         }
     }
 
-    Item {
+    Loader {
         id: treeDisclosure
         x: Math.max(8, row.treeIndent - 8)
         width: 20
         height: parent.height
-        visible: row.fileList !== null && row.fileList.treeActive && row.isDir
+        active: row.fileList !== null && row.fileList.treeActive && row.isDir
+        visible: active
         z: 5
         Accessible.ignored: true
 
-        Glyph {
-            anchors.centerIn: parent
-            kind: row.treeLoading ? "refresh" : "chevronRight"
-            width: 11
-            height: 11
-            tint: row.treeLoading
-                ? Theme.accent
-                : (treeDisclosureArea.containsMouse ? Theme.ink : Theme.inkTertiary)
-            rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
-
-            Behavior on rotation {
-                enabled: Theme.motion && !row.reusing
-                NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-            }
-        }
-
-        MouseArea {
-            id: treeDisclosureArea
+        sourceComponent: Item {
             anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            preventStealing: true
-            Accessible.role: Accessible.Button
-            Accessible.name: row.treeExpanded
-                ? qsTranslate("FileList", "折叠文件夹 %1").arg(row.fileName)
-                : qsTranslate("FileList", "展开文件夹 %1").arg(row.fileName)
-            onPressed: function (mouse) { mouse.accepted = true }
-            onClicked: function (mouse) {
-                mouse.accepted = true
-                if (row.fileList !== null && row.fileList.tab !== null && row.fileList.tab.listing !== null)
-                    row.fileList.tab.listing.toggleTreeExpand(row.index)
+
+            Glyph {
+                anchors.centerIn: parent
+                kind: row.treeLoading ? "refresh" : "chevronRight"
+                width: 11
+                height: 11
+                tint: row.treeLoading
+                    ? Theme.accent
+                    : (treeDisclosureArea.containsMouse ? Theme.ink : Theme.inkTertiary)
+                rotation: !row.treeLoading && row.treeExpanded ? 90 : 0
+
+                Behavior on rotation {
+                    enabled: Theme.motion && !row.reusing
+                    NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                }
             }
-            onDoubleClicked: function (mouse) { mouse.accepted = true }
+
+            MouseArea {
+                id: treeDisclosureArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                preventStealing: true
+                Accessible.role: Accessible.Button
+                Accessible.name: row.treeExpanded
+                    ? qsTranslate("FileList", "折叠文件夹 %1").arg(row.fileName)
+                    : qsTranslate("FileList", "展开文件夹 %1").arg(row.fileName)
+                onPressed: function (mouse) { mouse.accepted = true }
+                onClicked: function (mouse) {
+                    mouse.accepted = true
+                    if (row.fileList !== null && row.fileList.tab !== null && row.fileList.tab.listing !== null)
+                        row.fileList.tab.listing.toggleTreeExpand(row.index)
+                }
+                onDoubleClicked: function (mouse) { mouse.accepted = true }
+            }
         }
     }
 
@@ -572,54 +568,60 @@ Item {
         }
     }
 
-    Row {
+    Loader {
         id: rowTrailing
         anchors.right: detailsRow.left
         anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 6
-        visible: (row.compareLabel !== "" || row.warningText !== "") && !row.editing
+        height: parent.height
+        active: (row.compareLabel !== "" || row.warningText !== "") && !row.editing
+        visible: active
         Accessible.ignored: true
 
-        Rectangle {
-            id: rowCompareBadge
-            visible: row.compareLabel !== ""
-            height: 18
-            implicitWidth: compareBadgeLabel.implicitWidth + 10
-            radius: height / 2
-            y: Math.round((parent.height - height) / 2)
-            color: Theme.mix(row.compareBadgeColor, Theme.surface, Theme.dark ? 0.78 : 0.88)
-            border.width: 1
-            border.color: Theme.mix(row.compareBadgeColor, Theme.hairline, Theme.dark ? 0.55 : 0.65)
-            Accessible.ignored: true
+        sourceComponent: Row {
+            height: row.height
+            spacing: 6
+
+            Rectangle {
+                id: rowCompareBadge
+                visible: row.compareLabel !== ""
+                height: 18
+                implicitWidth: compareBadgeLabel.implicitWidth + 10
+                radius: height / 2
+                y: Math.round((parent.height - height) / 2)
+                color: Theme.mix(row.compareBadgeColor, Theme.surface, Theme.dark ? 0.78 : 0.88)
+                border.width: 1
+                border.color: Theme.mix(row.compareBadgeColor, Theme.hairline, Theme.dark ? 0.55 : 0.65)
+                Accessible.ignored: true
+
+                Text {
+                    id: compareBadgeLabel
+                    anchors.centerIn: parent
+                    text: row.compareLabel
+                    font.family: Theme.uiFamily
+                    font.pixelSize: Theme.typeMicro
+                    font.weight: Font.DemiBold
+                    color: row.compareBadgeColor
+                }
+            }
+
+            Rectangle {
+                visible: row.warningText !== ""
+                width: 6
+                height: 6
+                radius: 3
+                y: Math.round((parent.height - height) / 2)
+                color: row.brokenLink ? Theme.danger : Theme.warning
+            }
 
             Text {
-                id: compareBadgeLabel
-                anchors.centerIn: parent
-                text: row.compareLabel
-                font.family: Theme.uiFamily
+                visible: row.warningText !== ""
+                y: Math.round((parent.height - height) / 2)
+                text: row.warningText
+                color: row.brokenLink ? Theme.danger : Theme.warning
                 font.pixelSize: Theme.typeMicro
-                font.weight: Font.DemiBold
-                color: row.compareBadgeColor
+                textFormat: Text.PlainText
             }
-        }
-
-        Rectangle {
-            visible: row.warningText !== ""
-            width: 6
-            height: 6
-            radius: 3
-            y: Math.round((parent.height - height) / 2)
-            color: row.brokenLink ? Theme.danger : Theme.warning
-        }
-
-        Text {
-            visible: row.warningText !== ""
-            y: Math.round((parent.height - height) / 2)
-            text: row.warningText
-            color: row.brokenLink ? Theme.danger : Theme.warning
-            font.pixelSize: Theme.typeMicro
-            textFormat: Text.PlainText
         }
     }
 
@@ -712,7 +714,11 @@ Item {
             rightPadding: row.fileList !== null ? row.fileList.columnGutter : 14
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
-            text: visible && row.fileList !== null ? row.fileList.relativeTime(row.modifiedAt) : ""
+            text: visible && row.fileList !== null
+                ? TextHelper.formatRelativeTime(
+                    row.modifiedAt, row.fileList.absoluteTimestamps,
+                    row.fileList.localeTag, row.fileList.yesterdayTemplate)
+                : ""
             color: Theme.inkSecondary
             font.pixelSize: Theme.typeCaption
             font.features: { "tnum": 1 }
@@ -730,7 +736,12 @@ Item {
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
             text: visible && row.fileList !== null
-                ? (row.createdAt ? row.fileList.relativeTime(row.createdAt) : "—") : ""
+                ? (row.createdAt
+                    ? TextHelper.formatRelativeTime(
+                        row.createdAt, row.fileList.absoluteTimestamps,
+                        row.fileList.localeTag, row.fileList.yesterdayTemplate)
+                    : "—")
+                : ""
             color: row.createdFallback ? Theme.inkTertiary : Theme.inkSecondary
             font.pixelSize: Theme.typeCaption
             font.features: { "tnum": 1 }
@@ -745,90 +756,97 @@ Item {
             width: row.fileList !== null ? row.fileList.tagsColWidth : 120
             height: detailsRow.height
 
-            Row {
+            Loader {
                 anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: row.fileList !== null ? row.fileList.columnGutter : 14
-                spacing: 4
+                active: tagsCell.visible && row.tagNamesList.length > 0
+                visible: active
+                Accessible.ignored: true
 
-                Rectangle {
-                    visible: tagsCell.visible && row.tagNamesList.length > 0
-                    width: Math.min(48, tagPill0.implicitWidth + 12)
-                    height: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusFull
-                    color: "transparent"
-                    border.width: 1
-                    border.color: Theme.outlineVariant
+                sourceComponent: Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: row.fileList !== null ? row.fileList.columnGutter : 14
+                    spacing: 4
 
-                    Row {
-                        id: tagPill0
-                        anchors.centerIn: parent
-                        spacing: 3
+                    Rectangle {
+                        visible: row.tagNamesList.length > 0
+                        width: Math.min(48, tagPill0.implicitWidth + 12)
+                        height: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Theme.radiusFull
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.outlineVariant
 
-                        Rectangle {
-                            width: 5
-                            height: 5
-                            radius: 2.5
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Theme.tagColorFor(row.tagColorsList.length > 0 ? row.tagColorsList[0] : "")
-                        }
+                        Row {
+                            id: tagPill0
+                            anchors.centerIn: parent
+                            spacing: 3
 
-                        Text {
-                            width: Math.min(30, implicitWidth)
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: row.tagNamesList.length > 0 ? row.tagNamesList[0] : ""
-                            color: Theme.inkSecondary
-                            font.pixelSize: Theme.typeMicro
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
+                            Rectangle {
+                                width: 5
+                                height: 5
+                                radius: 2.5
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Theme.tagColorFor(row.tagColorsList.length > 0 ? row.tagColorsList[0] : "")
+                            }
 
-                Rectangle {
-                    visible: tagsCell.visible && row.tagNamesList.length > 1
-                    width: Math.min(48, tagPill1.implicitWidth + 12)
-                    height: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Theme.radiusFull
-                    color: "transparent"
-                    border.width: 1
-                    border.color: Theme.outlineVariant
-
-                    Row {
-                        id: tagPill1
-                        anchors.centerIn: parent
-                        spacing: 3
-
-                        Rectangle {
-                            width: 5
-                            height: 5
-                            radius: 2.5
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Theme.tagColorFor(row.tagColorsList.length > 1 ? row.tagColorsList[1] : "")
-                        }
-
-                        Text {
-                            width: Math.min(30, implicitWidth)
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: row.tagNamesList.length > 1 ? row.tagNamesList[1] : ""
-                            color: Theme.inkSecondary
-                            font.pixelSize: Theme.typeMicro
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
+                            Text {
+                                width: Math.min(30, implicitWidth)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: row.tagNamesList.length > 0 ? row.tagNamesList[0] : ""
+                                color: Theme.inkSecondary
+                                font.pixelSize: Theme.typeMicro
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                            }
                         }
                     }
-                }
 
-                Text {
-                    visible: tagsCell.visible && row.tagNamesList.length > 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "+" + (row.tagNamesList.length - 2)
-                    color: Theme.inkTertiary
-                    font.pixelSize: Theme.typeMicro
-                    font.preferShaping: false
-                    textFormat: Text.PlainText
+                    Rectangle {
+                        visible: row.tagNamesList.length > 1
+                        width: Math.min(48, tagPill1.implicitWidth + 12)
+                        height: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Theme.radiusFull
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.outlineVariant
+
+                        Row {
+                            id: tagPill1
+                            anchors.centerIn: parent
+                            spacing: 3
+
+                            Rectangle {
+                                width: 5
+                                height: 5
+                                radius: 2.5
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Theme.tagColorFor(row.tagColorsList.length > 1 ? row.tagColorsList[1] : "")
+                            }
+
+                            Text {
+                                width: Math.min(30, implicitWidth)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: row.tagNamesList.length > 1 ? row.tagNamesList[1] : ""
+                                color: Theme.inkSecondary
+                                font.pixelSize: Theme.typeMicro
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: row.tagNamesList.length > 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "+" + (row.tagNamesList.length - 2)
+                        color: Theme.inkTertiary
+                        font.pixelSize: Theme.typeMicro
+                        font.preferShaping: false
+                        textFormat: Text.PlainText
+                    }
                 }
             }
         }
@@ -881,14 +899,14 @@ Item {
         }
         if (row.fileList.showModifiedCol) {
             if (mouseX < cursorX + row.fileList.modifiedColWidth) {
-                row.cellToolTip.scheduleFor(modifiedCell, row.fileList.fullTimestamp(row.modifiedAt))
+                row.cellToolTip.scheduleFor(modifiedCell, TextHelper.formatFullTimestamp(row.modifiedAt))
                 return
             }
             cursorX += row.fileList.modifiedColWidth
         }
         if (row.fileList.showCreatedCol) {
             if (mouseX < cursorX + row.fileList.createdColWidth) {
-                row.cellToolTip.scheduleFor(createdCell, row.fileList.fullTimestamp(row.createdAt))
+                row.cellToolTip.scheduleFor(createdCell, TextHelper.formatFullTimestamp(row.createdAt))
                 return
             }
             cursorX += row.fileList.createdColWidth

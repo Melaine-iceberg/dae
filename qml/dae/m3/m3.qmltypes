@@ -176,4 +176,54 @@ Module {
         Signal { name: "pixelRatioChanged" }
         Signal { name: "readyChanged" }
     }
+    Component {
+        file: "m3_items.h"
+        name: "dae_qt::TextHelper"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["dae.m3/TextHelper 1.0"]
+        exportMetaObjectRevisions: [256]
+        isCreatable: false
+        isSingleton: true
+        Method {
+            name: "measureAdvance"
+            type: "double"
+            Parameter { name: "text"; type: "QString" }
+            Parameter { name: "pixelSize"; type: "int" }
+            Parameter { name: "weight"; type: "int" }
+            Parameter { name: "family"; type: "QString" }
+        }
+        Method {
+            name: "textExceedsBudget"
+            type: "bool"
+            Parameter { name: "text"; type: "QString" }
+            Parameter { name: "pixelSize"; type: "int" }
+            Parameter { name: "weight"; type: "int" }
+            Parameter { name: "family"; type: "QString" }
+            Parameter { name: "budget"; type: "double" }
+        }
+        Method {
+            name: "formatRelativeTime"
+            type: "QString"
+            Parameter { name: "epochMillis"; type: "double" }
+            Parameter { name: "absolute"; type: "bool" }
+            Parameter { name: "localeTag"; type: "QString" }
+            Parameter { name: "yesterdayTemplate"; type: "QString" }
+        }
+        Method {
+            name: "formatFullTimestamp"
+            type: "QString"
+            Parameter { name: "epochMillis"; type: "double" }
+        }
+        Method {
+            name: "isRemoteUri"
+            type: "bool"
+            Parameter { name: "path"; type: "QString" }
+        }
+        Method {
+            name: "parseJsonObject"
+            type: "QVariantMap"
+            Parameter { name: "json"; type: "QString" }
+        }
+    }
 }

@@ -118,6 +118,8 @@
 
 namespace dae_qt {
 
+void dae_qt_notify_app_font_changed();
+
 inline bool app_icon_dark_state()
 {
     return app_icon_dark_flag().load(std::memory_order_relaxed);
@@ -2174,6 +2176,7 @@ inline void dae_qt_set_ui_font(const QString& custom)
     // to map `font.weight` onto `wght`, which is what Medium and the 450 in
     // `FileList` ride on.
     QGuiApplication::setFont(font);
+    dae_qt_notify_app_font_changed();
     // The family list is in the startup line on purpose: a Qt upgrade that
     // renames a bundled family would otherwise show up only as text that
     // quietly fell back to the platform face.

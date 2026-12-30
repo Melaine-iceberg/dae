@@ -19,17 +19,23 @@
 #endif
 
 #include <QColor>
+#include <QDate>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
+#include <QHash>
 #include <QImage>
+#include <QLocale>
 #include <QPointer>
 #include <QQuickItem>
 #include <QVariantAnimation>
+#include <QVariantMap>
 #include <QVector>
 
 #include <QtQml/qqml.h>
 
 #include "preview_host.h"
 
+class QEvent;
 class QQuickImageResponse;
 
 namespace dae_qt {
@@ -427,6 +433,59 @@ private:
     QQuickImageResponse *m_response = nullptr;
 };
 
+/// Signals that the application font changed so `TextHelper` drops its cached
+/// `QFontMetricsF` entries.
+void dae_qt_notify_app_font_changed();
+
+/// GUI-thread QML singleton providing cached font measurement, fast-path
+/// truncation checks, day-bucketed relative timestamps, URI scheme checks, and
+/// JSON object decoding without crossing the Rust/UTF-8 bridge.
+class TextHelper final : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit TextHelper(QObject *parent = nullptr);
+
+    Q_INVOKABLE double measureAdvance(const QString &text, int pixelSize,
+                                      int weight, const QString &family);
+    Q_INVOKABLE bool textExceedsBudget(const QString &text, int pixelSize,
+                                       int weight, const QString &family,
+                                       double budget);
+    Q_INVOKABLE QString formatRelativeTime(double epochMillis, bool absolute,
+                                           const QString &localeTag,
+                                           const QString &yesterdayTemplate);
+    Q_INVOKABLE QString formatFullTimestamp(double epochMillis) const;
+    Q_INVOKABLE bool isRemoteUri(const QString &path) const;
+    Q_INVOKABLE QVariantMap parseJsonObject(const QString &json) const;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    struct MetricsEntry
+    {
+        QString family;
+        int pixelSize = 0;
+        int weight = 0;
+        QFontMetricsF metrics{ QFont() };
+    };
+
+    void ensureLocale(const QString &localeTag);
+
+    QVector<MetricsEntry> m_metricsCache;
+    quint64 m_fontEpoch = 0;
+    bool m_hasDayBounds = false;
+    qint64 m_dayStartMs = 0;
+    qint64 m_nextDayStartMs = 0;
+    QDate m_todayDate;
+    QString m_localeTag;
+    bool m_localeInitialized = false;
+    QLocale m_locale;
+    QString m_weekdays[7];
+    QHash<int, QString> m_dateLabels;
+};
+
 inline void dae_qt_register_m3_items()
 {
     qmlRegisterType<M3ProgressItem>("dae.m3", 1, 0, "ProgressIndicator");
@@ -437,6 +496,9 @@ inline void dae_qt_register_m3_items()
     qmlRegisterType<RowSelectionLayerItem>("dae.m3", 1, 0, "RowSelectionLayer");
     qmlRegisterType<RoundedImageItem>("dae.m3", 1, 0, "RoundedImage");
     qmlRegisterType<NativePreviewHost>("dae.m3", 1, 0, "NativePreviewHost");
+    qmlRegisterSingletonType<TextHelper>(
+        "dae.m3", 1, 0, "TextHelper",
+        [](QQmlEngine *, QJSEngine *) -> QObject * { return new TextHelper(); });
 }
 
 } // namespace dae_qt

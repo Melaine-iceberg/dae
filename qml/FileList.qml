@@ -37,8 +37,7 @@ Item {
     readonly property bool treeActive: ExplorerPrefs.treeInList
         && viewMode === "list" && searchModel === null
     readonly property bool remote: tab !== null
-        && (tab.listing.remote
-            || /^(smb|sftp|ftp|webdav|webdavs|cloud):\/\//i.test(tab.listing.path))
+        && (tab.listing.remote || TextHelper.isRemoteUri(tab.listing.path))
     readonly property string viewMode: searchModel !== null ? "list" : ExplorerPrefs.viewMode
     /// Optional P6 GPU path: selected row plates are painted by one
     /// `dae.m3` scene-graph node behind the delegates; the QML `rowMask`
@@ -86,6 +85,7 @@ Item {
         }
         return out
     }
+    readonly property bool hasCustomColumns: shownCustomColumns.length > 0
     readonly property var activeCustomColumnIds: {
         const out = []
         for (let i = 0; i < root.shownCustomColumns.length; i += 1)
@@ -331,7 +331,7 @@ Item {
         }
         let cached = memo.ext[extensionText]
         if (cached === undefined) {
-            cached = Shell.measureAdvance(extensionText, size, Font.Normal, family)
+            cached = TextHelper.measureAdvance(extensionText, size, Font.Normal, family)
             memo.ext[extensionText] = cached
         }
         return cached
@@ -479,82 +479,19 @@ Item {
             ? root.model.groupLabelAt(row) : ""
     }
     onShowSectionHeadersChanged: Qt.callLater(root.updateStickyGroup)
-    readonly property var cachedLocale: {
-        const tag = Appearance.language
-        if (!tag || tag === "system")
-            return Qt.locale()
-        const map = {
-            "zh-CN": "zh_CN",
-            "zh-TW": "zh_TW",
-            "en": "en_US",
-            "ja": "ja_JP",
-            "ko": "ko_KR",
-            "fr": "fr_FR",
-            "de": "de_DE",
-            "es": "es_ES",
-            "ru": "ru_RU"
-        }
-        return Qt.locale(map[tag] !== undefined ? map[tag] : tag.replace("-", "_"))
-    }
+    readonly property bool absoluteTimestamps: ExplorerPrefs.timestampFormat === "absolute"
+    readonly property string localeTag: Appearance.language
+    readonly property string yesterdayTemplate: qsTr("昨天 %1")
 
-    /// The relative stamp the modified and created columns print (§7.1.4):
-    /// today's time, "yesterday", a weekday inside seven days, then the
-    /// localised short date. Computed from the raw epoch stamp in the user's
-    /// time zone rather than from the model's UTC text, so "today" means the
-    /// user's today. The day start and the label table live in `_memo` (see
-    /// above): a rollover at midnight must not re-run every row's text.
+    /// The relative stamp the modified and created columns print (§7.1.4),
+    /// formatted in C++ by `TextHelper` with cached day bounds and locale labels.
     function relativeTime(milliseconds: double): string {
-        if (!milliseconds || milliseconds <= 0)
-            return "—"
-        if (ExplorerPrefs.timestampFormat === "absolute")
-            return root.fullTimestamp(milliseconds)
-        const nowMs = Date.now()
-        const memo = root._memo
-        if (memo.dayStart === undefined || nowMs - memo.dayStart >= 86400000
-                || nowMs < memo.dayStart) {
-            const now = new Date(nowMs)
-            memo.dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-        }
-        const then = new Date(milliseconds)
-        const localTimeOfDay = ((then.getHours() * 60 + then.getMinutes()) * 60
-            + then.getSeconds()) * 1000 + then.getMilliseconds()
-        const startOfThen = milliseconds - localTimeOfDay
-        const days = Math.round((memo.dayStart - startOfThen) / 86400000)
-        if (days >= 0 && days < 7) {
-            const hours = then.getHours()
-            const mins = then.getMinutes()
-            const time = (hours < 10 ? "0" : "") + hours + ":" + (mins < 10 ? "0" : "") + mins
-            if (days === 0)
-                return time
-            if (days === 1)
-                return qsTr("昨天 %1").arg(time)
-            return then.toLocaleDateString(root.cachedLocale, "ddd") + " " + time
-        }
-        const loc = root.cachedLocale
-        const locName = loc.name
-        if (memo.dateLocale !== locName) {
-            memo.dateLocale = locName
-            memo.dateLabels = ({})
-            memo.dateLabelCount = 0
-        }
-        const dayKey = then.getFullYear() * 512 + then.getMonth() * 32 + then.getDate()
-        let label = memo.dateLabels[dayKey]
-        if (label === undefined) {
-            label = then.toLocaleDateString(loc)
-            if (memo.dateLabelCount >= 256) {
-                memo.dateLabels = ({})
-                memo.dateLabelCount = 0
-            }
-            memo.dateLabels[dayKey] = label
-            memo.dateLabelCount += 1
-        }
-        return label
+        return TextHelper.formatRelativeTime(
+            milliseconds, root.absoluteTimestamps, root.localeTag, root.yesterdayTemplate)
     }
     /// The tooltip: the full local stamp, which is what a relative label hides.
     function fullTimestamp(milliseconds: double): string {
-        if (!milliseconds || milliseconds <= 0)
-            return "—"
-        return Qt.formatDateTime(new Date(milliseconds), "yyyy-MM-dd HH:mm")
+        return TextHelper.formatFullTimestamp(milliseconds)
     }
     /// The filename's middle elision (§7.1.3): front 8 characters, an ellipsis,
     /// then the last 6 characters, which keeps the extension. A longer

@@ -1,5 +1,12 @@
 #include "m3_items.h"
 
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QEvent>
+#include <QFont>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMatrix4x4>
 #include <QPainter>
 #include <QPainterPath>
@@ -17,12 +24,15 @@
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 #include <QSGVertexColorMaterial>
+#include <QThread>
+#include <QTime>
 #include <QVector>
 
 #include <QtCore/qtresource.h>
 #include <QtMath>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -1898,6 +1908,241 @@ QSGNode *RoundedImageItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData
     if (materialDirty)
         node->markDirty(QSGNode::DirtyMaterial);
     return node;
+}
+
+namespace {
+
+std::atomic<quint64> g_appFontEpoch{ 0 };
+
+QLocale resolveLocale(const QString &tag)
+{
+    if (tag.isEmpty() || tag == QLatin1String("system"))
+        return QLocale();
+    if (tag == QLatin1String("zh-CN"))
+        return QLocale(QStringLiteral("zh_CN"));
+    if (tag == QLatin1String("zh-TW"))
+        return QLocale(QStringLiteral("zh_TW"));
+    if (tag == QLatin1String("en"))
+        return QLocale(QStringLiteral("en_US"));
+    if (tag == QLatin1String("ja"))
+        return QLocale(QStringLiteral("ja_JP"));
+    if (tag == QLatin1String("ko"))
+        return QLocale(QStringLiteral("ko_KR"));
+    if (tag == QLatin1String("fr"))
+        return QLocale(QStringLiteral("fr_FR"));
+    if (tag == QLatin1String("de"))
+        return QLocale(QStringLiteral("de_DE"));
+    if (tag == QLatin1String("es"))
+        return QLocale(QStringLiteral("es_ES"));
+    if (tag == QLatin1String("ru"))
+        return QLocale(QStringLiteral("ru_RU"));
+    QString normalized = tag;
+    normalized.replace(QLatin1Char('-'), QLatin1Char('_'));
+    return QLocale(normalized);
+}
+
+QFontMetricsF buildFontMetrics(const QString &trimmedFamily, int pixelSize, int resolvedWeight)
+{
+    QFont font = QGuiApplication::font();
+    if (!trimmedFamily.isEmpty()) {
+        QStringList families = font.families();
+        if (families.isEmpty() || families.first() != trimmedFamily) {
+            families.removeAll(trimmedFamily);
+            families.prepend(trimmedFamily);
+            font.setFamilies(families);
+        }
+    }
+    font.setPixelSize(pixelSize);
+    font.setWeight(static_cast<QFont::Weight>(resolvedWeight));
+    return QFontMetricsF(font);
+}
+
+QString formatHourMinute(const QTime &time)
+{
+    const int h = time.hour();
+    const int m = time.minute();
+    QChar buf[5] = {
+        QLatin1Char('0' + (h / 10)),
+        QLatin1Char('0' + (h % 10)),
+        QLatin1Char(':'),
+        QLatin1Char('0' + (m / 10)),
+        QLatin1Char('0' + (m % 10)),
+    };
+    return QString(buf, 5);
+}
+
+} // namespace
+
+void dae_qt_notify_app_font_changed()
+{
+    g_appFontEpoch.fetch_add(1, std::memory_order_release);
+}
+
+TextHelper::TextHelper(QObject *parent)
+    : QObject(parent)
+    , m_fontEpoch(g_appFontEpoch.load(std::memory_order_acquire))
+{
+    if (QCoreApplication *app = QCoreApplication::instance())
+        app->installEventFilter(this);
+}
+
+bool TextHelper::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event && event->type() == QEvent::ApplicationFontChange)
+        m_metricsCache.clear();
+    return QObject::eventFilter(watched, event);
+}
+
+double TextHelper::measureAdvance(const QString &text, int pixelSize,
+                                  int weight, const QString &family)
+{
+    if (text.isEmpty() || pixelSize <= 0)
+        return 0.0;
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return 0.0;
+
+    const int resolvedWeight = weight > 0 ? weight : static_cast<int>(QFont::Normal);
+    const QString trimmedFamily = family.trimmed();
+
+    if (QThread::currentThread() != thread())
+        return buildFontMetrics(trimmedFamily, pixelSize, resolvedWeight).horizontalAdvance(text);
+
+    const quint64 epoch = g_appFontEpoch.load(std::memory_order_acquire);
+    if (m_fontEpoch != epoch) {
+        m_metricsCache.clear();
+        m_fontEpoch = epoch;
+    }
+
+    for (const MetricsEntry &entry : m_metricsCache) {
+        if (entry.pixelSize == pixelSize
+            && entry.weight == resolvedWeight
+            && entry.family == trimmedFamily) {
+            return entry.metrics.horizontalAdvance(text);
+        }
+    }
+
+    if (m_metricsCache.size() >= 16)
+        m_metricsCache.removeFirst();
+    m_metricsCache.append(MetricsEntry{
+        trimmedFamily,
+        pixelSize,
+        resolvedWeight,
+        buildFontMetrics(trimmedFamily, pixelSize, resolvedWeight),
+    });
+    return m_metricsCache.constLast().metrics.horizontalAdvance(text);
+}
+
+bool TextHelper::textExceedsBudget(const QString &text, int pixelSize,
+                                   int weight, const QString &family,
+                                   double budget)
+{
+    if (text.isEmpty())
+        return false;
+    if (budget <= 0.0)
+        return true;
+    if (pixelSize <= 0)
+        return false;
+
+    const QChar *chars = text.constData();
+    const qsizetype len = text.size();
+    bool allAscii = true;
+    for (qsizetype i = 0; i < len; ++i) {
+        const ushort u = chars[i].unicode();
+        if (u < 0x20 || u >= 0x7f) {
+            allAscii = false;
+            break;
+        }
+    }
+    const double factor = allAscii ? 1.0 : 2.0;
+    if (double(len) * double(pixelSize) * factor <= budget)
+        return false;
+    return measureAdvance(text, pixelSize, weight, family) > budget;
+}
+
+void TextHelper::ensureLocale(const QString &localeTag)
+{
+    if (m_localeInitialized && m_localeTag == localeTag)
+        return;
+    m_localeTag = localeTag;
+    m_localeInitialized = true;
+    m_locale = resolveLocale(localeTag);
+    // 2024-01-01 is a Monday (`dayOfWeek() == 1`).
+    for (int i = 0; i < 7; ++i)
+        m_weekdays[i] = m_locale.toString(QDate(2024, 1, 1 + i), QStringLiteral("ddd"));
+    m_dateLabels.clear();
+}
+
+QString TextHelper::formatRelativeTime(double epochMillis, bool absolute,
+                                       const QString &localeTag,
+                                       const QString &yesterdayTemplate)
+{
+    if (!std::isfinite(epochMillis) || epochMillis <= 0.0 || epochMillis > 8.64e15)
+        return QStringLiteral("—");
+    if (absolute)
+        return formatFullTimestamp(epochMillis);
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!m_hasDayBounds || nowMs < m_dayStartMs || nowMs >= m_nextDayStartMs) {
+        const QDate today = QDateTime::fromMSecsSinceEpoch(nowMs).date();
+        m_todayDate = today;
+        m_dayStartMs = today.startOfDay().toMSecsSinceEpoch();
+        m_nextDayStartMs = today.addDays(1).startOfDay().toMSecsSinceEpoch();
+        m_hasDayBounds = true;
+    }
+
+    const QDateTime then = QDateTime::fromMSecsSinceEpoch(qint64(std::llround(epochMillis)));
+    const QDate thenDate = then.date();
+    const qint64 days = thenDate.daysTo(m_todayDate);
+    if (days >= 0 && days < 7) {
+        const QString time = formatHourMinute(then.time());
+        if (days == 0)
+            return time;
+        if (days == 1) {
+            return yesterdayTemplate.contains(QLatin1String("%1"))
+                ? yesterdayTemplate.arg(time)
+                : (yesterdayTemplate + QLatin1Char(' ') + time);
+        }
+        ensureLocale(localeTag);
+        const int weekdayIdx = qBound(0, thenDate.dayOfWeek() - 1, 6);
+        return m_weekdays[weekdayIdx] + QLatin1Char(' ') + time;
+    }
+
+    ensureLocale(localeTag);
+    const int dayKey = thenDate.year() * 512 + (thenDate.month() - 1) * 32 + thenDate.day();
+    const auto it = m_dateLabels.constFind(dayKey);
+    if (it != m_dateLabels.constEnd())
+        return *it;
+    if (m_dateLabels.size() >= 256)
+        m_dateLabels.clear();
+    const QString label = m_locale.toString(thenDate, QLocale::LongFormat);
+    m_dateLabels.insert(dayKey, label);
+    return label;
+}
+
+QString TextHelper::formatFullTimestamp(double epochMillis) const
+{
+    if (!std::isfinite(epochMillis) || epochMillis <= 0.0 || epochMillis > 8.64e15)
+        return QStringLiteral("—");
+    return QDateTime::fromMSecsSinceEpoch(qint64(std::llround(epochMillis)))
+        .toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+
+bool TextHelper::isRemoteUri(const QString &path) const
+{
+    return path.startsWith(QLatin1String("cloud://"), Qt::CaseInsensitive)
+        || path.startsWith(QLatin1String("webdav://"), Qt::CaseInsensitive)
+        || path.startsWith(QLatin1String("webdavs://"), Qt::CaseInsensitive)
+        || path.startsWith(QLatin1String("sftp://"), Qt::CaseInsensitive)
+        || path.startsWith(QLatin1String("ftp://"), Qt::CaseInsensitive)
+        || path.startsWith(QLatin1String("smb://"), Qt::CaseInsensitive);
+}
+
+QVariantMap TextHelper::parseJsonObject(const QString &json) const
+{
+    if (json.isEmpty())
+        return {};
+    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
+    return doc.isObject() ? doc.object().toVariantMap() : QVariantMap();
 }
 
 } // namespace dae_qt

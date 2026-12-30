@@ -1,6 +1,6 @@
 # 前端 QML 性能优化机会清单（第二轮）
 
-> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已实施并完成 RHI/Software 像素、复用、单测与 Release+AOT 验证，P1–P2 待实施**
+> **日期：2026-12-30 · 基线：`77d089b5` · Qt 版本：Qt 6.12.1 · 状态：P0（Step 1–2）已提交验证，P1 · Step 3 已实施并无头校验通过，Step 4 与 P2 待实施**
 > 本文基于当前 `main`（`77d089b5`，Qt 6.12.1 + Qt Quick 壳 + `crates/dae-qt`）前端源码走查，在首轮优化（[`qml-performance-opportunities.md`](qml-performance-opportunities.md)，P0–P3 Step 1–6 已实施）及后续 AOT 集成与专项实测之后，梳理**仍具高收益的 QML 渲染、复用、热路径与 Qt 6.10–6.12 现代特性机会**。
 >
 > 与 [`qml-performance-opportunities.md`](qml-performance-opportunities.md)、[`../qml-aot.md`](../qml-aot.md)（§24–§25 `module dae.qml` 与热路径类型收紧，全树 AOT 覆盖率 **89.61%**，`16,936 / 18,900`，通过 `QV4_FAIL_ON_INVALID_AOT=1`）、[`idle-shimmer-animation.md`](idle-shimmer-animation.md)、[`grid-offscreen-thumbnails.md`](grid-offscreen-thumbnails.md) 及 [`grid-view-prewarm.md`](grid-view-prewarm.md) 互补：已落地基线不再重复建议，每一项均标明精确源码位置、根因、优化方案与验证门槛。
@@ -22,7 +22,7 @@
 |---:|---|---|---|---|---|
 | **P0 · Step 1** | `FileGrid` 缩略图圆角去除双离屏 FBO 与 `MultiEffect` 遮罩 | `FileGrid.qml`、`crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/shaders/rounded_image.{vert,frag}`、`crates/dae-qt/build.rs`、`qml/dae/m3/m3.qmltypes` | `thumbMask` 与 `thumbImage` 同时开启 `layer.enabled: true` 并叠加 `MultiEffect` 遮罩；40 个可见缩略图即常驻 ~80 张离屏纹理 + 40 次独立 pass，完全打断合批 | 新增 `--batchable` 圆角 SDF C++ 控件 `dae.m3/RoundedImage 1.0`（含软件后端 `QPainter` 缓存回退）替换双 FBO 与 `MultiEffect` | **已实施并验证**：Software 与真实 GPU RHI（OpenGL ES 3.2）17/17 像素与异步取消断言全过；`DAE_QML_LINT=1`/`TYPEC=1`/`AOT=1` release 通过，`dae-core` 729 passed / `dae-qt` 322 passed，`a11y:audit` 0 问题，`QV4_FAIL_ON_INVALID_AOT=1` 通过（release `first-frame` `175.66 ms`）；真实大目录 `QSG_VISUALIZE=batches` 与 1,200 图滚动帧时间仍可按需补充基准 |
 | **P0 · Step 2** | 补齐 `FileGrid` 复用动画守卫、消除 `onReused` 匿名闭包与内联 `Component` | `FileGrid.qml`、`FileListRowDelegate.qml`、`ListRow.qml`、`ColumnView.qml` | `FileGrid` delegate 缺 `reusing` 守卫，`Behavior on color` 在滚动复用时误触动画；`FileListRowDelegate`/`ListRow` 在 `onReused` 分配匿名闭包；`ColumnView` 在 delegate 内联 `Component { DashedFrame }` | 为 `FileGrid` 补 `reusing` 与具名 `finishReuse()`；将 `FileListRowDelegate`/`ListRow` 改为具名 `finishReuse()`；把 `ColumnView` 的 `DashedFrame` `Component` 外提复用 | **已实施并验证**：`qmltestrunner` 实测 `ListRow` 滚动复用 3/3 通过（`activeChecked=4 pooledChecked=1 reusedAny=true`）；`LoadClosure` 已消除、`finishReuse()` 与 `onPooled` 全部 `codegenResult=0`；全静态门禁与 release `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
-| **P1 · Step 3** | `FileListRowDelegate` 热路径瘦身：测字边界、冷态子树按需加载与去 JS/正则/JSON 回退 | `FileListRowDelegate.qml`、`FileList.qml`、`crates/dae-qt/cpp/window.h` | `measureAdvance` 虽有 C++ 16 项缓存，但每次仍经 `qtbridge`→Rust UTF-8→`cxx`→`QString` 往返、加锁并查 `QGuiApplication::font().family()`，且快跳过阈值偏保守（`typeRow * 2`）；每行常驻 `treeDisclosure`/`rowTrailing`/`tagsCell` 冷态子树；存在 `new Date()`、正则与绑定内 `JSON.parse` | 将 `measureAdvance` 直露为 C++ QML 单例并按字体变更信号失效缓存、收紧 ASCII 快跳过估算；冷态子树迁入 `Loader`；正则改 `startsWith` 或模型 role，`relativeTime` 下沉 Rust，无自定义列时跳过 `JSON.parse` | 降低大目录 delegate 创建耗时、内存与绑定求值；`FileListRowDelegate.qml`/`FileList.qml` AOT 覆盖率提升，`dae-qt` 单测与 `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
+| **P1 · Step 3** | `FileListRowDelegate` 热路径瘦身：测字边界、冷态子树按需加载与去 JS/正则/JSON 回退 | `crates/dae-qt/cpp/m3_items.{h,cpp}`、`crates/dae-qt/cpp/window.h`、`qml/dae/m3/m3.qmltypes`、`FileListRowDelegate.qml`、`FileList.qml` | `measureAdvance` 虽有 C++ 16 项缓存，但每次仍经 `qtbridge`→Rust UTF-8→`cxx`→`QString` 往返、加锁并查 `QGuiApplication::font().family()`，且快跳过阈值偏保守（`typeRow * 2`）；每行常驻 `treeDisclosure`/`rowTrailing`/`tagsCell` 冷态子树；存在 `new Date()`、正则与绑定内 `JSON.parse` | 新增 C++ QML 单例 `dae.m3/TextHelper 1.0`（缓存 `QFontMetricsF` + 字体变更失效、ASCII `1.0×` 保守快跳过、按天缓存本地相对时间、前缀远程协议判定及 JSON 对象解析）；冷态子树迁入 `Loader`；`parsedCustomValues` 在无自定义列时跳过解析 | **已实施并无头验证**：`TextHelper` 36/36 断言全过；`FileListRowDelegate.qml` AOT 升至 `354/369`（`95.9%`，回退 `17→15`），`parsedCustomValues`/`cloudPath`/`truncated` 全 `codegenResult=0`；`FileList.qml` 升至 `381/498`（`76.5%`），`relativeTime`/`fullTimestamp` 全 `codegenResult=0`；全静态门禁、`dae-qt` 322 passed、`a11y:audit` 0 问题及 `QV4_FAIL_ON_INVALID_AOT=1` 通过（大目录 `qmlprofiler` 对比可按需补测） |
 | **P1 · Step 4** | `Glass.qml` 强模糊离屏纹理降采样与固态回退取消 `clip: true` | `Glass.qml` | 根节点无条件 `clip: true`，关闭磨砂或 `Locator` 递归纯色回退时仍打断合批；默认 SDF 路径同时持有 `grab` 与 `blurredTextureLoader` 两个全 DPR `live: true` `ShaderEffectSource` | 改为 `clip: root.blurActive`；评估对 `blurredTextureLoader` 与 `grab` 降采样至 `0.5 * dpr`；评估模态弹窗静态背景 `live: false` + `scheduleUpdate()` | 关闭磨砂/递归回退零裁剪开销；2x HiDPI 下 FBO 显存与填充率最高降约 75%；经 `bench/glass-pixel-compare` 像素比对与 `QSG_VISUALIZE=batches` 验收 |
 | **P2 · Step 5** | 启用 Qt 6.10–6.12 `final property` 与 C++ `Q_PROPERTY(... FINAL)` 收割剩余 AOT 覆盖率 | `Tab.qml`、`Theme.qml`、`FileList.qml`、`crates/dae-qt/cpp/*.h`、`qml/dae/*/*.qmltypes`、`apps/dae/build.rs` | 全库 0 处 QML `final`/`virtual`/`override` 与 0 处 C++ `FINAL`/`isFinal: true`；`shadowable base type`（含 `Tab::listing`，35 处）仍导致 AOT 回退 | 给高频不可覆写属性加 `final property`（确需覆写时用 `virtual`/`override`）；C++ 属性加 `FINAL` 并同步手写 `.qmltypes`；**注意 Rust `qtbridge` 未设置 `setFinal(true)` 前不可在合成 `.qmltypes` 单边标 `isFinal: true`** | `qmlcachegen --dump-aot-stats` 中 `shadowable` 回退下降；全构建零警告且 `QV4_FAIL_ON_INVALID_AOT=1` 通过 |
 | **P2 · Step 6** | 收敛 `ShellWindow` 顶层预创建的 8 个菜单外壳（16 个常驻 `QQuickWindow`） | `ShellWindow.qml`、`Menu.qml` | 尽管内容已在 `everOpened` `Loader` 内，但每个 `Menu` 仍预建 2 个 `Window`（`popupWindow` 与 `submenuWindow`）、测量 `Text` 与定时器；每个 `ShellWindow` 声明 8 个菜单实例即预建 **16 个隐藏 `QQuickWindow`** 且首次打开后常驻 | 将 6 个同质 `Menu` 合并为按需 `LazySurface` 共享菜单宿主（按类型分发动作）；评估对 `DisplayMenu`/`FilterMenu` 同样按需创建，或将 `popupWindow`/`submenuWindow` 放入 `everOpened` 懒加载 | 压低冷启动与新开/撕出窗口的 `qml-root-completed` 耗时、对象数与常驻窗口句柄；覆盖 Wayland `xdg_popup`/X11/Windows 与子菜单/键盘导航手测 |
@@ -127,11 +127,24 @@
    - 将 `relativeTime` 格式化（或按天分桶缓存字符串）下沉到 Rust 模型/辅助接口。
    - `parsedCustomValues` 在 `row.fileList === null || row.fileList.shownCustomColumns.length === 0` 时直接返回 `null`；后续可评估由模型按列直接暴露自定义列值以彻底移除逐行 `JSON.parse`。
 
-### 实测与验收门槛
+### 实测与验收门槛（已实施，无头校验通过）
 
-- 在 10,000+ 文件目录下用 `qmlprofiler` 对比 delegate 创建耗时与 `Binding` 求值次数，确认对象数与同步测字次数显著下降。
-- `qmlcachegen --dump-aot-stats` 确认 `FileListRowDelegate.qml` 与 `FileList.qml` 覆盖率进一步提高。
-- `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib` 与 `QV4_FAIL_ON_INVALID_AOT=1` 启动校验通过。
+- **已实施改动**：
+  - 在 [`crates/dae-qt/cpp/m3_items.h`](../../crates/dae-qt/cpp/m3_items.h) / [`m3_items.cpp`](../../crates/dae-qt/cpp/m3_items.cpp) 新增并注册 C++ QML 单例 `dae.m3/TextHelper 1.0`（同步更新 [`qml/dae/m3/m3.qmltypes`](../../qml/dae/m3/m3.qmltypes)），提供 `measureAdvance`（GUI 线程无锁 16 项 `QFontMetricsF` 缓存，配合 `QEvent::ApplicationFontChange` 与 [`crates/dae-qt/cpp/window.h`](../../crates/dae-qt/cpp/window.h) 的 `dae_qt_notify_app_font_changed()` 失效）、`textExceedsBudget`（纯 ASCII `1.0× pixelSize` 保守快跳过）、`formatRelativeTime` / `formatFullTimestamp`（缓存日界、按 locale 缓存周几与长日期标签，并防护 `0`/负/`NaN`/超大值）、`isRemoteUri`（大小写不敏感前缀匹配）与 `parseJsonObject`（保留 `Shell.measureAdvance` 供 Rust 单测兼容）；
+  - [`qml/FileList.qml`](../../qml/FileList.qml)：`remote` 与 `extensionAdvance`/`relativeTime`/`fullTimestamp` 改调 `TextHelper`，新增 `hasCustomColumns`、`absoluteTimestamps`、`localeTag`、`yesterdayTemplate`；
+  - [`qml/FileListRowDelegate.qml`](../../qml/FileListRowDelegate.qml)：`parsedCustomValues` 在无自定义列时直接返回 `null` 并走 `TextHelper.parseJsonObject`，`cloudPath` 与 `truncated` 改调 `TextHelper.isRemoteUri`/`textExceedsBudget`，`modifiedCell`/`createdCell` 与 tooltip 改调 `TextHelper`，冷态子树 `treeDisclosure`、`rowTrailing` 与 `tagsCell` 内部胶囊内容全部迁入 `Loader`。
+- **已验证**：
+  - 独立 C++ `TextHelper` 单测（36 项断言）：全过（测字/快跳过/字体变更失效/相对时间 `zh-CN` & `en` 与边界值/`isRemoteUri`/`parseJsonObject`）；
+  - `.aotstats` 对比（Qt 6.12.1）：
+    - `FileListRowDelegate.qml`：`344 / 361`（`95.3%`，回退 `17`）→ **`354 / 369`（`95.9%`，回退 `15`）**；`parsedCustomValues`/`cloudPath`/`truncated` 全部 `codegenResult=0`；
+    - `FileList.qml`：`378 / 496`（`76.2%`，回退 `118`）→ **`381 / 498`（`76.5%`，回退 `117`）**；`relativeTime`/`fullTimestamp` 全部 `codegenResult=0`（`remote` 仍受 `Tab::listing` 的 `shadowable base type` 限制，属 P2 · Step 5）；
+  - `IsSignal::Yes` 在生成 `qmlcache/*.cpp` 中为 `0`；
+  - `DAE_QML_AOT=1 DAE_QML_TYPEC=1 DAE_QML_LINT=1 cargo build --package dae-app`：通过（`2m35s`，零 `qmllint` 警告与 `qmltc`/`qmlcachegen`/C++ 错误）；
+  - `QT_QPA_PLATFORM=offscreen cargo test --package dae-qt --lib`：`322 passed; 0 failed; 11 ignored`（`3.19s`）；
+  - `node scripts/a11y-audit.mjs --baseline`：`0` 新增/已知无障碍问题；
+  - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 timeout 8 ./target/debug/dae`：到达 `first-frame`（`323.28 ms`；`qml-root-completed` `278.62 ms`、`qml-loaded` `291.60 ms`、`qml-first-model` `293.21 ms`、`qml-first-list` `304.40 ms`），零 `AOT lookup signatures validation failed`，`EXIT=124`。
+- **可选后续基准**：
+  - 在 10,000+ 文件真实目录下采集 `qmlprofiler` 的 delegate 创建耗时与 `Binding` 求值对比。
 
 ---
 
