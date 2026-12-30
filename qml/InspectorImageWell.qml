@@ -104,7 +104,7 @@ Rectangle {
         radius: height / 2
         height: 22
         width: imageInfoRow.implicitWidth + 14
-        color: thumbnailCard.inspector !== null && thumbnailCard.inspector.dark ? "#cc101216" : "#ddeef1f5"
+        color: Theme.glassTint
         border.width: Theme.ruleWidth(thumbnailCard.dpr)
         border.color: Theme.glassEdge
 
@@ -117,7 +117,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 text: thumbnailCard.nativeW + " × " + thumbnailCard.nativeH
                     + (thumbnailCard.zoom > 1.01 ? " · " + Math.round(thumbnailCard.zoom * 100) + "%" : "")
-                color: thumbnailCard.inspector !== null && thumbnailCard.inspector.dark ? "#e6e9ef" : "#22262e"
+                color: Theme.ink
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.typeMicro
                 font.features: { "tnum": 1 }
@@ -154,7 +154,7 @@ Rectangle {
         height: 32
         width: docLoadThumbRow.implicitWidth + 16
         radius: height / 2
-        color: thumbnailCard.inspector !== null && thumbnailCard.inspector.dark ? "#ee1f2329" : "#f2ffffff"
+        color: Theme.glassTint
         border.width: Theme.ruleWidth(thumbnailCard.dpr)
         border.color: Theme.glassEdge
 
@@ -214,7 +214,7 @@ Rectangle {
             height: 24
             width: imgLoadLabel.implicitWidth + 16
             radius: height / 2
-            color: thumbnailCard.inspector !== null && thumbnailCard.inspector.dark ? "#cc101216" : "#ddedf2fa"
+            color: Theme.glassTint
 
             Text {
                 id: imgLoadLabel

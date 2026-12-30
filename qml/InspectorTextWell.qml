@@ -418,7 +418,7 @@ Column {
                         width: markdownList.width
                         height: codeEdit.contentHeight + 16
                         radius: Theme.radiusSm
-                        color: textWrap.inspector !== null && textWrap.inspector.dark ? "#101216" : "#f7f7f9"
+                        color: Theme.terminalCanvas
                         border.width: 1
                         border.color: textWrap.inspector !== null ? textWrap.inspector.hairline : Theme.hairline
                         clip: true

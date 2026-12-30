@@ -625,7 +625,7 @@ QtObject {
                          submenu: builder.compressSubmenu() })
         }
         items.push({ separator: true })
-        items.push({ id: "favorite", glyph: "star", label: qsTranslate("ShellWindow", "固定到侧边栏"),
+        items.push({ id: "favorite", glyph: "star", label: qsTranslate("ShellWindow", "固定到侧栏"),
                      enabled: hasPath && isDir })
         items.push({ separator: true })
         items.push({ id: "delete", glyph: "trash", label: qsTranslate("ShellWindow", "永久删除"),
@@ -910,7 +910,7 @@ QtObject {
         items.push({ id: "openTab", glyph: "plus", label: qsTranslate("ShellWindow", "在新标签页打开") })
         items.push({ id: "openWindow", glyph: "window", label: qsTranslate("ShellWindow", "在新窗口打开") })
         if (rowKind !== "favorite")
-            items.push({ id: "favorite", glyph: "star", label: qsTranslate("ShellWindow", "固定到侧边栏") })
+            items.push({ id: "favorite", glyph: "star", label: qsTranslate("ShellWindow", "固定到侧栏") })
         if (!builder.shell.isRemotePath(path))
             items.push({ id: "analyzeSpace", glyph: "drive", label: qsTranslate("ShellWindow", "空间占用分析…") })
         items.push({ separator: true })

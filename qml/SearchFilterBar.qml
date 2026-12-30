@@ -264,7 +264,7 @@ Item {
         Chip {
             visible: root.contentMode
             glyph: "filter"
-            label: qsTr("路径过滤")
+            label: qsTr("路径筛选")
             tip: qsTr("自定义包含 / 排除通配符")
             active: root.globBarOpen || root.hasCustomGlobs
             checkWhenActive: false

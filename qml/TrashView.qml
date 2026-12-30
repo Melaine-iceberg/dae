@@ -275,8 +275,8 @@ Item {
                 fieldHeight: Theme.controlMd
                 leadingGlyph: "search"
                 clearable: true
-                placeholder: qsTr("过滤回收站项目…")
-                accessibleName: qsTr("过滤回收站项目")
+                placeholder: qsTr("筛选回收站项目…")
+                accessibleName: qsTr("筛选回收站项目")
                 onEdited: {
                     if (root.model !== null)
                         root.model.setFilterText(text)
@@ -588,7 +588,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             variant: "tonal"
             size: "md"
-            label: qsTr("清除过滤")
+            label: qsTr("清除筛选")
             onClicked: root.clearFilter()
         }
     }

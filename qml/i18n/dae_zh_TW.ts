@@ -1959,7 +1959,7 @@
     </message>
     <message>
         <location filename="../DuplicateFinderDialog.qml"/>
-        <source>移至回收站</source>
+        <source>移到回收站</source>
         <translation>移至資源回收筒</translation>
     </message>
     <message>
@@ -5257,7 +5257,7 @@
     </message>
     <message>
         <location filename="../Locator.qml"/>
-        <source>固定到侧边栏</source>
+        <source>固定到侧栏</source>
         <translation>釘選到側邊欄</translation>
     </message>
     <message>
@@ -6426,7 +6426,7 @@
     </message>
     <message>
         <location filename="../SearchFilterBar.qml"/>
-        <source>路径过滤</source>
+        <source>路径筛选</source>
         <translation>路徑篩選</translation>
     </message>
 </context>
@@ -7408,7 +7408,7 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="266"/>
-        <source>过滤</source>
+        <source>筛选</source>
         <translation>篩選</translation>
     </message>
     <message>
@@ -9415,7 +9415,7 @@
     <message>
         <location filename="../ShellWindow.qml" line="2576"/>
         <location filename="../ShellWindow.qml" line="2862"/>
-        <source>固定到侧边栏</source>
+        <source>固定到侧栏</source>
         <translation>固定到側邊欄</translation>
     </message>
     <message>
@@ -11705,17 +11705,17 @@
     </message>
     <message>
         <location filename="../TrashView.qml"/>
-        <source>过滤回收站项目</source>
+        <source>筛选回收站项目</source>
         <translation>篩選資源回收筒項目</translation>
     </message>
     <message>
         <location filename="../TrashView.qml"/>
-        <source>过滤回收站项目…</source>
+        <source>筛选回收站项目…</source>
         <translation>篩選資源回收筒項目…</translation>
     </message>
     <message>
         <location filename="../TrashView.qml"/>
-        <source>清除过滤</source>
+        <source>清除筛选</source>
         <translation>清除篩選</translation>
     </message>
     <message>
@@ -12201,7 +12201,7 @@
     </message>
     <message>
         <location filename="../SpaceAnalyzerDialog.qml"/>
-        <source>移至回收站 %1</source>
+        <source>移到回收站 %1</source>
         <translation>移至資源回收筒 %1</translation>
     </message>
     <message>
@@ -12331,7 +12331,7 @@
     </message>
     <message>
         <location filename="../WorkspaceManagerDialog.qml"/>
-        <source>改名</source>
+        <source>重命名</source>
         <translation>改名</translation>
     </message>
     <message>

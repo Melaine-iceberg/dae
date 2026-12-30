@@ -597,7 +597,7 @@ Item {
                 anchors.centerIn: parent
                 text: row.compareLabel
                 font.family: Theme.uiFamily
-                font.pixelSize: 10
+                font.pixelSize: Theme.typeMicro
                 font.weight: Font.DemiBold
                 color: row.compareBadgeColor
             }

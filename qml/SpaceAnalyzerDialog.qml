@@ -123,7 +123,7 @@ FocusScope {
 
     function tileColor(index: int, isDir: bool, isAggregate: bool): color {
         if (isAggregate)
-            return Theme.dark ? "#353942" : "#E1E4EB"
+            return Theme.surfaceContainerHighest
         const list = Theme.dark ? root.darkTilePalette : root.lightTilePalette
         let c = list[index % list.length]
         if (!isDir)
@@ -134,7 +134,7 @@ FocusScope {
     function tileTextColor(isAggregate: bool): color {
         if (isAggregate)
             return root.mutedColor
-        return Theme.dark ? "#F4F6FA" : "#181C24"
+        return Theme.ink
     }
 
     function currentListItems(): var {
@@ -437,11 +437,11 @@ FocusScope {
                         y: Math.round(modelData.y * treemapArea.height) + 1
                         width: Math.max(1, Math.round(modelData.w * treemapArea.width) - 2)
                         height: Math.max(1, Math.round(modelData.h * treemapArea.height) - 2)
-                        radius: 4
+                        radius: Theme.radiusSegInner
                         color: root.tileColor(index, modelData.isDir, modelData.isAggregate)
                         border.width: isSel || tileMouse.containsMouse ? 2 : 1
                         border.color: isSel ? Theme.ink
-                            : (tileMouse.containsMouse ? root.accent : (Theme.dark ? "#1E222A" : "#FFFFFF"))
+                            : (tileMouse.containsMouse ? root.accent : Theme.canvas)
                         clip: true
 
                         Column {
@@ -611,7 +611,7 @@ FocusScope {
                                     size: "sm"
                                     variant: "outlined"
                                     label: qsTr("回收站")
-                                    Accessible.name: qsTr("移至回收站 %1").arg(itemRow.modelData.name)
+                                    Accessible.name: qsTr("移到回收站 %1").arg(itemRow.modelData.name)
                                     onClicked: SpaceAnalyzerBridge.removeEntry(itemRow.modelData.path, false)
                                 }
 

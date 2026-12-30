@@ -36,9 +36,9 @@ Item {
     signal requestTextMode()
 
     readonly property real dpr: Math.max(1, Screen.devicePixelRatio)
-    readonly property color stageColor: root.dark ? "#131519" : "#e8ebef"
-    readonly property color pageBorderColor: root.dark ? "#2c313a" : "#d0d5dd"
-    readonly property color pillColor: root.dark ? "#ee1f2329" : "#eeffffff"
+    readonly property color stageColor: Theme.surfaceDim
+    readonly property color pageBorderColor: Theme.outlineVariant
+    readonly property color pillColor: Theme.glassTint
     readonly property color inkColor: Theme.ink
     readonly property color mutedColor: Theme.inkSecondary
     readonly property color faintColor: Theme.inkTertiary
@@ -233,7 +233,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: pageRow.pageW
                     height: pageRow.pageH
-                    color: "#ffffff"
+                    color: Theme.white
                     border.width: 1
                     border.color: root.pageBorderColor
                     radius: 2
@@ -282,7 +282,7 @@ Item {
                         anchors.centerIn: parent
                         visible: pageImage.status === Image.Error
                         text: qsTr("无法渲染第 %1 页").arg(pageRow.index + 1)
-                        color: "#667085"
+                        color: Theme.readableInk(Theme.white)
                         font.pixelSize: Theme.typeCaption
                     }
 
@@ -292,7 +292,7 @@ Item {
                         anchors.bottom: parent.bottom
                         anchors.margins: 8
                         radius: Theme.radiusXs
-                        color: "#99101216"
+                        color: Qt.rgba(Theme.black.r, Theme.black.g, Theme.black.b, 0.65)
                         width: pageBadgeText.implicitWidth + 10
                         height: 18
 
@@ -300,7 +300,7 @@ Item {
                             id: pageBadgeText
                             anchors.centerIn: parent
                             text: (pageRow.index + 1) + " / " + root.pageCount
-                            color: "#f5f7fa"
+                            color: Theme.inkOnSolid
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.typeMicro
                             font.features: { "tnum": 1 }
@@ -369,7 +369,7 @@ Item {
                         anchors.centerIn: parent
                         width: slideStage.drawW
                         height: slideStage.drawH
-                        color: "#ffffff"
+                        color: Theme.white
                         border.width: 1
                         border.color: root.pageBorderColor
                         radius: 2
@@ -418,7 +418,7 @@ Item {
                             anchors.centerIn: parent
                             visible: slideImage.status === Image.Error
                             text: qsTr("无法渲染当前页")
-                            color: "#667085"
+                            color: Theme.readableInk(Theme.white)
                             font.pixelSize: Theme.typeCaption
                         }
                     }
@@ -451,7 +451,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 34
                     height: 34
-                    radius: 17
+                    radius: height / 2
                     color: root.pillColor
                     border.width: 1
                     border.color: Theme.glassEdge
@@ -498,7 +498,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 34
                     height: 34
-                    radius: 17
+                    radius: height / 2
                     color: root.pillColor
                     border.width: 1
                     border.color: Theme.glassEdge
@@ -530,7 +530,7 @@ Item {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 44
             height: 64
-            color: root.dark ? "#cc101216" : "#dde1e7"
+            color: Theme.surfaceContainer
 
             Rectangle {
                 anchors.left: parent.left
@@ -567,8 +567,8 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 3
-                        color: "#ffffff"
+                        radius: Theme.radiusXs
+                        color: Theme.white
                         border.width: thumbItem.active ? 2 : 1
                         border.color: thumbItem.active ? root.accent : root.pageBorderColor
                         clip: true
@@ -590,7 +590,7 @@ Item {
                             anchors.bottom: parent.bottom
                             anchors.margins: 2
                             radius: 2
-                            color: thumbItem.active ? root.accent : "#a8101216"
+                            color: thumbItem.active ? root.accent : Qt.rgba(Theme.black.r, Theme.black.g, Theme.black.b, 0.68)
                             width: Math.max(16, thumbNum.implicitWidth + 6)
                             height: 15
 
@@ -598,7 +598,7 @@ Item {
                                 id: thumbNum
                                 anchors.centerIn: parent
                                 text: thumbItem.index + 1
-                                color: thumbItem.active ? Theme.inkOnAccent : "#ffffff"
+                                color: thumbItem.active ? Theme.inkOnAccent : Theme.inkOnSolid
                                 font.family: Theme.monoFamily
                                 font.pixelSize: Theme.typeMicro
                                 font.features: { "tnum": 1 }

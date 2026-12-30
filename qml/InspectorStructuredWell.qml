@@ -380,13 +380,30 @@ Column {
                     width: Math.max(0, parent.width - x - 8)
                     spacing: 4
 
-                    Text {
+                    Item {
                         width: 12
-                        text: treeNodeRow.modelData.hasChildren
-                            ? (treeNodeRow.isCollapsed ? "▸" : "▾") : " "
-                        color: structuredWrap.inspector !== null ? structuredWrap.inspector.faintColor : Theme.inkTertiary
-                        font.pixelSize: Theme.typeMicro
-                        horizontalAlignment: Text.AlignHCenter
+                        height: 12
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            visible: treeNodeRow.modelData.hasChildren
+                            width: 10
+                            height: 10
+                            kind: "chevron"
+                            rotation: treeNodeRow.isCollapsed ? 0 : 90
+                            tint: structuredWrap.inspector !== null
+                                ? structuredWrap.inspector.faintColor : Theme.inkTertiary
+                            Accessible.ignored: true
+
+                            Behavior on rotation {
+                                enabled: Theme.motion
+                                NumberAnimation {
+                                    duration: Theme.motionFast
+                                    easing.type: Theme.motionEaseEffects
+                                }
+                            }
+                        }
                     }
 
                     Text {

@@ -349,7 +349,7 @@ FocusScope {
                                     text: diffRowItem.modelData.leftLine ? String(diffRowItem.modelData.leftLine) : ""
                                     color: Theme.inkTertiary
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.typeMicro
                                 }
 
                                 Text {
@@ -361,7 +361,7 @@ FocusScope {
                                     text: diffRowItem.modelData.leftText
                                     color: Theme.ink
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.typeCaption
                                     elide: Text.ElideRight
                                 }
                             }
@@ -388,7 +388,7 @@ FocusScope {
                                     text: diffRowItem.modelData.rightLine ? String(diffRowItem.modelData.rightLine) : ""
                                     color: Theme.inkTertiary
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.typeMicro
                                 }
 
                                 Text {
@@ -400,7 +400,7 @@ FocusScope {
                                     text: diffRowItem.modelData.rightText
                                     color: Theme.ink
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.typeCaption
                                     elide: Text.ElideRight
                                 }
                             }
@@ -533,7 +533,7 @@ FocusScope {
                             text: qsTr("左侧 SHA-256: ") + DiffBridge.leftSha256
                             color: Theme.inkSecondary
                             font.family: Theme.monoFamily
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.typeMicro
                             elide: Text.ElideMiddle
                         }
                         Text {
@@ -541,7 +541,7 @@ FocusScope {
                             text: qsTr("右侧 SHA-256: ") + DiffBridge.rightSha256
                             color: Theme.inkSecondary
                             font.family: Theme.monoFamily
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.typeMicro
                             elide: Text.ElideMiddle
                         }
 
@@ -565,7 +565,7 @@ FocusScope {
                                     text: DiffBridge.leftHex || qsTr("（空文件）")
                                     color: Theme.ink
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.typeMicro
                                     wrapMode: Text.NoWrap
                                 }
                             }
@@ -586,7 +586,7 @@ FocusScope {
                                     text: DiffBridge.rightHex || qsTr("（空文件）")
                                     color: Theme.ink
                                     font.family: Theme.monoFamily
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.typeMicro
                                     wrapMode: Text.NoWrap
                                 }
                             }

@@ -1366,7 +1366,7 @@ Item {
             width: Math.min(parent.width - 32, 232)
             height: initialLoadCol.implicitHeight + 36
             radius: Theme.radiusXl
-            color: root.dark ? "#ee1f2329" : "#f5ffffff"
+            color: Theme.glassTint
             border.width: Theme.ruleWidth(root.previewDpr)
             border.color: Theme.glassEdge
 

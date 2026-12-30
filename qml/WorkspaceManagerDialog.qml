@@ -324,7 +324,7 @@ FocusScope {
                                 M3Button {
                                     size: "sm"
                                     variant: "outlined"
-                                    label: qsTr("改名")
+                                    label: qsTr("重命名")
                                     Accessible.name: qsTr("重命名工作区 %1").arg(wsRow.modelData.name)
                                     onClicked: root.editingId = wsRow.isEditing ? "" : wsRow.modelData.id
                                 }

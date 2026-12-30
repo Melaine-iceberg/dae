@@ -331,13 +331,13 @@ Item {
                     width: parent.width
                     spacing: 8
 
-                    M3Chip {
-                        square: true
-                        label: previewFileCard.checked ? "✓" : ""
+                    M3CheckBox {
+                        anchors.verticalCenter: parent.verticalCenter
+                        showLabel: false
+                        accessibleName: qsTr("包含 %1").arg(previewFileCard.modelData.relativePath)
                         tip: qsTr("包含此文件")
-                        active: previewFileCard.checked
-                        checkWhenActive: false
-                        onClicked: root.toggleReplaceFile(previewFileCard.modelData.path)
+                        checked: previewFileCard.checked
+                        onToggled: root.toggleReplaceFile(previewFileCard.modelData.path)
                     }
 
                     Text {

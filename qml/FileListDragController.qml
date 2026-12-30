@@ -65,7 +65,7 @@ Item {
         property: "dropBouncePhase"
         from: 0
         to: 1
-        duration: 420
+        duration: Theme.motionPanel
         easing.type: Theme.motionEaseEffects
         running: false
     }

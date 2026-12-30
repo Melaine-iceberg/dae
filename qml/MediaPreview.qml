@@ -331,7 +331,7 @@ Item {
                 radius: height / 2
                 height: 20
                 width: videoInfoText.implicitWidth + 12
-                color: "#b8101216"
+                color: Qt.rgba(Theme.black.r, Theme.black.g, Theme.black.b, 0.72)
 
                 Text {
                     id: videoInfoText
@@ -340,7 +340,7 @@ Item {
                         ? (root.nativeWidth + " × " + root.nativeHeight
                             + (root.isHdr ? " · HDR" : (root.enhanceActive ? qsTr(" · 锐化") : "")))
                         : (qsTr("封面 ") + poster.implicitWidth + " × " + poster.implicitHeight)
-                    color: "#f0f3f8"
+                    color: Theme.inkOnSolid
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.typeMicro
                     font.features: { "tnum": 1 }

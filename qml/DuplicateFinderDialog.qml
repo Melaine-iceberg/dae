@@ -704,7 +704,7 @@ FocusScope {
                         size: "lg"
                         variant: "danger"
                         enabled: root.checkedCount > 0
-                        label: qsTr("移至回收站")
+                        label: qsTr("移到回收站")
                         onClicked: {
                             const targets = root.selectedPathsArray()
                             if (targets.length > 0)

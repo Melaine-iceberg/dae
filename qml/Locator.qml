@@ -736,7 +736,7 @@ Item {
             }
 
             Accessible.role: Accessible.Button
-            Accessible.name: bar.isFavorite ? qsTr("取消固定") : qsTr("固定到侧边栏")
+            Accessible.name: bar.isFavorite ? qsTr("取消固定") : qsTr("固定到侧栏")
             Accessible.onPressAction: bar.favoriteToggled()
 
             MouseArea {
@@ -751,7 +751,7 @@ Item {
             }
 
             ToolTip {
-                text: bar.isFavorite ? qsTr("取消固定") : qsTr("固定到侧边栏")
+                text: bar.isFavorite ? qsTr("取消固定") : qsTr("固定到侧栏")
             }
         }
     }

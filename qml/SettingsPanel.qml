@@ -366,7 +366,7 @@ FocusScope {
                 { id: "explorer.newFolder", label: qsTr("新建文件夹") },
                 { id: "explorer.toggleSplit", label: qsTr("切换分屏") },
                 { id: "explorer.displayOptions", label: qsTr("显示选项") },
-                { id: "explorer.filters", label: qsTr("过滤") },
+                { id: "explorer.filters", label: qsTr("筛选") },
                 { id: "explorer.cycleView", label: qsTr("切换视图") },
                 { id: "explorer.viewList", label: qsTr("列表视图") },
                 { id: "explorer.viewGrid", label: qsTr("网格视图") },
