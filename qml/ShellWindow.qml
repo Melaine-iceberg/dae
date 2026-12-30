@@ -646,29 +646,50 @@ Window {
 
     // `scripts/opt/pgo.mjs train` only. The harness sets
     // `DAE_PERF_TRAIN_QUIT_MS`, which `WindowController.trainingRun` reports;
-    // a shipped launch leaves the timer stopped. The corpus directory passed
-    // on the command line covers enumeration, the worker re-sort and the first
-    // paint, but a profile also needs the paths only interaction reaches:
-    // scrolling (delegate creation, tag requests), search, and the other view
-    // modes. The step budget is ~9 s, well inside a 45 s training run.
+    // a shipped launch leaves the timer stopped. The corpus prepared by
+    // `scripts/opt/lib.mjs::prepareCorpus` covers a 6,000-entry unsorted
+    // natural/CJK directory (`huge-natural/`), real PNGs (`media/`), a
+    // project tree for previews/search (`workspace/`), and `bundle.zip`.
+    // One full cycle is 28 * 900 ms = ~25.2 s, so a 45-60 s run covers ~2
+    // realistic interaction passes.
     property int trainingStep: 0
     property string trainingViewMode: "list"
+    property string trainingSortKey: "name"
+    property string trainingSortOrder: "asc"
+    property bool trainingInspectorVisible: false
+    property string trainingCorpusRoot: ""
+    property string trainingHugeDir: ""
     Timer {
         id: trainingDriver
         interval: 900
         repeat: true
         running: chrome.trainingRun() && root.firstWindow && root.folderActive
         onTriggered: {
+            const tab = root.activeTab
+            if (tab === null)
+                return
             const step = root.trainingStep
             root.trainingStep = step + 1
-            switch (step % 10) {
-            case 0:
-                // Remember the preference the run started from; the last
-                // step puts it back so a local training run does not rewrite
-                // the user's own view mode.
-                root.trainingViewMode = ExplorerPrefs.viewMode
-                root.fileListScroll(0.4)
+            const corpusRoot = root.trainingCorpusRoot
+            switch (step % 28) {
+            case 0: {
+                // Remember the preferences the run started from; the final
+                // step restores them so a local training run does not rewrite
+                // the user's own settings.
+                if (step === 0) {
+                    root.trainingViewMode = ExplorerPrefs.viewMode
+                    root.trainingSortKey = ExplorerPrefs.sortKey
+                    root.trainingSortOrder = ExplorerPrefs.sortOrder
+                    root.trainingInspectorVisible = root.inspectorVisible
+                    const startPath = tab.listing.path
+                    root.trainingHugeDir = startPath
+                    const normalized = startPath.replace(/\\/g, "/").replace(/\/+$/, "")
+                    const slash = normalized.lastIndexOf("/")
+                    root.trainingCorpusRoot = slash > 0 ? normalized.substring(0, slash) : ""
+                }
+                root.fileListScroll(0.35)
                 break
+            }
             case 1:
                 root.fileListScroll(0.75)
                 break
@@ -676,27 +697,116 @@ Window {
                 root.fileListScroll(0)
                 break
             case 3:
-                root.searchQuery = "entry-01"
-                root.runSearch()
+                tab.listing.setInstantFilter("IMG_1")
                 break
             case 4:
-                root.fileListScroll(0.5)
+                tab.listing.setInstantFilter("文档")
                 break
             case 5:
+                tab.listing.setInstantFilter("")
+                break
+            case 6:
+                ExplorerPrefs.setString("sortKey", "size")
+                ExplorerPrefs.setString("sortOrder", "desc")
+                break
+            case 7:
+                ExplorerPrefs.setString("sortKey", "modified")
+                ExplorerPrefs.setString("sortOrder", "desc")
+                break
+            case 8:
+                ExplorerPrefs.setString("sortKey", "type")
+                ExplorerPrefs.setString("sortOrder", "asc")
+                break
+            case 9:
+                ExplorerPrefs.setString("sortKey", "name")
+                ExplorerPrefs.setString("sortOrder", "desc")
+                break
+            case 10:
+                ExplorerPrefs.setString("sortKey", "name")
+                ExplorerPrefs.setString("sortOrder", "asc")
+                break
+            case 11:
+                root.searchMode = "name"
+                root.searchQuery = "IMG_42"
+                root.runSearch()
+                break
+            case 12:
+                root.fileListScroll(0.5)
                 root.searchQuery = ""
                 root.runSearch()
                 break
-            case 6:
+            case 13:
+                if (corpusRoot !== "")
+                    root.navigate(corpusRoot + "/media")
                 ExplorerPrefs.setString("viewMode", "grid")
                 break
-            case 7:
+            case 14:
                 root.fileListScroll(0.5)
                 break
-            case 8:
-                ExplorerPrefs.setString("viewMode", "list")
+            case 15:
+                if (corpusRoot !== "") {
+                    root.inspectorVisible = true
+                    inspector.showPaths([corpusRoot + "/media/photo_01.png"])
+                }
                 break
-            case 9:
+            case 16:
+                root.fileListScroll(0.9)
+                break
+            case 17:
+                ExplorerPrefs.setString("viewMode", "list")
+                if (corpusRoot !== "") {
+                    root.navigate(corpusRoot + "/workspace")
+                    root.inspectorVisible = true
+                    inspector.showPaths([corpusRoot + "/workspace/src/engine.rs"])
+                }
+                break
+            case 18:
+                if (corpusRoot !== "")
+                    inspector.showPaths([corpusRoot + "/workspace/docs/architecture.md"])
+                break
+            case 19:
+                if (corpusRoot !== "")
+                    inspector.showPaths([corpusRoot + "/workspace/config/settings.json"])
+                break
+            case 20:
+                root.searchMode = "name"
+                root.searchQuery = "entry"
+                root.runSearch()
+                break
+            case 21:
+                root.searchMode = "content"
+                root.searchQuery = "DirectoryListModel"
+                root.runSearch()
+                break
+            case 22:
+                root.searchMode = "name"
+                root.searchQuery = ""
+                root.runSearch()
+                break
+            case 23:
+                ExplorerPrefs.setString("viewMode", "column")
+                break
+            case 24:
+                ExplorerPrefs.setString("viewMode", "list")
+                if (corpusRoot !== "")
+                    root.navigate("archive:" + corpusRoot + "/bundle.zip!")
+                break
+            case 25:
+                root.inspectorVisible = false
+                inspector.showPaths([])
+                if (root.trainingHugeDir !== "")
+                    root.navigate(root.trainingHugeDir)
+                break
+            case 26:
+                root.fileListScroll(0.6)
+                break
+            case 27:
                 ExplorerPrefs.setString("viewMode", root.trainingViewMode)
+                ExplorerPrefs.setString("sortKey", root.trainingSortKey)
+                ExplorerPrefs.setString("sortOrder", root.trainingSortOrder)
+                root.inspectorVisible = root.trainingInspectorVisible
+                if (!root.trainingInspectorVisible)
+                    inspector.showPaths([])
                 break
             }
         }

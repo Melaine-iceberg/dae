@@ -213,9 +213,15 @@ fn qt_private_gui_include(headers: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Adds the LLVM profile flags `scripts/opt/pgo.mjs` asks for to the C++ bridge
-/// and moc products. This is the only part of the Qt shell that is ours to
-/// optimise besides Rust: Qt itself arrives prebuilt.
+/// Adds the LLVM IR PGO flags `scripts/opt/pgo.mjs` asks for to the C++ bridge,
+/// moc products, and vendored tree-sitter grammars. This is the only part of
+/// the Qt shell that is ours to optimise besides Rust: Qt itself arrives
+/// prebuilt.
+///
+/// Uses IR-level `-fprofile-generate` / `-fprofile-use` to match `rustc`'s
+/// `-Cprofile-generate` / `-Cprofile-use` (`Instrumentation level: IR`);
+/// frontend `-fprofile-instr-*` flags cause hash mismatches and discarded
+/// counts against the merged IR `.profdata`.
 fn apply_cxx_profile(cc: &mut cc::Build) {
     for name in ["DAE_PERF_CXX_PROFILE_GENERATE", "DAE_PERF_CXX_PROFILE_USE"] {
         println!("cargo:rerun-if-env-changed={name}");
@@ -250,20 +256,22 @@ fn apply_cxx_profile(cc: &mut cc::Build) {
     }
 
     if let Some(directory) = generate {
-        let file = PathBuf::from(directory).join("cxx-%m-%p.profraw");
         cc.flag(format!(
-            "-fprofile-instr-generate={}",
-            file.to_string_lossy().replace('\\', "/")
+            "-fprofile-generate={}",
+            PathBuf::from(directory)
+                .to_string_lossy()
+                .replace('\\', "/")
         ));
     }
     if let Some(profile) = use_profile {
         cc.flag(format!(
-            "-fprofile-instr-use={}",
+            "-fprofile-use={}",
             PathBuf::from(profile)
                 .to_string_lossy()
                 .replace('\\', "/")
         ));
-        cc.flag("-Wno-profile-instr-unprofiled");
+        cc.flag_if_supported("-Wno-profile-instr-unprofiled");
+        cc.flag_if_supported("-Wno-profile-instr-out-of-date");
     }
 }
 
@@ -565,6 +573,7 @@ fn main() {
             println!("cargo:rerun-if-changed={}", scanner.display());
         }
         println!("cargo:rerun-if-changed={}", dir.join("parser.c").display());
+        apply_cxx_profile(&mut ts_build);
         ts_build.compile(&format!("dae_ts_{grammar}"));
     }
 

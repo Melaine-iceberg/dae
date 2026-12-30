@@ -32,10 +32,12 @@ import {
   readSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateRawSync, deflateSync } from "node:zlib";
 
 export const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 export const qtDir = path.join(repoRoot, "apps", "dae");
@@ -639,37 +641,341 @@ export const isElf = (file) => {
 // ---------------------------------------------------------------------------
 // training
 
-/** A directory worth listing: several directories, a few hundred names, a mix
- *  of extensions, and one directory large enough to take the worker re-sort.
- *  Returns the directory the training run opens: the large one.
- *
- *  The old corpus was fixed-width (`entry-0000.ts`), so readdir order already
- *  satisfied the natural-order guard in `crates/dae-qt/src/model.rs` and the
- *  completion re-sort — the hottest path the A/B measured — never executed.
- *  `huge-natural` names are unpadded (`IMG_2.png` before `IMG_10.png`), and
- *  they are created in an order that is neither of those, so
- *  `rows_are_sorted` fails whichever order the filesystem returns. 2,600 rows
- *  is above `WORKER_SORT_MIN_ROWS` (2,048). */
-export function prepareCorpus(count = 320) {
-  const dirs = ["src", "src/features/explorer", "docs", "bench", "assets/icons", "node_modules"];
-  for (const dir of dirs) mkdirSync(path.join(corpusDir, dir), { recursive: true });
-  const extensions = [".ts", ".tsx", ".rs", ".md", ".json", ".png"];
-  for (let index = 0; index < count; index += 1) {
-    const dir = dirs[index % dirs.length];
-    const extension = extensions[index % extensions.length];
-    const file = path.join(corpusDir, dir, `entry-${String(index).padStart(4, "0")}${extension}`);
-    if (!existsSync(file)) writeFileSync(file, `training corpus file ${index}\n`);
+const CORPUS_VERSION = "v2";
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, "ascii");
+  const crcBuf = Buffer.alloc(4);
+  const body = Buffer.concat([typeBuf, data]);
+  crcBuf.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([length, body, crcBuf]);
+}
+
+function makePng(width, height, seed) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // 8-bit
+  ihdr[9] = 2; // RGB
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * stride;
+    raw[row] = 0; // filter: None
+    for (let x = 0; x < width; x += 1) {
+      const idx = row + 1 + x * 3;
+      raw[idx] = (x + seed * 37 + ((x ^ y) & 0x1f)) & 0xff;
+      raw[idx + 1] = (y + seed * 73 + ((x * 3 + y) & 0x1f)) & 0xff;
+      raw[idx + 2] = ((x + y) / 2 + seed * 109 + ((y & 0xf) * 4)) & 0xff;
+    }
   }
 
-  const naturalDir = path.join(corpusDir, "huge-natural");
-  mkdirSync(naturalDir, { recursive: true });
-  const hugeOrder = [];
-  for (let number = 2599; number >= 1; number -= 2) hugeOrder.push(number);
-  for (let number = 2; number <= 2600; number += 2) hugeOrder.push(number);
-  for (const number of hugeOrder) {
-    const file = path.join(naturalDir, `IMG_${number}.png`);
-    if (!existsSync(file)) writeFileSync(file, "");
+  return Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw, { level: 6 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function makeZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const dosTime = 0x5420;
+  const dosDate = 0x5b95; // 2025-12-21
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
+    const compressed = deflateRawSync(raw, { level: 6 });
+    const checksum = crc32(raw);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4); // version needed
+    local.writeUInt16LE(0x0800, 6); // UTF-8
+    local.writeUInt16LE(8, 8); // deflate
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuf, compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4); // version made by
+    central.writeUInt16LE(20, 6); // version needed
+    central.writeUInt16LE(0x0800, 8); // UTF-8
+    central.writeUInt16LE(8, 10); // deflate
+    central.writeUInt16LE(dosTime, 12);
+    central.writeUInt16LE(dosDate, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + compressed.length;
   }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function makePayload(size, label) {
+  if (size <= 0) return "";
+  const unit = `// ${label} DirectoryListModel render_frame workspace_entry 文档\n`;
+  return unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+}
+
+function buildRustSource() {
+  const lines = [
+    "// Realistic Rust fixture for tree-sitter highlighting and content search.",
+    "use std::collections::BTreeMap;",
+    "use std::path::PathBuf;",
+    "",
+    "pub struct DirectoryListModel {",
+    "    pub path: PathBuf,",
+    "    pub rows: Vec<EntryRow>,",
+    "    pub cache: BTreeMap<String, usize>,",
+    "}",
+    "",
+    "#[derive(Clone, Debug)]",
+    "pub struct EntryRow {",
+    "    pub name: String,",
+    "    pub size: u64,",
+    "    pub modified_at: i64,",
+    "    pub is_dir: bool,",
+    "}",
+    "",
+    "impl DirectoryListModel {",
+    "    pub fn new(path: PathBuf) -> Self {",
+    "        Self { path, rows: Vec::new(), cache: BTreeMap::new() }",
+    "    }",
+    "",
+    "    pub fn render_frame(&self, offset: usize, limit: usize) -> Vec<&EntryRow> {",
+    "        self.rows.iter().skip(offset).take(limit).collect()",
+    "    }",
+    "",
+  ];
+  for (let i = 0; i < 45; i += 1) {
+    lines.push(`    pub fn natural_cmp_${i}(&self, left: &str, right: &str) -> std::cmp::Ordering {`);
+    lines.push(`        let bonus = ${i}usize.saturating_add(left.len());`);
+    lines.push(`        let _ = (bonus, self.cache.len(), \"workspace_entry\");`);
+    lines.push("        left.cmp(right)");
+    lines.push("    }");
+    lines.push("");
+  }
+  lines.push("}");
+  return `${lines.join("\n")}\n`;
+}
+
+function buildMarkdownSource() {
+  const lines = [
+    "# dae 训练语料架构说明",
+    "",
+    "本文档用于覆盖 `pulldown-cmark` Markdown 预览与内容搜索路径。",
+    "",
+    "| 模块 | 职责 | 关键字 |",
+    "| --- | --- | --- |",
+    "| `DirectoryListModel` | 目录列表与排序 | `natural_cmp` |",
+    "| `FileGrid` | 网格缩略图渲染 | `render_frame` |",
+    "| `SearchModel` | 名称与全文搜索 | `workspace_entry` |",
+    "",
+    "```rust",
+    "fn preview_fixture(model: &DirectoryListModel) -> usize {",
+    "    model.render_frame(0, 64).len()",
+    "}",
+    "```",
+    "",
+  ];
+  for (let i = 1; i <= 26; i += 1) {
+    lines.push(`## 第 ${i} 节：管线阶段 ${i}`);
+    lines.push("");
+    lines.push(`- 节点 \`stage_${i}\` 处理目录缓存、图标查询与 \`DirectoryListModel\` 增量更新。`);
+    lines.push(`- 中文检索样例：设计文档与项目笔记 ${i}，对应关键字 \`workspace_entry\`。`);
+    lines.push(`- 排序路径：\`render_frame\` 保持自然序与文件大小/修改时间一致。`);
+    lines.push("");
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function buildJsonSource() {
+  const modules = [];
+  for (let i = 0; i < 16; i += 1) {
+    modules.push({
+      id: `mod-${i}`,
+      name: `workspace_entry_${i}`,
+      enabled: i % 3 !== 0,
+      priority: (i * 17) % 100,
+      label: `模块_${i + 1}`,
+      tags: ["DirectoryListModel", "render_frame", i % 2 === 0 ? "list" : "grid"],
+    });
+  }
+  return `${JSON.stringify({ version: 2, profile: "pgo-training", modules }, null, 2)}\n`;
+}
+
+/** A realistic multi-folder corpus covering natural-order completion sorting,
+ *  CJK/Unicode filtering, varied sizes/mtimes, real PNG thumbnails, syntax-
+ *  highlighted source/Markdown/JSON previews, content search, and archive VFS.
+ *  Returns `huge-natural/` so callers open the large unsorted directory first. */
+export function prepareCorpus(count = 300) {
+  const marker = path.join(corpusDir, `.corpus-${CORPUS_VERSION}`);
+  const naturalDir = path.join(corpusDir, "huge-natural");
+  if (existsSync(marker) && existsSync(naturalDir)) return naturalDir;
+
+  clearDirectory(corpusDir);
+
+  // 1. huge-natural/: 6,000 files (4,200 unpadded ASCII + 1,800 CJK) + 24 subdirs.
+  mkdirSync(naturalDir, { recursive: true });
+  const baseEpochSec = 1767000000; // 2025-12-29T10:40:00Z
+  const extPool = [".png", ".rs", ".ts", ".md", ".json", ".log", ".pdf", ".txt"];
+
+  for (let d = 1; d <= 24; d += 1) {
+    mkdirSync(path.join(naturalDir, `folder_${d}`), { recursive: true });
+  }
+
+  const writeDated = (filePath, contents, seed) => {
+    writeFileSync(filePath, contents);
+    const mtimeSec = baseEpochSec - ((seed * 3793) % (30 * 86400));
+    utimesSync(filePath, mtimeSec, mtimeSec);
+  };
+
+  // descending odds then ascending evens guarantees unsorted filesystem order.
+  const imgOrder = [];
+  for (let number = 4199; number >= 1; number -= 2) imgOrder.push(number);
+  for (let number = 2; number <= 4200; number += 2) imgOrder.push(number);
+  for (const number of imgOrder) {
+    const ext = number % 3 === 0 || (number >= 42 && number <= 49) || (number >= 420 && number <= 429) || number === 4200
+      ? ".png"
+      : extPool[number % extPool.length];
+    const size = number % 17 === 0 ? 0 : ((number * 73) % 4096) + 16;
+    const name = `IMG_${number}${ext}`;
+    writeDated(path.join(naturalDir, name), makePayload(size, name), number);
+  }
+
+  for (let i = 1; i <= 900; i += 1) {
+    const chName = `第${i}章_文档.md`;
+    writeDated(
+      path.join(naturalDir, chName),
+      makePayload(((i * 97) % 3072) + 32, chName),
+      4200 + i,
+    );
+    const noteName = `项目笔记_${i}.txt`;
+    writeDated(
+      path.join(naturalDir, noteName),
+      makePayload(((i * 131) % 2048) + 24, noteName),
+      5100 + i,
+    );
+  }
+
+  // 2. media/: 24 valid 256x256 RGB PNG images for real thumbnail decoding.
+  const mediaDir = path.join(corpusDir, "media");
+  mkdirSync(mediaDir, { recursive: true });
+  for (let i = 1; i <= 24; i += 1) {
+    const name = `photo_${String(i).padStart(2, "0")}.png`;
+    writeDated(path.join(mediaDir, name), makePng(256, 256, i), 7000 + i);
+  }
+
+  // 3. workspace/: realistic multi-level project tree for previews and search.
+  const wsDir = path.join(corpusDir, "workspace");
+  const wsDirs = ["src", "src/features/explorer", "docs", "config", "bench", "assets"];
+  for (const dir of wsDirs) mkdirSync(path.join(wsDir, dir), { recursive: true });
+
+  writeFileSync(path.join(wsDir, "src", "engine.rs"), buildRustSource());
+  writeFileSync(path.join(wsDir, "docs", "architecture.md"), buildMarkdownSource());
+  writeFileSync(path.join(wsDir, "config", "settings.json"), buildJsonSource());
+
+  const wsExtensions = [".rs", ".ts", ".tsx", ".md", ".json", ".toml"];
+  for (let index = 0; index < count; index += 1) {
+    const dir = wsDirs[index % wsDirs.length];
+    const extension = wsExtensions[index % wsExtensions.length];
+    const file = path.join(wsDir, dir, `entry-${String(index).padStart(4, "0")}${extension}`);
+    const body = [
+      `// workspace_entry ${index} in ${dir}`,
+      `// DirectoryListModel render_frame natural_cmp`,
+      `// 中文内容搜索样例：文档索引_${index}`,
+      `export const item_${index} = "${dir}/entry-${index}";`,
+      "",
+    ].join("\n");
+    writeDated(file, body, 8000 + index);
+  }
+
+  for (let i = 1; i <= 20; i += 1) {
+    const idx = String(i).padStart(2, "0");
+    writeDated(
+      path.join(wsDir, "src", `模块_${idx}.rs`),
+      `// 模块_${idx} DirectoryListModel render_frame workspace_entry\npub fn module_${i}() -> usize { ${i} }\n`,
+      9000 + i,
+    );
+    writeDated(
+      path.join(wsDir, "docs", `设计文档_${idx}.md`),
+      `# 设计文档 ${idx}\n\n涉及 \`DirectoryListModel\` 与 \`render_frame\`（\`workspace_entry\`）。\n`,
+      9100 + i,
+    );
+  }
+
+  // 4. bundle.zip: real deflated ZIP archive with 80 nested entries.
+  const zipEntries = [];
+  const zipDirs = ["src", "docs", "assets"];
+  for (let i = 0; i < 80; i += 1) {
+    const dir = zipDirs[i % zipDirs.length];
+    const ext = dir === "src" ? ".rs" : dir === "docs" ? ".md" : ".txt";
+    zipEntries.push({
+      name: `${dir}/archive_item_${String(i).padStart(2, "0")}${ext}`,
+      data: makePayload(256 + (i % 8) * 192, `zip-${dir}-${i}`),
+    });
+  }
+  writeFileSync(path.join(corpusDir, "bundle.zip"), makeZip(zipEntries));
+
+  writeFileSync(marker, `${CORPUS_VERSION}\n`);
   return naturalDir;
 }
 
@@ -696,10 +1002,6 @@ export function listFiles(dir, extensions) {
 }
 
 const TRAINING_ENV = {
-  // WebKitGTK in a headless job: no dmabuf renderer, no compositing, software GL.
-  WEBKIT_DISABLE_DMABUF_RENDERER: "1",
-  WEBKIT_DISABLE_COMPOSITING_MODE: "1",
-  LIBGL_ALWAYS_SOFTWARE: "1",
   NO_AT_BRIDGE: "1",
 };
 
@@ -717,27 +1019,54 @@ const TRAINING_ENV = {
  * The kill path below stays as a backstop for a build without the hook (an
  * older binary, or a platform where the app refuses to quit).
  */
-export async function runTrainingWorkload({ exe, seconds = 45, env = {}, directory, shell } = {}) {
+export async function runTrainingWorkload({ exe, seconds = 60, env = {}, directory, shell } = {}) {
   if (!existsSync(exe)) fail(`no binary at ${exe} — build it first`);
   const selected = resolveShell(shell);
   const corpus = directory ?? prepareCorpus();
   const binaryArgs = [corpus];
 
+  // Leave a second of slack so the app is up and painted before the timer ends.
+  const quitAfterMs = Math.max(1000, (seconds - 1) * 1000);
+  const childEnv = { ...process.env, ...TRAINING_ENV, DAE_PERF_TRAIN_QUIT_MS: String(quitAfterMs), ...env };
+
   let command = exe;
   let commandArgs = binaryArgs;
-  if (IS_LINUX && !process.env.DISPLAY) {
-    const xvfb = which("xvfb-run");
-    if (xvfb) {
-      say(`no DISPLAY: running under ${xvfb}`);
-      command = xvfb;
-      commandArgs = ["-a", "-s", "-screen 0 1440x900x24", exe, ...binaryArgs];
-    } else {
-      warn("no DISPLAY and no xvfb-run: the app will probably fail to start, and the profile will be thin");
+  const headless = childEnv.DAE_PERF_HEADLESS === "1";
+  if (IS_LINUX) {
+    // Isolate XDG directories so training neither mutates the user's real config
+    // nor skips cold thumbnail/icon decoding via warm user caches.
+    const trainingHome = path.join(perfDir, "training-home");
+    const configHome = path.join(trainingHome, "config");
+    const cacheHome = path.join(trainingHome, "cache");
+    const dataHome = path.join(trainingHome, "data");
+    mkdirSync(configHome, { recursive: true });
+    clearDirectory(cacheHome);
+    mkdirSync(dataHome, { recursive: true });
+    if (!("XDG_CONFIG_HOME" in env)) childEnv.XDG_CONFIG_HOME = configHome;
+    if (!("XDG_CACHE_HOME" in env)) childEnv.XDG_CACHE_HOME = cacheHome;
+    if (!("XDG_DATA_HOME" in env)) childEnv.XDG_DATA_HOME = dataHome;
+
+    if (headless) {
+      childEnv.QT_QPA_PLATFORM ??= "offscreen";
+      childEnv.LIBGL_ALWAYS_SOFTWARE ??= "1";
+      say(`headless mode: QT_QPA_PLATFORM=${childEnv.QT_QPA_PLATFORM}`);
+    } else if (!childEnv.DISPLAY && !childEnv.WAYLAND_DISPLAY && !childEnv.QT_QPA_PLATFORM) {
+      const xvfb = which("xvfb-run");
+      if (xvfb) {
+        say(`no DISPLAY/WAYLAND_DISPLAY: running under ${xvfb}`);
+        childEnv.LIBGL_ALWAYS_SOFTWARE ??= "1";
+        command = xvfb;
+        commandArgs = ["-a", "-s", "-screen 0 1440x900x24", exe, ...binaryArgs];
+      } else {
+        warn("no DISPLAY/WAYLAND_DISPLAY and no xvfb-run: falling back to QT_QPA_PLATFORM=offscreen");
+        if (selected === "qt") {
+          childEnv.QT_QPA_PLATFORM = "offscreen";
+          childEnv.LIBGL_ALWAYS_SOFTWARE ??= "1";
+        }
+      }
     }
   }
 
-  // Leave a second of slack so the app is up and painted before the timer ends.
-  const quitAfterMs = Math.max(1000, (seconds - 1) * 1000);
   say(`training: ${path.basename(exe)} on ${corpus} — app quits itself after ${Math.round(quitAfterMs / 1000)}s`);
 
   // The app's own output is the only clue when it dies before the timer — a
@@ -746,12 +1075,6 @@ export async function runTrainingWorkload({ exe, seconds = 45, env = {}, directo
   mkdirSync(perfDir, { recursive: true });
   const logFile = path.join(perfDir, "training.log");
   const logFd = openSync(logFile, "w");
-  const childEnv = { ...process.env, ...TRAINING_ENV, DAE_PERF_TRAIN_QUIT_MS: String(quitAfterMs), ...env };
-  // Qt refuses to start without a platform plugin when there is no display and
-  // no xvfb-run; offscreen still executes the startup path the profile needs.
-  if (selected === "qt" && IS_LINUX && !process.env.DISPLAY) {
-    childEnv.QT_QPA_PLATFORM ??= "offscreen";
-  }
   // An inherited profile path (a shell that exported it, or a previous run)
   // would send the counters somewhere this script does not read.
   if (!("LLVM_PROFILE_FILE" in env)) delete childEnv.LLVM_PROFILE_FILE;

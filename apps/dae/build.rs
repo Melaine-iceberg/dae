@@ -215,16 +215,22 @@ const QML_FILES: &[(&str, &str)] = &[
     ("../../qml/Shortcut.js", "qml/Shortcut.js"),
 ];
 
-/// Adds the LLVM profile flags `scripts/opt/pgo.mjs` asks for to every C++
+/// Adds the LLVM IR PGO flags `scripts/opt/pgo.mjs` asks for to every C++
 /// translation unit this package compiles (the QML cache anchor and the AOT
-/// units). The cxx-qt generated C++ lives in `crates/dae-qt` and receives the
-/// same treatment there.
+/// units). The cxx-qt generated C++ and vendored tree-sitter grammars live in
+/// `crates/dae-qt` and receive the same treatment there.
+///
+/// `rustc`'s `-Cprofile-generate` / `-Cprofile-use` emit and consume LLVM IR
+/// profiles (`Instrumentation level: IR`), so clang must use IR-level
+/// `-fprofile-generate` / `-fprofile-use` rather than frontend AST
+/// `-fprofile-instr-generate` / `-fprofile-instr-use` (which trigger hash
+/// mismatch warnings and discard C++ counts against a merged IR `.profdata`).
 ///
 /// Only clang can contribute to the `.profdata` rustc consumes: MSVC and GCC
 /// have their own profilers whose output `llvm-profdata` cannot merge. The
 /// compiler's LLVM major also has to match rustc's, because the profraw format
 /// is versioned. Anything else is warned about and skipped — the Rust half
-/// still gets its profile, which is where the measured startup cost is.
+/// still gets its profile.
 fn apply_cxx_profile(cc: &mut cc::Build) {
     for name in ["DAE_PERF_CXX_PROFILE_GENERATE", "DAE_PERF_CXX_PROFILE_USE"] {
         println!("cargo:rerun-if-env-changed={name}");
@@ -259,25 +265,27 @@ fn apply_cxx_profile(cc: &mut cc::Build) {
     }
 
     if let Some(directory) = generate {
-        // A file name, not a directory: clang writes the path verbatim (rustc
-        // adds the default name itself). `%m`/`%p` keep concurrent runs apart,
-        // exactly like rustc's own `default_%m_%p.profraw`.
-        let file = std::path::PathBuf::from(directory).join("cxx-%m-%p.profraw");
+        // `-fprofile-generate=<directory>` enables LLVM IR PGO matching rustc's
+        // `-Cprofile-generate=<directory>`; clang writes `default_%m_%p.profraw`
+        // into the same directory as rustc's profraw files.
         cc.flag(format!(
-            "-fprofile-instr-generate={}",
-            file.to_string_lossy().replace('\\', "/")
+            "-fprofile-generate={}",
+            std::path::PathBuf::from(directory)
+                .to_string_lossy()
+                .replace('\\', "/")
         ));
     }
     if let Some(profile) = use_profile {
         cc.flag(format!(
-            "-fprofile-instr-use={}",
+            "-fprofile-use={}",
             std::path::PathBuf::from(profile)
                 .to_string_lossy()
                 .replace('\\', "/")
         ));
         // The profile is shared with the Rust half; functions this build never
         // trained (or trained on another platform) are expected, not a defect.
-        cc.flag("-Wno-profile-instr-unprofiled");
+        cc.flag_if_supported("-Wno-profile-instr-unprofiled");
+        cc.flag_if_supported("-Wno-profile-instr-out-of-date");
     }
 }
 

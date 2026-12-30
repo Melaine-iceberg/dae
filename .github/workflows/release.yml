@@ -538,7 +538,7 @@ jobs:
         shell: bash
         env:
           DAE_QML_AOT: "1"
-        run: bun scripts/opt/pgo.mjs train --seconds 45 --qt --target ${{ matrix.target }}
+        run: bun scripts/opt/pgo.mjs train --seconds 60 --qt --target ${{ matrix.target }}
 
       # Writes CARGO_ENCODED_RUSTFLAGS and — for the Qt shell — the C++ bridge
       # profile into the job environment. `--bolt` on Linux additionally sets
@@ -572,7 +572,7 @@ jobs:
         if: matrix.platform == 'ubuntu-26.04' && (github.event_name != 'workflow_dispatch' || inputs.perf)
         shell: bash
         env:
-          DAE_PERF_TRAIN_SECONDS: "45"
+          DAE_PERF_TRAIN_SECONDS: "60"
         run: bun scripts/opt/post-link.mjs --qt
 
       # ---- Windows: windeployqt -> optional Authenticode -> root-level zip ----

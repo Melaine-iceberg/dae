@@ -19,7 +19,7 @@ on:
       seconds:
         description: "Training run length in seconds"
         required: false
-        default: "45"
+        default: "60"
 
 permissions:
   contents: read
@@ -127,7 +127,7 @@ jobs:
           # Not `SECONDS`: that is a bash builtin, and shadowing it silently
           # resets the shell's own timer.
           TRAIN_SECONDS: ${{ inputs.seconds }}
-        run: bun scripts/opt/pgo.mjs train --seconds "${TRAIN_SECONDS:-45}" --qt
+        run: bun scripts/opt/pgo.mjs train --seconds "${TRAIN_SECONDS:-60}" --qt
 
       # The installer is only useful if the selection code actually picks it.
       # This fails on a runner where `ld.lld` or `clang++` resolved to the
@@ -146,6 +146,38 @@ jobs:
             echo "::error title=clang++ 23 not selected::the C++ bridge would not join the profile"
             exit 1
           }
+
+      # Ensure the merged profile is LLVM IR level (matching rustc and the
+      # IR-level clang flags in build.rs) and that the 28-step training driver
+      # actually executed both Rust completion re-sorting and QML AOT units.
+      - name: Verify profile format and hot-path coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          profdata=.perf/pgo/dae.profdata
+          [ -f "$profdata" ] || {
+            echo "::error title=missing profdata::$profdata does not exist"
+            exit 1
+          }
+          llvm_profdata="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"
+          if ! "$llvm_profdata" show "$profdata" > "$RUNNER_TEMP/profdata-show.txt" 2>/dev/null; then
+            llvm_profdata="$(command -v llvm-profdata)"
+            "$llvm_profdata" show "$profdata" > "$RUNNER_TEMP/profdata-show.txt"
+          fi
+          grep -q '^Instrumentation level: IR' "$RUNNER_TEMP/profdata-show.txt" || {
+            echo "::error title=unexpected profile format::dae.profdata is not Instrumentation level: IR"
+            cat "$RUNNER_TEMP/profdata-show.txt"
+            exit 1
+          }
+          "$llvm_profdata" show --covered "$profdata" > "$RUNNER_TEMP/profdata-covered.txt"
+          for sym in start_worker_sort QmlCacheGeneratedCode; do
+            count="$(grep -c "$sym" "$RUNNER_TEMP/profdata-covered.txt" || true)"
+            echo "covered $sym: $count"
+            if [ "$count" -eq 0 ]; then
+              echo "::error title=missing PGO coverage::no covered symbols matching $sym"
+              exit 1
+            fi
+          done
 
       # Separates the two ways this can fail, which the training log alone cannot
       # tell apart: with the feature compiled in, a missing `flushed` line means
@@ -185,11 +217,23 @@ jobs:
             find .perf/pgo -name '*.profraw' 2>/dev/null | wc -l | sed 's/^/profraw files: /'
             if [ -f .perf/pgo/dae.profdata ]; then
               ls -l .perf/pgo/dae.profdata
-              # Same location `findLlvmTool` uses. Best effort: the summary must
-              # not be the thing that fails, the step above already decided.
+              # Same location `findLlvmTool` uses, falling back to PATH if
+              # rustup's llvm-profdata cannot read the merged file.
               llvm_profdata="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"
-              [ -x "$llvm_profdata" ] && "$llvm_profdata" show .perf/pgo/dae.profdata \
-                | grep -E '^(Total functions|Total count):' || true
+              if ! [ -x "$llvm_profdata" ] || ! "$llvm_profdata" show .perf/pgo/dae.profdata >/dev/null 2>&1; then
+                llvm_profdata="$(command -v llvm-profdata || true)"
+              fi
+              if [ -n "$llvm_profdata" ] && [ -x "$llvm_profdata" ]; then
+                "$llvm_profdata" show .perf/pgo/dae.profdata \
+                  | grep -E '^(Instrumentation level|Total functions|Total number of blocks|Total count):' || true
+                covered_file="$RUNNER_TEMP/profdata-covered-summary.txt"
+                if "$llvm_profdata" show --covered .perf/pgo/dae.profdata > "$covered_file" 2>/dev/null; then
+                  for sym in start_worker_sort search_file_contents_sync decode_png_rgba preview_highlight archive_view QmlCacheGeneratedCode; do
+                    count="$(grep -c "$sym" "$covered_file" || true)"
+                    echo "covered $sym: $count"
+                  done
+                fi
+              fi
             else
               echo "no merged profile"
             fi

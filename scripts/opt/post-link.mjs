@@ -39,7 +39,7 @@ if (isMain(import.meta.url)) runCli(async () => {
   // script directly after `cargo build --release`.
   if (process.argv.includes("--qt")) process.env.DAE_PERF_SHELL = "qt";
   const exe = appBinary();
-  const seconds = Number(process.env.DAE_PERF_TRAIN_SECONDS ?? 45);
+  const seconds = Number(process.env.DAE_PERF_TRAIN_SECONDS ?? 60);
 
   step("post-link: LLVM BOLT");
   if (!existsSync(exe)) {

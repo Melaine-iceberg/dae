@@ -59,7 +59,7 @@ Options
   --qt           operate on the Qt shell (target/release/dae) instead of the
                  release binary (target/release/dae)
   --exe PATH     binary to optimise (default: the release build for the shell)
-  --seconds N    length of the training run (default 45)
+  --seconds N    length of the training run (default 60)
   --in-place     \`all\` replaces the binary it was given (default: keep both)
 `;
 
@@ -98,7 +98,7 @@ const OPTIMIZE_ARGS_FALLBACK = [
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const flags = { exe: null, seconds: 45, inPlace: false, qt: false };
+  const flags = { exe: null, seconds: 60, inPlace: false, qt: false };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
     if (arg === "--qt") flags.qt = true;
@@ -235,7 +235,7 @@ const publish = (optimized, exe) => {
  *
  * @returns {{applied: boolean, reason?: string}}
  */
-export async function applyBolt({ exe = appBinary(), seconds = 45 } = {}) {
+export async function applyBolt({ exe = appBinary(), seconds = 60 } = {}) {
   if (!isElf(exe)) return { applied: false, reason: "not an ELF binary" };
   const tools = boltTools();
   if (!tools) return { applied: false, reason: "llvm-bolt / merge-fdata not installed" };

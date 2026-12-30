@@ -69,7 +69,7 @@ Options
                     ld.lld reports the same LLVM major as rustc, the link also
                     gets -fuse-ld=lld (DAE_LLD=0 opts out; a mismatch falls back
                     to GNU ld with a warning).
-  --seconds N       training run length for \`train\` (default 45)
+  --seconds N       training run length for \`train\` (default 60)
   --target TRIPLE   cross build, as in \`cargo build --target\`; also where the
                     produced binary is looked for (macOS aarch64 on CI)
   --bundle          let \`build\` produce installers as well (Tauri only; slow)
@@ -77,7 +77,7 @@ Options
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const flags = { bolt: false, bundle: false, qt: false, seconds: 45, target: "" };
+  const flags = { bolt: false, bundle: false, qt: false, seconds: 60, target: "" };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
     if (arg === "--qt") flags.qt = true;

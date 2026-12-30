@@ -149,8 +149,10 @@ Qt 本体是预编译 DLL/dylib，PGO 动不到；启动路径上属于本项目
 
 | 变量 | 阶段 | flag |
 |---|---|---|
-| `DAE_PERF_CXX_PROFILE_GENERATE` | 插桩 | `-fprofile-instr-generate=<raw>/cxx-%m-%p.profraw` |
-| `DAE_PERF_CXX_PROFILE_USE` | 使用 | `-fprofile-instr-use=<profdata>` |
+| `DAE_PERF_CXX_PROFILE_GENERATE` | 插桩 | `-fprofile-generate=<raw>` |
+| `DAE_PERF_CXX_PROFILE_USE` | 使用 | `-fprofile-use=<profdata>` |
+
+**必须使用 LLVM IR 级 PGO flag（`-fprofile-generate` / `-fprofile-use`），而不是前端 AST 级的 `-fprofile-instr-*`。** `rustc` 的 `-Cprofile-generate` / `-Cprofile-use` 产出并消费的是 `Instrumentation level: IR` 的 profile；此前混用前端 `-fprofile-instr-*` 会导致 clang 在 `-fprofile-instr-use` 阶段报 `function control flow change detected (hash mismatch) ... count discarded [-Wbackend-plugin]` 并丢弃 C++ 计数。2026-12-30（见 §11）改为 IR flag 后，C++ 桥、QML AOT 单元以及 `crates/dae-qt/build.rs` 里编译的内置 tree-sitter C 语法全部无警告共用同一份 `.profdata`。
 
 **只有 clang / clang-cl 能参与**，而且它的 LLVM 主版本必须和 rustc 的一致——profraw 是带版本的，
 MSVC / GCC 的 profile 数据 `llvm-profdata` 根本无法合并。构建脚本检测到不是 clang/clang-cl 或
@@ -299,10 +301,9 @@ BOLT。Qt 的两条腿在训练前都会装一份与 rustc 同 LLVM 主版本的
 cxx-qt 桥与 QML AOT 会和 Rust 进同一份 profile。安装是 best-effort：下载或版本检查失败
 只发 `::warning title=Windows clang-cl unavailable::`，训练与发布继续，C++ 半退回 MSVC。
 
-1. `bun scripts/opt/pgo.mjs train --seconds 45 --target <triple> [--qt]`：插桩构建 → 启动 app、
-   打开生成的 `huge-natural` 语料（2,600 条非定宽名）并跑 45 秒（Linux 无 DISPLAY 时套
-   `xvfb-run`）→ merge。训练进程在 `DAE_PERF_TRAIN_QUIT_MS` 控制下由 QML 依次滚动列表与
-   网格、执行名称搜索、切换视图（§3「训练负载是怎么被采集的」与
+1. `bun scripts/opt/pgo.mjs train --seconds 60 --target <triple> [--qt]`：插桩构建 → 启动 app、
+   打开生成的 `corpus-v2` 语料（`huge-natural` 6,000 条、`media` 24 张 PNG、`workspace` 与 `bundle.zip`）并跑 60 秒（Linux 无 DISPLAY/WAYLAND_DISPLAY 时套
+   `xvfb-run`）→ merge。训练进程在 `DAE_PERF_TRAIN_QUIT_MS` 控制下由 QML 依次执行 28 步交互循环（≈25.2 s/轮，含滚动、即时过滤、排序切换、名称/内容搜索、网格缩略图、预览、分栏视图与压缩包浏览；见 §3、§11 与
    [`docs/decisions/linux-qt-startup.md`](decisions/linux-qt-startup.md) §4）。
    这一步 `continue-on-error`。`--target` 是矩阵里的字段，当前两条腿（Windows、
    Linux）都是空串；非空时它既传给构建命令，也决定去 `target/<triple>/release/`
@@ -323,7 +324,7 @@ cxx-qt 桥与 QML AOT 会和 Rust 进同一份 profile。安装是 best-effort�
 4. `beforeBundleCommand` 是唯一能插进「已经链接、还没打包」这个窗口的 Tauri 钩子；
    Qt 没有这个钩子，所以 release 步骤自己按同样的顺序调用 `post-link.mjs`。
 
-代价：每条腿多一次全量插桩构建（不论平台）+ 45 秒训练。实测本机 fat LTO 单次链接约 8 分钟，
+代价：每条腿多一次全量插桩构建（不论平台）+ 60 秒训练。实测本机 fat LTO 单次链接约 8 分钟，
 所以单腿 CI 时间大致 +40~60%；`llvm-tools` 是 `dtolnay/rust-toolchain` 装的，不靠源。
 Qt 腿另有 `windeployqt` / `macdeployqt` / `linuxdeploy` 的时间，那本来就在。
 
@@ -606,7 +607,9 @@ Qt 6.12.1 msvc2022_64；MSVC `cl.exe` 14.52.37025；`[profile.release]` 的 fat 
   `DAE_LLVM_PROFDATA`。
 - 已知无害告警：profile-use 构建会为生成的 QML cache loader 报
   `function control flow change detected (hash mismatch) … [-Wbackend-plugin]`，因为训练与
-  正式构建的 QML 单元内容不同；计数被丢弃，构建继续。
+  正式构建的 QML 单元内容不同；计数被丢弃，构建继续。（**2026-12-30 更正**：根因是
+  此前 `build.rs` 混用了前端 `-fprofile-instr-*` 与 Rust 的 IR PGO；改为
+  `-fprofile-generate` / `-fprofile-use` 后告警归零，见 §11。）
 
 ### 10.4 结论
 
@@ -622,3 +625,108 @@ Qt 6.12.1 msvc2022_64；MSVC `cl.exe` 14.52.37025；`[profile.release]` 的 fat 
 - 本机陷阱：PATH 中若混入第三方（如 scoop Python）的 `vcruntime140.dll`，instrumented
   exe 会在 `main` 之前以 `0xC0000135` 退出且日志为空；训练/测量时让 Qt bin 与
   System32 优先，或去掉该 PATH 项。
+
+## 11. 2026-12-30 Linux PGO 策略升级与真实负载 A/B 实测
+
+环境：Ryzen 9 7940H / 38 GiB / CachyOS Linux；`rustc 1.101.0`（LLVM `23.1.8`），
+`clang`/`clang++` `23.1.7`、`ld.lld` `23.1.7`、系统 Qt `6.12.1`；`[profile.release]`
+（`codegen-units = 1`、`lto = "fat"`、`opt-level = 3`、`panic = "abort"`、`strip = true`）。
+运行与测量统一使用 `QT_QPA_PLATFORM=offscreen` 与隔离的 `XDG_*` / `TMPDIR` 目录。
+
+### 11.1 策略改动（解决 5 处覆盖缺口与 IR/FE 失配）
+
+1. **对齐 C++ 与 Rust 的 LLVM IR PGO**（`apps/dae/build.rs`、`crates/dae-qt/build.rs`）：
+   将 `-fprofile-instr-generate` / `-fprofile-instr-use`（Clang 前端 AST PGO）改为
+   `-fprofile-generate=<dir>` / `-fprofile-use=<profdata>`（LLVM IR PGO，加
+   `-Wno-profile-instr-unprofiled` / `-Wno-profile-instr-out-of-date`），并把
+   `crates/dae-qt/build.rs` 中的内置 tree-sitter C 语法一并接入 `apply_cxx_profile`。
+2. **升级为真实多目录语料 `corpus-v2`**（`scripts/opt/lib.mjs::prepareCorpus`）：
+   - `huge-natural/`：6,000 个混杂 ASCII 自然序（`IMG_1..4200`，降序奇数→升序偶数创建，确保未排序）与中文文件名（`第1..900章_文档.md`、`项目笔记_1..900.txt`），多种扩展名、非零文件大小与跨 30 天的 `mtime`，以及 24 个子目录；
+   - `media/`：24 张纯 Node `zlib` 生成的合法 256×256 RGB PNG（`photo_01..24.png`），覆盖真实缩略图解码；
+   - `workspace/`：多级代码树（含真实 Rust 源码 `src/engine.rs`、Markdown `docs/architecture.md`、嵌套 JSON `config/settings.json`、300 个 `entry-*` 与 40 个中文文件），覆盖语法高亮、结构化预览及有命中的名称/内容搜索；
+   - `bundle.zip`：80 个嵌套 deflate 条目的合法 ZIP 压缩包，覆盖 `archive:` VFS 浏览。
+3. **扩展真实交互训练驱动**（`qml/ShellWindow.qml::trainingDriver`）：
+   `interval: 900`、`28` 步循环（≈25.2 s/轮，55 s 训练覆盖 ≈2 轮），依次驱动列表滚动、ASCII/中文即时过滤（`IMG_1` / `文档`）、5 组排序（`size` desc、`modified` desc、`type` asc、`name` desc/asc）、有命中的名称搜索（`IMG_42` / `entry`）、`media/` 网格视图与 PNG 缩略图、Inspector 预览（PNG / Rust / Markdown / JSON）、内容搜索（`DirectoryListModel`）、Column 视图与 `archive:` ZIP 浏览，最后恢复初始偏好。
+4. **修复 Linux Wayland/headless 与配置隔离**（`scripts/opt/lib.mjs::runTrainingWorkload`）：
+   移除废弃的 WebKitGTK 环境变量与无条件 `LIBGL_ALWAYS_SOFTWARE=1`；同时检测 `DISPLAY` 与 `WAYLAND_DISPLAY`（新增 `DAE_PERF_HEADLESS=1` 显式 offscreen 模式）；每次训练隔离 `.perf/training-home/{config,cache,data}` 并清空 `cache`，确保冷缩略图解码真实执行且不污染用户配置。
+
+### 11.2 Profile 覆盖对比
+
+`DAE_PERF_HEADLESS=1 node scripts/opt/pgo.mjs train --qt --seconds 55` 干净退出（`profile counters flushed (status 0)`）：
+
+| 指标 | 旧 Linux profile（§9） | 新 IR PGO profile（v2） |
+|---|---:|---:|
+| `.profdata` 体积 | 24.3 MiB | **36.3 MiB** |
+| Total functions | 94,036 | **112,697** |
+| Total blocks | — | **956,663** |
+| Total count | 32,720,440 | **267,868,407（8.2×）** |
+| `profile-use` clang 哈希失配告警 | 存在（FE/IR 混用） | **0 条** |
+
+`llvm-profdata show --covered`（共 12,913 条已覆盖函数）命中全部关键热路径：
+`start_worker_sort`（5）、`sort_rows`（4）、`natural_cmp`（1）、`instant_filter`（2）、
+`pinyin`（3）、`search_walk`（3）、`SearchModel`（85）、`search_file_contents_sync`（19）、
+`decode_png_rgba`（3）、`preview_highlight`（8）、`pulldown_cmark`（57）、`archive_view`（29）、
+`zip_read`（11）、`tree_sitter`（54）、`cpp/`（48）、`dae_qt`（1,769）、`QmlCacheGeneratedCode`（7,785）。
+
+### 11.3 成对交替 A/B 实测结果
+
+**二进制度量**：`dae-baseline` `142,471,088 B`（135.9 MiB）→ `dae-pgo` **`137,170,296 B`（130.8 MiB，−3.7%）**。
+
+**1. 完整应用 120,000 行完成重排（`DAE_LOG=debug`，7 轮交替）**：
+
+| 指标 | 基线（plain release） | PGO（IR v2） | 变化 |
+|---|---:|---:|---:|
+| `re-sort sort` | 86.4（84.9–86.9）ms | **59.3（58.6–62.1）ms** | **−31.4%（−27.1 ms，不重叠）** |
+| `re-sort permute` | 4.2（3.7–4.5）ms | 4.2（3.7–4.7）ms | +0.0% |
+| `re-sort layout` | 0.0 ms | 0.0 ms | = |
+
+**2. 完整应用 `perf stat`（120k 启动 + 完成重排，5 轮交替）**：
+
+| 硬件计数器 | 基线 | PGO（IR v2） | 变化 |
+|---|---:|---:|---:|
+| `instructions` | 5798.46（5776.92–5826.90）M | **5105.65（5066.30–5116.16）M** | **−11.9%（不重叠）** |
+| `cycles` | 3644.26（3450.35–3783.32）M | **3320.87（3260.12–3429.23）M** | **−8.9%（不重叠）** |
+| `branches` | 1248.39（1242.98–1254.21）M | **1129.29（1122.66–1132.89）M** | **−9.5%（不重叠）** |
+| `branch-misses` | 23.22（22.29–23.33）M | 22.47（22.17–22.82）M | −3.3% |
+| `L1-icache-load-misses` | 1.71（1.66–1.73）M | 1.65（1.63–1.69）M | −4.0% |
+
+**3. 完整应用启动时间线（`DAE_STARTUP_PERF=1`，7 轮交替，中位 ms）**：
+
+| 目录 | 标记 | 基线 | PGO（IR v2） | 变化 |
+|---|---|---:|---:|---:|
+| 6k `huge-natural` | `shell-frame` | 26.72（25.34–27.18） | 26.52（25.58–28.02） | −0.7% |
+| 6k `huge-natural` | `qml-root-completed` | 136.47（135.31–139.10） | 133.93（132.94–136.57） | −1.9% |
+| 6k `huge-natural` | `qml-loaded` | 144.70（143.69–147.84） | 143.93（140.90–147.58） | −0.5% |
+| 6k `huge-natural` | `qml-first-model` | 159.95（157.92–163.91） | 157.38（155.65–161.44） | −1.6% |
+| 6k `huge-natural` | `first-frame` | 165.43（163.37–169.39） | 163.88（161.46–167.70） | −0.9% |
+| 6k `huge-natural` | `qml-first-list` | 196.24（194.26–200.47） | 195.75（192.11–199.17） | −0.2% |
+| 120k `mixed-natural` | `shell-frame` | 27.12（25.89–28.58） | 26.56（25.58–27.36） | −2.1% |
+| 120k `mixed-natural` | `qml-root-completed` | 136.68（135.42–141.22） | 136.20（132.72–140.03） | −0.4% |
+| 120k `mixed-natural` | `qml-loaded` | 142.61（141.45–147.13） | 142.32（138.83–145.57） | −0.2% |
+| 120k `mixed-natural` | `qml-first-model` | 163.53（160.44–165.46） | 162.18（157.86–164.73） | −0.8% |
+| 120k `mixed-natural` | `first-frame` | 163.84（160.75–166.10） | 162.50（158.46–165.06） | −0.8% |
+| 120k `mixed-natural` | `qml-first-list` | 202.72（198.55–206.38） | 201.08（196.04–204.85） | −0.8% |
+
+所有启动标记中位均有微幅下降（−0.2% 至 −2.1%），但组内区间仍有重叠，属于边缘收益/噪声区间。
+
+**4. 核心与桥接微基准（独立测试二进制 `test-dae-core-*` / `test-dae-qt-*`，5 轮交替，括号内注明复测）**：
+
+| 基准 | 基线 | PGO（IR v2） | 变化 / 判读 |
+|---|---:|---:|---|
+| `qt:role_format_120k`（120k × 5 roles） | 79.60（78.00–81.00）ms | **63.70（63.10–65.10）ms** | **−20.0%（不重叠）** |
+| `core:large_listing:linux_rows` | 47.89（46.93–48.59）ms | 47.83（47.10–53.13）ms | −0.1%（噪声） |
+| `core:large_listing:listing` | 141.48（138.00–143.80）ms | 145.25（135.04–150.73）ms | +2.7%（重叠） |
+| `core:large_listing:std_rows` | 133.09（131.72–133.58）ms | 134.88（130.15–139.58）ms | +1.3%（重叠） |
+| `core:large_listing:std_walk` | 28.66（28.18–29.31）ms | 28.73（27.88–29.34）ms | +0.2%（噪声） |
+| `core:name_search` | 2.16（2.05–2.24）ms | 2.13（2.09–2.25）ms | −1.4%（噪声） |
+| `core:content_search:cached` | 220.20（214.58–227.14）ms | 219.53（211.47–225.48）ms | −0.3%（噪声） |
+| `core:content_search:fresh` | 1185.61（1120.49–1196.98）ms | 1197.83（1184.12–1242.09）ms | +1.0%（重叠） |
+| `qt:png_thumb_decode:qt_median`（7 轮） | 15.92（15.45–16.45）ms | 15.74（15.57–16.28）ms | −1.1%（噪声） |
+| `qt:png_thumb_decode:native_median`（7 轮） | 12.66（12.42–13.22）ms | 12.68（12.50–12.90）ms | +0.2%（噪声） |
+| `qt:completion_sort:sort_35803_folded` | 6.20（6.20–6.30）ms | 6.50（6.40–6.60）ms | +4.8%（5 轮不重叠；9 轮复测 6.20 [6.10–6.40] → 6.60 [6.40–6.70]，+6.5% 边界接触） |
+| `qt:completion_sort:sort_120000_folded` | 27.50（27.10–27.60）ms | 27.70（27.50–27.90）ms | +0.7%（9 轮复测 27.60 → 28.10，+1.8%，重叠） |
+| `qt:name_filter:asset-` | 1.84（1.67–2.07）ms | 2.03（1.76–2.11）ms | +10.3%（9 轮复测 1.94 → 2.07，+6.7%，重叠） |
+| `qt:name_filter:bundle-` | 5.42（5.32–6.13）ms | 5.82（5.74–6.04）ms | +7.4%（9 轮复测 5.77 → 6.16，+6.8%，重叠） |
+| `qt:name_filter:bd` | 2.17（2.07–2.27）ms | 2.12（2.00–2.17）ms | −2.3%（9 轮复测 2.19 → 2.10，−4.1%，重叠） |
+
+> 注：独立测试二进制中的 `sort_35803_folded`（纯 `Vec<String>` 排序）与 `name_filter`（合成 `Bundle-` 前缀）出现了小幅偏移（+0.13–0.40 ms），原因是这些仅存在于单元测试里的单态化闭包不在正式应用 `.profdata` 中；而在真实 `dae-pgo` 应用二进制上，120k `re-sort sort`（−31.4%）、`perf stat`（指令数 −11.9%、周期 −8.9%、分支 −9.5%）与 `role_format_120k`（−20.0%）均取得明确的不重叠收益。
