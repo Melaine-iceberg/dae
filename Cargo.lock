@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "dae-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cc",
  "dae-qt",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "dae-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "dae-qt"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cc",
  "chrono",

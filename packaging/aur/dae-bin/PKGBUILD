@@ -3,7 +3,7 @@
 # Before publishing a release to AUR, update pkgver, run `updpkgsums`, and
 # regenerate metadata with `makepkg --printsrcinfo > .SRCINFO`.
 pkgname=dae-bin
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='Browse local, network and cloud files with an integrated terminal'
 arch=('x86_64' 'aarch64')

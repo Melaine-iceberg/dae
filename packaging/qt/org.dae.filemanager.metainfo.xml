@@ -57,6 +57,21 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-31">
+      <url type="details">https://github.com/Melaine-iceberg/dae/releases/tag/v0.7.0</url>
+      <description>
+        <p>
+          Major feature and Linux platform release featuring Material 2026 UI
+          refinements, WLX/WDX extensions, unified task scheduling, Wayland
+          activation and portal parity, UDisks2 encrypted volumes, Polkit
+          policy and UDS IPC, viewport lazy metadata, Linux ARM64 builds,
+          AppImage packaging, and AUR/Flatpak templates.
+        </p>
+        <p xml:lang="zh_CN">
+          重要功能与 Linux 平台完善版本，带来 Material 2026 界面打磨、WLX/WDX 扩展、统一任务调度、Wayland 激活与 Portal 补齐、UDisks2 加密卷解锁加锁、Polkit 策略与 UDS IPC、视口懒元数据、Linux ARM64 构建、AppImage 打包以及 AUR/Flatpak 模板。
+        </p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-03">
       <url type="details">https://github.com/Melaine-iceberg/dae/releases/tag/v0.6.0</url>
       <description>
