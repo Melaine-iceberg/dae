@@ -1,0 +1,95 @@
+# Maintainer: Melaine-iceberg <Melaine-iceberg@users.noreply.github.com>
+# Source-built AUR package template for dae linking against system Qt 6.
+# Before publishing a release to AUR, update pkgver, run `updpkgsums`, and
+# regenerate metadata with `makepkg --printsrcinfo > .SRCINFO`.
+pkgname=dae
+pkgver=0.6.0
+pkgrel=1
+pkgdesc='Browse local, network and cloud files with an integrated terminal'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Melaine-iceberg/dae'
+license=('GPL-3.0-or-later')
+depends=(
+  'dbus'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libsecret'
+  'libx11'
+  'libxkbcommon'
+  'openssl'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-multimedia'
+  'qt6-shadertools'
+  'qt6-wayland'
+  'wayland'
+)
+makedepends=(
+  'cargo'
+  'clang'
+  'pkgconf'
+  'zig'
+)
+optdepends=(
+  'gst-plugins-base: media preview playback'
+  'gst-plugins-good: media preview codecs'
+  'gst-plugins-bad: additional media preview codecs'
+  'gst-libav: FFmpeg-based media preview codecs'
+  'gvfs: MTP, PTP, SMB, and SFTP virtual mounts'
+  'kdeconnect: Share files via KDE Connect'
+  'polkit: elevated file operations via pkexec'
+  'udisks2: removable and encrypted volume management'
+)
+provides=('dae')
+conflicts=('dae-bin' 'dae-git')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# Replace SKIP with real SHA-256 checksum via `updpkgsums` before pushing to AUR.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  export CARGO_TARGET_DIR="${srcdir}/${pkgname}-${pkgver}/target"
+  export QMAKE=/usr/bin/qmake6
+  export DAE_QML_AOT=1
+  export RUST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+
+  bash scripts/build-ghostty-vt.sh
+  cargo build --release --locked --package dae-app
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  # Keep /usr/lib/dae/dae as the real binary to match org.dae.filemanager.policy
+  # exec.path. Because no qt.conf is placed under /usr/lib/dae, system Qt 6
+  # automatically loads plugins from /usr/lib/qt6.
+  install -D -m 0755 target/release/dae "${pkgdir}/usr/lib/dae/dae"
+  install -D -m 0755 packaging/qt/dae-launcher "${pkgdir}/usr/bin/dae"
+  install -D -m 0644 packaging/qt/dae-installed.desktop \
+    "${pkgdir}/usr/share/applications/dae.desktop"
+  install -D -m 0644 packaging/qt/org.dae.filemanager.metainfo.xml \
+    "${pkgdir}/usr/share/metainfo/org.dae.filemanager.metainfo.xml"
+  install -D -m 0644 packaging/qt/dae.portal \
+    "${pkgdir}/usr/share/xdg-desktop-portal/portals/dae.portal"
+  install -D -m 0644 packaging/qt/org.dae.filemanager.policy \
+    "${pkgdir}/usr/share/polkit-1/actions/org.dae.filemanager.policy"
+  install -D -m 0644 Assets/AppList.targetsize-48.png \
+    "${pkgdir}/usr/share/icons/hicolor/48x48/apps/dae.png"
+  install -D -m 0644 packaging/icons/128x128.png \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/dae.png"
+  install -D -m 0644 packaging/icons/128x128@2x.png \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/dae.png"
+  install -D -m 0644 LICENSE \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

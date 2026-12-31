@@ -16,8 +16,10 @@ answers for wasm and Android. Filling that answer in is a one-function patch,
 so the rest of aqtinstall — module resolution, checksums, 7z extraction,
 `--outputdir` layout — runs unmodified.
 
-Linux is unaffected: `linux_x64/desktop/qt6_6121/qt6_6121/Updates.xml` still
-exists, which is why `install-qt-action` keeps working there.
+Linux (both `x86_64` with `host: linux` / `arch: linux_gcc_64` and `aarch64`
+with `host: linux_arm64` / `arch: linux_gcc_arm64`) is unaffected by the
+Windows-only `win64_msvc*` per-architecture folder split, so
+`install-qt-action` handles both Linux legs directly without this patch.
 
 Delete this script and the workflow step that calls it once aqtinstall
 supports the layout — the upstream work item is

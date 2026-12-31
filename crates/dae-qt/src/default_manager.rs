@@ -130,6 +130,9 @@ pub(crate) fn launch_path() -> Result<PathBuf, FileSystemError> {
 
 /// Resolves the running executable, used to build handler launch commands.
 fn current_exe() -> Result<PathBuf, FileSystemError> {
+    if let Some(appimage) = dae_core::package::appimage_path() {
+        return Ok(appimage);
+    }
     std::env::current_exe()
         .map_err(|error| FileSystemError::Internal(format!("default_manager.set_failed: {error}")))
 }
@@ -479,6 +482,14 @@ mod linux {
     }
 
     fn status_now() -> DefaultManagerStatus {
+        if dae_core::package::is_flatpak() {
+            return DefaultManagerStatus {
+                supported: false,
+                is_default: false,
+                is_registered: false,
+                detail: Some("default_manager.unsupported".to_owned()),
+            };
+        }
         let current = query_default();
         let installed = crate::linux_desktop::installed_entry();
         let installed_usable = installed
@@ -520,6 +531,9 @@ mod linux {
     /// the always-quoted `Exec=` shape. Only an entry that already exists is
     /// touched; this never registers dae.
     pub fn refresh() {
+        if dae_core::package::is_flatpak() {
+            return;
+        }
         let path = desktop_path();
         if installed_entry_usable().is_some() {
             // The packaged entry already declares `inode/directory`. If an old
@@ -620,6 +634,11 @@ mod linux {
     }
 
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
+        if dae_core::package::is_flatpak() {
+            return Err(FileSystemError::Unsupported(
+                "default_manager.unsupported".to_owned(),
+            ));
+        }
         let dir = applications_dir();
         let target_id = if installed_entry_usable().is_some() {
             // System package already ships `/usr/share/applications/dae.desktop`
@@ -681,6 +700,11 @@ mod linux {
     }
 
     pub fn unset() -> Result<DefaultManagerStatus, FileSystemError> {
+        if dae_core::package::is_flatpak() {
+            return Err(FileSystemError::Unsupported(
+                "default_manager.unsupported".to_owned(),
+            ));
+        }
         let _ = fs::remove_file(desktop_path());
         strip_mimeapps_entry();
         crate::file_manager1::remove_activation();

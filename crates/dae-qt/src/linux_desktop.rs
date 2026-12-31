@@ -100,7 +100,24 @@ struct DesktopAction {
     argument: String,
 }
 
+/// Resolves the executable path to record in desktop entries and portal
+/// activation files: prefers the outer AppImage path when launched from an
+/// AppImage so entries do not point at an ephemeral `/tmp/.mount_*` directory.
+pub(crate) fn effective_exe() -> Option<PathBuf> {
+    effective_exe_with(
+        dae_core::package::appimage_path(),
+        std::env::current_exe().ok(),
+    )
+}
+
+fn effective_exe_with(appimage: Option<PathBuf>, current: Option<PathBuf>) -> Option<PathBuf> {
+    appimage.or(current)
+}
+
 pub(crate) fn ensure_registered() {
+    if dae_core::package::is_flatpak() {
+        return;
+    }
     ensure_icons_installed();
     REGISTERED.store(true, Ordering::Release);
 
@@ -111,7 +128,7 @@ pub(crate) fn ensure_registered() {
         return;
     }
 
-    let Some(exe) = std::env::current_exe().ok() else {
+    let Some(exe) = effective_exe() else {
         log::warn!(target: "dae::linux", "could not resolve the executable for scheme registration");
         return;
     };
@@ -136,6 +153,9 @@ pub(crate) fn ensure_icons_installed() {
 /// completed after the first frame, updates the user hicolor icons and
 /// unpackaged `dae.desktop` `Icon=` field on a coalesced background worker.
 pub(crate) fn sync_app_icon(dark: bool) {
+    if dae_core::package::is_flatpak() {
+        return;
+    }
     ICON_DARK.store(dark, Ordering::Relaxed);
     if !REGISTERED.load(Ordering::Acquire) {
         return;
@@ -152,7 +172,7 @@ pub(crate) fn sync_app_icon(dark: bool) {
                         install_icons_in(&data_home, dark);
                     }
                     if installed_entry().is_none()
-                        && let Ok(exe) = std::env::current_exe()
+                        && let Some(exe) = effective_exe()
                     {
                         let _ = write_entry(&exe, false);
                     }
@@ -226,6 +246,9 @@ fn install_icons_in(data_home: &Path, dark: bool) {
 /// Coalesced onto a single background worker with the same quiet window as the
 /// Windows jump list so rapid folder navigation writes the file once.
 pub(crate) fn refresh_actions() {
+    if dae_core::package::is_flatpak() {
+        return;
+    }
     let sender = REFRESH_REQUESTS.get_or_init(|| {
         let (sender, receiver) = sync_channel(1);
         if let Err(error) = std::thread::Builder::new()
@@ -368,9 +391,9 @@ fn refresh_worker(receiver: Receiver<()>) {
             continue;
         }
         if exe.is_none() {
-            match std::env::current_exe() {
-                Ok(path) => exe = Some(path),
-                Err(_) => continue,
+            match effective_exe() {
+                Some(path) => exe = Some(path),
+                None => continue,
             }
         }
         let Some(exe) = exe.as_deref() else {
@@ -1168,6 +1191,18 @@ x-scheme-handler/dae=dae.desktop;
 
     /// A file written on a Windows dual-boot has CRLF line ends and spaces
     /// around the `=`; both have to parse exactly like the desktop's own files.
+    #[test]
+    fn effective_exe_prefers_appimage_path_over_mount() {
+        let appimage = PathBuf::from("/home/user/Applications/dae-0.6.0-x86_64.AppImage");
+        let mounted = PathBuf::from("/tmp/.mount_dae1234/usr/lib/dae/dae");
+        assert_eq!(
+            effective_exe_with(Some(appimage.clone()), Some(mounted.clone())),
+            Some(appimage)
+        );
+        assert_eq!(effective_exe_with(None, Some(mounted.clone())), Some(mounted));
+        assert_eq!(effective_exe_with(None, None), None);
+    }
+
     #[test]
     fn tolerates_whitespace_and_crlf() {
         let document = "[Default Applications]\r\n  x-scheme-handler/dae = dae.desktop ;\r\n";

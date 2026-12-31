@@ -29,6 +29,7 @@ on:
         type: choice
         options:
           - linux-x86_64
+          - linux-aarch64
           - windows-x86_64
         default: linux-x86_64
       perf:
@@ -288,8 +289,9 @@ jobs:
           # `perf_flags` is only meaningful where the toolchain consumes it:
           # `--bolt` is ELF-only, so it stays on the Linux leg.
           all='[
-            {"platform":"windows-latest","platform_key":"windows-x86_64","qt_arch":"win64_msvc2022_64","target":"","perf_flags":"","binary":"target/release/dae.exe"},
-            {"platform":"ubuntu-26.04","platform_key":"linux-x86_64","qt_arch":"linux_gcc_64","target":"","perf_flags":"--bolt","binary":"target/release/dae"}
+            {"os":"windows","platform":"windows-latest","platform_key":"windows-x86_64","qt_host":"","qt_arch":"win64_msvc2022_64","target":"","rust_triple":"x86_64-pc-windows-msvc","zig_arch":"","zig_sha256":"","deb_arch":"","rpm_arch":"","appimage_arch":"","perf_flags":"","binary":"target/release/dae.exe"},
+            {"os":"linux","platform":"ubuntu-26.04","platform_key":"linux-x86_64","qt_host":"linux","qt_arch":"linux_gcc_64","target":"","rust_triple":"x86_64-unknown-linux-gnu","zig_arch":"x86_64","zig_sha256":"3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a","deb_arch":"amd64","rpm_arch":"x86_64","appimage_arch":"x86_64","perf_flags":"--bolt","binary":"target/release/dae"},
+            {"os":"linux","platform":"ubuntu-26.04-arm","platform_key":"linux-aarch64","qt_host":"linux_arm64","qt_arch":"linux_gcc_arm64","target":"","rust_triple":"aarch64-unknown-linux-gnu","zig_arch":"aarch64","zig_sha256":"a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795","deb_arch":"arm64","rpm_arch":"aarch64","appimage_arch":"aarch64","perf_flags":"--bolt","binary":"target/release/dae"}
           ]'
           if [ "$EVENT" = "workflow_dispatch" ]; then
             legs=$(printf '%s' "$all" | jq -c --arg k "$ONLY" '[.[] | select(.platform_key == $k)]')
@@ -328,21 +330,22 @@ jobs:
       # development headers used by cxx-qt. `patchelf` is for the portable
       # layout below, and zip/unzip are only for packaging checks.
       - name: Install Linux Qt build dependencies
-        if: matrix.platform == 'ubuntu-26.04'
+        if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential curl wget file pkg-config \
             libgl1-mesa-dev libglu1-mesa-dev libegl1-mesa-dev \
             libx11-xcb-dev libxrender-dev libxext-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-sync1 \
             libxcb-util1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 \
             libgtk-3-dev libgdk-pixbuf-2.0-dev librsvg2-dev \
             libdbus-1-dev libfontconfig1-dev libfreetype6-dev libssl-dev \
             libsecret-1-dev patchelf zip unzip xvfb \
-            rpm cpio \
+            rpm cpio squashfs-tools \
+            appstream desktop-file-utils libxml2-utils \
             libva2 libva-drm2 libva-x11-2
           # Qt's ffmpeg multimedia backend links libva-drm.so.2 (and its X11
           # sibling). linuxdeploy resolves every dependency of the plugins it
@@ -359,7 +362,7 @@ jobs:
       # out). `perf-check.yml` runs the same installer without the fallback,
       # where it is allowed to be red.
       - name: Install LLVM 23 (Linux)
-        if: matrix.platform == 'ubuntu-26.04' && (github.event_name != 'workflow_dispatch' || inputs.perf)
+        if: matrix.os == 'linux' && (github.event_name != 'workflow_dispatch' || inputs.perf)
         shell: bash
         run: |
           if ! bash scripts/install-llvm.sh 23; then
@@ -378,9 +381,10 @@ jobs:
       # action fails with "Failed to locate XML data". See
       # `scripts/aqt-per-arch.py` for the patch and the upstream issue.
       - uses: jurplel/install-qt-action@v4
-        if: matrix.platform != 'windows-latest'
+        if: matrix.os == 'linux'
         with:
           version: "6.12.1"
+          host: ${{ matrix.qt_host }}
           arch: ${{ matrix.qt_arch }}
           cache: true
           cache-key-prefix: qt-6.12.1-${{ matrix.platform_key }}
@@ -392,14 +396,14 @@ jobs:
       # from failing when download.qt.io redirects to a mirror that times out
       # (aqtinstall has no retry of its own).
       - name: Restore Qt (Windows)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.os == 'windows'
         uses: actions/cache@v5
         with:
           path: C:\Qt\6.12.1\msvc2022_64
           key: qt-6.12.1-msvc2022_64
 
       - name: Install Qt (Windows)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.os == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -450,36 +454,40 @@ jobs:
       # already built.
       - name: Cache libghostty-vt (Linux)
         id: vt-cache
-        if: matrix.platform == 'ubuntu-26.04'
+        if: matrix.os == 'linux'
         uses: actions/cache@v5
         with:
-          path: crates/dae-core/ghostty-vt/lib/x86_64-unknown-linux-gnu
-          key: ghostty-vt-0.17.1-x86_64-unknown-linux-gnu-${{ hashFiles('crates/dae-core/ghostty-vt/VERSION', 'scripts/build-ghostty-vt.sh') }}
+          path: crates/dae-core/ghostty-vt/lib/${{ matrix.rust_triple }}
+          key: ghostty-vt-0.17.1-${{ matrix.rust_triple }}-${{ hashFiles('crates/dae-core/ghostty-vt/VERSION', 'scripts/build-ghostty-vt.sh') }}
 
       # Zig's major.minor must match the pinned ghostty's minimum_zig_version
       # (0.17.0); 0.17.1 is the latest patch of that series.
       - name: Install Zig (Linux)
-        if: matrix.platform == 'ubuntu-26.04' && steps.vt-cache.outputs.cache-hit != 'true'
+        if: matrix.os == 'linux' && steps.vt-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           ZIG_VERSION: "0.17.1"
+          ZIG_ARCH: ${{ matrix.zig_arch }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
         run: |
           set -euo pipefail
-          archive="zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          archive="zig-$ZIG_ARCH-linux-$ZIG_VERSION.tar.xz"
           curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$archive" \
             "https://ziglang.org/download/$ZIG_VERSION/$archive"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $RUNNER_TEMP/$archive" | sha256sum -c -
+          echo "$ZIG_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Build libghostty-vt (Linux)
-        if: matrix.platform == 'ubuntu-26.04' && steps.vt-cache.outputs.cache-hit != 'true'
+        if: matrix.os == 'linux' && steps.vt-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_triple }}
         run: bash scripts/build-ghostty-vt.sh
 
       - name: Install winapp CLI
-        if: matrix.platform == 'windows-latest'
+        if: matrix.os == 'windows'
         uses: microsoft/setup-WinAppCli@v0.2
 
       # The Windows C++ bridge joins the Rust profile only when clang's LLVM
@@ -490,7 +498,7 @@ jobs:
       # or the version check fails, warn and let PGO continue with MSVC, so a
       # missing optimiser input never blocks a release.
       - name: Install LLVM 23 (Windows, clang-cl)
-        if: matrix.platform == 'windows-latest' && (github.event_name != 'workflow_dispatch' || inputs.perf)
+        if: matrix.os == 'windows' && (github.event_name != 'workflow_dispatch' || inputs.perf)
         shell: pwsh
         env:
           LLVM_VERSION: "23.1.7"
@@ -569,7 +577,7 @@ jobs:
       - name: LLVM BOLT (Linux)
         # BOLT consumes the relocations that `--bolt` above only emits when the
         # flags step ran, so it follows the same switch.
-        if: matrix.platform == 'ubuntu-26.04' && (github.event_name != 'workflow_dispatch' || inputs.perf)
+        if: matrix.os == 'linux' && (github.event_name != 'workflow_dispatch' || inputs.perf)
         shell: bash
         env:
           DAE_PERF_TRAIN_SECONDS: "60"
@@ -577,7 +585,7 @@ jobs:
 
       # ---- Windows: windeployqt -> optional Authenticode -> root-level zip ----
       - name: Deploy Qt runtime and package (Windows)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.os == 'windows'
         # PowerShell 7 is load-bearing: Windows PowerShell 5.1 writes backslash
         # separators into the archive, which violates the zip layout §4.10 and
         # the forward-slash checks below.
@@ -657,12 +665,20 @@ jobs:
             $archive.Dispose()
           }
 
-      # ---- Linux: linuxdeploy + Qt plugin -> portable root layout -> zip ----
+      # ---- Linux: linuxdeploy + Qt plugin -> portable zip, deb, rpm, AppImage ----
       - name: Deploy Qt runtime and package (Linux)
-        if: matrix.platform == 'ubuntu-26.04'
+        if: matrix.os == 'linux'
         shell: bash
+        env:
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
         run: |
           set -euo pipefail
+          desktop-file-validate packaging/qt/dae-installed.desktop packaging/qt/dae.desktop
+          xmllint --noout packaging/qt/org.dae.filemanager.policy packaging/qt/org.dae.filemanager.metainfo.xml
+          appstreamcli validate --no-net packaging/qt/org.dae.filemanager.metainfo.xml
+
           version=$(node -p "require('./package.json').version")
           staging="$PWD/dist/qt"
           appdir="$PWD/dist/qt-appdir"
@@ -674,10 +690,10 @@ jobs:
 
           tools="$PWD/dist/qt-tools"
           mkdir -p "$tools"
-          wget -q --tries=3 --timeout=30 -O "$tools/linuxdeploy-x86_64.AppImage" \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget -q --tries=3 --timeout=30 -O "$tools/linuxdeploy-plugin-qt-x86_64.AppImage" \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          wget -q --tries=3 --timeout=30 -O "$tools/linuxdeploy-$APPIMAGE_ARCH.AppImage" \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$APPIMAGE_ARCH.AppImage"
+          wget -q --tries=3 --timeout=30 -O "$tools/linuxdeploy-plugin-qt-$APPIMAGE_ARCH.AppImage" \
+            "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-$APPIMAGE_ARCH.AppImage"
           chmod +x "$tools/"*.AppImage
 
           export APPIMAGE_EXTRACT_AND_RUN=1
@@ -712,7 +728,7 @@ jobs:
           # `EXTRA_QT_MODULES` is the documented way to force it.
           export EXTRA_QT_MODULES='multimedia'
 
-          "$tools/linuxdeploy-x86_64.AppImage" \
+          "$tools/linuxdeploy-$APPIMAGE_ARCH.AppImage" \
             --appdir "$appdir" \
             --executable "$appdir/usr/bin/dae" \
             --desktop-file "$appdir/dae.desktop" \
@@ -860,10 +876,11 @@ jobs:
           # /usr/lib/dae it keeps its `$ORIGIN/lib` rpaths and the qt.conf that
           # sits beside the executable.
           out="$PWD/dist/qt-release"
-          pkg="$PWD/dist/qt-deb/dae_${version}_amd64"
+          pkg="$PWD/dist/qt-deb/dae_${version}_${DEB_ARCH}"
           rm -rf "$PWD/dist/qt-deb"
           mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/lib/dae" \
                    "$pkg/usr/share/applications" \
+                   "$pkg/usr/share/metainfo" \
                    "$pkg/usr/share/icons/hicolor/48x48/apps" \
                    "$pkg/usr/share/icons/hicolor/128x128/apps" \
                    "$pkg/usr/share/icons/hicolor/256x256/apps"
@@ -880,6 +897,8 @@ jobs:
           install -D -m 0755 packaging/qt/dae-launcher "$pkg/usr/bin/dae"
           install -m 0644 packaging/qt/dae-installed.desktop \
             "$pkg/usr/share/applications/dae.desktop"
+          install -D -m 0644 packaging/qt/org.dae.filemanager.metainfo.xml \
+            "$pkg/usr/share/metainfo/org.dae.filemanager.metainfo.xml"
           install -D -m 0644 packaging/qt/dae.portal \
             "$pkg/usr/share/xdg-desktop-portal/portals/dae.portal"
           install -D -m 0644 packaging/qt/org.dae.filemanager.policy \
@@ -927,7 +946,7 @@ jobs:
           cat > "$pkg/DEBIAN/control" <<EOF
           Package: dae
           Version: $version
-          Architecture: amd64
+          Architecture: $DEB_ARCH
           Installed-Size: $installed_kb
           Depends: $depends
           Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
@@ -950,7 +969,7 @@ jobs:
           # writable; a runner with an unusual umask would otherwise fail here
           # after the whole payload has been copied.
           chmod 0755 "$pkg" "$pkg/DEBIAN"
-          deb="$out/dae_${version}_amd64.deb"
+          deb="$out/dae_${version}_${DEB_ARCH}.deb"
           dpkg-deb --root-owner-group --build "$pkg" "$deb"
           dpkg-deb --info "$deb"
           # A .deb whose executable is not on PATH, or whose Qt platform plugin
@@ -960,6 +979,8 @@ jobs:
                           './usr/lib/dae/platforms/libqxcb.so' \
                           './usr/lib/dae/qml/QtQuick' \
                           './usr/share/applications/dae.desktop' \
+                          './usr/share/metainfo/org.dae.filemanager.metainfo.xml' \
+                          './usr/share/xdg-desktop-portal/portals/dae.portal' \
                           './usr/share/polkit-1/actions/org.dae.filemanager.policy' \
                           './usr/share/icons/hicolor/128x128/apps/dae.png'; do
             # `printf | grep -q` is the obvious spelling and it is wrong here:
@@ -1005,7 +1026,7 @@ jobs:
           Summary:        Aesthetic file manager
           License:        GPL-3.0-or-later
           URL:            https://github.com/Melaine-iceberg/dae
-          BuildArch:      x86_64
+          BuildArch:      $RPM_ARCH
           # Every file is prebuilt (cargo produced them, PGO and BOLT already
           # ran). The distribution's post-install hooks would strip the binary
           # and rebuild a debuginfo set from code that no longer has a
@@ -1054,6 +1075,8 @@ jobs:
           grep -q '^exec /usr/lib/dae/dae' %{buildroot}/usr/bin/dae
           install -D -m 0644 $PWD/packaging/qt/dae-installed.desktop \
             %{buildroot}/usr/share/applications/dae.desktop
+          install -D -m 0644 $PWD/packaging/qt/org.dae.filemanager.metainfo.xml \
+            %{buildroot}/usr/share/metainfo/org.dae.filemanager.metainfo.xml
           install -D -m 0644 $PWD/packaging/qt/dae.portal \
             %{buildroot}/usr/share/xdg-desktop-portal/portals/dae.portal
           install -D -m 0644 $PWD/packaging/qt/org.dae.filemanager.policy \
@@ -1069,6 +1092,8 @@ jobs:
           /usr/bin/dae
           /usr/lib/dae
           /usr/share/applications/dae.desktop
+          /usr/share/metainfo/org.dae.filemanager.metainfo.xml
+          /usr/share/xdg-desktop-portal/portals/dae.portal
           /usr/share/polkit-1/actions/org.dae.filemanager.policy
           /usr/share/icons/hicolor/48x48/apps/dae.png
           /usr/share/icons/hicolor/128x128/apps/dae.png
@@ -1080,7 +1105,7 @@ jobs:
           EOF
 
           rpmbuild --define "_topdir $rpm_top" -bb "$spec"
-          rpmfile=$(ls "$rpm_top"/RPMS/x86_64/dae-"$version"-1.x86_64.rpm)
+          rpmfile=$(ls "$rpm_top"/RPMS/"$RPM_ARCH"/dae-"$version"-1."$RPM_ARCH".rpm)
           cp "$rpmfile" "$out/"
           rpm -qip "$rpmfile"
           # The same three things the .deb checks: the executable is on PATH,
@@ -1091,6 +1116,8 @@ jobs:
                           '/usr/lib/dae/platforms/libqxcb.so' \
                           '/usr/lib/dae/qml/QtQuick' \
                           '/usr/share/applications/dae.desktop' \
+                          '/usr/share/metainfo/org.dae.filemanager.metainfo.xml' \
+                          '/usr/share/xdg-desktop-portal/portals/dae.portal' \
                           '/usr/share/polkit-1/actions/org.dae.filemanager.policy' \
                           '/usr/share/icons/hicolor/128x128/apps/dae.png'; do
             # Same pipe/SIGPIPE trap as the .deb loop above.
@@ -1132,6 +1159,86 @@ jobs:
           fi
           echo "bundled Qt sonames: $(rpm -qp --provides "$rpmfile" | awk '/^libQt6/{print $1}' | tr '\n' ' ')"
           echo "rpm: $(stat -c '%s' "$rpmfile") bytes"
+
+          # ---- AppImage ----------------------------------------------------
+          # Single-file portable bundle for immutable/rolling distros. AppRun
+          # execs usr/lib/dae/dae directly so Qt resolves qt.conf and rpaths
+          # without leaking LD_LIBRARY_PATH or QT_PLUGIN_PATH into child shells.
+          # GStreamer codec plugins remain host dependencies, same as the zip.
+          appimage_dir="$PWD/dist/qt-appimage"
+          rm -rf "$appimage_dir"
+          mkdir -p "$appimage_dir/usr/lib/dae" \
+                   "$appimage_dir/usr/share/applications" \
+                   "$appimage_dir/usr/share/metainfo" \
+                   "$appimage_dir/usr/share/icons/hicolor/48x48/apps" \
+                   "$appimage_dir/usr/share/icons/hicolor/128x128/apps" \
+                   "$appimage_dir/usr/share/icons/hicolor/256x256/apps"
+          install -D -m 0755 packaging/qt/AppRun "$appimage_dir/AppRun"
+          cp -a "$staging/." "$appimage_dir/usr/lib/dae/"
+          rm -f "$appimage_dir/usr/lib/dae/dae.desktop" "$appimage_dir/usr/lib/dae/dae.png"
+          install -m 0644 packaging/qt/dae.desktop "$appimage_dir/dae.desktop"
+          install -m 0644 packaging/qt/dae.desktop \
+            "$appimage_dir/usr/share/applications/dae.desktop"
+          install -m 0644 packaging/icons/128x128@2x.png "$appimage_dir/dae.png"
+          ln -sf dae.png "$appimage_dir/.DirIcon"
+          install -m 0644 Assets/AppList.targetsize-48.png \
+            "$appimage_dir/usr/share/icons/hicolor/48x48/apps/dae.png"
+          install -m 0644 packaging/icons/128x128.png \
+            "$appimage_dir/usr/share/icons/hicolor/128x128/apps/dae.png"
+          install -m 0644 packaging/icons/128x128@2x.png \
+            "$appimage_dir/usr/share/icons/hicolor/256x256/apps/dae.png"
+          install -m 0644 packaging/qt/org.dae.filemanager.metainfo.xml \
+            "$appimage_dir/usr/share/metainfo/org.dae.filemanager.metainfo.xml"
+
+          wget -q --tries=3 --timeout=30 -O "$tools/appimagetool-$APPIMAGE_ARCH.AppImage" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$APPIMAGE_ARCH.AppImage"
+          chmod +x "$tools/appimagetool-$APPIMAGE_ARCH.AppImage"
+
+          appimage="$out/dae-$version-$APPIMAGE_ARCH.AppImage"
+          rm -f "$appimage"
+          ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 \
+            "$tools/appimagetool-$APPIMAGE_ARCH.AppImage" \
+            --no-appstream \
+            "$appimage_dir" \
+            "$appimage"
+          chmod +x "$appimage"
+
+          verify_dir="$PWD/dist/qt-appimage-verify"
+          rm -rf "$verify_dir"
+          mkdir -p "$verify_dir"
+          (cd "$verify_dir" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
+          sq="$verify_dir/squashfs-root"
+          test -x "$sq/AppRun"
+          for required in \
+            'usr/lib/dae/dae' \
+            'usr/lib/dae/qt.conf' \
+            'usr/lib/dae/platforms/libqxcb.so' \
+            'usr/lib/dae/qml/QtQuick' \
+            'usr/lib/dae/qml/QtMultimedia' \
+            'usr/lib/dae/multimedia' \
+            'usr/share/metainfo/org.dae.filemanager.metainfo.xml' \
+            'dae.desktop'; do
+            if [ ! -e "$sq/$required" ]; then
+              echo "::error::$appimage is missing $required"
+              exit 1
+            fi
+          done
+          if ! compgen -G "$sq/usr/lib/dae/platforms/libqwayland*.so" >/dev/null; then
+            echo "::error::$appimage has no Wayland platform plugin"
+            exit 1
+          fi
+          if ! compgen -G "$sq/usr/lib/dae/wayland-graphics-integration-client/*.so" >/dev/null; then
+            echo "::error::$appimage has no Wayland client buffer integration"
+            exit 1
+          fi
+          if env -u LD_LIBRARY_PATH ldd "$sq/usr/lib/dae/dae" > "$RUNNER_TEMP/dae-appimage-ldd.txt" &&
+            grep -q 'not found' "$RUNNER_TEMP/dae-appimage-ldd.txt"; then
+            cat "$RUNNER_TEMP/dae-appimage-ldd.txt"
+            echo "::error::$appimage is missing a shared library"
+            exit 1
+          fi
+          rm -rf "$verify_dir"
+          echo "appimage: $(stat -c '%s' "$appimage") bytes"
 
       # Reuses the release minisign key. The public half is the
       # `UPDATE_PUBLIC_KEY` constant in dae-core/src/update/mod.rs, so a
@@ -1238,6 +1345,11 @@ jobs:
             gh release upload "${GITHUB_REF_NAME}" dist-qt/*.rpm --clobber
           else
             echo "::warning title=No .rpm::the Linux leg produced no RPM package"
+          fi
+          if compgen -G 'dist-qt/*.AppImage' >/dev/null; then
+            gh release upload "${GITHUB_REF_NAME}" dist-qt/*.AppImage --clobber
+          else
+            echo "::warning title=No .AppImage::the Linux leg produced no AppImage"
           fi
           gh release upload "${GITHUB_REF_NAME}" dist-qt/latest-qt.json --clobber
           gh release view "${GITHUB_REF_NAME}" --json isDraft,tagName,assets \

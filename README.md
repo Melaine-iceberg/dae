@@ -41,8 +41,9 @@ Every release ships artifacts built from the Qt shell (`apps/dae` + `qml/`):
 | --- | --- | --- |
 | Windows | `dae_<version>_x64.msix` | Packaged identity (`dae://` owned by manifest); updates via new MSIX package. Cannot register as default folder handler due to MSIX registry virtualization. |
 | Windows | `dae-<version>-windows-x86_64.zip` | Portable build with self-updates from `latest-qt.json`. Use this if you want dae as the default folder handler. |
-| Linux | `dae_<version>_amd64.deb`, `dae-<version>-1.x86_64.rpm` | Install with `apt`, `dnf`, or `zypper`. Recommends GStreamer plugins for media previews. |
-| Linux | `dae-<version>-linux-x86_64.zip` | Portable build; install system GStreamer plugins separately if media playback is needed. |
+| Linux (`x86_64` / `aarch64`) | `dae_<version>_{amd64,arm64}.deb`, `dae-<version>-1.{x86_64,aarch64}.rpm` | Install with `apt`, `dnf`, or `zypper`. Includes AppStream metadata; recommends GStreamer plugins for media previews. |
+| Linux (`x86_64` / `aarch64`) | `dae-<version>-{x86_64,aarch64}.AppImage`, `dae-<version>-linux-{x86_64,aarch64}.zip` | Portable builds (AppImage is single-file; zip supports self-updates). Install system GStreamer plugins separately if media playback is needed. |
+| Linux (AUR / Flatpak) | [`packaging/aur/`](packaging/aur/README.md), [`packaging/flatpak/`](packaging/flatpak/README.md) | AUR `PKGBUILD` templates (`dae-bin` / `dae`) and Flatpak manifest evaluation with sandbox trade-offs. |
 
 **No macOS release artifact or CI check is currently active** (release bundles
 were removed on 2026-11-01, and the macOS leg in `qt-check.yml` was removed on

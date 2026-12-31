@@ -1,0 +1,72 @@
+app-id: org.dae.filemanager
+runtime: org.kde.Platform
+runtime-version: '6.12'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: dae
+
+finish-args:
+  # X11/Wayland display & GPU rendering (shared memory IPC for X11/Wayland buffers)
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+
+  # Network browsing (SFTP, SMB, FTP/FTPS, WebDAV, S3, update checks)
+  - --share=network
+
+  # Host file access. Note: Flatpak still excludes /usr, /etc, /boot, /sys,
+  # and mounts the host filesystem under /run/host inside the sandbox.
+  - --filesystem=host
+
+  # Access to host GVfs mounts (MTP/PTP/SMB/SFTP sessions under $XDG_RUNTIME_DIR/gvfs)
+  - --filesystem=xdg-run/gvfs:ro
+  - --filesystem=xdg-run/gvfsd
+
+  # Removable/encrypted volume enumeration & mount/unlock via UDisks2
+  - --talk-name=org.freedesktop.UDisks2
+
+  # GVfs volume unmount via `gio mount -u`
+  - --talk-name=org.gtk.vfs.*
+
+  # Cross-app drag-and-drop transfer portal for sandboxed targets
+  - --talk-name=org.freedesktop.portal.FileTransfer
+
+  # Intentionally disabled by default — see packaging/flatpak/README.md:
+  # Owning org.freedesktop.FileManager1 conflicts with the host file manager
+  # and triggers extra Flathub review scrutiny.
+  # - --own-name=org.freedesktop.FileManager1
+  #
+  # Talking to org.freedesktop.Flatpak enables `flatpak-spawn --host` (needed
+  # if the embedded terminal should launch a host shell or host tools), which
+  # effectively escapes the sandbox. Do not enable without explicit trade-off.
+  # - --talk-name=org.freedesktop.Flatpak
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/dae/cargo
+    DAE_QML_AOT: '1'
+    QMAKE: /usr/bin/qmake6
+
+modules:
+  - name: dae
+    buildsystem: simple
+    build-commands:
+      # Template note: offline Flathub builds require vendored cargo-sources.json
+      # and libghostty-vt tarball + deps sources (see packaging/flatpak/README.md).
+      - bash scripts/build-ghostty-vt.sh
+      - cargo build --release --offline --locked --package dae-app
+      - install -D -m 0755 target/release/dae /app/bin/dae
+      - install -D -m 0644 packaging/qt/dae-installed.desktop /app/share/applications/org.dae.filemanager.desktop
+      - sed -i 's/^Exec=.*/Exec=dae %U/; s/^TryExec=.*/TryExec=dae/; s/^Icon=.*/Icon=org.dae.filemanager/' /app/share/applications/org.dae.filemanager.desktop
+      - install -D -m 0644 packaging/qt/org.dae.filemanager.metainfo.xml /app/share/metainfo/org.dae.filemanager.metainfo.xml
+      - sed -i 's|<launchable type="desktop-id">dae.desktop</launchable>|<launchable type="desktop-id">org.dae.filemanager.desktop</launchable>|' /app/share/metainfo/org.dae.filemanager.metainfo.xml
+      - install -D -m 0644 Assets/AppList.targetsize-48.png /app/share/icons/hicolor/48x48/apps/org.dae.filemanager.png
+      - install -D -m 0644 packaging/icons/128x128.png /app/share/icons/hicolor/128x128/apps/org.dae.filemanager.png
+      - install -D -m 0644 packaging/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/org.dae.filemanager.png
+      - install -D -m 0644 LICENSE /app/share/licenses/org.dae.filemanager/LICENSE
+    sources:
+      - type: dir
+        path: ../..

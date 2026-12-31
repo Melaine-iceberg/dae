@@ -1,6 +1,6 @@
 # Linux 平台优化机会清单：Wayland 集成、存储生态、内存收敛与分发
 
-> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4，§7）、P1（项 5–8，§8）与 P2（项 9–11，§9）已实施并通过构建、单测、`desktop-file-validate`、`xmllint`、`DAE_QML_LINT=1`、P1-8 release A/B 与 P2-11 120k `strace` A/B 校验（真机 Wayland 合成器/物理 USB/LUKS2/跨应用拖拽/NFS·SSHFS·MTP 挂载/Polkit 弹窗/`chattr +i`/SELinux/Snapper Btrfs 宿主机/分享工具与共享回收站待复核）；P3 仍为规划稿**
+> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4，§7）、P1（项 5–8，§8）、P2（项 9–11，§9）与 P3（项 12，§10）已实施并通过构建、单测、`desktop-file-validate`、`xmllint`、`appstreamcli validate`、`makepkg --printsrcinfo`、`DAE_QML_LINT=1`、P1-8 release A/B 与 P2-11 120k `strace` A/B 校验（真机 Wayland 合成器/物理 USB/LUKS2/跨应用拖拽/NFS·SSHFS·MTP 挂载/Polkit 弹窗/`chattr +i`/SELinux/Snapper Btrfs 宿主机/分享工具/共享回收站，以及 GitHub ARM64 CI 与各发行版干净环境安装卸载待复核）**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，承接前 5 轮 Linux 性能与文件系统专项文档
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -28,7 +28,7 @@
 | **P2** | 9 | Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC | `packaging/qt/org.dae.filemanager.policy`、`.github/workflows/release.yml`、`crates/dae-core/src/fs/elevated.rs` | **已实施（§9）**：新增中英文 `.policy`（`exec.path=/usr/lib/dae/dae`、`allow_gui=false`、`auth_admin_keep`）并接入 `.deb`/`.rpm` 安装与校验；Linux 提权通信迁至 `0700`/`0600` UDS + `SO_PEERCRED` 双向 UID 校验（失败保留文件回退）（实机 Polkit 弹窗与 `auth_admin_keep` 待复核） |
 | **P2** | 10 | Linux 平台能力与属性元信息补齐（ACL / SELinux / `chattr +i`、Snapper `previous_versions`、字体安装、Share） | `crates/dae-core/src/types.rs`、`local/properties.rs`、`mount_info.rs`、`drives.rs`、`context_actions.rs`、`crates/dae-qt/src/properties.rs`、`share.rs`、`qml/PropertiesDialog.qml` | **已实施（§9）**：只读展示 `FS_IOC_GETFLAGS`（`+i`/`+a`）、POSIX ACL 摘要与 `security.selinux`；Snapper 打通 `previous_versions` 并跳转文件系统页；字体安装扩展 `otc`/`woff2` 并异步 `fc-cache -f`；按 `PATH` 探测 `kdeconnect-cli`/`xdg-email` 启用分享（真机特殊属性/Btrfs Snapper/分享工具待复核） |
 | **P2** | 11 | 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存 | `crates/dae-core/src/fs/local/linux_directory.rs`、`listing.rs`、`trash_view/freedesktop.rs`、`linux_watch.rs`、`crates/dae-qt/src/model/`、`qml/FileList.qml`、`qml/FileGrid.qml` | **已实施（§9）**：改为视口 ±128 按需 `statx`（跳过 `directory_cache` 脏缓存并支持滚动取消与非元数据内存排序），同时修复 `.dae-tag-probe-<pid>` 触发自重载 bug（120k `statx` 121,493 → 1,515，−98.8%，`qml-first-list` −60.1%）；解析 Trash `directorysize` 按 mtime 校验填充目录大小（Dolphin/Nautilus 共享回收站待复核） |
-| **P3** | 12 | Linux `aarch64` 构建与现代分发渠道（AUR / Flatpak / AppImage + AppStream `metainfo.xml`） | `.github/workflows/release.yml`、`packaging/qt/` | 覆盖 ARM64 Linux、Arch/CachyOS 与不可变发行版（Fedora Silverblue/SteamOS），补齐商店/软件中心元数据 |
+| **P3** | 12 | Linux `aarch64` 构建与现代分发渠道（AUR / Flatpak / AppImage + AppStream `metainfo.xml`） | `.github/workflows/release.yml`、`qt-check.yml`、`packaging/qt/`、`packaging/aur/`、`packaging/flatpak/`、`crates/dae-core/src/package.rs` | **已实施（§10）**：补充 `ubuntu-26.04-arm` 原生 ARM64 构建腿、AppStream `metainfo.xml`、AppImage（含 `AppRun` 与载荷校验）、AUR `dae-bin`/`dae` 模板、Flatpak manifest 与权限评估，以及 Flatpak/AppImage 运行态防护（GitHub ARM64 CI 与各发行版实机装卸待复核） |
 
 ## 1. 已落地基线与已否决方向（不重复建议）
 
@@ -461,3 +461,45 @@
 说明：修复 `.dae-tag-probe-<pid>` 误重载后，eager 单次冷进入为 121,493 次 `statx`；开启视口优先懒元数据后总 `statx` 降至 1,515 次（含应用/Qt 启动、512 行 head 与首屏 ±128 缓冲），首列表绘制由 954.90 ms 降至 381.41 ms（−60.1%）。
 
 **待真机复核**：安装 `.deb`/`.rpm` 后执行 `pkaction --action-id org.dae.filemanager.pkexec.run --verbose` 及真实 Polkit 弹窗文案/`auth_admin_keep` 校验与大目录提权传输 UDS 进度/暂停/取消；在支持 `chattr +i`/`+a`、SELinux 与 Snapper Btrfs 配置的宿主机验证属性警示与历史版本跳转；在安装 `kdeconnect-cli` 或可用邮件客户端的环境验证分享动作与用户字体安装后 `fc-list`；以及在 Dolphin/Nautilus 共享同一回收站时验证目录大小与排序一致性。
+
+## 10. P3 实施与验证记录（2026-12-31）
+
+### 10.1 改动摘要
+
+- **AppStream 元数据与 CI 静态校验**：
+  - 新增 `packaging/qt/org.dae.filemanager.metainfo.xml`（AppStream 1.x `desktop-application`、`id` 与 Polkit 对齐为 `org.dae.filemanager`、`launchable` 指向 `dae.desktop`、中英文 `<summary>`/`<description>`、`<branding>` 主题色、`oars-1.1` 内容分级及 `0.6.0`/`0.5.0` 发布记录），安装到 `/usr/share/metainfo/`（`.deb`/`.rpm`/AppImage/AUR/Flatpak 均覆盖）。
+  - `.github/workflows/qt-check.yml` 与 `.github/workflows/release.yml` 均新增 `appstream`、`desktop-file-utils`、`libxml2-utils` 依赖并执行 `desktop-file-validate`、`xmllint --noout` 与 `appstreamcli validate --no-net`。
+- **Linux `aarch64` 构建腿、AppImage 打包与既有 CI 缺陷修复**：
+  - `.github/workflows/release.yml` 的 `plan` 作业结构化输出 `os`、`qt_host`、`qt_arch`、`rust_triple`、`zig_arch`、`zig_sha256`、`deb_arch`、`rpm_arch`、`appimage_arch`，新增 `linux-aarch64`（`ubuntu-26.04-arm` + Qt `6.12.1` `linux_arm64`/`linux_gcc_arm64` + Zig `0.17.1` `aarch64` + 官方 SHA-256 校验），并同步扩展 `workflow_dispatch.inputs.platform_key`。
+  - 修复 `release.yml` 两处既有遗漏：补充 `libwayland-dev` 构建依赖，以及在 RPM `%files` 中补上 `/usr/share/xdg-desktop-portal/portals/dae.portal`（与新增的 `/usr/share/metainfo/org.dae.filemanager.metainfo.xml` 一并加入 `.deb`/`.rpm` 载荷断言）。
+  - 新增 `packaging/qt/AppRun`（直接 `exec "$HERE/usr/lib/dae/dae"`，避免将 `LD_LIBRARY_PATH`/`QT_PLUGIN_PATH` 泄露至内置终端或外部子进程）；`release.yml` 基于已校验 `$staging` 调用 `appimagetool-<arch>.AppImage --no-appstream` 生成 `dae-<version>-{x86_64,aarch64}.AppImage`，解包校验核心载荷与 `ldd`，并在 `qt-feed` 上传至 draft release。
+  - 更新 `scripts/aqt-per-arch.py` 顶部 docstring，注明 Linux `x86_64` 与 `aarch64` 均不受 Windows 专属 `win64_msvc*` 子目录拆分影响。
+- **AppImage / Flatpak 运行态感知与安全防护**：
+  - `crates/dae-core/src/package.rs` 新增 `is_flatpak()` / `appimage_path()`（含纯函数 `is_flatpak_with` / `appimage_path_from` 与单测），保持 Windows MSIX `is_packaged()` 语义不变。
+  - `crates/dae-core/src/update/install.rs` 在 Flatpak 或 AppImage 运行态下返回 `None`，禁用便携 zip 覆写自更新。
+  - `crates/dae-qt/src/linux_desktop.rs` 新增 `effective_exe()`（优先使用外层 `APPIMAGE` 路径而非 `/tmp/.mount_*`），在 Flatpak 下跳过桌面入口与图标注册及动作刷新。
+  - `crates/dae-qt/src/default_manager.rs` 在 Linux 下 `current_exe()` 优先 `appimage_path()`；Flatpak 下 `status_now()` 返回 `supported: false`、`refresh()` 早退、`set()`/`unset()` 返回 `FileSystemError::Unsupported`。
+- **AUR 与 Flatpak 分发模板及文档**：
+  - 新增 `packaging/aur/dae-bin/PKGBUILD`（解包官方 `.deb`，`bsdtar` 兼容 zstd/xz）、`packaging/aur/dae/PKGBUILD`（源码编译并链接系统 Qt 6）及 `packaging/aur/README.md`。
+  - 新增 `packaging/flatpak/org.dae.filemanager.yml`（`org.kde.Platform//6.12`，敏感权限 `--own-name=org.freedesktop.FileManager1` 与 `--talk-name=org.freedesktop.Flatpak` 默认注释关闭）及 `packaging/flatpak/README.md`（完整记录 `filesystem=host`、UDisks2/GVfs、`pkexec` 不可用、内置终端与 Portal 后端限制及提交 Flathub 前待办）。
+  - 同步更新 `docs/packaging.md` 与 `README.md`。
+
+### 10.2 验证结果
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `desktop-file-validate packaging/qt/dae-installed.desktop packaging/qt/dae.desktop` | 退出码 0（仅既有 `Categories` 提示，无错误） |
+| `xmllint --noout packaging/qt/org.dae.filemanager.policy packaging/qt/org.dae.filemanager.metainfo.xml` | 退出码 0 |
+| `appstreamcli validate --no-net packaging/qt/org.dae.filemanager.metainfo.xml` | 退出码 0（验证成功） |
+| `appstreamcli validate --pedantic --no-net packaging/qt/org.dae.filemanager.metainfo.xml` | 退出码 0（验证成功） |
+| `sh -n packaging/qt/AppRun`、`bash -n scripts/build-ghostty-vt.sh`、`bash -n packaging/aur/*/PKGBUILD`、`python3 -m py_compile scripts/aqt-per-arch.py`、`node --check scripts/qt-update-feed.mjs` | 全部通过（退出码 0） |
+| YAML 文件检查（`.github/workflows/release.yml`、`qt-check.yml`、`packaging/flatpak/org.dae.filemanager.yml`） | UTF-8 无 TAB 检查通过；注：当前环境无 `PyYAML`/`bun`/`actionlint`/`yamllint`/`ruby`，待 GitHub Actions 解析校验 |
+| `makepkg --printsrcinfo`（`packaging/aur/dae-bin` 与 `packaging/aur/dae`） | 均退出码 0；输出含 `arch = x86_64`、`arch = aarch64` 及对应 `source*`/`depends`/`optdepends` |
+| `cargo test -p dae-core --lib package` | **3 passed / 0 failed**（含 Flatpak/AppImage 检测单测） |
+| `cargo test -p dae-core --lib update` | **30 passed / 0 failed** |
+| `QT_QPA_PLATFORM=offscreen cargo test -p dae-qt --lib linux_desktop` | **11 passed / 0 failed**（含 `effective_exe_prefers_appimage_path_over_mount`） |
+| `QT_QPA_PLATFORM=offscreen cargo test -p dae-qt --lib default_manager` | **8 passed / 0 failed** |
+| `QT_QPA_PLATFORM=offscreen cargo test -p dae-qt --lib` | **336 passed / 0 failed / 11 ignored** |
+| `env DAE_QML_LINT=1 cargo build -p dae-app` | 通过（退出码 0；无新增警告） |
+
+**待真机 / CI 复核**：GitHub Actions `ubuntu-26.04-arm` 首次运行 `release.yml`（`workflow_dispatch` `platform_key=linux-aarch64`）验证 Qt `6.12.1` `linux_gcc_arm64`、`libghostty-vt`、`linuxdeploy-aarch64`、`appimagetool-aarch64` 与 `.deb`/`.rpm`/`.AppImage`/`.zip` 载荷断言；以及在 Arch/CachyOS、Fedora Silverblue/SteamOS、Debian/Ubuntu ARM64 等干净环境中验证安装、启动、Wayland 渲染与卸载无残留。

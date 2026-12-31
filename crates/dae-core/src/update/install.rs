@@ -75,6 +75,11 @@ impl InstallLayout {
                 let dir = exe.parent()?.to_path_buf();
                 return Some(Self::msix_layout(dir, exe));
             }
+            // Flatpak (`/app`) and AppImage (`/tmp/.mount_*`) are read-only
+            // containers managed externally; never run the portable zip swap.
+            if crate::package::is_flatpak() || crate::package::appimage_path().is_some() {
+                return None;
+            }
             let dir = exe.parent()?.to_path_buf();
             // `windeployqt`/`linuxdeploy` put the platform plugin next to the
             // executable. A `cargo run` from target/ does not, which keeps

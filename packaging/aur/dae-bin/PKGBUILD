@@ -1,0 +1,60 @@
+# Maintainer: Melaine-iceberg <Melaine-iceberg@users.noreply.github.com>
+# Prebuilt AUR package template for dae (unpacks the official release .deb).
+# Before publishing a release to AUR, update pkgver, run `updpkgsums`, and
+# regenerate metadata with `makepkg --printsrcinfo > .SRCINFO`.
+pkgname=dae-bin
+pkgver=0.6.0
+pkgrel=1
+pkgdesc='Browse local, network and cloud files with an integrated terminal'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Melaine-iceberg/dae'
+license=('GPL-3.0-or-later')
+# Non-bundled base system libraries; Qt 6 is bundled inside /usr/lib/dae/lib.
+depends=(
+  'dbus'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libsecret'
+  'libx11'
+  'libxcb'
+  'libxext'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxrender'
+  'mesa'
+  'openssl'
+  'wayland'
+  'xcb-util-cursor'
+  'xcb-util-image'
+  'xcb-util-keysyms'
+  'xcb-util-renderutil'
+  'xcb-util-wm'
+)
+optdepends=(
+  'gst-plugins-base: media preview playback'
+  'gst-plugins-good: media preview codecs'
+  'gst-plugins-bad: additional media preview codecs'
+  'gst-libav: FFmpeg-based media preview codecs'
+  'gvfs: MTP, PTP, SMB, and SFTP virtual mounts'
+  'kdeconnect: Share files via KDE Connect'
+  'polkit: elevated file operations via pkexec'
+  'udisks2: removable and encrypted volume management'
+)
+provides=('dae')
+conflicts=('dae' 'dae-git')
+options=('!strip' '!debug')
+source_x86_64=("${pkgname}-${pkgver}-amd64.deb::${url}/releases/download/v${pkgver}/dae_${pkgver}_amd64.deb")
+source_aarch64=("${pkgname}-${pkgver}-arm64.deb::${url}/releases/download/v${pkgver}/dae_${pkgver}_arm64.deb")
+# Replace SKIP with real SHA-256 checksums via `updpkgsums` before pushing to AUR.
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  # bsdtar handles both zstd- and xz-compressed Debian data tarballs.
+  bsdtar -xf "${srcdir}/data.tar."* -C "${pkgdir}"
+}

@@ -10,7 +10,8 @@
 | 平台 | 文件 | 更新方式 |
 |---|---|---|
 | Windows | `dae_<version>_x64.msix`、`dae-<version>-windows-x86_64.zip` | MSIX 由系统安装与升级；zip 走 `latest-qt.json` 自更新 |
-| Linux | `dae_<version>_amd64.deb`、`dae-<version>-1.x86_64.rpm`、`dae-<version>-linux-x86_64.zip` | deb/rpm 由 apt/dnf/zypper 替换；zip 自更新 |
+| Linux (`x86_64`) | `dae_<version>_amd64.deb`、`dae-<version>-1.x86_64.rpm`、`dae-<version>-x86_64.AppImage`、`dae-<version>-linux-x86_64.zip` | deb/rpm 由 apt/dnf/zypper 替换；AppImage 手动替换或由外部管理器升级；zip 自更新 |
+| Linux (`aarch64`) | `dae_<version>_arm64.deb`、`dae-<version>-1.aarch64.rpm`、`dae-<version>-aarch64.AppImage`、`dae-<version>-linux-aarch64.zip` | 同上（由 `ubuntu-26.04-arm` 原生腿构建） |
 | macOS | 无 | 2026-11-01 起不再发布，见 §1 |
 
 ---
@@ -78,13 +79,13 @@ macOS 专属的 Rust 代码一行没删，仍然被编译：
 
 ---
 
-## 2. Linux：`.deb` / `.rpm` + GStreamer 运行时
+## 2. Linux：`.deb` / `.rpm` / AppImage / AUR / Flatpak + GStreamer 运行时
 
 ### 2.1 装什么
 
 ```bash
-sudo apt install ./dae_<version>_amd64.deb        # Debian / Ubuntu
-sudo dnf install ./dae-<version>-1.x86_64.rpm     # Fedora / RHEL
+sudo apt install ./dae_<version>_amd64.deb        # Debian / Ubuntu (x86_64；ARM64 用 _arm64.deb)
+sudo dnf install ./dae-<version>-1.x86_64.rpm     # Fedora / RHEL (x86_64；ARM64 用 .aarch64.rpm)
 sudo zypper install ./dae-<version>-1.x86_64.rpm  # openSUSE
 dae                                               # /usr/bin/dae → 启动器，exec /usr/lib/dae/dae
 ```
@@ -95,8 +96,19 @@ dae                                               # /usr/bin/dae → 启动器�
 /usr/bin/dae                                    启动器（exec /usr/lib/dae/dae "$@"）
 /usr/lib/dae/                                   Qt 运行时（dae、lib/、platforms/、qml/、qt.conf…）
 /usr/share/applications/dae.desktop             菜单项、`inode/directory` 候选、`dae://` 处理者
-/usr/share/icons/hicolor/{128x128,256x256}/apps/dae.png
+/usr/share/metainfo/org.dae.filemanager.metainfo.xml  AppStream 软件中心元数据
+/usr/share/xdg-desktop-portal/portals/dae.portal      FileChooser Portal 后端描述
+/usr/share/polkit-1/actions/org.dae.filemanager.policy Polkit 提权策略
+/usr/share/icons/hicolor/{48x48,128x128,256x256}/apps/dae.png
 ```
+
+AppStream 元数据由 [`packaging/qt/org.dae.filemanager.metainfo.xml`](../packaging/qt/org.dae.filemanager.metainfo.xml) 提供，供 GNOME Software / KDE Discover 等软件中心展示应用信息与版本历史；CI 在 `qt-check.yml` 与 `release.yml` 中均执行 `appstreamcli validate --no-net`、`desktop-file-validate` 与 `xmllint --noout`。
+
+#### AppImage、AUR 与 Flatpak
+
+- **AppImage**：`release.yml` 从同一份已通过 `ldd` 校验的 `$staging` 目录构建 `dae-<version>-{x86_64,aarch64}.AppImage`。入口脚本 [`packaging/qt/AppRun`](../packaging/qt/AppRun) 直接 `exec "$HERE/usr/lib/dae/dae"`，让 Qt 通过 `/usr/lib/dae/qt.conf` 和 `$ORIGIN/lib` rpath 定位随包 Qt 插件，**不**向子进程（内置终端 shell 或 `xdg-open` 目标）导出 `LD_LIBRARY_PATH` / `QT_PLUGIN_PATH`。GStreamer 解码插件仍依赖宿主机安装。运行时检测到 `APPIMAGE` 环境变量后，`dae-core::package::appimage_path()` 会自动禁用便携 zip 自更新，并让桌面入口指向外层 `.AppImage` 文件而非短暂的 `/tmp/.mount_*`。
+- **AUR（Arch / CachyOS / Manjaro）**：[`packaging/aur/`](../packaging/aur/README.md) 提供 `dae-bin`（直接解包官方 release `.deb`，支持 `x86_64` / `aarch64`）与 `dae`（源码编译并链接系统 Qt 6）两个 `PKGBUILD` 模板。
+- **Flatpak（评估模板）**：[`packaging/flatpak/`](../packaging/flatpak/README.md) 提供 `org.dae.filemanager.yml` 与权限模型评估。由于沙盒环境下 `pkexec` 提权、宿主终端与系统 `FileChooser` Portal 后端存在明显限制，当前仅作评估模板，尚未正式发布；运行时检测到 `FLATPAK_ID` 或 `/.flatpak-info` 后自动禁用便携自更新、桌面注册与 `default_manager`。
 
 `/usr/bin/dae` 是启动器（[`packaging/qt/dae-launcher`](../packaging/qt/dae-launcher)），
 **不是**指向 `../lib/dae/dae` 的软链接。曾经是软链接，理由写的是「Qt 用

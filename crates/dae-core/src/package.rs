@@ -1,8 +1,8 @@
-//! Whether this process was started from an installed app package.
+//! Whether this process was started from an installed app package, Flatpak,
+//! or AppImage.
 //!
-//! Windows is the only platform with the concept today (MSIX). The answer
-//! changes two behaviours, and both of them are file-system facts rather than
-//! preferences:
+//! Windows MSIX changes two behaviours, and both of them are file-system facts
+//! rather than preferences:
 //!
 //! * An installed package lives under `C:\Program Files\WindowsApps\<name>_
 //!   <version>_<arch>__<publisher>`, which is read-only and gets a **new
@@ -50,13 +50,79 @@ pub fn is_packaged() -> bool {
     false
 }
 
-#[cfg(all(test, windows))]
+/// True when the current process is running inside a Flatpak sandbox.
+///
+/// Checks `FLATPAK_ID` and `/.flatpak-info`; both are set by bubblewrap/flatpak
+/// for sandboxed desktop apps.
+#[cfg(target_os = "linux")]
+pub fn is_flatpak() -> bool {
+    let flatpak_id = std::env::var("FLATPAK_ID").ok();
+    is_flatpak_with(
+        flatpak_id.as_deref(),
+        std::path::Path::new("/.flatpak-info").exists(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_flatpak() -> bool {
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_flatpak_with(flatpak_id: Option<&str>, flatpak_info_exists: bool) -> bool {
+    flatpak_id.is_some_and(|id| !id.trim().is_empty()) || flatpak_info_exists
+}
+
+/// Returns the outer AppImage file path when running from an AppImage mount.
+///
+/// The AppImage runtime sets `APPIMAGE` to the absolute path of the `.AppImage`
+/// file while `current_exe()` points at the ephemeral `/tmp/.mount_*` path.
+#[cfg(target_os = "linux")]
+pub fn appimage_path() -> Option<std::path::PathBuf> {
+    let value = std::env::var("APPIMAGE").ok();
+    appimage_path_from(value.as_deref())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn appimage_path() -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn appimage_path_from(value: Option<&str>) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(value?.trim());
+    (!path.as_os_str().is_empty() && path.is_absolute()).then_some(path)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flatpak_detection_checks_env_and_marker() {
+        assert!(!is_flatpak_with(None, false));
+        assert!(!is_flatpak_with(Some(""), false));
+        assert!(!is_flatpak_with(Some("   "), false));
+        assert!(is_flatpak_with(Some("org.dae.filemanager"), false));
+        assert!(is_flatpak_with(None, true));
+    }
+
+    #[test]
+    fn appimage_path_requires_non_empty_absolute_path() {
+        assert_eq!(appimage_path_from(None), None);
+        assert_eq!(appimage_path_from(Some("")), None);
+        assert_eq!(appimage_path_from(Some("   ")), None);
+        assert_eq!(appimage_path_from(Some("relative/dae.AppImage")), None);
+        assert_eq!(
+            appimage_path_from(Some("/opt/dae-0.6.0-x86_64.AppImage")),
+            Some(std::path::PathBuf::from("/opt/dae-0.6.0-x86_64.AppImage"))
+        );
+    }
 
     /// The test binary is never deployed inside a package, so this both covers
     /// the call and pins the "portable by default" answer the updater relies on
     /// during `cargo test`.
+    #[cfg(windows)]
     #[test]
     fn a_test_binary_is_not_packaged() {
         assert!(!is_packaged());

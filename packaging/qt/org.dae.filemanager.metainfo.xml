@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.dae.filemanager</id>
+  <name>dae</name>
+  <summary>Browse local, network and cloud files with an integrated terminal</summary>
+  <summary xml:lang="zh_CN">内置终端的现代本地、网络与云端文件管理器</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <developer id="io.github.melaine-iceberg">
+    <name>Melaine-iceberg</name>
+  </developer>
+
+  <launchable type="desktop-id">dae.desktop</launchable>
+
+  <description>
+    <p>
+      dae is an aesthetic desktop file manager built with Rust and Qt Quick.
+      It combines local, network, cloud, and archive browsing with a fast
+      file transfer queue, rich previews, Git tools, and an integrated
+      libghostty-vt terminal in one window.
+    </p>
+    <p xml:lang="zh_CN">
+      dae 是一款基于 Rust 与 Qt Quick 构建的桌面文件管理器，在单一窗口内整合了本地、网络、云端与压缩包浏览、可调度传输队列、丰富预览、Git 工具以及内置 libghostty-vt 终端。
+    </p>
+    <ul>
+      <li>Tabs, split panes, list/grid/column views, workspaces, and a floating shelf</li>
+      <li xml:lang="zh_CN">多标签页、分栏视图、列表/网格/分栏布局、工作区与悬浮搁架</li>
+      <li>UDisks2 volumes (including encrypted LUKS/BitLocker unlock), GVfs, SFTP, SMB, WebDAV, and S3</li>
+      <li xml:lang="zh_CN">支持 UDisks2 存储卷（含 LUKS/BitLocker 解锁）、GVfs、SFTP、SMB、WebDAV 与 S3</li>
+      <li>In-place archive browsing, steerable concurrent transfers, and checksum verification</li>
+      <li xml:lang="zh_CN">支持压缩包原地浏览、可调度的并行传输与校验和验证</li>
+      <li>Integrated terminal rendered via QRhi with per-tab sessions</li>
+      <li xml:lang="zh_CN">基于 QRhi 渲染的内置终端，每个标签页拥有独立会话</li>
+    </ul>
+  </description>
+
+  <url type="homepage">https://github.com/Melaine-iceberg/dae</url>
+  <url type="bugtracker">https://github.com/Melaine-iceberg/dae/issues</url>
+  <url type="vcs-browser">https://github.com/Melaine-iceberg/dae</url>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#d3e3fd</color>
+    <color type="primary" scheme_preference="dark">#19191a</color>
+  </branding>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.6.0" date="2026-12-03">
+      <url type="details">https://github.com/Melaine-iceberg/dae/releases/tag/v0.6.0</url>
+      <description>
+        <p>
+          First Qt Quick preview release featuring Material 3 Expressive UI,
+          in-place archive browsing, concurrent transfers, incremental filename
+          indexing, libghostty-vt 1.0.2 terminal, and Linux .deb/.rpm packages.
+        </p>
+        <p xml:lang="zh_CN">
+          Qt Quick 外壳首个正式预览版，带来 Material 3 Expressive 界面、压缩包原地浏览、并行传输、增量文件名索引、libghostty-vt 1.0.2 终端以及 Linux .deb/.rpm 打包。
+        </p>
+      </description>
+    </release>
+    <release version="0.5.0" date="2026-10-24">
+      <url type="details">https://github.com/Melaine-iceberg/dae/releases/tag/v0.5.0</url>
+      <description>
+        <p>
+          Atlas design language overhaul, Linux system light/dark color-scheme
+          following, and PGO/BOLT release optimization pipeline.
+        </p>
+        <p xml:lang="zh_CN">
+          整体重构为 Atlas 设计语言，补齐 Linux 系统深浅色跟随，并落地 PGO/BOLT 发布构建优化管线。
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>
