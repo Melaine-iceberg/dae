@@ -670,6 +670,7 @@ jobs:
         if: matrix.os == 'linux'
         shell: bash
         env:
+          PLATFORM_KEY: ${{ matrix.platform_key }}
           DEB_ARCH: ${{ matrix.deb_arch }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
           APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
@@ -846,7 +847,7 @@ jobs:
 
           out="$PWD/dist/qt-release"
           mkdir -p "$out"
-          zip="$out/dae-$version-${{ matrix.platform_key }}.zip"
+          zip="$out/dae-$version-$PLATFORM_KEY.zip"
           rm -f "$zip"
           shopt -s dotglob nullglob
           (cd "$staging" && zip -r -y -X -q "$zip" *)
