@@ -609,9 +609,20 @@ fn main() {
     }
 
     #[cfg(target_os = "linux")]
-    cc::Build::new()
-        .file("cpp/wayland/ext-background-effect-v1-protocol.c")
-        .compile("dae_wayland_protocol");
+    {
+        for path in [
+            "cpp/wayland/ext-background-effect-v1-protocol.c",
+            "cpp/wayland/xdg-activation-v1-protocol.c",
+            "cpp/wayland/xdg-foreign-unstable-v2-protocol.c",
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        cc::Build::new()
+            .file("cpp/wayland/ext-background-effect-v1-protocol.c")
+            .file("cpp/wayland/xdg-activation-v1-protocol.c")
+            .file("cpp/wayland/xdg-foreign-unstable-v2-protocol.c")
+            .compile("dae_wayland_protocol");
+    }
 
     #[cfg(target_os = "macos")]
     {

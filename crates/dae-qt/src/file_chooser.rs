@@ -167,7 +167,10 @@ mod portal {
     const CHOOSER_INTERFACE: &str = "org.freedesktop.impl.portal.FileChooser";
 
     enum Reply {
-        Chosen(Vec<String>),
+        Chosen {
+            paths: Vec<String>,
+            choices: Vec<(String, String)>,
+        },
         Cancelled,
     }
 
@@ -238,8 +241,22 @@ mod portal {
         entry.reply.take()
     }
 
-    pub(super) fn respond(id: &str, paths_json: &str) -> bool {
-        let Ok(paths) = serde_json::from_str::<Vec<String>>(paths_json) else {
+    pub(super) fn respond(id: &str, payload_json: &str) -> bool {
+        let (paths, choices) = if let Ok(paths) = serde_json::from_str::<Vec<String>>(payload_json) {
+            (paths, Vec::new())
+        } else if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload_json) {
+            let Some(paths_value) = value.get("paths") else {
+                return false;
+            };
+            let Ok(paths) = serde_json::from_value::<Vec<String>>(paths_value.clone()) else {
+                return false;
+            };
+            let choices = value
+                .get("choices")
+                .and_then(|raw| serde_json::from_value::<Vec<(String, String)>>(raw.clone()).ok())
+                .unwrap_or_default();
+            (paths, choices)
+        } else {
             return false;
         };
         let Some(sender) = take_sender(id) else {
@@ -247,10 +264,11 @@ mod portal {
         };
         log::debug!(
             target: "dae::portal",
-            "request {id} answered with {} path(s)",
-            paths.len()
+            "request {id} answered with {} path(s) and {} choice(s)",
+            paths.len(),
+            choices.len()
         );
-        sender.send(Reply::Chosen(paths)).is_ok()
+        sender.send(Reply::Chosen { paths, choices }).is_ok()
     }
 
     pub(super) fn cancel(id: &str) -> bool {
@@ -322,6 +340,7 @@ mod portal {
 
     struct PortalChoice {
         id: String,
+        label: String,
         options: Vec<(String, String)>,
         initial: String,
     }
@@ -389,8 +408,9 @@ mod portal {
             return Vec::new();
         };
         list.into_iter()
-            .map(|(id, _label, options, initial)| PortalChoice {
+            .map(|(id, label, options, initial)| PortalChoice {
                 id,
+                label,
                 options,
                 initial,
             })
@@ -446,7 +466,116 @@ mod portal {
         Some(rest)
     }
 
+    #[derive(Default)]
+    struct MimeGlobs {
+        by_mime: HashMap<String, Vec<String>>,
+        by_major: HashMap<String, Vec<String>>,
+        aliases: HashMap<String, String>,
+    }
+
+    impl MimeGlobs {
+        fn load_system() -> Self {
+            let mut globs = Self::default();
+            for root in dae_core::xdg::data_roots() {
+                if let Ok(text) = fs::read_to_string(root.join("mime").join("globs2")) {
+                    globs.parse_globs2(&text);
+                }
+                if let Ok(text) = fs::read_to_string(root.join("mime").join("aliases")) {
+                    globs.parse_aliases(&text);
+                }
+            }
+            globs
+        }
+
+        #[cfg(test)]
+        fn from_contents(globs2: &str, aliases: &str) -> Self {
+            let mut globs = Self::default();
+            globs.parse_globs2(globs2);
+            globs.parse_aliases(aliases);
+            globs
+        }
+
+        fn parse_globs2(&mut self, text: &str) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let mut parts = line.split(':');
+                let (Some(_weight), Some(mime), Some(pattern)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                let Some(ext) = simple_extension(pattern) else {
+                    continue;
+                };
+                let mime = mime.trim().to_ascii_lowercase();
+                let Some((major, _)) = mime.split_once('/') else {
+                    continue;
+                };
+                let ext = ext.to_ascii_lowercase();
+                let mime_exts = self.by_mime.entry(mime.clone()).or_default();
+                if !mime_exts.contains(&ext) {
+                    mime_exts.push(ext.clone());
+                }
+                let major_exts = self.by_major.entry(major.to_owned()).or_default();
+                if !major_exts.contains(&ext) {
+                    major_exts.push(ext);
+                }
+            }
+        }
+
+        fn parse_aliases(&mut self, text: &str) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                let (Some(alias), Some(canonical)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                self.aliases
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert_with(|| canonical.to_ascii_lowercase());
+            }
+        }
+
+        fn extensions_for(&self, mime: &str) -> Option<Vec<String>> {
+            let lowered = mime.trim().to_ascii_lowercase();
+            if lowered.is_empty() || lowered == "*/*" {
+                return None;
+            }
+            if let Some(major) = lowered.strip_suffix("/*") {
+                return self.by_major.get(major).cloned().filter(|v| !v.is_empty());
+            }
+            let mut current = lowered.as_str();
+            for _ in 0..4 {
+                if let Some(exts) = self.by_mime.get(current)
+                    && !exts.is_empty()
+                {
+                    return Some(exts.clone());
+                }
+                let Some(next) = self.aliases.get(current) else {
+                    break;
+                };
+                current = next.as_str();
+            }
+            None
+        }
+    }
+
+    fn system_mime_globs() -> &'static MimeGlobs {
+        static GLOBS: LazyLock<MimeGlobs> = LazyLock::new(MimeGlobs::load_system);
+        &GLOBS
+    }
+
     fn picker_filters(filters: &[PortalFilter]) -> Vec<String> {
+        picker_filters_with_globs(filters, system_mime_globs())
+    }
+
+    fn picker_filters_with_globs(filters: &[PortalFilter], globs: &MimeGlobs) -> Vec<String> {
         filters
             .iter()
             .map(|filter| {
@@ -455,17 +584,27 @@ mod portal {
                 let mut extensions: Vec<String> = Vec::new();
                 let mut allow_all = false;
                 for (kind, pattern) in &filter.tokens {
-                    if *kind != 0 {
-                        continue;
-                    }
-                    match simple_extension(pattern) {
-                        Some(ext) => {
-                            let ext = ext.to_ascii_lowercase();
-                            if !extensions.contains(&ext) {
-                                extensions.push(ext);
+                    match *kind {
+                        0 => match simple_extension(pattern) {
+                            Some(ext) => {
+                                let ext = ext.to_ascii_lowercase();
+                                if !extensions.contains(&ext) {
+                                    extensions.push(ext);
+                                }
                             }
-                        }
-                        None => allow_all = true,
+                            None => allow_all = true,
+                        },
+                        1 => match globs.extensions_for(pattern) {
+                            Some(exts) => {
+                                for ext in exts {
+                                    if !extensions.contains(&ext) {
+                                        extensions.push(ext);
+                                    }
+                                }
+                            }
+                            None => allow_all = true,
+                        },
+                        _ => {}
                     }
                 }
                 if allow_all || extensions.is_empty() {
@@ -539,6 +678,7 @@ mod portal {
         id: &str,
         mode: &str,
         title: &str,
+        parent_window: &str,
         options: &Options,
         filters: &[PortalFilter],
         filter_index: usize,
@@ -548,16 +688,40 @@ mod portal {
         } else {
             picker_filters(filters)
         };
+        let choices: Vec<serde_json::Value> = options
+            .choices
+            .iter()
+            .map(|choice| {
+                let opts: Vec<serde_json::Value> = choice
+                    .options
+                    .iter()
+                    .map(|(opt_id, opt_label)| {
+                        serde_json::json!({
+                            "id": opt_id,
+                            "label": opt_label,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "id": choice.id,
+                    "label": choice.label,
+                    "options": opts,
+                    "initial": choice.initial,
+                })
+            })
+            .collect();
         serde_json::json!({
             "id": id,
             "mode": mode,
             "title": title,
+            "parentWindow": parent_window,
             "acceptLabel": options.accept_label,
             "multiple": options.multiple && mode == "open",
             "nameFilters": name_filters,
             "currentFolder": start_folder(options),
             "currentName": if mode == "save" { suggested_name(options) } else { String::new() },
             "filterIndex": filter_index,
+            "choices": choices,
         })
         .to_string()
     }
@@ -566,7 +730,11 @@ mod portal {
         url::Url::from_file_path(path).ok().map(|url| url.to_string())
     }
 
-    fn uri_results(uris: Vec<String>, options: &Options) -> HashMap<String, OwnedVariant> {
+    fn uri_results(
+        uris: Vec<String>,
+        options: &Options,
+        chosen_choices: &[(String, String)],
+    ) -> HashMap<String, OwnedVariant> {
         let mut results = HashMap::new();
         if let Ok(value) = OwnedVariant::try_from(Variant::from(uris)) {
             results.insert("uris".to_owned(), value);
@@ -576,7 +744,22 @@ mod portal {
                 .choices
                 .iter()
                 .map(|choice| {
-                    let selected = if !choice.initial.is_empty() {
+                    let supplied = chosen_choices
+                        .iter()
+                        .find(|(id, _)| id == &choice.id)
+                        .map(|(_, value)| value.as_str());
+                    let selected = if choice.options.is_empty() {
+                        match supplied {
+                            Some("true") => "true".to_owned(),
+                            Some("false") => "false".to_owned(),
+                            _ if choice.initial == "true" => "true".to_owned(),
+                            _ => "false".to_owned(),
+                        }
+                    } else if let Some(value) = supplied
+                        && choice.options.iter().any(|(opt_id, _)| opt_id == value)
+                    {
+                        value.to_owned()
+                    } else if !choice.initial.is_empty() {
                         choice.initial.clone()
                     } else if let Some((first, _)) = choice.options.first() {
                         first.clone()
@@ -636,6 +819,7 @@ mod portal {
         kind: &ChooserKind,
         options: &Options,
         paths: &[String],
+        chosen_choices: &[(String, String)],
     ) -> Result<HashMap<String, OwnedVariant>, String> {
         match kind {
             ChooserKind::OpenFile => {
@@ -652,7 +836,7 @@ mod portal {
                         .ok_or_else(|| format!("could not turn {path} into a file URI"))?;
                     uris.push(uri);
                 }
-                Ok(uri_results(uris, options))
+                Ok(uri_results(uris, options, chosen_choices))
             }
             ChooserKind::SaveFile => {
                 let path = paths
@@ -660,7 +844,7 @@ mod portal {
                     .ok_or_else(|| "the picker returned no path".to_owned())?;
                 let uri = file_uri(Path::new(path))
                     .ok_or_else(|| format!("could not turn {path} into a file URI"))?;
-                Ok(uri_results(vec![uri], options))
+                Ok(uri_results(vec![uri], options, chosen_choices))
             }
             ChooserKind::SaveFiles => {
                 let folder = paths
@@ -681,7 +865,7 @@ mod portal {
                         .ok_or_else(|| format!("could not turn {} into a file URI", target.display()))?;
                     uris.push(uri);
                 }
-                Ok(uri_results(uris, options))
+                Ok(uri_results(uris, options, chosen_choices))
             }
         }
     }
@@ -692,6 +876,7 @@ mod portal {
         async fn run(
             kind: ChooserKind,
             handle: OwnedObjectPath,
+            parent_window: String,
             title: String,
             options_raw: HashMap<String, OwnedVariant>,
             object_server: &ObjectServer,
@@ -705,8 +890,15 @@ mod portal {
                 ChooserKind::SaveFile => "save",
                 ChooserKind::SaveFiles => "folder",
             };
-            let payload =
-                request_payload(&id, mode, &title, &options, &filters, filter_index);
+            let payload = request_payload(
+                &id,
+                mode,
+                &title,
+                &parent_window,
+                &options,
+                &filters,
+                filter_index,
+            );
 
             if let Err(error) = object_server
                 .at(handle.as_str(), PortalRequest { id: id.clone() })
@@ -742,13 +934,15 @@ mod portal {
 
             match reply {
                 Reply::Cancelled => (1, HashMap::new()),
-                Reply::Chosen(paths) => match build_results(&kind, &options, &paths) {
-                    Ok(results) => (0, results),
-                    Err(message) => {
-                        log::warn!(target: "dae::portal", "{message}");
-                        (2, HashMap::new())
+                Reply::Chosen { paths, choices } => {
+                    match build_results(&kind, &options, &paths, &choices) {
+                        Ok(results) => (0, results),
+                        Err(message) => {
+                            log::warn!(target: "dae::portal", "{message}");
+                            (2, HashMap::new())
+                        }
                     }
-                },
+                }
             }
         }
     }
@@ -760,7 +954,7 @@ mod portal {
             &self,
             handle: OwnedObjectPath,
             _app_id: String,
-            _parent_window: String,
+            parent_window: String,
             title: String,
             options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] object_server: &ObjectServer,
@@ -768,6 +962,7 @@ mod portal {
             Self::run(
                 ChooserKind::OpenFile,
                 handle,
+                parent_window,
                 title,
                 options,
                 object_server,
@@ -780,7 +975,7 @@ mod portal {
             &self,
             handle: OwnedObjectPath,
             _app_id: String,
-            _parent_window: String,
+            parent_window: String,
             title: String,
             options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] object_server: &ObjectServer,
@@ -788,6 +983,7 @@ mod portal {
             Self::run(
                 ChooserKind::SaveFile,
                 handle,
+                parent_window,
                 title,
                 options,
                 object_server,
@@ -800,7 +996,7 @@ mod portal {
             &self,
             handle: OwnedObjectPath,
             _app_id: String,
-            _parent_window: String,
+            parent_window: String,
             title: String,
             options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] object_server: &ObjectServer,
@@ -808,6 +1004,7 @@ mod portal {
             Self::run(
                 ChooserKind::SaveFiles,
                 handle,
+                parent_window,
                 title,
                 options,
                 object_server,
@@ -1449,6 +1646,10 @@ mod portal {
 
         #[test]
         fn portal_filters_become_picker_filters() {
+            let globs = MimeGlobs::from_contents(
+                "# comment\n50:image/jpeg:*.jpg\n50:image/jpeg:*.jpeg\n50:image/png:*.png\n50:application/pdf:*.pdf\n50:application/x-bad:foo.*\n",
+                "application/x-pdf application/pdf\n",
+            );
             let filters = vec![
                 filter(
                     "Images",
@@ -1456,11 +1657,17 @@ mod portal {
                 ),
                 filter("Everything", &[(0, "*")]),
                 filter("Documents", &[(1, "application/pdf")]),
+                filter("Legacy PDF", &[(1, "application/x-pdf")]),
+                filter("All Images", &[(1, "image/*")]),
+                filter("Unknown", &[(1, "application/x-does-not-exist")]),
             ];
-            let converted = picker_filters(&filters);
-            assert_eq!(converted[0], "Images (*.png *.jpg)");
+            let converted = picker_filters_with_globs(&filters, &globs);
+            assert_eq!(converted[0], "Images (*.png *.jpg *.jpeg)");
             assert_eq!(converted[1], "Everything ()");
-            assert_eq!(converted[2], "Documents ()");
+            assert_eq!(converted[2], "Documents (*.pdf)");
+            assert_eq!(converted[3], "Legacy PDF (*.pdf)");
+            assert_eq!(converted[4], "All Images (*.jpg *.jpeg *.png)");
+            assert_eq!(converted[5], "Unknown ()");
         }
 
         #[test]
@@ -1489,21 +1696,39 @@ mod portal {
                 multiple: true,
                 accept_label: "_Open".to_owned(),
                 current_folder: Some(PathBuf::from("/tmp")),
+                choices: vec![PortalChoice {
+                    id: "readonly".to_owned(),
+                    label: "_Read-only".to_owned(),
+                    options: Vec::new(),
+                    initial: "true".to_owned(),
+                }],
                 ..Options::default()
             };
             let filters = vec![filter("Text", &[(0, "*.txt")])];
-            let payload = request_payload("id-1", "open", "Open file", &options, &filters, 0);
+            let payload = request_payload(
+                "id-1",
+                "open",
+                "Open file",
+                "wayland:handle-123",
+                &options,
+                &filters,
+                0,
+            );
             let value: serde_json::Value = serde_json::from_str(&payload).expect("json");
             assert_eq!(value["id"], "id-1");
             assert_eq!(value["mode"], "open");
+            assert_eq!(value["parentWindow"], "wayland:handle-123");
             assert_eq!(value["multiple"], true);
             assert_eq!(value["acceptLabel"], "_Open");
             assert_eq!(value["currentFolder"], "/tmp");
             assert_eq!(value["filterIndex"], 0);
             assert_eq!(value["nameFilters"][0], "Text (*.txt)");
+            assert_eq!(value["choices"][0]["id"], "readonly");
+            assert_eq!(value["choices"][0]["label"], "_Read-only");
+            assert_eq!(value["choices"][0]["initial"], "true");
 
             let folder_payload =
-                request_payload("id-2", "folder", "", &options, &filters, 0);
+                request_payload("id-2", "folder", "", "", &options, &filters, 0);
             let folder: serde_json::Value =
                 serde_json::from_str(&folder_payload).expect("json");
             assert_eq!(folder["mode"], "folder");
@@ -1530,20 +1755,30 @@ mod portal {
         #[test]
         fn results_include_uris_and_default_choices() {
             let options = Options {
-                choices: vec![PortalChoice {
-                    id: "encoding".to_owned(),
-                    options: vec![
-                        ("utf8".to_owned(), "Unicode".to_owned()),
-                        ("latin15".to_owned(), "Western".to_owned()),
-                    ],
-                    initial: "latin15".to_owned(),
-                }],
+                choices: vec![
+                    PortalChoice {
+                        id: "encoding".to_owned(),
+                        label: "Encoding".to_owned(),
+                        options: vec![
+                            ("utf8".to_owned(), "Unicode".to_owned()),
+                            ("latin15".to_owned(), "Western".to_owned()),
+                        ],
+                        initial: "latin15".to_owned(),
+                    },
+                    PortalChoice {
+                        id: "readonly".to_owned(),
+                        label: "Read only".to_owned(),
+                        options: Vec::new(),
+                        initial: "false".to_owned(),
+                    },
+                ],
                 ..Options::default()
             };
             let results = build_results(
                 &ChooserKind::OpenFile,
                 &options,
                 &["/tmp/a b.txt".to_owned()],
+                &[],
             )
             .expect("results");
             let uris = Vec::<String>::try_from(
@@ -1555,7 +1790,40 @@ mod portal {
                 results.get("choices").expect("choices").try_clone().expect("clone"),
             ))
             .expect("choices decode");
-            assert_eq!(choices, [("encoding".to_owned(), "latin15".to_owned())]);
+            assert_eq!(
+                choices,
+                [
+                    ("encoding".to_owned(), "latin15".to_owned()),
+                    ("readonly".to_owned(), "false".to_owned()),
+                ]
+            );
+
+            // Valid user overrides take precedence; invalid ones fall back.
+            let overridden = build_results(
+                &ChooserKind::OpenFile,
+                &options,
+                &["/tmp/a b.txt".to_owned()],
+                &[
+                    ("encoding".to_owned(), "utf8".to_owned()),
+                    ("readonly".to_owned(), "true".to_owned()),
+                ],
+            )
+            .expect("overridden results");
+            let choices = Vec::<(String, String)>::try_from(Variant::from(
+                overridden
+                    .get("choices")
+                    .expect("choices")
+                    .try_clone()
+                    .expect("clone"),
+            ))
+            .expect("choices decode");
+            assert_eq!(
+                choices,
+                [
+                    ("encoding".to_owned(), "utf8".to_owned()),
+                    ("readonly".to_owned(), "true".to_owned()),
+                ]
+            );
         }
 
         #[test]
@@ -1565,6 +1833,7 @@ mod portal {
                 &ChooserKind::SaveFile,
                 &options,
                 &["/tmp/out.txt".to_owned()],
+                &[],
             )
             .expect("results");
             let uris = Vec::<String>::try_from(Variant::from(
@@ -1577,8 +1846,8 @@ mod portal {
         #[test]
         fn invalid_request_handles_fail_cleanly() {
             let options = Options::default();
-            assert!(build_results(&ChooserKind::OpenFile, &options, &[]).is_err());
-            assert!(build_results(&ChooserKind::SaveFile, &options, &[]).is_err());
+            assert!(build_results(&ChooserKind::OpenFile, &options, &[], &[]).is_err());
+            assert!(build_results(&ChooserKind::SaveFile, &options, &[], &[]).is_err());
             assert!(sanitize_file_name("../x").is_some());
             assert_eq!(sanitize_file_name("..").as_deref(), None);
             assert_eq!(sanitize_file_name("").as_deref(), None);
@@ -1753,7 +2022,10 @@ mod portal {
             let request = wait_for_request();
             assert_eq!(request["id"], handle.as_str());
             assert_eq!(request["currentName"], "notes.txt");
-            assert!(respond(handle.as_str(), r#"["/tmp/saved.txt"]"#));
+            assert!(respond(
+                handle.as_str(),
+                r#"{"paths":["/tmp/saved.txt"],"choices":[["encoding","latin15"]]}"#,
+            ));
             let (response, results) = caller.join().expect("caller thread");
             assert_eq!(response, 0);
             let uris = Vec::<String>::try_from(Variant::from(
@@ -1775,7 +2047,7 @@ mod portal {
             .expect("choices decode");
             assert_eq!(
                 choices,
-                [("encoding".to_owned(), "utf8".to_owned())]
+                [("encoding".to_owned(), "latin15".to_owned())]
             );
         }
     }

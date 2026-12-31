@@ -672,7 +672,8 @@ fn contents_with_actions_themed(exe: &Path, actions: &[DesktopAction], dark: boo
          Terminal=false\n\
          Categories=System;FileManager;Utility;\n\
          MimeType={SCHEME};\n\
-         StartupWMClass=dae\n",
+         StartupWMClass=dae\n\
+         StartupNotify=true\n",
         exec_line(exe)
     );
 
@@ -900,12 +901,12 @@ fn escape_exec_arg(value: &str) -> String {
         .replace('%', "%%")
 }
 
-/// The `Exec=` value. `%u` is the URL or path the desktop passes to the
-/// handler. The executable stays unquoted when its path is plain: `xdg-open`
-/// takes the first word literally, so a quoted path becomes a command name
-/// with quotes in it and its handler is skipped.
+/// The `Exec=` value. `%U` accepts both `dae://` URLs and multiple paths.
+/// The executable stays unquoted when its path is plain: `xdg-open` takes the
+/// first word literally, so a quoted path becomes a command name with quotes
+/// in it and its handler is skipped.
 fn exec_line(exe: &Path) -> String {
-    format!("{} %u", exec_program(exe))
+    format!("{} %U", exec_program(exe))
 }
 
 fn exec_with_arg(exe: &Path, arg: &str) -> String {
@@ -937,10 +938,10 @@ mod tests {
 
     #[test]
     fn quotes_only_when_the_executable_needs_it_and_keeps_the_url_placeholder() {
-        assert_eq!(exec_line(Path::new("/opt/dae/dae")), "/opt/dae/dae %u");
+        assert_eq!(exec_line(Path::new("/opt/dae/dae")), "/opt/dae/dae %U");
         assert_eq!(
             exec_line(Path::new("/home/me/My Apps/dae")),
-            "\"/home/me/My Apps/dae\" %u"
+            "\"/home/me/My Apps/dae\" %U"
         );
     }
 
@@ -948,23 +949,24 @@ mod tests {
     fn escapes_quotes_and_backslashes_for_the_desktop_parser() {
         assert_eq!(
             exec_line(Path::new("/tmp/a\"b/dae")),
-            "\"/tmp/a\\\"b/dae\" %u"
+            "\"/tmp/a\\\"b/dae\" %U"
         );
         assert_eq!(
             exec_line(Path::new("/tmp/a\\b/dae")),
-            "\"/tmp/a\\\\b/dae\" %u"
+            "\"/tmp/a\\\\b/dae\" %U"
         );
         // A literal percent has to become %% or the desktop parser reads it
         // as a field code.
-        assert_eq!(exec_line(Path::new("/tmp/a%b/dae")), "\"/tmp/a%%b/dae\" %u");
+        assert_eq!(exec_line(Path::new("/tmp/a%b/dae")), "\"/tmp/a%%b/dae\" %U");
     }
 
     #[test]
     fn the_entry_declares_the_scheme_and_the_portable_icon() {
         let entry = contents(Path::new("/opt/dae/dae"));
         assert!(entry.contains("MimeType=x-scheme-handler/dae;"));
-        assert!(entry.contains("Exec=/opt/dae/dae %u"));
+        assert!(entry.contains("Exec=/opt/dae/dae %U"));
         assert!(entry.contains("StartupWMClass=dae"));
+        assert!(entry.contains("StartupNotify=true"));
         assert!(entry.contains("Actions=NewWindow;"));
         assert!(entry.contains("[Desktop Action NewWindow]"));
         assert!(entry.contains("Exec=/opt/dae/dae --new-window"));

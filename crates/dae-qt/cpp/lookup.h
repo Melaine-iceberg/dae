@@ -9,6 +9,8 @@
 #include <atomic>
 
 #include <QGuiApplication>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QQuickWindow>
 #include <QString>
 #include <QWindow>
@@ -19,6 +21,34 @@ inline std::atomic<bool>& app_icon_dark_flag()
 {
     static std::atomic<bool> dark{ false };
     return dark;
+}
+
+inline QMutex& pending_activation_token_mutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+inline QString& pending_activation_token_storage()
+{
+    static QString token;
+    return token;
+}
+
+inline void set_pending_activation_token(const QString& token)
+{
+    if (token.isEmpty())
+        return;
+    QMutexLocker locker(&pending_activation_token_mutex());
+    pending_activation_token_storage() = token;
+}
+
+inline QString take_pending_activation_token()
+{
+    QMutexLocker locker(&pending_activation_token_mutex());
+    QString token;
+    token.swap(pending_activation_token_storage());
+    return token;
 }
 
 inline QQuickWindow* find_window_by_token(const QString& token)

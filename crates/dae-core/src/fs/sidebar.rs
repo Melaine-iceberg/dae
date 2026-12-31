@@ -1246,6 +1246,8 @@ mod tests {
                 size,
                 drive: None,
                 removable,
+                ejectable: false,
+                can_power_off: false,
                 mount_points: mount_points
                     .iter()
                     .map(|point| (*point).to_owned())
@@ -1383,6 +1385,8 @@ mod tests {
             size: 1,
             drive: None,
             removable: false,
+            ejectable: false,
+            can_power_off: false,
             mount_points: Vec::new(),
             partition_type: None,
             hint_ignore: true,

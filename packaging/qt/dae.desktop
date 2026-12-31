@@ -3,12 +3,13 @@ Type=Application
 Name=dae
 GenericName=File Manager
 Comment=Browse local, network and cloud files
-Exec=dae %u
+Exec=dae %U
 Icon=dae
 Terminal=false
 Categories=System;FileManager;Utility;
 MimeType=x-scheme-handler/dae;
 StartupWMClass=dae
+StartupNotify=true
 Actions=NewWindow;Home;
 
 [Desktop Action NewWindow]

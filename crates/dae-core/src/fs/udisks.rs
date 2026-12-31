@@ -49,6 +49,8 @@ pub(crate) struct BlockDevice {
     pub size: u64,
     pub drive: Option<OwnedObjectPath>,
     pub removable: bool,
+    pub ejectable: bool,
+    pub can_power_off: bool,
     pub mount_points: Vec<String>,
     pub partition_type: Option<String>,
     pub hint_ignore: bool,
@@ -166,32 +168,151 @@ pub(crate) fn unmount(mount_point: &str) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// Ejects the drive behind `device`.
-///
-/// Eject belongs to the drive rather than the block device (a stick with three
-/// partitions is one drive); UDisks refuses while any of its filesystems is
-/// still mounted, which is the same failure `eject(1)` reports.
-pub(crate) fn eject(device: &str) -> Result<(), String> {
-    let connection = connection().map_err(|error| format!("udisks2: {error}"))?;
-    let block = find_block(&connection, |block| {
-        block.device == device || block.preferred_device == device
-    })
-    .ok_or_else(|| format!("udisks2 does not know {device}"))?;
-    let drive = block
-        .drive
-        .as_ref()
-        .ok_or_else(|| format!("udisks2 reports no drive for {device}"))?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafeRemoveAction {
+    PowerOff,
+    Eject,
+    UnmountedOnly,
+}
 
-    let options: HashMap<&str, Variant<'_>> = HashMap::new();
-    zbus::block_on(connection.call_method(
-        Some(SERVICE),
-        drive.as_str(),
-        Some(DRIVE),
-        "Eject",
-        &(options,),
-    ))
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SafeRemovePlan {
+    unmount_targets: Vec<(OwnedObjectPath, String)>,
+    drive: Option<OwnedObjectPath>,
+    action: SafeRemoveAction,
+}
+
+fn safe_remove_plan(
+    blocks: &[BlockDevice],
+    mount_point: &str,
+    device_hint: Option<&str>,
+) -> Result<SafeRemovePlan, String> {
+    let wanted_mount = mount_point.trim_end_matches('/');
+    let target = blocks
+        .iter()
+        .find(|block| {
+            !wanted_mount.is_empty()
+                && block
+                    .mount_points
+                    .iter()
+                    .any(|point| point.trim_end_matches('/') == wanted_mount)
+        })
+        .or_else(|| {
+            let hint = device_hint.filter(|hint| !hint.is_empty())?;
+            blocks
+                .iter()
+                .find(|block| block.device == hint || block.preferred_device == hint)
+        })
+        .or_else(|| {
+            (!mount_point.is_empty()).then_some(mount_point).and_then(|hint| {
+                blocks
+                    .iter()
+                    .find(|block| block.device == hint || block.preferred_device == hint)
+            })
+        })
+        .ok_or_else(|| format!("udisks2 does not know a volume for {mount_point}"))?;
+
+    let mut mounted: Vec<&BlockDevice> = if let Some(drive_path) = target.drive.as_ref() {
+        blocks
+            .iter()
+            .filter(|block| {
+                block.drive.as_ref() == Some(drive_path) && !block.mount_points.is_empty()
+            })
+            .collect()
+    } else if !target.mount_points.is_empty() {
+        vec![target]
+    } else {
+        Vec::new()
+    };
+
+    // Unmount deeper mount paths before shallower ones to respect nested mounts.
+    mounted.sort_by(|left, right| {
+        let depth = |block: &&BlockDevice| {
+            block
+                .mount_points
+                .iter()
+                .map(|point| std::path::Path::new(point).components().count())
+                .max()
+                .unwrap_or(0)
+        };
+        depth(right)
+            .cmp(&depth(left))
+            .then_with(|| left.object_path.as_str().cmp(right.object_path.as_str()))
+    });
+
+    let unmount_targets = mounted
+        .into_iter()
+        .map(|block| (block.object_path.clone(), block.device.clone()))
+        .collect();
+
+    let action = if target.drive.is_some() {
+        if target.can_power_off {
+            SafeRemoveAction::PowerOff
+        } else if target.ejectable {
+            SafeRemoveAction::Eject
+        } else {
+            SafeRemoveAction::UnmountedOnly
+        }
+    } else {
+        SafeRemoveAction::UnmountedOnly
+    };
+
+    Ok(SafeRemovePlan {
+        unmount_targets,
+        drive: target.drive.clone(),
+        action,
+    })
+}
+
+/// Unmounts every mounted partition on the drive behind `mount_point` (or
+/// `device_hint`), then powers off the drive when supported or ejects it when
+/// the medium is ejectable.
+pub(crate) fn safely_remove(mount_point: &str, device_hint: Option<&str>) -> Result<(), String> {
+    let connection = connection().map_err(|error| format!("udisks2: {error}"))?;
+    let objects = managed_objects(&connection)
+        .ok_or_else(|| format!("udisks2 could not enumerate volumes for {mount_point}"))?;
+    let blocks = parse_objects(&objects);
+    let plan = safe_remove_plan(&blocks, mount_point, device_hint)?;
+
+    for (object_path, device) in &plan.unmount_targets {
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
+        zbus::block_on(connection.call_method(
+            Some(SERVICE),
+            object_path.as_str(),
+            Some(FILESYSTEM),
+            "Unmount",
+            &(options,),
+        ))
+        .map_err(|error| format!("unmount {device}: {error}"))?;
+    }
+
+    match (plan.action, plan.drive.as_ref()) {
+        (SafeRemoveAction::PowerOff, Some(drive)) => {
+            let options: HashMap<&str, Variant<'_>> = HashMap::new();
+            zbus::block_on(connection.call_method(
+                Some(SERVICE),
+                drive.as_str(),
+                Some(DRIVE),
+                "PowerOff",
+                &(options,),
+            ))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        }
+        (SafeRemoveAction::Eject, Some(drive)) => {
+            let options: HashMap<&str, Variant<'_>> = HashMap::new();
+            zbus::block_on(connection.call_method(
+                Some(SERVICE),
+                drive.as_str(),
+                Some(DRIVE),
+                "Eject",
+                &(options,),
+            ))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn find_block(
@@ -205,14 +326,25 @@ fn find_block(
 }
 
 fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
+    #[derive(Clone, Copy, Default)]
+    struct DriveFlags {
+        removable: bool,
+        ejectable: bool,
+        can_power_off: bool,
+    }
+
     // Drive properties are on the drive object; resolving them up front avoids
     // a map lookup per block and keeps the per-object pass allocation-free.
-    let mut removable: HashMap<&str, bool> = HashMap::new();
+    let mut drives: HashMap<&str, DriveFlags> = HashMap::new();
     for (path, interfaces) in objects {
         if let Some(properties) = interfaces.get(DRIVE) {
-            removable.insert(
+            drives.insert(
                 path.as_str(),
-                bool_property(properties, "Removable").unwrap_or(false),
+                DriveFlags {
+                    removable: bool_property(properties, "Removable").unwrap_or(false),
+                    ejectable: bool_property(properties, "Ejectable").unwrap_or(false),
+                    can_power_off: bool_property(properties, "CanPowerOff").unwrap_or(false),
+                },
             );
         }
     }
@@ -239,6 +371,10 @@ fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
             .filter(|mount_point| !mount_point.is_empty())
             .collect();
 
+        let drive_flags = drive
+            .as_ref()
+            .and_then(|drive| drives.get(drive.as_str()).copied())
+            .unwrap_or_default();
         devices.push(BlockDevice {
             object_path: path.clone(),
             device,
@@ -250,11 +386,10 @@ fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
             id_usage: string_property(block, "IdUsage").unwrap_or_default(),
             label: string_property(block, "IdLabel").unwrap_or_default(),
             size: u64_property(block, "Size").unwrap_or(0),
-            drive: drive.clone(),
-            removable: drive
-                .as_ref()
-                .and_then(|drive| removable.get(drive.as_str()).copied())
-                .unwrap_or(false),
+            drive,
+            removable: drive_flags.removable,
+            ejectable: drive_flags.ejectable,
+            can_power_off: drive_flags.can_power_off,
             mount_points,
             partition_type: interfaces
                 .get(PARTITION)
@@ -372,7 +507,11 @@ mod tests {
             object_path(drive),
             HashMap::from([(
                 DRIVE.to_owned(),
-                properties(&[("Removable", Variant::from(true))]),
+                properties(&[
+                    ("Removable", Variant::from(true)),
+                    ("Ejectable", Variant::from(false)),
+                    ("CanPowerOff", Variant::from(true)),
+                ]),
             )]),
         );
         objects.insert(
@@ -411,6 +550,8 @@ mod tests {
         assert_eq!(device.label, "TUF C:");
         assert_eq!(device.size, 32_000);
         assert!(device.removable);
+        assert!(!device.ejectable);
+        assert!(device.can_power_off);
         assert_eq!(device.mount_points, ["/run/media/me/TUF C:"]);
         assert_eq!(
             device.partition_type.as_deref(),
@@ -444,7 +585,119 @@ mod tests {
         assert_eq!(devices[0].device, "/dev/nvme0n1");
         assert!(devices[0].mount_points.is_empty());
         assert!(!devices[0].removable);
+        assert!(!devices[0].ejectable);
+        assert!(!devices[0].can_power_off);
         assert_eq!(devices[0].id_usage, "");
         assert!(devices[0].drive.is_none());
+    }
+
+    fn test_block(
+        path: &str,
+        device: &str,
+        drive: Option<&str>,
+        mount_points: &[&str],
+        ejectable: bool,
+        can_power_off: bool,
+    ) -> BlockDevice {
+        BlockDevice {
+            object_path: object_path(path),
+            device: device.to_owned(),
+            preferred_device: String::new(),
+            id_type: "exfat".to_owned(),
+            id_usage: "filesystem".to_owned(),
+            label: String::new(),
+            size: 1000,
+            drive: drive.map(object_path),
+            removable: true,
+            ejectable,
+            can_power_off,
+            mount_points: mount_points.iter().map(|p| (*p).to_owned()).collect(),
+            partition_type: None,
+            hint_ignore: false,
+        }
+    }
+
+    #[test]
+    fn safe_remove_plan_unmounts_all_partitions_and_prefers_power_off() {
+        let drive = "/org/freedesktop/UDisks2/drives/UsbStick";
+        let blocks = vec![
+            test_block(
+                "/org/freedesktop/UDisks2/block_devices/sda1",
+                "/dev/sda1",
+                Some(drive),
+                &["/run/media/me/data"],
+                false,
+                true,
+            ),
+            test_block(
+                "/org/freedesktop/UDisks2/block_devices/sda2",
+                "/dev/sda2",
+                Some(drive),
+                &["/run/media/me/data/sub"],
+                false,
+                true,
+            ),
+            test_block(
+                "/org/freedesktop/UDisks2/block_devices/sda3",
+                "/dev/sda3",
+                Some(drive),
+                &[],
+                false,
+                true,
+            ),
+            test_block(
+                "/org/freedesktop/UDisks2/block_devices/sdb1",
+                "/dev/sdb1",
+                Some("/org/freedesktop/UDisks2/drives/Other"),
+                &["/run/media/me/other"],
+                false,
+                true,
+            ),
+        ];
+
+        let plan = safe_remove_plan(&blocks, "/run/media/me/data/", None).expect("plan");
+        assert_eq!(plan.action, SafeRemoveAction::PowerOff);
+        assert_eq!(plan.drive, Some(object_path(drive)));
+        assert_eq!(
+            plan.unmount_targets,
+            vec![
+                (
+                    object_path("/org/freedesktop/UDisks2/block_devices/sda2"),
+                    "/dev/sda2".to_owned()
+                ),
+                (
+                    object_path("/org/freedesktop/UDisks2/block_devices/sda1"),
+                    "/dev/sda1".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn safe_remove_plan_falls_back_to_eject_or_unmount_only_and_matches_device_hint() {
+        let optical_drive = "/org/freedesktop/UDisks2/drives/Dvd";
+        let optical = vec![test_block(
+            "/org/freedesktop/UDisks2/block_devices/sr0",
+            "/dev/sr0",
+            Some(optical_drive),
+            &["/run/media/me/disc"],
+            true,
+            false,
+        )];
+        let plan = safe_remove_plan(&optical, "/nonexistent", Some("/dev/sr0")).expect("plan");
+        assert_eq!(plan.action, SafeRemoveAction::Eject);
+        assert_eq!(plan.unmount_targets.len(), 1);
+
+        let fixed = vec![test_block(
+            "/org/freedesktop/UDisks2/block_devices/sdc1",
+            "/dev/sdc1",
+            Some("/org/freedesktop/UDisks2/drives/Card"),
+            &["/run/media/me/card"],
+            false,
+            false,
+        )];
+        let plan = safe_remove_plan(&fixed, "/run/media/me/card", None).expect("plan");
+        assert_eq!(plan.action, SafeRemoveAction::UnmountedOnly);
+        assert_eq!(plan.unmount_targets.len(), 1);
     }
 }

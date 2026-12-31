@@ -47,6 +47,15 @@ FocusScope {
     /// Caller-supplied accept label (the portal's `accept_label`), empty for
     /// the mode's own label.
     property string acceptLabel: ""
+    /// Caller-supplied portal choices (`[{ id, label, options: [{ id, label }], initial }]`).
+    property var portalChoices: []
+    /// Live map of choice id -> selected string value while the picker is open.
+    property var choiceValues: ({})
+    /// Index into `portalChoices` whose option popup is open, or -1.
+    property int openChoiceMenuIndex: -1
+    property real choiceMenuX: 0
+    property real choiceMenuY: 0
+    property real choiceMenuWidth: 180
 
     property string current: ""
     property string selectedPath: ""
@@ -98,6 +107,22 @@ FocusScope {
     readonly property string confirmLabel: root.acceptLabel !== ""
         ? root.acceptLabel.replace(/_/g, "") : root.defaultTitle
     readonly property var parsedFilters: root.parseFilters(root.nameFilters)
+    readonly property var openChoiceOptions: {
+        const list = Array.isArray(root.portalChoices) ? root.portalChoices : []
+        const index = root.openChoiceMenuIndex
+        if (index < 0 || index >= list.length)
+            return []
+        const item = list[index]
+        return item && Array.isArray(item.options) ? item.options : []
+    }
+    readonly property string openChoiceId: {
+        const list = Array.isArray(root.portalChoices) ? root.portalChoices : []
+        const index = root.openChoiceMenuIndex
+        if (index < 0 || index >= list.length)
+            return ""
+        const item = list[index]
+        return item && typeof item.id === "string" ? item.id : ""
+    }
     readonly property int activeFilterIndex: {
         const list = root.parsedFilters
         if (list.length === 0)
@@ -141,6 +166,9 @@ FocusScope {
         root.multiple = opts.multiple === true && root.mode === "open"
         root.initialName = String(opts.fileName || "")
         root.acceptLabel = String(opts.acceptLabel || "")
+        root.portalChoices = Array.isArray(opts.choices) ? opts.choices : []
+        root.choiceValues = root.initChoiceValues(root.portalChoices)
+        root.openChoiceMenuIndex = -1
         root.filterIndex = 0
         root.nameFilters = opts.nameFilters || []
         root.defaultSuffix = String(opts.defaultSuffix || "")
@@ -163,6 +191,7 @@ FocusScope {
         root.sortOrder = "asc"
         root.editingPath = false
         root.filterMenuOpen = false
+        root.openChoiceMenuIndex = -1
         root.newFolderOpen = false
         root.newFolderError = ""
         root.folderCreatePending = false
@@ -200,6 +229,9 @@ FocusScope {
         root.visible = false
         root.acceptCallback = null
         root.filterMenuOpen = false
+        root.openChoiceMenuIndex = -1
+        root.portalChoices = []
+        root.choiceValues = ({})
         root.newFolderOpen = false
         root.folderCreatePending = false
         root.overwritePath = ""
@@ -221,6 +253,10 @@ FocusScope {
             root.filterMenuOpen = false
             return
         }
+        if (root.openChoiceMenuIndex >= 0) {
+            root.openChoiceMenuIndex = -1
+            return
+        }
         if (root.sheetOpen) {
             if (root.newFolderOpen)
                 root.cancelNewFolder()
@@ -237,10 +273,91 @@ FocusScope {
 
     function finish(path: var): void {
         const callback = root.acceptCallback
+        const choices = root.collectChoices()
         root.acceptCallback = null
         root.close()
         if (callback !== null)
-            callback(path)
+            callback(path, choices)
+    }
+
+    function initChoiceValues(choices: var): var {
+        const values = {}
+        const list = Array.isArray(choices) ? choices : []
+        for (let index = 0; index < list.length; index += 1) {
+            const item = list[index]
+            if (!item || typeof item.id !== "string")
+                continue
+            const opts = Array.isArray(item.options) ? item.options : []
+            let initial = String(item.initial || "")
+            if (opts.length === 0) {
+                initial = initial === "true" ? "true" : "false"
+            } else if (initial === "") {
+                const first = opts[0]
+                initial = first && first.id !== undefined ? String(first.id) : ""
+            }
+            values[item.id] = initial
+        }
+        return values
+    }
+
+    function setChoiceValue(id: string, value: string): void {
+        const next = Object.assign({}, root.choiceValues)
+        next[id] = value
+        root.choiceValues = next
+    }
+
+    function choiceValue(id: string, fallback: string): string {
+        const values = root.choiceValues || {}
+        if (Object.prototype.hasOwnProperty.call(values, id))
+            return String(values[id])
+        return fallback
+    }
+
+    function choiceOptionLabel(choice: var, selectedId: string): string {
+        const opts = choice && Array.isArray(choice.options) ? choice.options : []
+        for (let index = 0; index < opts.length; index += 1) {
+            const opt = opts[index]
+            if (opt && String(opt.id) === selectedId)
+                return String(opt.label || opt.id).replace(/_/g, "")
+        }
+        if (opts.length > 0 && opts[0])
+            return String(opts[0].label || opts[0].id || "").replace(/_/g, "")
+        return ""
+    }
+
+    function collectChoices(): var {
+        const out = []
+        const list = Array.isArray(root.portalChoices) ? root.portalChoices : []
+        for (let index = 0; index < list.length; index += 1) {
+            const item = list[index]
+            if (!item || typeof item.id !== "string")
+                continue
+            out.push([item.id, root.choiceValue(item.id, String(item.initial || ""))])
+        }
+        return out
+    }
+
+    function toggleChoiceMenu(index: int, anchorItem: Item): void {
+        if (root.openChoiceMenuIndex === index) {
+            root.openChoiceMenuIndex = -1
+            return
+        }
+        root.filterMenuOpen = false
+        const list = Array.isArray(root.portalChoices) ? root.portalChoices : []
+        if (index < 0 || index >= list.length)
+            return
+        const item = list[index]
+        const opts = item && Array.isArray(item.options) ? item.options : []
+        if (opts.length === 0)
+            return
+        const mapped = anchorItem.mapToItem(contentRoot, 0, 0)
+        const menuWidth = Math.max(160, Math.min(260, anchorItem.width))
+        const menuHeight = opts.length * 27 + 8
+        root.choiceMenuWidth = menuWidth
+        root.choiceMenuX = Math.max(0, Math.min(mapped.x,
+                                                contentRoot.width - menuWidth))
+        root.choiceMenuY = Math.max(0, mapped.y - menuHeight - 4)
+        root.openChoiceMenuIndex = index
     }
 
     function initialFolder(): string {
@@ -460,6 +577,7 @@ FocusScope {
         root.errorText = ""
         root.editingPath = false
         root.filterMenuOpen = false
+        root.openChoiceMenuIndex = -1
         root.newFolderOpen = false
         root.newFolderError = ""
         root.overwritePath = ""
@@ -621,6 +739,7 @@ FocusScope {
     function openFilterMenu(): void {
         if (!root.hasFilterChoice)
             return
+        root.openChoiceMenuIndex = -1
         const point = filterButton.mapToItem(contentRoot, 0, 0)
         const rows = root.parsedFilters.length
         const height = rows * 27 + 7
@@ -1706,8 +1825,8 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.top: toolbar.bottom
                         anchors.topMargin: 8
-                        anchors.bottom: filenameRow.top
-                        anchors.bottomMargin: root.saving ? 8 : 0
+                        anchors.bottom: bottomArea.top
+                        anchors.bottomMargin: bottomArea.visible ? 8 : 0
                         radius: Theme.radiusSm
                         color: root.fieldColor
                         border.width: 1
@@ -1957,38 +2076,118 @@ FocusScope {
                         }
                     }
 
-                    Row {
-                        id: filenameRow
+                    Column {
+                        id: bottomArea
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        visible: root.saving
-                        height: root.saving ? Theme.controlMd : 0
+                        visible: root.saving || root.portalChoices.length > 0
                         spacing: 8
 
-                        Text {
-                            width: 48
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("文件名")
-                            color: root.mutedColor
-                            font.pixelSize: Theme.typeCaption
+                        Flow {
+                            id: choicesFlow
+                            width: parent.width
+                            visible: root.portalChoices.length > 0
+                            spacing: 10
+
+                            Repeater {
+                                model: root.portalChoices
+
+                                delegate: Item {
+                                    id: choiceDelegate
+                                    required property var modelData
+                                    required property int index
+
+                                    readonly property var choiceItem: choiceDelegate.modelData
+                                    readonly property string choiceId: String(
+                                        choiceItem && choiceItem.id ? choiceItem.id : "")
+                                    readonly property string choiceLabel: String(
+                                        choiceItem && choiceItem.label ? choiceItem.label : choiceId)
+                                        .replace(/_/g, "")
+                                    readonly property var choiceOptions:
+                                        choiceItem && Array.isArray(choiceItem.options)
+                                            ? choiceItem.options : []
+                                    readonly property bool isToggle: choiceOptions.length === 0
+                                    readonly property string currentVal: root.choiceValue(
+                                        choiceId, String(choiceItem && choiceItem.initial || ""))
+
+                                    height: Theme.controlSm
+                                    width: isToggle
+                                        ? choiceCheck.implicitWidth
+                                        : Math.min(choicesFlow.width, choiceComboRow.implicitWidth)
+
+                                    M3CheckBox {
+                                        id: choiceCheck
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: choiceDelegate.isToggle
+                                        label: choiceDelegate.choiceLabel
+                                        checked: choiceDelegate.currentVal === "true"
+                                        onToggled: root.setChoiceValue(
+                                            choiceDelegate.choiceId,
+                                            choiceDelegate.currentVal === "true" ? "false" : "true")
+                                    }
+
+                                    Row {
+                                        id: choiceComboRow
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: !choiceDelegate.isToggle
+                                        spacing: 6
+
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: choiceDelegate.choiceLabel
+                                            color: root.mutedColor
+                                            font.pixelSize: Theme.typeCaption
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                        }
+
+                                        PickerButton {
+                                            id: choiceButton
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            label: root.choiceOptionLabel(
+                                                choiceDelegate.choiceItem,
+                                                choiceDelegate.currentVal)
+                                            showChevron: true
+                                            onClicked: root.toggleChoiceMenu(
+                                                choiceDelegate.index, choiceButton)
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        M3TextField {
-                            id: fileNameInput
-                            width: parent.width - 48 - 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            fieldHeight: Theme.controlMd
-                            inputObjectName: "filePickerName"
-                            placeholder: qsTr("文件名")
-                            accessibleName: qsTr("文件名")
+                        Row {
+                            id: filenameRow
+                            width: parent.width
+                            visible: root.saving
+                            height: root.saving ? Theme.controlMd : 0
+                            spacing: 8
 
-                            onEdited: {
-                                root.overwritePath = ""
-                                root.overwriteName = ""
-                                root.errorText = ""
+                            Text {
+                                width: 48
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("文件名")
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeCaption
                             }
-                            onAccepted: root.accept()
+
+                            M3TextField {
+                                id: fileNameInput
+                                width: parent.width - 48 - 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                fieldHeight: Theme.controlMd
+                                inputObjectName: "filePickerName"
+                                placeholder: qsTr("文件名")
+                                accessibleName: qsTr("文件名")
+
+                                onEdited: {
+                                    root.overwritePath = ""
+                                    root.overwriteName = ""
+                                    root.errorText = ""
+                                }
+                                onAccepted: root.accept()
+                            }
                         }
                     }
                 }
@@ -2102,6 +2301,91 @@ FocusScope {
                                     Accessible.name: String(filterRow.modelData.label)
                                     Accessible.checkable: true
                                     Accessible.checked: filterRow.active
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Portal choice selector popup, opened above the choices row.
+            Item {
+                id: choicePopupLayer
+                anchors.fill: parent
+                visible: root.openChoiceMenuIndex >= 0 && root.openChoiceOptions.length > 0
+                z: 31
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.openChoiceMenuIndex = -1
+                    Accessible.ignored: true
+                }
+
+                Rectangle {
+                    id: choiceMenu
+                    x: root.choiceMenuX
+                    y: root.choiceMenuY
+                    width: root.choiceMenuWidth
+                    height: choiceMenuColumn.implicitHeight + 8
+                    radius: Theme.radiusMd
+                    color: Theme.raised
+                    border.width: 1
+                    border.color: root.hairline
+
+                    Column {
+                        id: choiceMenuColumn
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        spacing: 1
+
+                        Repeater {
+                            model: root.openChoiceOptions
+
+                            delegate: Rectangle {
+                                id: choiceOptionRow
+                                required property var modelData
+                                required property int index
+
+                                readonly property string optId: String(
+                                    modelData && modelData.id !== undefined ? modelData.id : "")
+                                readonly property string optLabel: String(
+                                    modelData && modelData.label ? modelData.label : optId)
+                                    .replace(/_/g, "")
+                                readonly property bool active: root.choiceValue(
+                                    root.openChoiceId, "") === optId
+
+                                width: choiceMenuColumn.width
+                                height: 26
+                                radius: Theme.radiusSm
+                                color: choiceOptionRow.active ? Theme.selection
+                                    : (choiceOptionMouse.containsMouse ? Theme.hover : "transparent")
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 8
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: choiceOptionRow.optLabel
+                                    color: root.textColor
+                                    font.pixelSize: Theme.typeCaption
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+
+                                MouseArea {
+                                    id: choiceOptionMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        root.setChoiceValue(root.openChoiceId, choiceOptionRow.optId)
+                                        root.openChoiceMenuIndex = -1
+                                    }
+
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: choiceOptionRow.optLabel
+                                    Accessible.checkable: true
+                                    Accessible.checked: choiceOptionRow.active
                                 }
                             }
                         }

@@ -71,6 +71,14 @@ pub mod ffi {
         fn dae_qt_focus_window_rs(token: &str) -> bool;
 
         #[namespace = "dae_qt"]
+        #[rust_name = "set_external_parent"]
+        fn dae_qt_set_external_parent_rs(token: &str, parent_handle: &str) -> bool;
+
+        #[namespace = "dae_qt"]
+        #[rust_name = "clear_external_parent"]
+        fn dae_qt_clear_external_parent_rs(token: &str);
+
+        #[namespace = "dae_qt"]
         #[rust_name = "measure_advance"]
         fn dae_qt_measure_advance_rs(
             text: &str,
@@ -213,6 +221,18 @@ mod shell_impl {
 
         fn focus_window(&self, token: String) -> bool {
             ffi::focus_window(&token)
+        }
+
+        #[qslot]
+
+        fn set_external_parent(&self, token: String, parent_handle: String) -> bool {
+            ffi::set_external_parent(&token, &parent_handle)
+        }
+
+        #[qslot]
+
+        fn clear_external_parent(&self, token: String) {
+            ffi::clear_external_parent(&token);
         }
 
         #[qslot]

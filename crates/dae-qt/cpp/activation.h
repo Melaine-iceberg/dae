@@ -99,7 +99,9 @@ bool dae_qt_activation_claim();
 /// Implemented in `activation.cpp`; the declaration lives here because cxx
 /// includes this header for the generated bridge.
 void dae_qt_activation_enqueue(
-    rust::Slice<const rust::String> args, rust::Str workingDirectory);
+    rust::Slice<const rust::String> args,
+    rust::Str workingDirectory,
+    rust::Str activationToken);
 
 } // namespace dae_qt
 

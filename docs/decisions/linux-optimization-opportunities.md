@@ -1,6 +1,6 @@
 # Linux 平台优化机会清单：Wayland 集成、存储生态、内存收敛与分发
 
-> **日期：2026-12-31 · 基线：`b02024b2` · 状态：规划稿（待按优先级分批实施与实测）**
+> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4）已实施并通过构建、单测、`desktop-file-validate` 与 `DAE_QML_LINT=1` 校验（§7；真实 Wayland 合成器/多分区 USB 物理设备回归待真机复核）；P1–P3 仍为规划稿**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，承接前 5 轮 Linux 性能与文件系统专项文档
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -17,10 +17,10 @@
 
 | 优先级 | 编号 | 项目 | 主要位置 | 核心收益 / 目标 |
 | --- | --- | --- | --- | --- |
-| **P0** | 1 | `xdg-activation-v1` 聚焦传递（`FileManager1` 与单实例二次唤起） | `crates/dae-qt/src/file_manager1.rs:68`、`crates/dae-qt/cpp/activation.cpp:79`、`crates/dae-qt/cpp/window.h:1275` | 外部唤起（浏览器/编辑器「在文件夹中显示」或 `dae://`）在 Wayland 合成器下真正切到前台置顶，不再只闪烁任务栏 |
-| **P0** | 2 | `FileChooser` Portal 补齐三处缺口（`parent_window`、MIME 过滤器展开、`choices`） | `crates/dae-qt/src/file_chooser.rs:444,763` | 模态挂载调用方父窗口、支持 GTK/Flatpak/Electron 常用的 MIME 过滤器、UI 展示并回传 `choices` 选项 |
-| **P0** | 3 | `.desktop` `Exec=%U` / `StartupNotify=true` 与单实例 Socket 迁至 `$XDG_RUNTIME_DIR` | `packaging/qt/dae-installed.desktop:18`、`crates/dae-qt/src/default_manager.rs:197`、`crates/dae-qt/cpp/activation.cpp:53` | 正确接收 `dae://` URL 与多选文件夹，避免 `/tmp` 命名空间冲突及 `PrivateTmp` 隔离问题 |
-| **P0** | 4 | UDisks2 USB 安全移除（`Drive.PowerOff` + 同驱动器全分区卸载） | `crates/dae-core/src/fs/drives.rs:368` | 修复普通 U 盘/移动硬盘调 `Drive.Eject` 报不支持的问题，多分区设备可完整卸载并安全断电 |
+| **P0** | 1 | `xdg-activation-v1` 聚焦传递（`FileManager1` 与单实例二次唤起） | `crates/dae-qt/src/file_manager1.rs:68`、`crates/dae-qt/cpp/activation.cpp:79`、`crates/dae-qt/cpp/window.h:1275` | **已实施（§7）**：接入 `xdg-activation-v1` 绑定，透传 `FileManager1` `startup_id` 与二次启动 `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`（真机 Wayland 合成器焦点策略待复核） |
+| **P0** | 2 | `FileChooser` Portal 补齐三处缺口（`parent_window`、MIME 过滤器展开、`choices`） | `crates/dae-qt/src/file_chooser.rs:444,763` | **已实施（§7）**：支持 `wayland:`（`zxdg_importer_v2`）与 `x11:` 父窗口挂载、`globs2`/`aliases` MIME 过滤器展开及 `choices` UI 渲染/校验回传（外部 Portal 客户端真机联调待复核） |
+| **P0** | 3 | `.desktop` `Exec=%U` / `StartupNotify=true` 与单实例 Socket 迁至 `$XDG_RUNTIME_DIR` | `packaging/qt/dae-installed.desktop:18`、`crates/dae-qt/src/default_manager.rs:197`、`crates/dae-qt/cpp/activation.cpp:53` | **已实施（§7）**：`.desktop` 与生成模板统一改为 `Exec=%U` + `StartupNotify=true`；Linux 单实例锁与 socket 优先迁至 `$XDG_RUNTIME_DIR`（`sun_path < 100` 守卫，否则回退 `/tmp`） |
+| **P0** | 4 | UDisks2 USB 安全移除（`Drive.PowerOff` + 同驱动器全分区卸载） | `crates/dae-core/src/fs/drives.rs:368` | **已实施（§7）**：一次 `GetManagedObjects` 按深度降序卸载同驱动器全部已挂载分区，优先 `Drive.PowerOff`，否则 `Drive.Eject`（物理多分区 U 盘待真机复核） |
 | **P1** | 5 | UDisks2 `Encrypted`（LUKS / BitLocker / VeraCrypt）侧栏展示、解锁与加锁 | `crates/dae-core/src/fs/udisks.rs:22`、`crates/dae-core/src/fs/sidebar.rs:353` | 插入加密 U 盘或双系统 BitLocker 分区时侧栏可见，支持弹窗输入口令解锁挂载及右键卸载加锁 |
 | **P1** | 6 | Linux 跨应用虚拟/远程文件拖拽（Archive / SFTP / SMB / WebDAV） | `crates/dae-qt/cpp/drag.cpp:259`、`crates/dae-qt/src/virtual_file.rs` | 从压缩包或远程目录拖文件到浏览器/聊天软件/编辑器时延迟物化并传递可用本地 URI 或 Portal 句柄 |
 | **P1** | 7 | LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性 | `crates/dae-core/src/fs/drives.rs:454`、`crates/dae-core/src/fs/sidebar.rs:569,1049` | 修复 LVM-on-LUKS 误判为未加密；让系统挂载的 NFS/SSHFS/CIFS/GVfs（MTP 手机等）进入侧栏独立网络/设备分区 |
@@ -321,3 +321,35 @@
 - 单元测试：`cargo test -p dae-core --lib`（定向模块如 `fs::drives`、`fs::sidebar`、`fs::trash_view`、`fs::mount_info`、`fs::elevated`）与 `cargo test -p dae-qt --lib`（如 `file_chooser`、`default_manager`、`linux_desktop`）；
 - 桌面与打包校验：`desktop-file-validate`、`appstreamcli validate`、`pkaction`、`dpkg-deb --info/--contents`、`rpm -qlp`；
 - 性能与内存：`DAE_STARTUP_PERF=1`、`strace -c -e statx`、`/proc/<pid>/status`（`VmRSS`）及前 5 轮文档记录的列举基准命令。
+
+## 7. P0 实施与验证记录（2026-12-31）
+
+### 7.1 改动摘要
+
+- **P0-3 · `.desktop` 规范与 `$XDG_RUNTIME_DIR` 单实例路径**：
+  - `packaging/qt/dae-installed.desktop`、`packaging/qt/dae.desktop`、`crates/dae-qt/src/default_manager.rs` 与 `crates/dae-qt/src/linux_desktop.rs` 统一将主入口 `Exec=` 改为 `%U` 并确保声明 `StartupNotify=true`（保留 `entry_is_usable` 对历史 `%f` 条目的兼容）。
+  - `crates/dae-qt/cpp/activation.cpp` 新增 `runtimeDirectory()` 与 `socketServerName()`：Linux 下优先将 `.lock` 与 `.sock` 放入 `QStandardPaths::RuntimeLocation`（校验绝对路径与存在/可创建），并对 Unix domain socket 路径做 UTF-8 `< 100` 字节长度保护以避开 `sun_path` 上限，不可用时回退 `TempLocation`。
+- **P0-4 · UDisks2 USB 安全移除**：
+  - `crates/dae-core/src/fs/udisks.rs` 解析 `Drive` 的 `Ejectable` 与 `CanPowerOff` 属性，新增 `safe_remove_plan()`（按挂载路径深度降序收集同驱动器全部已挂载分区；动作优先级 `PowerOff` → `Eject` → `UnmountedOnly`）与 `safely_remove()`；`crates/dae-core/src/fs/drives.rs` 的 Linux `eject_native()` 在 UDisks2 可用时直接委托 `safely_remove()`（不可用时保留 `umount` + `eject(1)` 回退）。
+  - 同步更新 `crates/dae-core/src/fs/sidebar.rs` 测试中的 `BlockDevice` 构造字面量，并补充多分区 `PowerOff`、光驱 `Eject`、双 false `UnmountedOnly` 及 `device_hint` 匹配单测。
+- **P0-1 · `xdg-activation-v1` 聚焦传递**：
+  - 从 `/usr/share/wayland-protocols` 引入 `xdg-activation-v1.xml`（及 P0-2 所需的 `xdg-foreign-unstable-v2.xml`），经 `wayland-scanner` 生成客户端头文件与协议源码存入 `crates/dae-qt/cpp/wayland/`，并接入 `crates/dae-qt/build.rs`。
+  - `crates/dae-qt/cpp/lookup.h` 提供线程安全的 `set_pending_activation_token()` / `take_pending_activation_token()`；`crates/dae-qt/cpp/window.h` 绑定 `xdg_activation_v1` 并在 `dae_qt_focus_window()` 中对 Wayland `wl_surface` 调用 `xdg_activation_v1_activate()` 后刷新显示队列（非 Windows 下窗口最小化时先 `showNormal()`）。
+  - `FileManager1`（`crates/dae-qt/src/file_manager1.rs` → `activation.rs` → `activation.h/.cpp`）透传 D-Bus `startup_id`；单实例二次启动（`activation.cpp`）读取并按规范清除 `XDG_ACTIVATION_TOKEN`（回退 `DESKTOP_STARTUP_ID`），作为向后兼容末尾字段随 `QDataStream` 转发给主实例。
+- **P0-2 · `FileChooser` Portal 三处缺口补齐**：
+  - **父窗口挂载**：`window.h` 实现 `dae_qt_set_external_parent_rs` / `dae_qt_clear_external_parent_rs`（Wayland `wayland:<handle>` 走 `zxdg_importer_v2` 并在远端 `destroyed` 或窗口销毁时释放；X11 `x11:<xid>` 在 `xcb` 下走 `QWindow::fromWinId` + `setTransientParent`）；经 `shell.rs` 暴露给 `qml/ShellWindow.qml`，在 `servePortalRequest()` 挂载、关闭/取消/退出时清理。
+  - **MIME 过滤器展开**：`crates/dae-qt/src/file_chooser.rs` 新增进程级缓存 `MimeGlobs` 读取 `xdg::data_roots()` 下的 `mime/globs2` 与 `mime/aliases`，支持精确 MIME、`alias` 及 `type/*` 通配展开，查不到时按规范回退不过滤。
+  - **`choices` 渲染与回传**：后端保留 `label`、在 `request_payload` 透传 `choices`，`respond()` 兼容旧版数组与新版 `{"paths": [...], "choices": [...]}` 并校验返回值；`qml/FilePicker.qml` 新增底部 `choicesFlow`（布尔项 `M3CheckBox`、下拉项 `PickerButton` + 弹出菜单）并在确认时回传。
+
+### 7.2 验证结果
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `desktop-file-validate packaging/qt/dae-installed.desktop packaging/qt/dae.desktop` | 退出码 0（仅既有 `Categories` 提示，无错误） |
+| `cargo test -p dae-core --lib fs::udisks` | **4 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::drives` | **3 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::sidebar` | **9 passed / 0 failed** |
+| `cargo test -p dae-qt --lib` | **322 passed / 0 failed / 11 ignored**（含 `file_chooser`、`default_manager`、`linux_desktop` 与新增 Wayland 协议编译链接） |
+| `env DAE_QML_LINT=1 cargo build -p dae-app` | 通过（退出码 0；`dae-qt`/`dae-app`/C++/Wayland/QML AOT/`qmllint` 均无新增警告） |
+
+**待真机复核**：严格焦点策略 Wayland 合成器下从浏览器/编辑器唤起与 `dae://` 聚焦置顶、外部 Portal 客户端（如 Firefox / LibreOffice / GTK）模态父窗口与 `choices` 交互、以及多分区物理 U 盘/光驱的 `Drive.PowerOff` / `Drive.Eject` 实机表现。

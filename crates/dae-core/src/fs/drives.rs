@@ -371,13 +371,15 @@ fn summarize_bde(output: &str) -> String {
 fn eject_native(mount_point: &str) -> Result<(), FileSystemError> {
     // Resolve before unmounting: the device is what the drive needs, and the
     // mount table loses the mount point the moment the unmount lands.
-    let device = mount_device(mount_point).unwrap_or_else(|| mount_point.to_owned());
-    unmount_native(mount_point)?;
+    let device = mount_device(mount_point);
 
     if super::udisks::available() {
-        return super::udisks::eject(&device)
+        return super::udisks::safely_remove(mount_point, device.as_deref())
             .map_err(|error| FileSystemError::Internal(format!("udisks2 eject failed: {error}")));
     }
+
+    let device = device.unwrap_or_else(|| mount_point.to_owned());
+    unmount_native(mount_point)?;
     if which("eject").is_some() {
         return run("eject", &[&device])
             .map(|_| ())

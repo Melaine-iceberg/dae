@@ -193,7 +193,7 @@ mod desktop {
              Type=Application\n\
              Name=dae\n\
              Comment=Aesthetic file manager\n\
-             Exec={} %f\n\
+             Exec={} %U\n\
              Icon={icon}\n\
              Terminal=false\n\
              NoDisplay=true\n\
@@ -1128,13 +1128,13 @@ mod tests {
     #[test]
     fn desktop_entry_advertises_the_folder_mime_type() {
         let contents = desktop::contents("/opt/dae/dae", "/opt/dae/dae.png");
-        assert!(contents.contains("Exec=/opt/dae/dae %f"));
+        assert!(contents.contains("Exec=/opt/dae/dae %U"));
         assert!(contents.contains("Icon=/opt/dae/dae.png"));
         assert!(contents.contains("NoDisplay=true"));
         assert!(contents.contains("MimeType=inode/directory;"));
         // A path with a space still has to be quoted for the desktop parser.
         let spaced = desktop::contents("/opt/my apps/dae", "dae");
-        assert!(spaced.contains("Exec=\"/opt/my apps/dae\" %f"));
+        assert!(spaced.contains("Exec=\"/opt/my apps/dae\" %U"));
     }
 
     #[test]

@@ -52,7 +52,11 @@ pub mod ffi {
         /// touching the pending lists, so the FileManager1 service can call
         /// this from the D-Bus executor thread.
         #[namespace = "dae_qt"]
-        fn dae_qt_activation_enqueue(args: &[String], working_directory: &str);
+        fn dae_qt_activation_enqueue(
+            args: &[String],
+            working_directory: &str,
+            activation_token: &str,
+        );
     }
 
     #[namespace = "dae_qt"]
@@ -96,7 +100,7 @@ pub mod ffi {
 /// function is safe from the D-Bus executor thread and must not be called with
 /// the Qt event loop stopped.
 #[allow(dead_code)]
-pub(crate) fn enqueue_external(command: &str, paths: &[String]) {
+pub(crate) fn enqueue_external(command: &str, paths: &[String], activation_token: &str) {
     let mut args = Vec::with_capacity(paths.len() + 1);
     args.push(command.to_owned());
     args.extend(paths.iter().cloned());
@@ -104,7 +108,7 @@ pub(crate) fn enqueue_external(command: &str, paths: &[String]) {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    ffi::dae_qt_activation_enqueue(&args, &working_directory);
+    ffi::dae_qt_activation_enqueue(&args, &working_directory, activation_token);
 }
 
 /// Claims the process-wide single-instance slot.

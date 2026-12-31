@@ -1,6 +1,7 @@
 #include "activation.h"
 
 #include "dae-qt/src/activation.rs.h"
+#include "lookup.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -57,12 +58,36 @@ QString instanceKey()
     return QStringLiteral("dae-qt-activation-%1").arg(QString::fromLatin1(digest));
 }
 
-QString lockPath(const QString& key)
+QString runtimeDirectory()
 {
+#if defined(Q_OS_LINUX)
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (!runtime.isEmpty() && QDir::isAbsolutePath(runtime)) {
+        const QDir dir(runtime);
+        if (dir.exists() || dir.mkpath(QStringLiteral(".")))
+            return runtime;
+    }
+#endif
     QString directory = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     if (directory.isEmpty())
         directory = QDir::tempPath();
-    return QDir(directory).filePath(key + QStringLiteral(".lock"));
+    return directory;
+}
+
+QString lockPath(const QString& key)
+{
+    return QDir(runtimeDirectory()).filePath(key + QStringLiteral(".lock"));
+}
+
+QString socketServerName(const QString& key)
+{
+#if defined(Q_OS_LINUX)
+    const QString path = QDir(runtimeDirectory()).filePath(key + QStringLiteral(".sock"));
+    // Leave margin below Linux's 108-byte sockaddr_un::sun_path limit.
+    if (path.toUtf8().size() < 100)
+        return path;
+#endif
+    return key;
 }
 
 /// The command line the owner should interpret: this executable is argv[0] and
@@ -72,13 +97,30 @@ QStringList clientArguments()
     return QCoreApplication::arguments().mid(1, kMaxForwardedArgs);
 }
 
+QString readAndClearActivationToken()
+{
+#if defined(Q_OS_LINUX)
+    QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
+    if (!token.isEmpty()) {
+        qunsetenv("XDG_ACTIVATION_TOKEN");
+        return QString::fromUtf8(token);
+    }
+    token = qgetenv("DESKTOP_STARTUP_ID");
+    if (!token.isEmpty()) {
+        qunsetenv("DESKTOP_STARTUP_ID");
+        return QString::fromUtf8(token);
+    }
+#endif
+    return QString();
+}
+
 QByteArray serialize(const QStringList& args, const QString& workingDirectory,
-                     const QString& messageId)
+                     const QString& messageId, const QString& activationToken)
 {
     QByteArray payload;
     QDataStream stream(&payload, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
-    stream << protocolMagic() << workingDirectory << args << messageId;
+    stream << protocolMagic() << workingDirectory << args << messageId << activationToken;
     return payload;
 }
 
@@ -97,7 +139,8 @@ bool forwardToOwner(const QString& key, const QStringList& args,
 #endif
 
     const QString messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QByteArray payload = serialize(args, workingDirectory, messageId);
+    const QString activationToken = readAndClearActivationToken();
+    const QByteArray payload = serialize(args, workingDirectory, messageId, activationToken);
     if (payload.size() > kMaxPayloadBytes) {
         qWarning("dae: activation command line is too large to forward");
         return false;
@@ -111,12 +154,13 @@ bool forwardToOwner(const QString& key, const QStringList& args,
     // `bytesToWrite()` at zero while the connection is still up, which is the
     // same delivery. A dropped connection with neither is a loss.
     bool delivered = false;
+    const QString serverName = socketServerName(key);
     for (int attempt = 0; attempt < 8 && !delivered; ++attempt) {
         QLocalSocket socket;
         // The owner may still be creating its server when the second process
         // starts, so retry for roughly one second before giving up.
         for (int connectAttempt = 0; connectAttempt < 40; ++connectAttempt) {
-            socket.connectToServer(key, QIODevice::WriteOnly);
+            socket.connectToServer(serverName, QIODevice::WriteOnly);
             if (socket.waitForConnected(30))
                 break;
             socket.abort();
@@ -156,7 +200,9 @@ bool forwardToOwner(const QString& key, const QStringList& args,
 /// thread, so the strings are copied and the actual enqueue is posted as a
 /// queued call; the pending lists are then mutated only on the owning thread.
 void dae_qt_activation_enqueue(
-    rust::Slice<const rust::String> args, rust::Str workingDirectory)
+    rust::Slice<const rust::String> args,
+    rust::Str workingDirectory,
+    rust::Str activationToken)
 {
     if (!g_activation)
         return;
@@ -169,12 +215,17 @@ void dae_qt_activation_enqueue(
     }
     const QString directory = QString::fromUtf8(
         workingDirectory.data(), static_cast<qsizetype>(workingDirectory.size()));
+    const QString token = QString::fromUtf8(
+        activationToken.data(), static_cast<qsizetype>(activationToken.size()));
 
     QMetaObject::invokeMethod(
         g_activation,
-        [list, directory]() {
-            if (g_activation)
-                g_activation->enqueueExternal(list, directory);
+        [list, directory, token]() {
+            if (!g_activation)
+                return;
+            if (!token.isEmpty())
+                set_pending_activation_token(token);
+            g_activation->enqueueExternal(list, directory);
         },
         Qt::QueuedConnection);
 }
@@ -257,14 +308,22 @@ private:
             stream >> magic >> workingDirectory >> args;
             if (stream.status() != QDataStream::Ok || magic != protocolMagic())
                 return;
-            // The id is appended after the fields an older build reads, so an
-            // older client's payload simply ends here.
+            // The id and activation token are appended after the fields an older
+            // build reads, so an older client's payload simply ends here.
             QString messageId;
             stream >> messageId;
             if (stream.status() != QDataStream::Ok)
                 messageId.clear();
+            QString activationToken;
+            if (stream.status() == QDataStream::Ok) {
+                stream >> activationToken;
+                if (stream.status() != QDataStream::Ok)
+                    activationToken.clear();
+            }
             if (!acceptMessage(messageId))
                 return;
+            if (!activationToken.isEmpty())
+                set_pending_activation_token(activationToken);
 
             m_sink->enqueue(args.mid(0, kMaxForwardedArgs), workingDirectory);
         };
@@ -520,7 +579,8 @@ bool dae_qt_activation_claim()
 
     auto* server = new ActivationServer(g_activation, g_activation);
     g_server = server;
-    if (!server->listen(key)) {
+    const QString serverName = socketServerName(key);
+    if (!server->listen(serverName)) {
         qWarning("dae: single-instance socket is unavailable; "
                  "a second launch cannot reach this window");
     }

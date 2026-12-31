@@ -86,6 +86,7 @@ Window {
     /// cancel when the picker's `closed` arrives before its accept callback.
     property string portalPickerId: ""
     property bool portalPickerAccepted: false
+    property string portalParentWindow: ""
     property bool terminalActive: false
     /// The terminal panel is built the first time the terminal is opened;
     /// nothing in the window needs it before that. This is not a startup win
@@ -1104,6 +1105,13 @@ Window {
     /// Rust singleton returns an empty string elsewhere) in this window's
     /// picker. The D-Bus call stays open until `FileChooser.respond` or
     /// `FileChooser.cancel` answers it.
+    function clearPortalParent(): void {
+        if (root.portalParentWindow === "")
+            return
+        root.portalParentWindow = ""
+        Shell.clearExternalParent(root.token)
+    }
+
     function servePortalRequest(): void {
         if (!root.activationReady || ShellState.activationTarget() !== root)
             return
@@ -1125,6 +1133,7 @@ Window {
             ? request.mode : "open"
         root.portalPickerId = id
         root.portalPickerAccepted = false
+        root.portalParentWindow = String(request.parentWindow || "")
         if (!Shell.focusWindow(root.token)) {
             if (root.visibility === Window.Minimized)
                 root.showNormal()
@@ -1133,6 +1142,8 @@ Window {
             root.raise()
             root.requestActivate()
         }
+        if (root.portalParentWindow !== ""
+                && Shell.setExternalParent(root.token, root.portalParentWindow)) {}
         dialogs.pick({
             title: String(request.title || ""),
             mode: mode,
@@ -1141,15 +1152,19 @@ Window {
             startFolder: String(request.currentFolder || ""),
             fileName: String(request.currentName || ""),
             filterIndex: typeof request.filterIndex === "number" ? request.filterIndex : 0,
-            acceptLabel: String(request.acceptLabel || "")
-        }, function (result) {
+            acceptLabel: String(request.acceptLabel || ""),
+            choices: Array.isArray(request.choices) ? request.choices : []
+        }, function (result, choices) {
             root.portalPickerAccepted = true
             let paths = []
             if (Array.isArray(result))
                 paths = result.map(function (value) { return String(value) })
             else if (typeof result === "string" && result !== "")
                 paths = [String(result)]
-            FileChooser.respond(id, JSON.stringify(paths))
+            FileChooser.respond(id, JSON.stringify({
+                paths: paths,
+                choices: Array.isArray(choices) ? choices : []
+            }))
         })
     }
 
@@ -1166,6 +1181,7 @@ Window {
                 if (!root.portalPickerAccepted)
                     FileChooser.cancel(id)
                 root.portalPickerAccepted = false
+                root.clearPortalParent()
             }
             root.servePortalRequest()
         })
@@ -4472,6 +4488,7 @@ Window {
             if (!root.portalPickerAccepted)
                 FileChooser.cancel(id)
             root.portalPickerAccepted = false
+            root.clearPortalParent()
         }
         chrome.setTaskbarProgress("none", 0)
         // The record is built while the tabs still exist: `disposeTabs` below
@@ -4513,6 +4530,7 @@ Window {
                 return
             root.portalPickerId = ""
             root.portalPickerAccepted = false
+            root.clearPortalParent()
             if (dialogs.filePickerShown)
                 dialogs.closeFilePicker()
         }

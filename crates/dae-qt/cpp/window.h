@@ -108,6 +108,8 @@
 #endif
 
 #include "wayland/ext-background-effect-v1-client-protocol.h"
+#include "wayland/xdg-activation-v1-client-protocol.h"
+#include "wayland/xdg-foreign-unstable-v2-client-protocol.h"
 #endif
 
 #include "lookup.h"
@@ -1288,6 +1290,8 @@ struct WaylandBackgroundEffect
     wl_display* display = nullptr;
     wl_compositor* compositor = nullptr;
     ext_background_effect_manager_v1* manager = nullptr;
+    xdg_activation_v1* activation = nullptr;
+    zxdg_importer_v2* foreign_importer = nullptr;
     bool blur = false;
     bool toplevel_drag = false;
     bool initialized = false;
@@ -1306,6 +1310,22 @@ inline void wayland_global(void* data, wl_registry* registry, uint32_t name,
     auto* state = static_cast<WaylandRegistryState*>(data);
     if (std::strcmp(interface, "xdg_toplevel_drag_manager_v1") == 0) {
         state->effect->toplevel_drag = true;
+        return;
+    }
+    if (std::strcmp(interface, xdg_activation_v1_interface.name) == 0) {
+        if (!state->effect->activation) {
+            state->effect->activation = static_cast<xdg_activation_v1*>(
+                wl_registry_bind(registry, name, &xdg_activation_v1_interface,
+                                 qMin(version, 1u)));
+        }
+        return;
+    }
+    if (std::strcmp(interface, zxdg_importer_v2_interface.name) == 0) {
+        if (!state->effect->foreign_importer) {
+            state->effect->foreign_importer = static_cast<zxdg_importer_v2*>(
+                wl_registry_bind(registry, name, &zxdg_importer_v2_interface,
+                                 qMin(version, 1u)));
+        }
         return;
     }
     if (std::strcmp(interface, ext_background_effect_manager_v1_interface.name) != 0)
@@ -1428,6 +1448,22 @@ inline wl_surface* wayland_surface_for(QQuickWindow* window)
     if (!native)
         return nullptr;
     return static_cast<wl_surface*>(native->nativeResourceForWindow("surface", window));
+}
+
+inline bool wayland_activate_window(QQuickWindow* window, const QString& token)
+{
+    if (!window || token.isEmpty())
+        return false;
+    auto& effect = wayland_background_effect();
+    if (!effect.activation || !effect.display)
+        return false;
+    wl_surface* surface = wayland_surface_for(window);
+    if (!surface)
+        return false;
+    const QByteArray utf8 = token.toUtf8();
+    xdg_activation_v1_activate(effect.activation, utf8.constData(), surface);
+    wl_display_flush(effect.display);
+    return true;
 }
 
 /// The visible plate inside a popup window: a rounded rectangle in
@@ -2345,6 +2381,9 @@ inline bool dae_qt_focus_window(const QString& token)
     // (maximized often), where showNormal() would always shrink it.
     if (hwnd && IsIconic(hwnd))
         ShowWindow(hwnd, SW_RESTORE);
+#else
+    if ((window->windowStates() & Qt::WindowMinimized) != 0)
+        window->showNormal();
 #endif
     // Qt maps these to the platform's own raise/activate calls. On macOS a
     // background application still needs an explicit app activation before a
@@ -2353,6 +2392,13 @@ inline bool dae_qt_focus_window(const QString& token)
 #if defined(Q_OS_MACOS)
     ::dae_qt_macos_activate_app();
 #endif
+    const QString activationToken = take_pending_activation_token();
+#if defined(Q_OS_LINUX) && QT_CONFIG(wayland)
+    if (!activationToken.isEmpty())
+        wayland_activate_window(window, activationToken);
+#else
+    Q_UNUSED(activationToken);
+#endif
     window->raise();
     window->requestActivate();
 #if defined(Q_OS_WIN)
@@ -2360,6 +2406,167 @@ inline bool dae_qt_focus_window(const QString& token)
         SetForegroundWindow(hwnd);
 #endif
     return true;
+}
+
+#if defined(Q_OS_LINUX)
+struct ExternalParentEntry
+{
+    QPointer<QQuickWindow> window;
+    QPointer<QWindow> foreign_window;
+#if QT_CONFIG(wayland)
+    zxdg_imported_v2* imported = nullptr;
+    QString* listener_key = nullptr;
+#endif
+};
+
+inline QHash<QString, ExternalParentEntry>& external_parents()
+{
+    static QHash<QString, ExternalParentEntry> entries;
+    return entries;
+}
+
+inline void destroy_external_parent_entry(ExternalParentEntry& entry)
+{
+    if (entry.window && entry.foreign_window
+        && entry.window->transientParent() == entry.foreign_window) {
+        entry.window->setTransientParent(nullptr);
+    }
+    if (entry.foreign_window) {
+        entry.foreign_window->deleteLater();
+        entry.foreign_window = nullptr;
+    }
+#if QT_CONFIG(wayland)
+    if (entry.imported) {
+        zxdg_imported_v2_destroy(entry.imported);
+        entry.imported = nullptr;
+    }
+    delete entry.listener_key;
+    entry.listener_key = nullptr;
+#endif
+}
+
+inline void clear_external_parent_for(const QString& token)
+{
+    auto& entries = external_parents();
+    auto it = entries.find(token);
+    if (it == entries.end())
+        return;
+    ExternalParentEntry entry = it.value();
+    entries.erase(it);
+    destroy_external_parent_entry(entry);
+}
+
+#if QT_CONFIG(wayland)
+inline void wayland_imported_destroyed(void* data, zxdg_imported_v2* imported)
+{
+    auto* key = static_cast<QString*>(data);
+    auto& entries = external_parents();
+    auto it = entries.find(*key);
+    if (it != entries.end() && it->imported == imported) {
+        it->imported = nullptr;
+        it->listener_key = nullptr;
+        entries.erase(it);
+    }
+    zxdg_imported_v2_destroy(imported);
+    delete key;
+}
+#endif
+#endif
+
+inline bool dae_qt_set_external_parent(const QString& token, const QString& parentHandle)
+{
+#if defined(Q_OS_LINUX)
+    clear_external_parent_for(token);
+    if (parentHandle.isEmpty())
+        return false;
+    QQuickWindow* window = find_window_by_token(token);
+    if (!window)
+        return false;
+
+    const auto hook_cleanup = [window, token]() {
+        if (window->property("_daeExternalParentHooked").toBool())
+            return;
+        window->setProperty("_daeExternalParentHooked", true);
+        QObject::connect(window, &QObject::destroyed, window, [token]() {
+            clear_external_parent_for(token);
+        });
+    };
+
+    if (parentHandle.startsWith(QLatin1String("wayland:"))) {
+#if QT_CONFIG(wayland)
+        if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland")))
+            return false;
+        const QString handle = parentHandle.mid(8);
+        if (handle.isEmpty())
+            return false;
+        auto& effect = wayland_background_effect();
+        if (!effect.foreign_importer || !effect.display)
+            return false;
+        wl_surface* surface = wayland_surface_for(window);
+        if (!surface)
+            return false;
+        const QByteArray utf8 = handle.toUtf8();
+        zxdg_imported_v2* imported = zxdg_importer_v2_import_toplevel(
+            effect.foreign_importer, utf8.constData());
+        if (!imported)
+            return false;
+        auto* key = new QString(token);
+        static const zxdg_imported_v2_listener imported_listener{
+            wayland_imported_destroyed
+        };
+        zxdg_imported_v2_add_listener(imported, &imported_listener, key);
+        zxdg_imported_v2_set_parent_of(imported, surface);
+        wl_display_flush(effect.display);
+
+        ExternalParentEntry entry;
+        entry.window = window;
+        entry.imported = imported;
+        entry.listener_key = key;
+        external_parents().insert(token, entry);
+        hook_cleanup();
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    if (parentHandle.startsWith(QLatin1String("x11:"))) {
+        if (!QGuiApplication::platformName().startsWith(QStringLiteral("xcb")))
+            return false;
+        QString raw = parentHandle.mid(4).trimmed();
+        if (raw.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+            raw = raw.mid(2);
+        bool ok = false;
+        const qulonglong xid = raw.toULongLong(&ok, 16);
+        if (!ok || xid == 0)
+            return false;
+        QWindow* foreign = QWindow::fromWinId(static_cast<WId>(xid));
+        if (!foreign)
+            return false;
+        window->setTransientParent(foreign);
+        ExternalParentEntry entry;
+        entry.window = window;
+        entry.foreign_window = foreign;
+        external_parents().insert(token, entry);
+        hook_cleanup();
+        return true;
+    }
+
+    return false;
+#else
+    Q_UNUSED(token);
+    Q_UNUSED(parentHandle);
+    return false;
+#endif
+}
+
+inline void dae_qt_clear_external_parent(const QString& token)
+{
+#if defined(Q_OS_LINUX)
+    clear_external_parent_for(token);
+#else
+    Q_UNUSED(token);
+#endif
 }
 
 /// Sends Qt's own diagnostics to stderr.
@@ -2513,6 +2720,19 @@ inline void dae_qt_load_after_shell_rs(std::size_t engine_ptr, rust::Str url)
 inline bool dae_qt_focus_window_rs(rust::Str token)
 {
     return dae_qt_focus_window(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())));
+}
+
+inline bool dae_qt_set_external_parent_rs(rust::Str token, rust::Str parent_handle)
+{
+    return dae_qt_set_external_parent(
+        QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())),
+        QString::fromUtf8(parent_handle.data(), static_cast<qsizetype>(parent_handle.size())));
+}
+
+inline void dae_qt_clear_external_parent_rs(rust::Str token)
+{
+    dae_qt_clear_external_parent(
         QString::fromUtf8(token.data(), static_cast<qsizetype>(token.size())));
 }
 

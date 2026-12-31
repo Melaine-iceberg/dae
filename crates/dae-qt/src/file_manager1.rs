@@ -66,13 +66,10 @@ impl FileManager1 {
     }
 }
 
-fn forward(command: &str, uris: &[String], _startup_id: &str) {
-    // StartupId is a compositor focus token. Qt exposes no public setter for
-    // the token, so the reveal relies on the existing `requestActivate` path;
-    // the argument is accepted (and validated) for interface compatibility.
+fn forward(command: &str, uris: &[String], startup_id: &str) {
     let paths = local_paths(uris);
     if !paths.is_empty() {
-        activation::enqueue_external(command, &paths);
+        activation::enqueue_external(command, &paths, startup_id);
     }
 }
 
