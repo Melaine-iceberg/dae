@@ -2626,7 +2626,10 @@ Window {
         }
     }
 
-    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool, x: real, y: real): void { actionRouter.showSidebarMenu(kind, path, device, mounted, removable, x, y) }
+    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool,
+                             volumeState: string, canLock: bool, label: string, x: real, y: real): void {
+        actionRouter.showSidebarMenu(kind, path, device, mounted, removable, volumeState, canLock, label, x, y)
+    }
 
     function clearContext(): void { actionRouter.clearContext() }
 
@@ -2688,6 +2691,17 @@ Window {
                     dialogs.closePassword()
                     root.modalClosed()
                 }
+            }
+            if (kind === "unlockDrive") {
+                root.resetArchiveState()
+                if (dialogs.passwordDialogShown) {
+                    dialogs.closePassword()
+                    root.modalClosed()
+                }
+                if (focus !== "")
+                    root.navigate(focus)
+                toast.show(qsTr("已解锁并挂载"), false)
+                return
             }
             // A mount reports the mount point as `focus`; the row that asked
             // for it has no path to navigate to until this moment.
@@ -3896,8 +3910,11 @@ Window {
                 onMountRequested: function (device) {
                     Workspace.mountDrive(device)
                 }
-                onContextRequested: function (kind, path, device, mounted, removable, x, y) {
-                    root.showSidebarMenu(kind, path, device, mounted, removable, x, y)
+                onUnlockRequested: function (device, label) {
+                    actionRouter.requestVolumeUnlock(device, label)
+                }
+                onContextRequested: function (kind, path, device, mounted, removable, volumeState, canLock, label, x, y) {
+                    root.showSidebarMenu(kind, path, device, mounted, removable, volumeState, canLock, label, x, y)
                 }
                 /// §A5: the row's trailing quick action. It seeds the same
                 /// context the row's menu would have left behind, so the verb

@@ -33,7 +33,54 @@ unsafe extern "C" {
     fn dae_qml_cache_init();
 }
 
+#[cfg(unix)]
+mod mimalloc_tuning {
+    use core::ffi::{c_int, c_long};
+
+    // Exact enum indices from `libmimalloc-sys 0.1.49` `v3/include/mimalloc.h`.
+    const MI_OPTION_PURGE_DELAY: c_int = 15;
+    const MI_OPTION_ARENA_PURGE_MULT: c_int = 24;
+    const MI_OPTION_MINIMAL_PURGE_SIZE: c_int = 44;
+
+    unsafe extern "C" {
+        fn mi_option_set_default(option: c_int, value: c_long);
+        fn mi_collect(force: bool);
+    }
+
+    pub fn apply_defaults() {
+        if std::env::var_os("DAE_MIMALLOC_TUNING")
+            .is_some_and(|value| value == std::ffi::OsStr::new("0"))
+        {
+            return;
+        }
+        // Keep THP and arena eager commit enabled (disabling them regressed
+        // 120k listing by +6.9% to +15.0% in A/B), and shorten purge delay /
+        // granularity so idle trim returns pages promptly within <3% cost.
+        // `mi_option_set_default` respects any explicit `MIMALLOC_*` env vars.
+        // SAFETY: called at process entry before any worker thread starts.
+        unsafe {
+            mi_option_set_default(MI_OPTION_PURGE_DELAY, 2);
+            mi_option_set_default(MI_OPTION_ARENA_PURGE_MULT, 2);
+            mi_option_set_default(MI_OPTION_MINIMAL_PURGE_SIZE, 64);
+        }
+    }
+
+    pub fn trim() {
+        // SAFETY: `mi_collect(true)` is safe to call on the GUI thread to
+        // return unused mimalloc segments/pages to the OS.
+        unsafe {
+            mi_collect(true);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(unix)]
+    {
+        mimalloc_tuning::apply_defaults();
+        dae_qt::allocator::register_trim_hook(mimalloc_tuning::trim);
+    }
+
     // An elevated child is *this* binary started with `--elevated-job`: it
     // performs one file operation and exits. The branch is first so that no
     // window, no QML engine and no single-instance claim exists on that path —

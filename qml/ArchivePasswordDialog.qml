@@ -17,14 +17,19 @@ FocusScope {
 
     readonly property bool compressMode: root.mode === "compress"
     readonly property bool browseMode: root.mode === "browse"
+    readonly property bool unlockVolumeMode: root.mode === "unlockVolume"
     readonly property string heading: root.compressMode
         ? qsTr("设置压缩包密码")
-        : (root.browseMode ? qsTr("打开加密压缩包") : qsTr("解压加密压缩包"))
+        : (root.unlockVolumeMode
+            ? qsTr("解锁加密卷")
+            : (root.browseMode ? qsTr("打开加密压缩包") : qsTr("解压加密压缩包")))
     readonly property string description: root.compressMode
         ? qsTr("为新的压缩包设置打开密码（AES-256 加密）。")
-        : (root.browseMode
-            ? "“" + root.archiveName + qsTr("”已加密，请输入密码后浏览。")
-            : "“" + root.archiveName + qsTr("”已加密，请输入密码后解压。"))
+        : (root.unlockVolumeMode
+            ? qsTr("“%1”已加密，请输入口令以解锁并挂载。").arg(root.archiveName)
+            : (root.browseMode
+                ? "“" + root.archiveName + qsTr("”已加密，请输入密码后浏览。")
+                : "“" + root.archiveName + qsTr("”已加密，请输入密码后解压。")))
 
     signal accepted(string password)
     signal canceled()
@@ -53,6 +58,8 @@ FocusScope {
     }
 
     function close(): void {
+        passwordInput.text = ""
+        confirmInput.text = ""
         root.visible = false
     }
 
@@ -126,9 +133,9 @@ FocusScope {
                 M3TextField {
                     id: passwordInput
                     width: contentColumn.width
-                    label: qsTr("密码")
+                    label: root.unlockVolumeMode ? qsTr("口令") : qsTr("密码")
                     password: true
-                    accessibleName: qsTr("压缩包密码")
+                    accessibleName: root.unlockVolumeMode ? qsTr("加密卷口令") : qsTr("压缩包密码")
                     onAccepted: {
                         if (root.compressMode && confirmInput.text.length === 0) {
                             confirmInput.focusInput()
@@ -183,7 +190,8 @@ FocusScope {
             size: "lg"
             variant: "primary"
             label: root.compressMode ? qsTr("压缩")
-                : (root.browseMode ? qsTr("打开") : qsTr("解压"))
+                : (root.unlockVolumeMode ? qsTr("解锁")
+                    : (root.browseMode ? qsTr("打开") : qsTr("解压")))
             onClicked: root.submit()
         }
     }

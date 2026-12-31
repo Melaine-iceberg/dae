@@ -844,13 +844,17 @@ QtObject {
         return builder.compactMenuItems(items)
     }
 
-    function sidebarVolumeMenuItems(path: string, mounted: bool, removable: bool): var {
+    function sidebarVolumeMenuItems(path: string, mounted: bool, removable: bool,
+                                    volumeState: string, canLock: bool): var {
         const caps = builder.shell.driveCapabilities
         const items = []
         if (mounted) {
             items.push({ id: "open", glyph: "drive", label: qsTranslate("ShellWindow", "打开") })
             items.push({ id: "openTab", glyph: "plus", label: qsTranslate("ShellWindow", "在新标签页打开") })
             items.push({ id: "openWindow", glyph: "window", label: qsTranslate("ShellWindow", "在新窗口打开") })
+        } else if (volumeState === "locked") {
+            items.push({ id: "unlockDrive", glyph: "drive",
+                         label: qsTranslate("ShellWindow", "解锁并挂载…") })
         } else {
             items.push({ id: "mountDrive", glyph: "drive",
                          label: qsTranslate("ShellWindow", "挂载并打开") })
@@ -861,6 +865,8 @@ QtObject {
             items.push({ id: "ejectDrive", glyph: "drive", label: qsTranslate("ShellWindow", "弹出") })
         if (mounted && caps.unmount && path !== "/")
             items.push({ id: "unmountDrive", glyph: "drive", label: qsTranslate("ShellWindow", "卸载") })
+        if (mounted && caps.unmount && path !== "/" && canLock === true)
+            items.push({ id: "lockDrive", glyph: "drive", label: qsTranslate("ShellWindow", "卸载并锁定") })
         if (mounted && caps.format && removable === true)
             items.push({ id: "formatDrive", glyph: "archive", label: qsTranslate("ShellWindow", "格式化…"),
                          danger: true })

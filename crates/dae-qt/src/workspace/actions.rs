@@ -59,6 +59,7 @@ pub(super) fn drive_capabilities_json() -> String {
         "format": capabilities.format,
         "cleanup": capabilities.cleanup,
         "encryption": capabilities.encryption,
+        "unlockEncrypted": capabilities.unlock_encrypted,
         "previousVersions": capabilities.previous_versions,
     })
     .to_string()
@@ -177,6 +178,63 @@ impl Workspace {
 
     pub(super) fn mount_drive_impl(&mut self, target: String) {
         self.spawn_drive_action("Mounted", move || drives::mount(&target));
+    }
+
+
+    pub(super) fn unlock_drive_impl(&mut self, device: String, mut passphrase: String) {
+        self.begin_operation("Unlocked");
+        let thread = self.get_thread_handle();
+        let notify_thread = self.get_thread_handle();
+        dispatch(thread, "unlockDrive", async move {
+            let outcome = match tokio::task::spawn_blocking(move || {
+                let result = drives::unlock(&device, &passphrase);
+                #[cfg(target_os = "linux")]
+                dae_core::fs::udisks::zeroize_string(&mut passphrase);
+                #[cfg(not(target_os = "linux"))]
+                {
+                    unsafe {
+                        for byte in passphrase.as_bytes_mut() {
+                            std::ptr::write_volatile(byte, 0);
+                        }
+                    }
+                    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+                    passphrase.clear();
+                }
+                result
+            })
+            .await
+            {
+                Ok(Ok(focus)) => Outcome::ok(focus),
+                Ok(Err(error)) => Outcome::failed(error),
+                Err(error) => Outcome::failed(FileSystemError::Internal(error.to_string())),
+            };
+            if outcome.error.is_none() {
+                notify_thread.invoke_mut(|workspace| workspace.notify_volumes_changed());
+            }
+            outcome
+        });
+    }
+
+
+    pub(super) fn lock_drive_impl(&mut self, path: String) {
+        self.begin_operation("Locked");
+        let thread = self.get_thread_handle();
+        let notify_thread = self.get_thread_handle();
+        dispatch(thread, "drive", async move {
+            let outcome = match tokio::task::spawn_blocking(move || {
+                drives::lock(&path).map(|()| String::new())
+            })
+            .await
+            {
+                Ok(Ok(focus)) => Outcome::ok(focus),
+                Ok(Err(error)) => Outcome::failed(error),
+                Err(error) => Outcome::failed(FileSystemError::Internal(error.to_string())),
+            };
+            if outcome.error.is_none() {
+                notify_thread.invoke_mut(|workspace| workspace.notify_volumes_changed());
+            }
+            outcome
+        });
     }
 
 

@@ -12,12 +12,14 @@
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMetaType>
 #include <QMimeData>
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
 #include <QPoint>
 #include <QUrl>
+#include <QVariant>
 #include <QWindow>
 
 #if defined(Q_OS_WIN)
@@ -153,9 +155,9 @@ QPixmap framed_preview(const QPixmap& icon, int padding, qreal ratio,
     return pixmap;
 }
 
-#if defined(Q_OS_WIN)
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 /// The C++ side of a cxx `&[String]`: the bridge takes UTF-8 strings, not
-/// `QString`. Only the virtual drag uses it.
+/// `QString`. Used by the virtual drag implementations.
 rust::Vec<rust::String> rust_paths(const QStringList& paths)
 {
     rust::Vec<rust::String> out;
@@ -166,6 +168,119 @@ rust::Vec<rust::String> rust_paths(const QStringList& paths)
                                    static_cast<size_t>(utf8.size())));
     }
     return out;
+}
+#endif
+
+#if defined(Q_OS_LINUX)
+/// Defers virtual/remote file extraction or download until the drop target
+/// actually requests `text/uri-list` or `application/vnd.portal.filetransfer`.
+/// Cancelling the drag with Escape leaves nothing staged on disk.
+class LazyVirtualMimeData final : public QMimeData
+{
+public:
+    LazyVirtualMimeData(rust::Vec<rust::String> paths, bool offer_portal)
+        : m_virtual_paths(std::move(paths))
+        , m_offer_portal(offer_portal)
+    {
+    }
+
+    QStringList formats() const override
+    {
+        QStringList list;
+        if (m_offer_portal)
+            list.append(QStringLiteral("application/vnd.portal.filetransfer"));
+        list.append(QStringLiteral("text/uri-list"));
+        return list;
+    }
+
+    bool hasFormat(const QString& mimetype) const override
+    {
+        if (mimetype == QLatin1String("text/uri-list"))
+            return true;
+        if (m_offer_portal
+            && mimetype == QLatin1String("application/vnd.portal.filetransfer")) {
+            return true;
+        }
+        return QMimeData::hasFormat(mimetype);
+    }
+
+protected:
+    QVariant retrieveData(const QString& mimetype, QMetaType type) const override
+    {
+        const bool is_uri_list = mimetype == QLatin1String("text/uri-list");
+        const bool is_portal = m_offer_portal
+            && mimetype == QLatin1String("application/vnd.portal.filetransfer");
+        if (!is_uri_list && !is_portal)
+            return QMimeData::retrieveData(mimetype, type);
+
+        ensureMaterialized();
+        if (m_urls.isEmpty())
+            return {};
+
+        if (is_portal) {
+            if (!m_portal_started) {
+                m_portal_started = true;
+                const rust::Slice<const rust::String> local_slice(
+                    m_local_paths.data(), m_local_paths.size());
+                const rust::String key =
+                    dae_qt_start_portal_file_transfer_rs(local_slice);
+                m_portal_key = QByteArray(key.data(),
+                                          static_cast<qsizetype>(key.size()));
+            }
+            return m_portal_key.isEmpty() ? QVariant() : QVariant(m_portal_key);
+        }
+
+        if (type.id() == QMetaType::QVariantList) {
+            QVariantList list;
+            list.reserve(m_urls.size());
+            for (const QUrl& url : m_urls)
+                list.append(url);
+            return list;
+        }
+
+        QByteArray bytes;
+        for (const QUrl& url : m_urls) {
+            bytes.append(url.toEncoded());
+            bytes.append("\r\n");
+        }
+        return bytes;
+    }
+
+private:
+    void ensureMaterialized() const
+    {
+        if (m_materialized)
+            return;
+        m_materialized = true;
+        const rust::Slice<const rust::String> selection(
+            m_virtual_paths.data(), m_virtual_paths.size());
+        m_local_paths = dae_qt_materialize_virtual_drag_rs(selection);
+        m_urls.reserve(static_cast<qsizetype>(m_local_paths.size()));
+        for (const rust::String& local : m_local_paths) {
+            const QString qpath = QString::fromUtf8(
+                local.data(), static_cast<qsizetype>(local.size()));
+            if (!qpath.isEmpty())
+                m_urls.append(QUrl::fromLocalFile(qpath));
+        }
+    }
+
+    rust::Vec<rust::String> m_virtual_paths;
+    bool m_offer_portal = false;
+    mutable bool m_materialized = false;
+    mutable rust::Vec<rust::String> m_local_paths;
+    mutable QList<QUrl> m_urls;
+    mutable bool m_portal_started = false;
+    mutable QByteArray m_portal_key;
+};
+
+void ensure_linux_drag_cleanup_connected()
+{
+    static bool connected = false;
+    if (connected || qGuiApp == nullptr)
+        return;
+    connected = true;
+    QObject::connect(qGuiApp, &QCoreApplication::aboutToQuit, qGuiApp,
+                     [] { dae_qt_cleanup_virtual_drag_rs(); });
 }
 #endif
 
@@ -292,6 +407,32 @@ bool dae_qt_start_file_drag(const QStringList& paths, int actions,
             raw.width(), raw.height());
         if (bitmap != nullptr)
             DeleteObject(bitmap);
+        s_drag_in_progress = false;
+        return true;
+    }
+#elif defined(Q_OS_LINUX)
+    rust::Vec<rust::String> nativePaths = rust_paths(paths);
+    const rust::Slice<const rust::String> selection(nativePaths.data(),
+                                                    nativePaths.size());
+    if (dae_qt_virtual_drag_needed(selection)) {
+        ensure_linux_drag_cleanup_connected();
+        dae_qt_prepare_virtual_drag_rs();
+
+        const bool offerPortal = dae_qt_portal_file_transfer_available_rs();
+        auto* mime = new LazyVirtualMimeData(std::move(nativePaths), offerPortal);
+
+        // Qt takes ownership of the QDrag and its mime data at the end of `exec`.
+        auto* drag = new QDrag(source);
+        drag->setMimeData(mime);
+        if (!preview.isNull()) {
+            drag->setPixmap(preview);
+            drag->setHotSpot(hotspot);
+        }
+
+        // Virtual/remote entries only allow CopyAction so a drop target can
+        // never silently request deletion from an archive or remote share.
+        s_drag_in_progress = true;
+        drag->exec(Qt::CopyAction);
         s_drag_in_progress = false;
         return true;
     }

@@ -43,8 +43,12 @@ Item {
     /// An unmounted volume row was clicked: mount its device, then the shell
     /// opens the mount point the workspace reports.
     signal mountRequested(string device)
+    /// A locked encrypted volume row was clicked: prompt for its passphrase,
+    /// then unlock and mount it.
+    signal unlockRequested(string device, string label)
     signal contextRequested(string kind, string path, string device, bool mounted,
-                            bool removable, real x, real y)
+                            bool removable, string volumeState, bool canLock,
+                            string label, real x, real y)
     /// A row's trailing quick action ran (§A5). The id is a verb the row's
     /// context menu offers as well, so the shell resolves it through the same
     /// table and hover is never the only way to reach it.
@@ -148,6 +152,8 @@ Item {
     function volumeTitle(row: var): string {
         if (!row.isVolume || row.name !== "")
             return row.name
+        if (row.volumeState === "locked")
+            return row.detail !== "" ? qsTr("%1 加密卷").arg(row.detail) : qsTr("加密卷")
         if (row.volumeState !== "")
             return root.stateLabel(row.volumeState)
         if (row.detail !== "")
@@ -593,6 +599,8 @@ Item {
             required property bool removable
             /// A volume whose mount refuses writes; the row says so.
             required property bool readOnly
+            /// True when a mounted encrypted volume can be unmounted and locked.
+            required property bool canLock
             /// Why an unmounted volume cannot be opened: "locked" or
             /// "disconnected", empty otherwise. The role is named
             /// `volumeState` because a delegate cannot declare `state`: that
@@ -601,7 +609,8 @@ Item {
             required property string volumeState
             /// NTFS, APFS, ext4… Empty for everything that is not a volume.
             required property string fileSystem
-            /// 0..1 for a volume, 0 for everything else.
+            /// 0..1 for a sized volume, negative for an unsized network/GVfs
+            /// mount, 0 for everything else.
             required property real fill
             /// Injected by the ListView from `section.property`; the fold state
             /// is per group, so every row has to know its own.
@@ -694,7 +703,8 @@ Item {
             Accessible.description: row.isVolume
                 ? (row.fileSystem !== "" ? row.fileSystem + " · " : "")
                   + (row.mounted
-                     ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
+                     ? (row.fill >= 0 ? qsTr("%1 可用").arg(row.detail) : row.detail)
+                       + (row.readOnly ? qsTr(" · 只读") : "")
                      : root.stateLabel(row.volumeState))
                 : row.detail
             Accessible.selectable: !row.isAction && !row.isHint
@@ -719,8 +729,12 @@ Item {
                 if (row.kind === "favoriteHint")
                     return
                 if (row.isVolume && !row.mounted) {
-                    if (row.device !== "")
-                        root.mountRequested(row.device)
+                    if (row.device !== "") {
+                        if (row.volumeState === "locked")
+                            root.unlockRequested(row.device, root.volumeTitle(row))
+                        else
+                            root.mountRequested(row.device)
+                    }
                     return
                 }
                 root.navigateRequested(row.path)
@@ -888,7 +902,8 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignRight
                     text: row.mounted
-                        ? qsTr("%1 可用").arg(row.detail) + (row.readOnly ? qsTr(" · 只读") : "")
+                        ? (row.fill >= 0 ? qsTr("%1 可用").arg(row.detail) : row.detail)
+                          + (row.readOnly ? qsTr(" · 只读") : "")
                         : root.stateLabel(row.volumeState)
                     color: row.focused && !row.armed ? Theme.selectionInk
                         : row.mounted && row.fill > 0.9 ? Theme.warning : Theme.inkTertiary
@@ -904,7 +919,7 @@ Item {
                 Rectangle {
                     id: capacity
 
-                    visible: row.isVolume && row.mounted
+                    visible: row.isVolume && row.mounted && row.fill >= 0
                     x: 50
                     y: rowBody.height + 2
                     width: Math.max(0, rowBody.width - 50 - 16)
@@ -1072,7 +1087,9 @@ Item {
                             root.contextRequested(
                                 row.kind === "place" ? "place:" + row.icon : row.kind,
                                 row.path, row.device, row.mounted,
-                                row.removable === true, point.x, point.y)
+                                row.removable === true, row.volumeState,
+                                row.canLock === true, root.volumeTitle(row),
+                                point.x, point.y)
                             return
                         }
                         row.activate()
@@ -1110,7 +1127,7 @@ Item {
                             root.navigateRequested(path)
                         }
                         onContextRequested: function (path, x, y) {
-                            root.contextRequested("tree", path, "", true, false, x, y)
+                            root.contextRequested("tree", path, "", true, false, "", false, "", x, y)
                         }
                         onErrorRequested: function (message) {
                             root.errorRequested(message)

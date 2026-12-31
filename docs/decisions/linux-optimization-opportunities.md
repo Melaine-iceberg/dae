@@ -1,6 +1,6 @@
 # Linux 平台优化机会清单：Wayland 集成、存储生态、内存收敛与分发
 
-> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4）已实施并通过构建、单测、`desktop-file-validate` 与 `DAE_QML_LINT=1` 校验（§7；真实 Wayland 合成器/多分区 USB 物理设备回归待真机复核）；P1–P3 仍为规划稿**
+> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4，§7）与 P1（项 5–8，§8）已实施并通过构建、单测、`desktop-file-validate`、`DAE_QML_LINT=1` 与 P1-8 release A/B 校验（真机 Wayland 合成器/物理 USB/LUKS2/跨应用拖拽/NFS·SSHFS·MTP 挂载待复核）；P2–P3 仍为规划稿**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，承接前 5 轮 Linux 性能与文件系统专项文档
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -21,10 +21,10 @@
 | **P0** | 2 | `FileChooser` Portal 补齐三处缺口（`parent_window`、MIME 过滤器展开、`choices`） | `crates/dae-qt/src/file_chooser.rs:444,763` | **已实施（§7）**：支持 `wayland:`（`zxdg_importer_v2`）与 `x11:` 父窗口挂载、`globs2`/`aliases` MIME 过滤器展开及 `choices` UI 渲染/校验回传（外部 Portal 客户端真机联调待复核） |
 | **P0** | 3 | `.desktop` `Exec=%U` / `StartupNotify=true` 与单实例 Socket 迁至 `$XDG_RUNTIME_DIR` | `packaging/qt/dae-installed.desktop:18`、`crates/dae-qt/src/default_manager.rs:197`、`crates/dae-qt/cpp/activation.cpp:53` | **已实施（§7）**：`.desktop` 与生成模板统一改为 `Exec=%U` + `StartupNotify=true`；Linux 单实例锁与 socket 优先迁至 `$XDG_RUNTIME_DIR`（`sun_path < 100` 守卫，否则回退 `/tmp`） |
 | **P0** | 4 | UDisks2 USB 安全移除（`Drive.PowerOff` + 同驱动器全分区卸载） | `crates/dae-core/src/fs/drives.rs:368` | **已实施（§7）**：一次 `GetManagedObjects` 按深度降序卸载同驱动器全部已挂载分区，优先 `Drive.PowerOff`，否则 `Drive.Eject`（物理多分区 U 盘待真机复核） |
-| **P1** | 5 | UDisks2 `Encrypted`（LUKS / BitLocker / VeraCrypt）侧栏展示、解锁与加锁 | `crates/dae-core/src/fs/udisks.rs:22`、`crates/dae-core/src/fs/sidebar.rs:353` | 插入加密 U 盘或双系统 BitLocker 分区时侧栏可见，支持弹窗输入口令解锁挂载及右键卸载加锁 |
-| **P1** | 6 | Linux 跨应用虚拟/远程文件拖拽（Archive / SFTP / SMB / WebDAV） | `crates/dae-qt/cpp/drag.cpp:259`、`crates/dae-qt/src/virtual_file.rs` | 从压缩包或远程目录拖文件到浏览器/聊天软件/编辑器时延迟物化并传递可用本地 URI 或 Portal 句柄 |
-| **P1** | 7 | LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性 | `crates/dae-core/src/fs/drives.rs:454`、`crates/dae-core/src/fs/sidebar.rs:569,1049` | 修复 LVM-on-LUKS 误判为未加密；让系统挂载的 NFS/SSHFS/CIFS/GVfs（MTP 手机等）进入侧栏独立网络/设备分区 |
-| **P1** | 8 | `mimalloc` `override` +19% RSS 常驻内存收敛 | `apps/dae/src/main.rs`、`docs/decisions/linux-performance-opportunities-round5.md` | 保持 ~6% 大目录列举加速收益的同时，调优 purge/commit 并在空闲/隐藏/切换大目录后主动归还空闲页 |
+| **P1** | 5 | UDisks2 `Encrypted`（LUKS / BitLocker / VeraCrypt）侧栏展示、解锁与加锁 | `crates/dae-core/src/fs/udisks.rs`、`drives.rs`、`sidebar.rs`、`qml/Sidebar.qml`、`ArchivePasswordDialog.qml` | **已实施（§8）**：解析 `Encrypted` 接口与 `CryptoBackingDevice`，侧栏展示锁定卷并支持口令解锁挂载（含清零与重试）、右键卸载并锁定及安全移除前自动锁定（物理/loop LUKS2 闭环待真机复核） |
+| **P1** | 6 | Linux 跨应用虚拟/远程文件拖拽（Archive / SFTP / SMB / WebDAV） | `crates/dae-qt/cpp/drag.cpp`、`crates/dae-qt/src/virtual_file.rs` | **已实施（§8）**：Linux 新增 `LazyVirtualMimeData` 延迟物化至 `0700` `$XDG_RUNTIME_DIR/dae-drag`（超阈值/空间不足回退缓存），仅开放 `CopyAction`，并可选探测 `org.freedesktop.portal.FileTransfer`（跨应用/Flatpak 实机拖放待复核） |
+| **P1** | 7 | LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性 | `crates/dae-core/src/fs/drives.rs`、`sidebar.rs`、`sidebar_model.rs`、`overview_model.rs` | **已实施（§8）**：抽出防环递归 `block_device_and_slaves` 修复 LVM-on-LUKS 误判与卷标/removable 探测；网络/FUSE/GVfs 卷进入侧栏独立分区且排除出 `search_roots`，补齐 `gio`/`fusermount` 卸载回退（真实 NFS/SSHFS/MTP 挂载待复核） |
+| **P1** | 8 | `mimalloc` `override` +19% RSS 常驻内存收敛 | `apps/dae/src/main.rs`、`crates/dae-qt/src/allocator.rs`、`cpp/platform_watch.cpp`、`model/listing_ops.rs` | **已实施（§8）**：保留 THP 与 eager commit，采用 `purge_delay=2` / `arena_purge_mult=2` / `minimal_purge_size=64` 并接入空闲/切目录/隐藏 `mi_collect(true)`（120k 峰值 `VmHWM` −12.9%，稳态 `VmRSS` ~317 MB，首列表仅 +2.2%） |
 | **P2** | 9 | Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC | `crates/dae-core/src/fs/elevated.rs:34,1120` | 授权弹窗显示应用名与本地化说明、支持 `auth_admin_keep`；提权进度与取消脱离磁盘 `.progress.json` 轮询 |
 | **P2** | 10 | Linux 平台能力与属性元信息补齐（ACL / SELinux / `chattr +i`、Snapper `previous_versions`、字体安装、Share） | `crates/dae-core/src/fs/local/properties.rs`、`linux_metadata.rs`、`drives.rs:65`、`mount_info.rs`、`elevated.rs:186`、`crates/dae-qt/src/share.rs` | 解释「有权限却删不掉」等困惑，复用现有 Snapper 入口打通历史版本，补齐用户级字体安装与分享入口 |
 | **P2** | 11 | 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存 | `crates/dae-core/src/fs/trash_view/freedesktop.rs:78`、第 5 轮 §8.2 懒元数据路径 | 大目录浏览前几十行时避免后台跑完 12 万次 `statx`；回收站文件夹零扫描开销显示大小并参与排序 |
@@ -353,3 +353,62 @@
 | `env DAE_QML_LINT=1 cargo build -p dae-app` | 通过（退出码 0；`dae-qt`/`dae-app`/C++/Wayland/QML AOT/`qmllint` 均无新增警告） |
 
 **待真机复核**：严格焦点策略 Wayland 合成器下从浏览器/编辑器唤起与 `dae://` 聚焦置顶、外部 Portal 客户端（如 Firefox / LibreOffice / GTK）模态父窗口与 `choices` 交互、以及多分区物理 U 盘/光驱的 `Drive.PowerOff` / `Drive.Eject` 实机表现。
+
+## 8. P1 实施与验证记录（2026-12-31）
+
+### 8.1 改动摘要
+
+- **P1-7（第 1 部分）· LVM-on-LUKS 加密检测修复与共享 `slaves/` 遍历**：
+  - `crates/dae-core/src/fs/drives.rs` 新增 Linux 共享辅助函数 `block_device_and_slaves(class_block, start_name)`（BFS + `visited` 防环 + 深度上限 16 / 节点上限 64）与 `classify_dm_uuid`（识别 `LUKS2`/`LUKS1`/`dm-crypt`/`BitLocker`/`VeraCrypt / TrueCrypt`），`encryption_native` 改为沿 `slaves/` 链检测；`encryption_from_dm_uuid` 限定为 `#[cfg(all(target_os = "linux", test))]`。
+  - `crates/dae-core/src/fs/sidebar.rs` 的 `block_is_removable` 与 `label_for_device` 复用 `block_device_and_slaves`，确保多层 DM（LVM-on-LUKS）与已解锁加密 U 盘能正确识别卷标与可移除属性。
+- **P1-5 · UDisks2 `Encrypted` 侧栏展示、解锁与加锁**：
+  - `crates/dae-core/src/fs/udisks.rs` 新增 `org.freedesktop.UDisks2.Encrypted` 常量与 `is_encrypted` / `cleartext_device` / `hint_encryption_type` / `crypto_backing_device` 解析；实现 `zeroize_string()`、`unlock()`（`Encrypted.Unlock` 后重试挂载 `Filesystem.Mount`，最多 5×100 ms 容忍 `UnknownObject`/`UnknownInterface`，LVM PV 无直接文件系统时返回空串以便侧栏刷新）、`lock_plan()` / `unmount_and_lock()`、`is_crypto_backed()`，并扩展 `safe_remove_plan()` / `safely_remove()` 在 `PowerOff`/`Eject` 前自动卸载并锁定同驱动器上已解锁的加密容器。
+  - `crates/dae-core/src/fs/drives.rs` 为 `DriveCapabilities` 增加 `unlock_encrypted`（Linux `true`），提供 `unlock()` / `lock()` 接口；`crates/dae-core/src/fs/sidebar.rs` 为 `DiskVolume` 增加 `can_lock`，单次刷新复用同一次 `udisks::block_devices()` 调用，在 `unmounted_volume` 中保留未解锁加密卷（含 `/dev/loop*` LUKS 镜像，`state = "locked"`）并排除系统分区与 `hint_ignore`。
+  - Qt/QML：`sidebar_model.rs` 新增 `ROLE_CAN_LOCK`（`"canLock"`）；`workspace.rs` 与 `workspace/actions.rs` 暴露 `unlockEncrypted`、`unlock_drive`（独立 `"unlockDrive"` 操作类型，调用 `udisks::zeroize_string` 清零口令缓冲并刷新卷列表）与 `lock_drive`；`qml/ArchivePasswordDialog.qml` 新增 `"unlockVolume"` 模式并在 `close()` 清空输入框；`qml/Sidebar.qml`、`qml/ShellContextMenus.qml`、`qml/ShellActionRouter.qml`、`qml/ShellWindow.qml` 与 `qml/Localize.js` 贯通点击锁定卷解锁、错误口令原位重试与右键「解锁并挂载…」「卸载并锁定」。
+- **P1-7（第 2 部分）· 已挂载网络/FUSE/GVfs 卷可见性与卸载回退**：
+  - `crates/dae-core/src/fs/sidebar.rs` 将 `is_visible_file_system` 拆分为 `is_network_file_system` 与 `is_pseudo_file_system`（补充 `fuse.portal`、`fuse.gvfsd-fuse`、`fuse.revokefs-fuse`、`fuse.appimage`、`fuse.snapfuse`），保持 `search_roots::data_roots()` 严格排除网络/FUSE/GVfs 挂载；新增 `mounted_network_volumes` 与 `gvfs_volumes` / `gvfs_volumes_in`（不调用阻塞式 `statvfs`，解析 MTP/PTP/AFC/Audio CD 与 SMB/SFTP/FTP/WebDAV/NFS/AFP 等显示名并 percent-decode，跳过 `fusectl`）。
+  - `crates/dae-core/src/fs/drives.rs` 的 Linux `unmount_native` 对 `$XDG_RUNTIME_DIR/gvfs/` 优先调用 `gio mount -u`，其他非 UDisks2 管理的 FUSE/网络挂载仅在 UDisks2 明确未知该卷时回退 `fusermount3 -u` / `fusermount -u` / `umount`（保留真实 busy/未授权错误）。
+  - `crates/dae-qt/src/sidebar_model.rs` 将 `is_network` 卷聚拢至连续的 `Network Storage` 分区（图标 `server`），对 `total_bytes == 0` 的已挂载卷使用 `fill = -1.0` 与 `detail = file_system`；`qml/Sidebar.qml` 仅在 `fill >= 0` 时绘制容量条并避免显示 `"0 B 可用"`；`crates/dae-qt/src/overview_model.rs` 过滤 `total_bytes == 0` 与 `is_network` 卷。
+- **P1-6 · Linux 跨应用虚拟/远程文件拖拽**：
+  - `crates/dae-qt/src/lib.rs` 在 Linux 启用 `virtual_file` 模块；`crates/dae-qt/src/virtual_file.rs` 保留 Windows OLE 实现并新增 Linux 延迟物化实现（优先 `$XDG_RUNTIME_DIR/dae-drag`，单次估计 > 64 MiB 或可用空间不足时回退 `$XDG_CACHE_HOME/dae-drag`；目录 `0700`、文件 `0600`；保留真实文件名与重名分目录；支持递归目录与混合本地/虚拟选择；`prepare_drag` 不写盘，`cleanup_drag` 于 `aboutToQuit` 清理）以及可选的 `org.freedesktop.portal.FileTransfer` 探测与 `StartTransfer`/`AddFiles`。
+  - `crates/dae-qt/src/workspace.rs` 与 `crates/dae-qt/cpp/drag.cpp` 启用 Linux `LazyVirtualMimeData`（覆写 `formats()` / `hasFormat()` / `retrieveData()`，按需返回 `application/vnd.portal.filetransfer` 或 `text/uri-list`），并强制仅开放 `Qt::CopyAction`。
+- **P1-8 · `mimalloc` `override` RSS 收敛**：
+  - 新增 `crates/dae-qt/src/allocator.rs`（`register_trim_hook` / `trim_now` 2 s 限频 / `schedule_idle_trim`），避免 `dae-qt` 单测无 `mimalloc` 链接问题，也不引入离线缓存缺失的 `cty` / `libmimalloc-sys/extended`。
+  - `crates/dae-qt/cpp/platform_watch.h/.cpp` 与 `workspace.rs` 增加 GUI 线程单次 `QTimer` 回收触发及 `applicationStateChanged`（隐藏/挂起或全部窗口最小化/不可见时延迟 500 ms 回收）。
+  - `crates/dae-qt/src/model/listing_ops.rs` 在离开大目录（`rows.len() >= 4_096`）时重建空 `rows`/`base`/`tags_cache`/`custom_values_cache`/`folder_sizes` 释放堆容量并调度 3 s 空闲回收，大目录加载完成后调度 5 s 空闲回收。
+  - `apps/dae/src/main.rs` 新增 `mimalloc_tuning`（直接绑定 `libmimalloc-sys 0.1.49` v3 符号 `mi_option_set_default` / `mi_collect`，支持 `DAE_MIMALLOC_TUNING=0` 绕过且不覆盖显式 `MIMALLOC_*` 环境变量）；依据下述拆分 A/B 实测，保留 THP 与 `arena_eager_commit`，默认设为 `MI_OPTION_PURGE_DELAY = 2`、`MI_OPTION_ARENA_PURGE_MULT = 2`、`MI_OPTION_MINIMAL_PURGE_SIZE = 64`。
+
+### 8.2 验证与 A/B 实测结果
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `cargo test -p dae-core --lib fs::udisks` | **8 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::drives` | **4 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::sidebar` | **11 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::search_roots` | **2 passed / 0 failed** |
+| `cargo test -p dae-qt --lib` | **329 passed / 0 failed / 11 ignored**（含 `virtual_file`、`allocator`、`sidebar_model`、`overview_model`） |
+| `env DAE_QML_LINT=1 cargo build -p dae-app` | 通过（退出码 0；无新增警告） |
+
+**P1-8 `mimalloc` A/B 实测**（release，`QT_QPA_PLATFORM=offscreen`，隔离 `XDG_*`，`DAE_STARTUP_PERF=1`，各组 3 轮交替中位数；`/tmp` 合成 100 条 / 120,000 条空文件目录）：
+
+| 语料 / 批次 | 配置 | `first-frame` | `qml-first-list` | 峰值 `VmHWM` | `VmRSS @ 1.5s` | `VmRSS @ 6–6.5s` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `small-100` | `stock`（默认 + 空闲 `mi_collect`） | 176.2 ms | 199.5 ms | 287.4 MB | 285.4 MB | 285.4 MB |
+| `small-100` | `eager0+pd1+mult2+thp0` | 179.2 ms | 202.1 ms | 283.6 MB | 283.6 MB | 283.6 MB |
+| `small-100` | `eager0+pd0+mult2+thp0` | 177.3 ms | 200.3 ms | 281.0 MB | 281.5 MB | 280.5 MB |
+| `huge-120k`（初测） | `stock` | 178.2 ms | 205.6 ms | 409.7 MB | 324.4 MB | 320.4 MB |
+| `huge-120k`（初测） | `eager0+pd1+mult2+thp0` | 183.9 ms (+3.2%) | 215.4 ms (+4.8%) | 360.5 MB (−12.0%) | 317.7 MB | 315.9 MB (−1.4%) |
+| `huge-120k`（初测） | `eager0+pd0+mult2+thp0` | 185.9 ms (+4.3%) | 218.6 ms (+6.3%) | 344.5 MB (−15.9%) | 317.1 MB | 315.3 MB (−1.6%) |
+| `huge-120k`（单项拆分） | `stock` | 179.8 ms | 208.0 ms | 413.4 MB | 324.9 MB | 319.4 MB |
+| `huge-120k`（单项拆分） | `eager0` | 191.8 ms | 222.3 ms (+6.9%) | 370.9 MB (−10.3%) | 289.5 MB | 288.7 MB (−9.6%) |
+| `huge-120k`（单项拆分） | `thp0` | 202.7 ms | 231.1 ms (+11.1%) | 342.6 MB (−17.1%) | 269.5 MB | 268.7 MB (−15.9%) |
+| `huge-120k`（单项拆分） | `mult2` | 177.6 ms | 206.4 ms (−0.7%) | 412.2 MB (−0.3%) | 413.1 MB | 321.8 MB (+0.7%) |
+| `huge-120k`（单项拆分） | `pd5+mult2` | 189.2 ms | 227.8 ms (+9.5%) | 372.8 MB (−9.8%) | 320.6 MB | 318.8 MB (−0.2%) |
+| `huge-120k`（`mps64` 组合） | `stock` | 196.8 ms | 230.7 ms | 413.7 MB | 328.0 MB | 322.1 MB |
+| `huge-120k`（`mps64` 组合） | `mps64` | 189.8 ms | 228.2 ms (−1.0%) | 412.0 MB (−0.4%) | 325.8 MB | 322.0 MB (0.0%) |
+| `huge-120k`（`mps64` 组合） | `mps64+pd1` | 201.8 ms | 239.3 ms (+3.7%) | 349.1 MB (−15.6%) | 318.0 MB | 316.2 MB (−1.8%) |
+| `huge-120k`（`mps64` 组合） | **`mps64+pd2`（已采用，含 `mult2`）** | 200.0 ms | **235.7 ms (+2.2%)** | **360.3 MB (−12.9%)** | 318.7 MB | **316.9 MB (−1.6%)** |
+
+说明：关闭 `arena_eager_commit` 或 `allow_thp` 会导致 120k `qml-first-list` 回退 +6.9%~+15.0%（抵消 `mimalloc` `override` 约 6% 加速）；最终保留 THP 与 eager commit，结合 `purge_delay=2` / `arena_purge_mult=2` / `minimal_purge_size=64` 与空闲 `mi_collect(true)`，将峰值 `VmHWM` 压低 12.9%（−53.4 MB）、稳态 `VmRSS` 较 `stock` 峰值下降 23.4%，首列表耗时增量控制在 +2.2%。注：`mps64` 最终组测得的是 `MIMALLOC_MINIMAL_PURGE_SIZE=64` + `MIMALLOC_PURGE_DELAY=2`，未单独在该组叠加 `arena_purge_mult=2`（单项拆分已验证 `mult2` 首列表 −0.7% / 稳态 +0.7%）。
+
+**待真机复核**：物理或 loop 镜像 LUKS2/BitLocker/VeraCrypt 加密卷的解锁/错密重试/挂载/卸载并锁定/安全移除完整闭环；真实 Wayland/X11 合成器下从压缩包与 SFTP 拖文件到浏览器、聊天软件与 Flatpak 应用（及 `Esc` 取消无残留）；真实 NFS/SSHFS/CIFS 与 GVfs MTP 手机挂载在侧栏的展示与卸载；以及 live Wayland 会话下的 `mimalloc` RSS 复测。

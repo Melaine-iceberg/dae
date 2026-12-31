@@ -431,12 +431,13 @@ fn tag_rows(
 }
 
 /// The overview's drive widget, formatted like the sidebar's volume rows.
-/// Only mounted volumes: the widget answers "how much room is there", and a
-/// device with no mount point and no free-space figure has no answer.
+/// Only mounted local volumes with capacity: the widget answers "how much room
+/// is there", so unmounted, locked, and network/GVfs entries without a size
+/// figure are omitted.
 fn drive_rows(volumes: Vec<sidebar::DiskVolume>) -> Vec<OverviewRow> {
     volumes
         .into_iter()
-        .filter(|volume| volume.is_mounted)
+        .filter(|volume| volume.is_mounted && !volume.is_network && volume.total_bytes > 0)
         .take(MAX_DRIVES)
         .map(|volume| {
             let free = format::size(volume.available_bytes);
@@ -746,6 +747,7 @@ mod tests {
             is_subst: false,
             is_dev_drive: false,
             state: String::new(),
+            can_lock: false,
         }]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].section, SECTION_DRIVES);
@@ -772,26 +774,60 @@ mod tests {
             is_subst: false,
             is_dev_drive: false,
             state: String::new(),
+            can_lock: false,
         }]);
         assert_eq!(rows[0].name, "E:\\");
     }
 
     #[test]
-    fn the_drive_widget_skips_unmounted_volumes() {
-        let rows = drive_rows(vec![sidebar::DiskVolume {
-            mount_point: String::new(),
-            name: String::new(),
-            file_system: "ntfs".to_owned(),
-            total_bytes: 500 * 1024 * 1024 * 1024,
-            available_bytes: 0,
-            is_removable: false,
-            device: "/dev/nvme0n1p3".to_owned(),
-            is_mounted: false,
-            is_network: false,
-            is_subst: false,
-            is_dev_drive: false,
-            state: String::new(),
-        }]);
+    fn the_drive_widget_skips_unmounted_and_network_or_unsized_volumes() {
+        let rows = drive_rows(vec![
+            sidebar::DiskVolume {
+                mount_point: String::new(),
+                name: String::new(),
+                file_system: "ntfs".to_owned(),
+                total_bytes: 500 * 1024 * 1024 * 1024,
+                available_bytes: 0,
+                is_removable: false,
+                device: "/dev/nvme0n1p3".to_owned(),
+                is_mounted: false,
+                is_network: false,
+                is_subst: false,
+                is_dev_drive: false,
+                state: String::new(),
+                can_lock: false,
+            },
+            sidebar::DiskVolume {
+                mount_point: "/mnt/nfs".to_owned(),
+                name: "data (nas)".to_owned(),
+                file_system: "NFS".to_owned(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: false,
+                device: "nas:/data".to_owned(),
+                is_mounted: true,
+                is_network: true,
+                is_subst: false,
+                is_dev_drive: false,
+                state: String::new(),
+                can_lock: false,
+            },
+            sidebar::DiskVolume {
+                mount_point: "/run/user/1000/gvfs/mtp:host=Pixel".to_owned(),
+                name: "Pixel".to_owned(),
+                file_system: "MTP".to_owned(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: true,
+                device: String::new(),
+                is_mounted: true,
+                is_network: false,
+                is_subst: false,
+                is_dev_drive: false,
+                state: String::new(),
+                can_lock: false,
+            },
+        ]);
         assert!(rows.is_empty());
     }
 

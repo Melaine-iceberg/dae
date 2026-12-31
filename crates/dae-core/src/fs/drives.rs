@@ -36,6 +36,8 @@ pub struct DriveCapabilities {
     pub cleanup: bool,
     /// A read-only encryption status (`BitLocker`, FileVault, LUKS).
     pub encryption: bool,
+    /// Whether locked encrypted containers can be unlocked and locked.
+    pub unlock_encrypted: bool,
     /// Whether a previous-versions entry exists to open.
     pub previous_versions: bool,
 }
@@ -51,6 +53,7 @@ pub fn capabilities() -> DriveCapabilities {
             format: true,
             cleanup: true,
             encryption: true,
+            unlock_encrypted: false,
             previous_versions: true,
         }
     } else if cfg!(target_os = "macos") {
@@ -61,6 +64,7 @@ pub fn capabilities() -> DriveCapabilities {
             format: true,
             cleanup: false,
             encryption: true,
+            unlock_encrypted: false,
             previous_versions: true,
         }
     } else {
@@ -72,6 +76,7 @@ pub fn capabilities() -> DriveCapabilities {
             format: format_tool().is_some(),
             cleanup: false,
             encryption: true,
+            unlock_encrypted: true,
             previous_versions: false,
         }
     }
@@ -92,6 +97,20 @@ pub fn unmount(mount_point: &str) -> Result<(), FileSystemError> {
 /// the volume is reachable at.
 pub fn mount(target: &str) -> Result<String, FileSystemError> {
     mount_native(target)
+}
+
+/// Unlocks an encrypted volume (`device`) with `passphrase` and returns the
+/// mount point when a filesystem is mounted automatically, or an empty string
+/// when the unlocked container does not directly expose a filesystem (e.g. an
+/// LVM PV).
+pub fn unlock(device: &str, passphrase: &str) -> Result<String, FileSystemError> {
+    unlock_native(device, passphrase)
+}
+
+/// Unmounts all filesystems backed by the encrypted container behind
+/// `mount_point` and locks the container.
+pub fn lock(mount_point: &str) -> Result<(), FileSystemError> {
+    lock_native(mount_point)
 }
 
 /// Starts the platform's own format dialog. The drive letter is only
@@ -223,6 +242,16 @@ fn unmount_native(_mount_point: &str) -> Result<(), FileSystemError> {
 #[cfg(windows)]
 fn mount_native(_target: &str) -> Result<String, FileSystemError> {
     Err(unsupported("Mounting"))
+}
+
+#[cfg(windows)]
+fn unlock_native(_device: &str, _passphrase: &str) -> Result<String, FileSystemError> {
+    Err(unsupported("Unlocking encrypted volumes"))
+}
+
+#[cfg(windows)]
+fn lock_native(_mount_point: &str) -> Result<(), FileSystemError> {
+    Err(unsupported("Locking encrypted volumes"))
 }
 
 #[cfg(windows)]
@@ -391,18 +420,103 @@ fn eject_native(mount_point: &str) -> Result<(), FileSystemError> {
 }
 
 #[cfg(target_os = "linux")]
-fn unmount_native(mount_point: &str) -> Result<(), FileSystemError> {
-    if super::udisks::available() {
-        // udisks performs the privileged unmount, flushes the filesystem and
-        // updates its own object database; `udisksctl unmount` was the same
-        // call through a child process.
-        return super::udisks::unmount(mount_point).map_err(|error| {
-            FileSystemError::Internal(format!("udisks2 unmount failed: {error}"))
-        });
+fn is_gvfs_mount_path(mount_point: &str) -> bool {
+    let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    let gvfs_root = std::path::Path::new(&runtime_dir).join("gvfs");
+    std::path::Path::new(mount_point).starts_with(&gvfs_root)
+}
+
+#[cfg(target_os = "linux")]
+fn unmount_with_fusermount_or_umount(mount_point: &str) -> Result<(), FileSystemError> {
+    if which("fusermount3").is_some() {
+        return run("fusermount3", &["-u", mount_point])
+            .map(|_| ())
+            .map_err(|error| tool_error("fusermount3", error));
+    }
+    if which("fusermount").is_some() {
+        return run("fusermount", &["-u", mount_point])
+            .map(|_| ())
+            .map_err(|error| tool_error("fusermount", error));
     }
     run("umount", &[mount_point])
         .map(|_| ())
         .map_err(|error| tool_error("umount", error))
+}
+
+#[cfg(target_os = "linux")]
+fn mount_fs_type(mount_point: &str) -> Option<String> {
+    let target = mount_point.trim_end_matches('/');
+    let wanted = if target.is_empty() { "/" } else { target };
+    super::mounts::table().ok()?.into_iter().rev().find_map(|m| {
+        let current = m.mount_point.to_string_lossy();
+        let current = current.trim_end_matches('/');
+        let current = if current.is_empty() { "/" } else { current };
+        (current == wanted).then_some(m.file_system)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn unmount_native(mount_point: &str) -> Result<(), FileSystemError> {
+    if is_gvfs_mount_path(mount_point) {
+        if which("gio").is_some() {
+            return run("gio", &["mount", "-u", mount_point])
+                .map(|_| ())
+                .map_err(|error| tool_error("gio mount", error));
+        }
+        return unmount_with_fusermount_or_umount(mount_point);
+    }
+
+    if super::udisks::available() {
+        // udisks performs the privileged unmount, flushes the filesystem and
+        // updates its own object database; `udisksctl unmount` was the same
+        // call through a child process.
+        match super::udisks::unmount(mount_point) {
+            Ok(()) => return Ok(()),
+            // Network and user-space FUSE mounts (NFS, CIFS, sshfs, etc.) are
+            // not managed by UDisks2; only fall back when UDisks2 does not
+            // own the volume so real errors like busy/unauthorized surface.
+            Err(error) if error.starts_with("udisks2 does not know a volume mounted at ") => {}
+            Err(error) => {
+                return Err(FileSystemError::Internal(format!(
+                    "udisks2 unmount failed: {error}"
+                )));
+            }
+        }
+    }
+
+    if mount_fs_type(mount_point)
+        .is_some_and(|fs| fs.to_ascii_lowercase().starts_with("fuse"))
+    {
+        return unmount_with_fusermount_or_umount(mount_point);
+    }
+    run("umount", &[mount_point])
+        .map(|_| ())
+        .map_err(|error| tool_error("umount", error))
+}
+
+#[cfg(target_os = "linux")]
+fn unlock_native(device: &str, passphrase: &str) -> Result<String, FileSystemError> {
+    if !super::udisks::available() {
+        return Err(FileSystemError::Unsupported(
+            "udisks2 is not available, so the encrypted volume cannot be unlocked".to_owned(),
+        ));
+    }
+    super::udisks::unlock(device, passphrase)
+        .map_err(|error| FileSystemError::Internal(format!("udisks2 unlock failed: {error}")))
+}
+
+#[cfg(target_os = "linux")]
+fn lock_native(mount_point: &str) -> Result<(), FileSystemError> {
+    if !super::udisks::available() {
+        return Err(FileSystemError::Unsupported(
+            "udisks2 is not available, so the encrypted volume cannot be locked".to_owned(),
+        ));
+    }
+    let device = mount_device(mount_point);
+    super::udisks::unmount_and_lock(mount_point, device.as_deref())
+        .map_err(|error| FileSystemError::Internal(format!("udisks2 lock failed: {error}")))
 }
 
 #[cfg(target_os = "linux")]
@@ -471,6 +585,85 @@ fn cleanup_native() -> Result<(), FileSystemError> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn block_device_and_slaves(
+    class_block: &std::path::Path,
+    start_name: &str,
+) -> Vec<String> {
+    use std::collections::{HashSet, VecDeque};
+
+    const MAX_DEPTH: usize = 16;
+    const MAX_NODES: usize = 64;
+
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut result = Vec::new();
+
+    if start_name.is_empty() {
+        return result;
+    }
+    visited.insert(start_name.to_owned());
+    queue.push_back((start_name.to_owned(), 0usize));
+
+    while let Some((name, depth)) = queue.pop_front() {
+        result.push(name.clone());
+        if result.len() >= MAX_NODES || depth >= MAX_DEPTH {
+            continue;
+        }
+        let slaves_dir = class_block.join(&name).join("slaves");
+        let Ok(entries) = std::fs::read_dir(slaves_dir) else {
+            continue;
+        };
+        let mut slaves: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|slave| !slave.is_empty())
+            .collect();
+        slaves.sort();
+        for slave in slaves {
+            if result.len() + queue.len() >= MAX_NODES {
+                break;
+            }
+            if visited.insert(slave.clone()) {
+                queue.push_back((slave, depth + 1));
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn classify_dm_uuid(uuid: &str) -> Option<&'static str> {
+    let uuid = uuid.trim();
+    if uuid.starts_with("CRYPT-LUKS2-") {
+        Some("LUKS2")
+    } else if uuid.starts_with("CRYPT-LUKS1-") {
+        Some("LUKS1")
+    } else if uuid.starts_with("CRYPT-PLAIN-") {
+        Some("dm-crypt")
+    } else if uuid.starts_with("CRYPT-BITLK-") {
+        Some("BitLocker")
+    } else if uuid.starts_with("CRYPT-TCRYPT-") {
+        Some("VeraCrypt / TrueCrypt")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn encryption_status_in_sysfs(class_block: &std::path::Path, device_name: &str) -> String {
+    for node in block_device_and_slaves(class_block, device_name) {
+        let Ok(uuid) = std::fs::read_to_string(class_block.join(node).join("dm/uuid")) else {
+            continue;
+        };
+        if let Some(kind) = classify_dm_uuid(&uuid) {
+            return kind.to_owned();
+        }
+    }
+    "Not encrypted".to_owned()
+}
+
+#[cfg(target_os = "linux")]
 fn encryption_native(mount_point: &str) -> Result<String, FileSystemError> {
     let device = mount_device(mount_point).unwrap_or_else(|| mount_point.to_owned());
     // A btrfs subvolume source is spelled `/dev/mapper/name[/@]`; sysfs is
@@ -492,27 +685,17 @@ fn encryption_native(mount_point: &str) -> Result<String, FileSystemError> {
     let Some(name) = name else {
         return Ok("Unknown encryption status".to_owned());
     };
-    let uuid = std::fs::read_to_string(
-        std::path::Path::new("/sys/class/block")
-            .join(name)
-            .join("dm/uuid"),
-    )
-    .unwrap_or_default();
-    Ok(encryption_from_dm_uuid(&uuid))
+    Ok(encryption_status_in_sysfs(
+        std::path::Path::new("/sys/class/block"),
+        &name,
+    ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn encryption_from_dm_uuid(uuid: &str) -> String {
-    let uuid = uuid.trim();
-    if uuid.starts_with("CRYPT-LUKS2-") {
-        "LUKS2".to_owned()
-    } else if uuid.starts_with("CRYPT-LUKS1-") {
-        "LUKS1".to_owned()
-    } else if uuid.starts_with("CRYPT-PLAIN-") {
-        "dm-crypt".to_owned()
-    } else {
-        "Not encrypted".to_owned()
-    }
+    classify_dm_uuid(uuid)
+        .unwrap_or("Not encrypted")
+        .to_owned()
 }
 
 #[cfg(target_os = "linux")]
@@ -551,6 +734,16 @@ fn mount_native(target: &str) -> Result<String, FileSystemError> {
     run("diskutil", &["mount", &device])
         .map(|_| target.to_owned())
         .map_err(|error| tool_error("diskutil mount", error))
+}
+
+#[cfg(target_os = "macos")]
+fn unlock_native(_device: &str, _passphrase: &str) -> Result<String, FileSystemError> {
+    Err(unsupported("Unlocking encrypted volumes"))
+}
+
+#[cfg(target_os = "macos")]
+fn lock_native(_mount_point: &str) -> Result<(), FileSystemError> {
+    Err(unsupported("Locking encrypted volumes"))
 }
 
 #[cfg(target_os = "macos")]
@@ -607,6 +800,16 @@ fn unmount_native(_mount_point: &str) -> Result<(), FileSystemError> {
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn mount_native(_target: &str) -> Result<String, FileSystemError> {
     Err(unsupported("Mount"))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn unlock_native(_device: &str, _passphrase: &str) -> Result<String, FileSystemError> {
+    Err(unsupported("Unlocking encrypted volumes"))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn lock_native(_mount_point: &str) -> Result<(), FileSystemError> {
+    Err(unsupported("Locking encrypted volumes"))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -667,8 +870,91 @@ mod tests {
             "LUKS1"
         );
         assert_eq!(encryption_from_dm_uuid("CRYPT-PLAIN-abc-root"), "dm-crypt");
+        assert_eq!(encryption_from_dm_uuid("CRYPT-BITLK-abc-win"), "BitLocker");
+        assert_eq!(
+            encryption_from_dm_uuid("CRYPT-TCRYPT-abc-vc"),
+            "VeraCrypt / TrueCrypt"
+        );
         assert_eq!(encryption_from_dm_uuid("LVM-abc-vg-root"), "Not encrypted");
         assert_eq!(encryption_from_dm_uuid(""), "Not encrypted");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_encryption_across_stacked_dm_slaves_and_handles_cycles() {
+        let root = tempfile::tempdir().unwrap();
+        let class_block = root.path().join("class/block");
+
+        // Single-layer LUKS2
+        std::fs::create_dir_all(class_block.join("dm-10/dm")).unwrap();
+        std::fs::write(class_block.join("dm-10/dm/uuid"), "CRYPT-LUKS2-single\n").unwrap();
+        assert_eq!(encryption_status_in_sysfs(&class_block, "dm-10"), "LUKS2");
+
+        // LVM-on-LUKS: dm-1 (LVM) -> dm-0 (CRYPT-LUKS2) -> nvme0n1p2
+        std::fs::create_dir_all(class_block.join("dm-1/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-1/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-1/dm/uuid"), "LVM-vg-root\n").unwrap();
+        std::fs::create_dir_all(class_block.join("dm-0/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-0/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-0/dm/uuid"), "CRYPT-LUKS2-base\n").unwrap();
+        std::fs::create_dir_all(class_block.join("nvme0n1p2")).unwrap();
+        std::os::unix::fs::symlink(class_block.join("dm-0"), class_block.join("dm-1/slaves/dm-0"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            class_block.join("nvme0n1p2"),
+            class_block.join("dm-0/slaves/nvme0n1p2"),
+        )
+        .unwrap();
+        assert_eq!(encryption_status_in_sysfs(&class_block, "dm-1"), "LUKS2");
+
+        // Multi-hop DM stacking: dm-5 (LVM) -> dm-4 (LVM) -> dm-3 (BITLK)
+        std::fs::create_dir_all(class_block.join("dm-5/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-5/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-5/dm/uuid"), "LVM-top\n").unwrap();
+        std::fs::create_dir_all(class_block.join("dm-4/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-4/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-4/dm/uuid"), "LVM-mid\n").unwrap();
+        std::fs::create_dir_all(class_block.join("dm-3/dm")).unwrap();
+        std::fs::write(class_block.join("dm-3/dm/uuid"), "CRYPT-BITLK-leaf\n").unwrap();
+        std::os::unix::fs::symlink(class_block.join("dm-4"), class_block.join("dm-5/slaves/dm-4"))
+            .unwrap();
+        std::os::unix::fs::symlink(class_block.join("dm-3"), class_block.join("dm-4/slaves/dm-3"))
+            .unwrap();
+        assert_eq!(
+            encryption_status_in_sysfs(&class_block, "dm-5"),
+            "BitLocker"
+        );
+
+        // Cycle safety: dm-20 <-> dm-21 with no encryption
+        std::fs::create_dir_all(class_block.join("dm-20/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-20/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-20/dm/uuid"), "LVM-a\n").unwrap();
+        std::fs::create_dir_all(class_block.join("dm-21/dm")).unwrap();
+        std::fs::create_dir_all(class_block.join("dm-21/slaves")).unwrap();
+        std::fs::write(class_block.join("dm-21/dm/uuid"), "LVM-b\n").unwrap();
+        std::os::unix::fs::symlink(
+            class_block.join("dm-21"),
+            class_block.join("dm-20/slaves/dm-21"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            class_block.join("dm-20"),
+            class_block.join("dm-21/slaves/dm-20"),
+        )
+        .unwrap();
+        let visited = block_device_and_slaves(&class_block, "dm-20");
+        assert_eq!(visited, vec!["dm-20", "dm-21"]);
+        assert_eq!(
+            encryption_status_in_sysfs(&class_block, "dm-20"),
+            "Not encrypted"
+        );
+
+        // Ordinary unencrypted device
+        std::fs::create_dir_all(class_block.join("sda1")).unwrap();
+        assert_eq!(
+            encryption_status_in_sysfs(&class_block, "sda1"),
+            "Not encrypted"
+        );
     }
 
     #[test]

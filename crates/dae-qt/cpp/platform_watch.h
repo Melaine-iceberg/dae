@@ -24,6 +24,10 @@ void notify_system_settings_changed();
 /// needs the same Qt thread the window runs on.
 void notify_volumes_changed();
 
+/// Schedules a single-shot memory trim on the Qt GUI thread after `delay_ms`.
+/// Subsequent calls reset the timer so bursts coalesce into one collection.
+void dae_qt_schedule_memory_trim(int delay_ms);
+
 } // namespace dae_qt
 
 #endif // DAE_QT_PLATFORM_WATCH_H

@@ -57,12 +57,20 @@ pub mod ffi {
         #[namespace = "dae_qt"]
         #[rust_name = "install_theme_watcher"]
         fn dae_qt_install_theme_watcher();
+        #[namespace = "dae_qt"]
+        #[rust_name = "schedule_memory_trim"]
+        fn dae_qt_schedule_memory_trim(delay_ms: i32);
     }
 
     extern "Rust" {
         /// Called by the Qt style-hint watcher on the GUI thread.
         #[namespace = "dae_qt"]
         fn dae_qt_theme_changed(dark: bool);
+
+        /// Called from a single-shot idle timer on the GUI thread to return
+        /// free mimalloc pages back to the OS.
+        #[namespace = "dae_qt"]
+        fn dae_qt_run_memory_trim();
 
         /// Called by the main window's native filter when Windows broadcasts
         /// a personalization or DWM colourization change.
@@ -75,7 +83,8 @@ pub mod ffi {
         fn dae_qt_system_volumes_changed();
 
         /// Whether any path has no local file behind it, so the drag must be
-        /// built as a virtual file (`FileGroupDescriptorW` + `FileContents`).
+        /// built as a virtual file (`FileGroupDescriptorW` + `FileContents` on
+        /// Windows, lazy `QMimeData` materialization on Linux).
         /// Called from the drag bridge before it picks a drag implementation.
         #[namespace = "dae_qt"]
         fn dae_qt_virtual_drag_needed(paths: &[String]) -> bool;
@@ -92,12 +101,39 @@ pub mod ffi {
             width: i32,
             height: i32,
         ) -> i32;
+
+        /// Clears the previous Linux virtual drag's staging directory before
+        /// starting a new drag without writing anything yet.
+        #[namespace = "dae_qt"]
+        fn dae_qt_prepare_virtual_drag_rs();
+
+        /// Materializes virtual/remote paths on demand when a Linux drop target
+        /// requests `text/uri-list` or `application/vnd.portal.filetransfer`.
+        #[namespace = "dae_qt"]
+        fn dae_qt_materialize_virtual_drag_rs(paths: &[String]) -> Vec<String>;
+
+        /// Removes the active Linux virtual drag staging directory on quit.
+        #[namespace = "dae_qt"]
+        fn dae_qt_cleanup_virtual_drag_rs();
+
+        /// True when `org.freedesktop.portal.FileTransfer` is reachable.
+        #[namespace = "dae_qt"]
+        fn dae_qt_portal_file_transfer_available_rs() -> bool;
+
+        /// Starts a Portal `FileTransfer` session for `local_paths` and returns
+        /// the transfer key, or an empty string if unavailable/failed.
+        #[namespace = "dae_qt"]
+        fn dae_qt_start_portal_file_transfer_rs(local_paths: &[String]) -> String;
     }
 }
 
 /// The C++ side of `QStyleHints::colorSchemeChanged`.
 fn dae_qt_theme_changed(dark: bool) {
     crate::system_watch::theme_changed(dark);
+}
+
+fn dae_qt_run_memory_trim() {
+    let _ = crate::allocator::trim_now();
 }
 
 /// The native filter's `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED`
@@ -111,12 +147,12 @@ fn dae_qt_system_volumes_changed() {
     crate::system_watch::volumes_changed();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn dae_qt_virtual_drag_needed(paths: &[String]) -> bool {
     crate::virtual_file::needs_virtual_data_object(paths)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn dae_qt_virtual_drag_needed(_paths: &[String]) -> bool {
     false
 }
@@ -134,8 +170,7 @@ fn dae_qt_start_virtual_drag_rs(
     crate::virtual_file::start_drag(paths, actions, bitmap, offset_x, offset_y, width, height)
 }
 
-/// Only Windows has a virtual-file drag; the other platforms never ask for
-/// one, because `dae_qt_virtual_drag_needed` answers false there.
+/// Only Windows has an OLE virtual-file drag; the other platforms use their own path.
 #[cfg(not(windows))]
 fn dae_qt_start_virtual_drag_rs(
     _paths: &[String],
@@ -147,6 +182,52 @@ fn dae_qt_start_virtual_drag_rs(
     _height: i32,
 ) -> i32 {
     0
+}
+
+#[cfg(target_os = "linux")]
+fn dae_qt_prepare_virtual_drag_rs() {
+    crate::virtual_file::prepare_drag();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dae_qt_prepare_virtual_drag_rs() {}
+
+#[cfg(target_os = "linux")]
+fn dae_qt_materialize_virtual_drag_rs(paths: &[String]) -> Vec<String> {
+    crate::virtual_file::materialize_drag(paths)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dae_qt_materialize_virtual_drag_rs(_paths: &[String]) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn dae_qt_cleanup_virtual_drag_rs() {
+    crate::virtual_file::cleanup_drag();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dae_qt_cleanup_virtual_drag_rs() {}
+
+#[cfg(target_os = "linux")]
+fn dae_qt_portal_file_transfer_available_rs() -> bool {
+    crate::virtual_file::portal_file_transfer_available()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dae_qt_portal_file_transfer_available_rs() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn dae_qt_start_portal_file_transfer_rs(local_paths: &[String]) -> String {
+    crate::virtual_file::start_portal_file_transfer(local_paths).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dae_qt_start_portal_file_transfer_rs(_local_paths: &[String]) -> String {
+    String::new()
 }
 
 mod actions;
@@ -791,6 +872,18 @@ mod workspace_impl {
 
         fn mount_drive(&mut self, target: String) {
             self.mount_drive_impl(target)
+        }
+
+        #[qslot]
+
+        fn unlock_drive(&mut self, device: String, passphrase: String) {
+            self.unlock_drive_impl(device, passphrase)
+        }
+
+        #[qslot]
+
+        fn lock_drive(&mut self, path: String) {
+            self.lock_drive_impl(path)
         }
 
         #[qslot]

@@ -52,6 +52,9 @@ const ROLE_STATE: i32 = 0x0108;
 /// A volume on a read-only mount (or inside a snapshot tree): the row
 /// says so instead of looking like any other writable volume.
 const ROLE_READ_ONLY: i32 = 0x0109;
+/// True when a mounted volume is backed by a lockable UDisks2 `Encrypted`
+/// container so the context menu offers "Unmount and lock".
+const ROLE_CAN_LOCK: i32 = 0x010a;
 
 #[derive(Clone)]
 struct SidebarRow {
@@ -67,8 +70,8 @@ struct SidebarRow {
     /// Whether a volume row has a mount point. False rows are mounted on
     /// activation instead of navigated to.
     mounted: bool,
-    /// How full a volume is, 0..1. Zero for everything that is not a volume:
-    /// the bar is drawn only when there is a number behind it.
+    /// How full a volume is, 0..1. Negative for mounted volumes without a
+    /// capacity figure (network/GVfs mounts); zero for non-volume/unmounted rows.
     fill: f64,
     /// NTFS, APFS, ext4… Empty for everything that is not a volume.
     file_system: String,
@@ -78,6 +81,8 @@ struct SidebarRow {
     state: String,
     /// Only meaningful on volume rows; `false` everywhere else.
     read_only: bool,
+    /// True when a mounted Linux volume can be unmounted and locked.
+    can_lock: bool,
 }
 
 #[qobject(Base = QAbstractItemModel, NoQmlElement, ConvertToCamelCase)]
@@ -137,6 +142,7 @@ mod rows {
                 ROLE_REMOVABLE => QVariant::from(&row.removable),
                 ROLE_STATE => QVariant::from(&QString::from(row.state.as_str())),
                 ROLE_READ_ONLY => QVariant::from(&row.read_only),
+                ROLE_CAN_LOCK => QVariant::from(&row.can_lock),
                 _ => QVariant::default(),
             }
         }
@@ -160,6 +166,7 @@ mod rows {
             // item's own (empty) state instead of this role.
             roles.insert(ROLE_STATE, QByteArray::from("volumeState"));
             roles.insert(ROLE_READ_ONLY, QByteArray::from("readOnly"));
+            roles.insert(ROLE_CAN_LOCK, QByteArray::from("canLock"));
             roles
         }
 
@@ -223,55 +230,24 @@ mod rows {
                 // disappear on the other platforms.
                 let distros = sidebar::list_wsl_distros().await.unwrap_or_default();
 
+                let mut network_volumes = Vec::new();
                 for volume in volumes {
-                    // Unmounted volumes have no mount point to fall back to;
-                    // the row stays nameless and the delegate names it by its
-                    // capacity, as GNOME Files does.
-                    let name = if volume.name.trim().is_empty() && !volume.is_mounted {
-                        String::new()
+                    let row = volume_row(volume, &mount_table);
+                    if row.section == SECTION_NETWORK {
+                        network_volumes.push(row);
                     } else {
-                        volume_name(&volume.name, &volume.mount_point)
-                    };
-                    // The row answers "how much can I still write here" (§7.3.2)
-                    // while mounted, and names the size of a volume that has no
-                    // free-space figure yet; the 2 dp bar beside it is the same
-                    // fill the old used/total pair was drawn from, but the text
-                    // no longer competes with the name for the line.
-                    let used_bytes = volume.total_bytes.saturating_sub(volume.available_bytes);
-                    let read_only = volume.is_mounted
-                        && mount_table.path_is_read_only(Path::new(&volume.mount_point));
-                    rows.push(SidebarRow {
-                        section: SECTION_VOLUMES.to_owned(),
-                        name,
-                        path: volume.mount_point,
-                        kind: "volume".to_owned(),
-                        detail: format::size(if volume.is_mounted {
-                            volume.available_bytes
-                        } else {
-                            volume.total_bytes
-                        }),
-                        icon: "disk".to_owned(),
-                        is_dir: volume.is_mounted,
-                        device: volume.device,
-                        mounted: volume.is_mounted,
-                        fill: if !volume.is_mounted || volume.total_bytes == 0 {
-                            0.0
-                        } else {
-                            (used_bytes as f64 / volume.total_bytes as f64).clamp(0.0, 1.0)
-                        },
-                        file_system: volume.file_system,
-                        removable: volume.is_removable,
-                        state: volume.state,
-                        read_only,
-                    });
+                        rows.push(row);
+                    }
                 }
                 for distro in distros {
                     rows.push(distro_row(distro));
                 }
+                // Keep all `Network Storage` rows contiguous so Qt's
+                // `ListView.section.property` renders one section header.
+                rows.extend(network_volumes);
                 // The add row keeps the group reachable while it is empty, and
                 // stays at the end once there is something to manage. The WSL
-                // rows are inserted ahead of this list, because a distro is also
-                // a network location.
+                // and mounted network rows are inserted ahead of this list.
                 rows.extend(network);
                 rows.extend(cloud);
                 handle.invoke_mut(move |model| {
@@ -343,6 +319,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             removable: false,
             state: String::new(),
             read_only: false,
+            can_lock: false,
         });
     }
     let favorites = sidebar::load_favorites().unwrap_or_default();
@@ -365,6 +342,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
             removable: false,
             state: String::new(),
             read_only: false,
+            can_lock: false,
         });
     } else {
         for favorite in favorites {
@@ -383,6 +361,7 @@ fn build_base_rows() -> (Vec<SidebarRow>, Vec<SidebarRow>, Vec<SidebarRow>) {
                 removable: false,
                 state: String::new(),
                 read_only: false,
+                can_lock: false,
             });
         }
     }
@@ -449,6 +428,7 @@ fn place_row(kind: PlaceKind, path: &str) -> SidebarRow {
         removable: false,
         state: String::new(),
         read_only: false,
+        can_lock: false,
     }
 }
 
@@ -486,6 +466,63 @@ fn distro_row(distro: WslDistro) -> SidebarRow {
         removable: false,
         state: String::new(),
         read_only: false,
+        can_lock: false,
+    }
+}
+
+fn volume_row(
+    volume: sidebar::DiskVolume,
+    mount_table: &dae_core::fs::mount_info::MountTable,
+) -> SidebarRow {
+    // Unmounted volumes have no mount point to fall back to; the row stays
+    // nameless and the delegate names it by its capacity, as GNOME Files does.
+    let name = if volume.name.trim().is_empty() && !volume.is_mounted {
+        String::new()
+    } else {
+        volume_name(&volume.name, &volume.mount_point)
+    };
+    let unsized_mount = volume.is_mounted && volume.total_bytes == 0;
+    let used_bytes = volume.total_bytes.saturating_sub(volume.available_bytes);
+    let read_only =
+        volume.is_mounted && mount_table.path_is_read_only(Path::new(&volume.mount_point));
+    let section = if volume.is_network {
+        SECTION_NETWORK
+    } else {
+        SECTION_VOLUMES
+    };
+    let icon = if volume.is_network { "server" } else { "disk" };
+    let detail = if unsized_mount {
+        volume.file_system.clone()
+    } else {
+        format::size(if volume.is_mounted {
+            volume.available_bytes
+        } else {
+            volume.total_bytes
+        })
+    };
+    let fill = if unsized_mount {
+        -1.0
+    } else if !volume.is_mounted || volume.total_bytes == 0 {
+        0.0
+    } else {
+        (used_bytes as f64 / volume.total_bytes as f64).clamp(0.0, 1.0)
+    };
+    SidebarRow {
+        section: section.to_owned(),
+        name,
+        path: volume.mount_point,
+        kind: "volume".to_owned(),
+        detail,
+        icon: icon.to_owned(),
+        is_dir: volume.is_mounted,
+        device: volume.device,
+        mounted: volume.is_mounted,
+        fill,
+        file_system: volume.file_system,
+        removable: volume.is_removable,
+        state: volume.state,
+        read_only,
+        can_lock: volume.can_lock,
     }
 }
 
@@ -517,6 +554,7 @@ fn connection_row(connection: StoredConnection) -> SidebarRow {
         removable: false,
         state: String::new(),
         read_only: false,
+        can_lock: false,
     }
 }
 
@@ -536,6 +574,7 @@ fn cloud_row(account: StoredCloudAccount) -> SidebarRow {
         removable: false,
         state: String::new(),
         read_only: false,
+        can_lock: false,
     }
 }
 
@@ -555,6 +594,7 @@ fn action_row(section: &str, name: &str, kind: &str) -> SidebarRow {
         removable: false,
         state: String::new(),
         read_only: false,
+        can_lock: false,
     }
 }
 
@@ -716,5 +756,55 @@ mod tests {
         let row = action_row(SECTION_NETWORK, "Connect network storage…", "addConnection");
         assert_eq!(row.path, "");
         assert_eq!(row.icon, "add");
+    }
+
+    #[test]
+    fn network_and_unsized_volumes_map_to_expected_section_and_fill() {
+        let mount_table = dae_core::fs::mount_info::MountTable::default();
+        let net = volume_row(
+            sidebar::DiskVolume {
+                mount_point: "/mnt/nfs".to_owned(),
+                name: "data (nas)".to_owned(),
+                file_system: "NFS".to_owned(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: false,
+                device: "nas:/data".to_owned(),
+                is_mounted: true,
+                is_network: true,
+                is_subst: false,
+                is_dev_drive: false,
+                state: String::new(),
+                can_lock: false,
+            },
+            &mount_table,
+        );
+        assert_eq!(net.section, SECTION_NETWORK);
+        assert_eq!(net.icon, "server");
+        assert_eq!(net.detail, "NFS");
+        assert!(net.fill < 0.0);
+
+        let locked = volume_row(
+            sidebar::DiskVolume {
+                mount_point: String::new(),
+                name: String::new(),
+                file_system: "LUKS2".to_owned(),
+                total_bytes: 8192,
+                available_bytes: 0,
+                is_removable: true,
+                device: "/dev/sdb1".to_owned(),
+                is_mounted: false,
+                is_network: false,
+                is_subst: false,
+                is_dev_drive: false,
+                state: "locked".to_owned(),
+                can_lock: false,
+            },
+            &mount_table,
+        );
+        assert_eq!(locked.section, SECTION_VOLUMES);
+        assert_eq!(locked.state, "locked");
+        assert_eq!(locked.device, "/dev/sdb1");
+        assert!(!locked.mounted);
     }
 }

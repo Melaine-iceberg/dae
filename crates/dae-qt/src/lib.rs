@@ -40,6 +40,7 @@
 //! rather than as an untested guess.
 
 pub mod activation;
+pub mod allocator;
 pub mod appearance;
 pub mod bulk_rename_bridge;
 pub mod checksum_bridge;
@@ -111,7 +112,7 @@ pub mod space_analyzer_bridge;
 pub mod startup;
 mod system_watch;
 pub mod tags;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod virtual_file;
 pub mod terminal;
 pub mod trash_model;

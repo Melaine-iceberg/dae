@@ -14,8 +14,10 @@
 //! fork+exec+JSON path by an order of magnitude, and a cache would only add a
 //! staleness window to the sidebar.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{Ordering, compiler_fence};
+use std::time::Duration;
 
 use zbus::Connection;
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
@@ -25,8 +27,22 @@ const MANAGER_PATH: &str = "/org/freedesktop/UDisks2";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
+const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const PARTITION: &str = "org.freedesktop.UDisks2.Partition";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
+
+/// Overwrites a secret string's backing buffer before clearing it so plain
+/// passphrases do not linger in freed heap pages.
+pub fn zeroize_string(secret: &mut String) {
+    // SAFETY: writing zeros keeps the buffer valid UTF-8.
+    unsafe {
+        for byte in secret.as_bytes_mut() {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+    secret.clear();
+}
 
 type Interfaces = HashMap<String, HashMap<String, OwnedVariant>>;
 type ManagedObjects = HashMap<OwnedObjectPath, Interfaces>;
@@ -34,8 +50,9 @@ type ManagedObjects = HashMap<OwnedObjectPath, Interfaces>;
 /// One block device as the sidebar needs it.
 ///
 /// `mount_points` is empty both for a device with no filesystem and for a
-/// filesystem nobody mounted; `id_usage` tells the two apart (`"filesystem"` is
-/// the only value that means "this holds user data").
+/// filesystem nobody mounted; `id_usage` tells the two apart (`"filesystem"`
+/// holds user data directly, `"crypto"` is an encrypted container when
+/// `is_encrypted` is true).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockDevice {
     pub object_path: OwnedObjectPath,
@@ -54,6 +71,10 @@ pub(crate) struct BlockDevice {
     pub mount_points: Vec<String>,
     pub partition_type: Option<String>,
     pub hint_ignore: bool,
+    pub is_encrypted: bool,
+    pub cleartext_device: Option<OwnedObjectPath>,
+    pub hint_encryption_type: String,
+    pub crypto_backing_device: Option<OwnedObjectPath>,
 }
 
 /// The process-wide system-bus connection.
@@ -168,27 +189,19 @@ pub(crate) fn unmount(mount_point: &str) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SafeRemoveAction {
-    PowerOff,
-    Eject,
-    UnmountedOnly,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SafeRemovePlan {
+struct LockPlan {
     unmount_targets: Vec<(OwnedObjectPath, String)>,
-    drive: Option<OwnedObjectPath>,
-    action: SafeRemoveAction,
+    encrypted_object_path: OwnedObjectPath,
 }
 
-fn safe_remove_plan(
-    blocks: &[BlockDevice],
+fn find_target_block<'a>(
+    blocks: &'a [BlockDevice],
     mount_point: &str,
     device_hint: Option<&str>,
-) -> Result<SafeRemovePlan, String> {
+) -> Option<&'a BlockDevice> {
     let wanted_mount = mount_point.trim_end_matches('/');
-    let target = blocks
+    blocks
         .iter()
         .find(|block| {
             !wanted_mount.is_empty()
@@ -204,28 +217,17 @@ fn safe_remove_plan(
                 .find(|block| block.device == hint || block.preferred_device == hint)
         })
         .or_else(|| {
-            (!mount_point.is_empty()).then_some(mount_point).and_then(|hint| {
-                blocks
-                    .iter()
-                    .find(|block| block.device == hint || block.preferred_device == hint)
-            })
+            (!mount_point.is_empty())
+                .then_some(mount_point)
+                .and_then(|hint| {
+                    blocks
+                        .iter()
+                        .find(|block| block.device == hint || block.preferred_device == hint)
+                })
         })
-        .ok_or_else(|| format!("udisks2 does not know a volume for {mount_point}"))?;
+}
 
-    let mut mounted: Vec<&BlockDevice> = if let Some(drive_path) = target.drive.as_ref() {
-        blocks
-            .iter()
-            .filter(|block| {
-                block.drive.as_ref() == Some(drive_path) && !block.mount_points.is_empty()
-            })
-            .collect()
-    } else if !target.mount_points.is_empty() {
-        vec![target]
-    } else {
-        Vec::new()
-    };
-
-    // Unmount deeper mount paths before shallower ones to respect nested mounts.
+fn sort_unmounts_deepest_first(mounted: &mut Vec<&BlockDevice>) {
     mounted.sort_by(|left, right| {
         let depth = |block: &&BlockDevice| {
             block
@@ -239,16 +241,285 @@ fn safe_remove_plan(
             .cmp(&depth(left))
             .then_with(|| left.object_path.as_str().cmp(right.object_path.as_str()))
     });
+}
+
+fn backing_encrypted_object(
+    blocks: &[BlockDevice],
+    target: &BlockDevice,
+) -> Option<OwnedObjectPath> {
+    if let Some(backing) = target.crypto_backing_device.as_ref() {
+        return blocks
+            .iter()
+            .find(|block| block.is_encrypted && block.object_path == *backing)
+            .map(|block| block.object_path.clone());
+    }
+    if let Some(encrypted) = blocks.iter().find(|block| {
+        block.is_encrypted && block.cleartext_device.as_ref() == Some(&target.object_path)
+    }) {
+        return Some(encrypted.object_path.clone());
+    }
+    target
+        .is_encrypted
+        .then(|| target.object_path.clone())
+}
+
+/// True when the mounted block behind `device` or `mount_point` sits on a
+/// UDisks2 `Encrypted` container that can be unmounted and locked.
+pub(crate) fn is_crypto_backed(
+    blocks: &[BlockDevice],
+    device: &str,
+    mount_point: &str,
+) -> bool {
+    let device_hint = (!device.is_empty()).then_some(device);
+    let Some(target) = find_target_block(blocks, mount_point, device_hint) else {
+        return false;
+    };
+    if target.mount_points.is_empty() && mount_point.is_empty() {
+        return false;
+    }
+    backing_encrypted_object(blocks, target).is_some()
+}
+
+fn lock_plan(
+    blocks: &[BlockDevice],
+    mount_point: &str,
+    device_hint: Option<&str>,
+) -> Result<LockPlan, String> {
+    let target = find_target_block(blocks, mount_point, device_hint)
+        .ok_or_else(|| format!("udisks2 does not know a volume for {mount_point}"))?;
+    let encrypted_object_path = backing_encrypted_object(blocks, target)
+        .ok_or_else(|| format!("{} is not backed by an encrypted container", target.device))?;
+    let cleartext = blocks
+        .iter()
+        .find(|block| block.object_path == encrypted_object_path)
+        .and_then(|block| block.cleartext_device.as_ref());
+
+    let mut mounted: Vec<&BlockDevice> = blocks
+        .iter()
+        .filter(|block| {
+            !block.mount_points.is_empty()
+                && (block.crypto_backing_device.as_ref() == Some(&encrypted_object_path)
+                    || cleartext.is_some_and(|path| block.object_path == *path))
+        })
+        .collect();
+    sort_unmounts_deepest_first(&mut mounted);
 
     let unmount_targets = mounted
         .into_iter()
         .map(|block| (block.object_path.clone(), block.device.clone()))
         .collect();
 
-    let action = if target.drive.is_some() {
-        if target.can_power_off {
+    Ok(LockPlan {
+        unmount_targets,
+        encrypted_object_path,
+    })
+}
+
+fn is_transient_mount_error(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::MethodError(name, _, _) => {
+            let name = name.as_str();
+            name == "org.freedesktop.DBus.Error.UnknownObject"
+                || name == "org.freedesktop.DBus.Error.UnknownInterface"
+        }
+        _ => false,
+    }
+}
+
+/// Unlocks an encrypted block device with `passphrase` and mounts the
+/// resulting cleartext filesystem when UDisks2 exposes one.
+///
+/// Returns an empty string when unlocking succeeded without a direct
+/// filesystem (for example, an LVM physical volume inside LUKS) so the sidebar
+/// can refresh and display the unlocked logical volumes.
+pub(crate) fn unlock(device: &str, passphrase: &str) -> Result<String, String> {
+    let connection = connection().map_err(|error| format!("udisks2: {error}"))?;
+    let block = find_block(&connection, |block| {
+        block.is_encrypted && (block.device == device || block.preferred_device == device)
+    })
+    .ok_or_else(|| format!("udisks2 does not know an encrypted volume {device}"))?;
+
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
+    let reply = zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        block.object_path.as_str(),
+        Some(ENCRYPTED),
+        "Unlock",
+        &(passphrase, &options),
+    ))
+    .map_err(|error| error.to_string())?;
+    let cleartext: OwnedObjectPath = reply
+        .body()
+        .deserialize()
+        .map_err(|error| error.to_string())?;
+
+    // udev may take a moment after `Unlock` to publish the `Filesystem`
+    // interface on the newly created dm-crypt node.
+    for attempt in 0..5 {
+        let mount_options: HashMap<&str, Variant<'_>> = HashMap::new();
+        match zbus::block_on(connection.call_method(
+            Some(SERVICE),
+            cleartext.as_str(),
+            Some(FILESYSTEM),
+            "Mount",
+            &(mount_options,),
+        )) {
+            Ok(mount_reply) => {
+                return mount_reply
+                    .body()
+                    .deserialize::<String>()
+                    .map_err(|error| error.to_string());
+            }
+            Err(error) if is_transient_mount_error(&error) && attempt < 4 => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) if is_transient_mount_error(&error) => {
+                return Ok(String::new());
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(String::new())
+}
+
+/// Unmounts every filesystem backed by the encrypted container behind
+/// `mount_point` (or `device_hint`) and locks the container.
+pub(crate) fn unmount_and_lock(
+    mount_point: &str,
+    device_hint: Option<&str>,
+) -> Result<(), String> {
+    let connection = connection().map_err(|error| format!("udisks2: {error}"))?;
+    let objects = managed_objects(&connection)
+        .ok_or_else(|| format!("udisks2 could not enumerate volumes for {mount_point}"))?;
+    let blocks = parse_objects(&objects);
+    let plan = lock_plan(&blocks, mount_point, device_hint)?;
+
+    for (object_path, device) in &plan.unmount_targets {
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
+        zbus::block_on(connection.call_method(
+            Some(SERVICE),
+            object_path.as_str(),
+            Some(FILESYSTEM),
+            "Unmount",
+            &(options,),
+        ))
+        .map_err(|error| format!("unmount {device}: {error}"))?;
+    }
+
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
+    zbus::block_on(connection.call_method(
+        Some(SERVICE),
+        plan.encrypted_object_path.as_str(),
+        Some(ENCRYPTED),
+        "Lock",
+        &(options,),
+    ))
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafeRemoveAction {
+    PowerOff,
+    Eject,
+    UnmountedOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SafeRemovePlan {
+    unmount_targets: Vec<(OwnedObjectPath, String)>,
+    lock_targets: Vec<(OwnedObjectPath, String)>,
+    drive: Option<OwnedObjectPath>,
+    action: SafeRemoveAction,
+}
+
+fn safe_remove_plan(
+    blocks: &[BlockDevice],
+    mount_point: &str,
+    device_hint: Option<&str>,
+) -> Result<SafeRemovePlan, String> {
+    let target = find_target_block(blocks, mount_point, device_hint)
+        .ok_or_else(|| format!("udisks2 does not know a volume for {mount_point}"))?;
+
+    // When `target` is an unlocked cleartext mapper node, its own `Drive` is
+    // typically absent; resolve through the backing encrypted partition so all
+    // sibling partitions on the same physical USB stick are removed together.
+    let drive_owner = backing_encrypted_object(blocks, target)
+        .and_then(|path| blocks.iter().find(|block| block.object_path == path))
+        .filter(|backing| backing.drive.is_some())
+        .unwrap_or(target);
+    let drive = drive_owner.drive.clone();
+
+    let mut lock_targets: Vec<(OwnedObjectPath, String)> = Vec::new();
+    let mut lock_paths: HashSet<OwnedObjectPath> = HashSet::new();
+    let mut cleartext_paths: HashSet<OwnedObjectPath> = HashSet::new();
+
+    if let Some(drive_path) = drive.as_ref() {
+        for block in blocks {
+            if block.drive.as_ref() == Some(drive_path)
+                && block.is_encrypted
+                && let Some(cleartext) = block.cleartext_device.as_ref()
+            {
+                if lock_paths.insert(block.object_path.clone()) {
+                    lock_targets.push((block.object_path.clone(), block.device.clone()));
+                }
+                cleartext_paths.insert(cleartext.clone());
+            }
+        }
+    } else if let Some(backing_path) = backing_encrypted_object(blocks, target)
+        && let Some(backing) = blocks.iter().find(|block| block.object_path == backing_path)
+        && let Some(cleartext) = backing.cleartext_device.as_ref()
+    {
+        if lock_paths.insert(backing.object_path.clone()) {
+            lock_targets.push((backing.object_path.clone(), backing.device.clone()));
+        }
+        cleartext_paths.insert(cleartext.clone());
+    }
+
+    let mut mounted: Vec<&BlockDevice> = if let Some(drive_path) = drive.as_ref() {
+        blocks
+            .iter()
+            .filter(|block| {
+                !block.mount_points.is_empty()
+                    && (block.drive.as_ref() == Some(drive_path)
+                        || cleartext_paths.contains(&block.object_path)
+                        || block
+                            .crypto_backing_device
+                            .as_ref()
+                            .is_some_and(|path| lock_paths.contains(path)))
+            })
+            .collect()
+    } else if !cleartext_paths.is_empty() || !lock_paths.is_empty() {
+        blocks
+            .iter()
+            .filter(|block| {
+                !block.mount_points.is_empty()
+                    && (block.object_path == target.object_path
+                        || cleartext_paths.contains(&block.object_path)
+                        || block
+                            .crypto_backing_device
+                            .as_ref()
+                            .is_some_and(|path| lock_paths.contains(path)))
+            })
+            .collect()
+    } else if !target.mount_points.is_empty() {
+        vec![target]
+    } else {
+        Vec::new()
+    };
+
+    // Unmount deeper mount paths before shallower ones to respect nested mounts.
+    sort_unmounts_deepest_first(&mut mounted);
+
+    let unmount_targets = mounted
+        .into_iter()
+        .map(|block| (block.object_path.clone(), block.device.clone()))
+        .collect();
+
+    let action = if drive.is_some() {
+        if drive_owner.can_power_off {
             SafeRemoveAction::PowerOff
-        } else if target.ejectable {
+        } else if drive_owner.ejectable {
             SafeRemoveAction::Eject
         } else {
             SafeRemoveAction::UnmountedOnly
@@ -259,14 +530,15 @@ fn safe_remove_plan(
 
     Ok(SafeRemovePlan {
         unmount_targets,
-        drive: target.drive.clone(),
+        lock_targets,
+        drive,
         action,
     })
 }
 
 /// Unmounts every mounted partition on the drive behind `mount_point` (or
-/// `device_hint`), then powers off the drive when supported or ejects it when
-/// the medium is ejectable.
+/// `device_hint`), locks any unlocked encrypted containers on that drive, then
+/// powers off the drive when supported or ejects it when the medium is ejectable.
 pub(crate) fn safely_remove(mount_point: &str, device_hint: Option<&str>) -> Result<(), String> {
     let connection = connection().map_err(|error| format!("udisks2: {error}"))?;
     let objects = managed_objects(&connection)
@@ -284,6 +556,18 @@ pub(crate) fn safely_remove(mount_point: &str, device_hint: Option<&str>) -> Res
             &(options,),
         ))
         .map_err(|error| format!("unmount {device}: {error}"))?;
+    }
+
+    for (object_path, device) in &plan.lock_targets {
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
+        zbus::block_on(connection.call_method(
+            Some(SERVICE),
+            object_path.as_str(),
+            Some(ENCRYPTED),
+            "Lock",
+            &(options,),
+        ))
+        .map_err(|error| format!("lock {device}: {error}"))?;
     }
 
     match (plan.action, plan.drive.as_ref()) {
@@ -375,6 +659,7 @@ fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
             .as_ref()
             .and_then(|drive| drives.get(drive.as_str()).copied())
             .unwrap_or_default();
+        let encrypted = interfaces.get(ENCRYPTED);
         devices.push(BlockDevice {
             object_path: path.clone(),
             device,
@@ -395,6 +680,15 @@ fn parse_objects(objects: &ManagedObjects) -> Vec<BlockDevice> {
                 .get(PARTITION)
                 .and_then(|partition| string_property(partition, "Type")),
             hint_ignore: bool_property(block, "HintIgnore").unwrap_or(false),
+            is_encrypted: encrypted.is_some(),
+            cleartext_device: encrypted
+                .and_then(|props| object_path_property(props, "CleartextDevice"))
+                .filter(|path| path.as_str() != "/"),
+            hint_encryption_type: encrypted
+                .and_then(|props| string_property(props, "HintEncryptionType"))
+                .unwrap_or_default(),
+            crypto_backing_device: object_path_property(block, "CryptoBackingDevice")
+                .filter(|path| path.as_str() != "/"),
         });
     }
     devices
@@ -614,7 +908,196 @@ mod tests {
             mount_points: mount_points.iter().map(|p| (*p).to_owned()).collect(),
             partition_type: None,
             hint_ignore: false,
+            is_encrypted: false,
+            cleartext_device: None,
+            hint_encryption_type: String::new(),
+            crypto_backing_device: None,
         }
+    }
+
+    #[test]
+    fn parses_locked_and_unlocked_encrypted_objects() {
+        let locked_path = "/org/freedesktop/UDisks2/block_devices/sdb1";
+        let unlocked_path = "/org/freedesktop/UDisks2/block_devices/sdc1";
+        let dm_path = "/org/freedesktop/UDisks2/block_devices/dm_2d0";
+
+        let mut objects = ManagedObjects::new();
+        objects.insert(
+            object_path(locked_path),
+            HashMap::from([
+                (
+                    BLOCK.to_owned(),
+                    properties(&[
+                        ("Device", bytes_value(b"/dev/sdb1\0")),
+                        ("IdType", Variant::from("crypto_LUKS")),
+                        ("IdUsage", Variant::from("crypto")),
+                        ("IdLabel", Variant::from("Vault")),
+                        ("Size", Variant::from(64_000u64)),
+                        ("Drive", object_path_value("/")),
+                    ]),
+                ),
+                (
+                    ENCRYPTED.to_owned(),
+                    properties(&[
+                        ("CleartextDevice", object_path_value("/")),
+                        ("HintEncryptionType", Variant::from("luks2")),
+                    ]),
+                ),
+            ]),
+        );
+        objects.insert(
+            object_path(unlocked_path),
+            HashMap::from([
+                (
+                    BLOCK.to_owned(),
+                    properties(&[
+                        ("Device", bytes_value(b"/dev/sdc1\0")),
+                        ("IdType", Variant::from("BitLocker")),
+                        ("IdUsage", Variant::from("crypto")),
+                        ("Size", Variant::from(128_000u64)),
+                        ("Drive", object_path_value("/")),
+                    ]),
+                ),
+                (
+                    ENCRYPTED.to_owned(),
+                    properties(&[
+                        ("CleartextDevice", object_path_value(dm_path)),
+                        ("HintEncryptionType", Variant::from("bitlk")),
+                    ]),
+                ),
+            ]),
+        );
+        objects.insert(
+            object_path(dm_path),
+            HashMap::from([
+                (
+                    BLOCK.to_owned(),
+                    properties(&[
+                        ("Device", bytes_value(b"/dev/dm-0\0")),
+                        ("PreferredDevice", bytes_value(b"/dev/mapper/bitlk-win\0")),
+                        ("IdType", Variant::from("ntfs")),
+                        ("IdUsage", Variant::from("filesystem")),
+                        ("CryptoBackingDevice", object_path_value(unlocked_path)),
+                        ("Size", Variant::from(128_000u64)),
+                        ("Drive", object_path_value("/")),
+                    ]),
+                ),
+                (
+                    FILESYSTEM.to_owned(),
+                    properties(&[("MountPoints", paths_value(&[b"/run/media/me/Win\0"]))]),
+                ),
+            ]),
+        );
+
+        let devices = parse_objects(&objects);
+        let locked = devices
+            .iter()
+            .find(|b| b.device == "/dev/sdb1")
+            .expect("locked");
+        assert!(locked.is_encrypted);
+        assert!(locked.cleartext_device.is_none());
+        assert_eq!(locked.hint_encryption_type, "luks2");
+
+        let unlocked = devices
+            .iter()
+            .find(|b| b.device == "/dev/sdc1")
+            .expect("unlocked");
+        assert!(unlocked.is_encrypted);
+        assert_eq!(unlocked.cleartext_device, Some(object_path(dm_path)));
+        assert_eq!(unlocked.hint_encryption_type, "bitlk");
+
+        let dm = devices
+            .iter()
+            .find(|b| b.device == "/dev/dm-0")
+            .expect("dm");
+        assert!(!dm.is_encrypted);
+        assert_eq!(dm.crypto_backing_device, Some(object_path(unlocked_path)));
+        assert!(is_crypto_backed(&devices, "/dev/dm-0", "/run/media/me/Win"));
+        assert!(!is_crypto_backed(&devices, "/dev/sdb1", ""));
+    }
+
+    #[test]
+    fn lock_plan_unmounts_deepest_first_and_rejects_unencrypted_volume() {
+        let backing_path = "/org/freedesktop/UDisks2/block_devices/sdb1";
+        let dm_path = "/org/freedesktop/UDisks2/block_devices/dm_2d0";
+        let sub_path = "/org/freedesktop/UDisks2/block_devices/dm_2d1";
+        let plain_path = "/org/freedesktop/UDisks2/block_devices/sda1";
+
+        let mut backing = test_block(backing_path, "/dev/sdb1", None, &[], false, true);
+        backing.id_type = "crypto_LUKS".to_owned();
+        backing.id_usage = "crypto".to_owned();
+        backing.is_encrypted = true;
+        backing.cleartext_device = Some(object_path(dm_path));
+
+        let mut dm = test_block(dm_path, "/dev/dm-0", None, &["/run/media/me/vault"], false, false);
+        dm.crypto_backing_device = Some(object_path(backing_path));
+
+        let mut sub = test_block(
+            sub_path,
+            "/dev/dm-1",
+            None,
+            &["/run/media/me/vault/nested"],
+            false,
+            false,
+        );
+        sub.crypto_backing_device = Some(object_path(backing_path));
+
+        let plain = test_block(plain_path, "/dev/sda1", None, &["/run/media/me/usb"], false, true);
+        let blocks = vec![backing, dm, sub, plain];
+
+        let plan = lock_plan(&blocks, "/run/media/me/vault", None).expect("lock plan");
+        assert_eq!(plan.encrypted_object_path, object_path(backing_path));
+        assert_eq!(
+            plan.unmount_targets,
+            vec![
+                (object_path(sub_path), "/dev/dm-1".to_owned()),
+                (object_path(dm_path), "/dev/dm-0".to_owned()),
+            ]
+        );
+        assert!(lock_plan(&blocks, "/run/media/me/usb", None).is_err());
+    }
+
+    #[test]
+    fn safe_remove_plan_locks_unlocked_encrypted_usb_before_power_off() {
+        let drive = "/org/freedesktop/UDisks2/drives/EncryptedStick";
+        let backing_path = "/org/freedesktop/UDisks2/block_devices/sdb1";
+        let dm_path = "/org/freedesktop/UDisks2/block_devices/dm_2d0";
+        let sibling_path = "/org/freedesktop/UDisks2/block_devices/sdb2";
+
+        let mut backing = test_block(backing_path, "/dev/sdb1", Some(drive), &[], false, true);
+        backing.id_type = "crypto_LUKS".to_owned();
+        backing.id_usage = "crypto".to_owned();
+        backing.is_encrypted = true;
+        backing.cleartext_device = Some(object_path(dm_path));
+
+        let mut dm = test_block(dm_path, "/dev/dm-0", None, &["/run/media/me/vault"], false, false);
+        dm.crypto_backing_device = Some(object_path(backing_path));
+
+        let sibling = test_block(
+            sibling_path,
+            "/dev/sdb2",
+            Some(drive),
+            &["/run/media/me/public"],
+            false,
+            true,
+        );
+        let blocks = vec![backing, dm, sibling];
+
+        let plan = safe_remove_plan(&blocks, "/run/media/me/vault", None).expect("safe remove");
+        assert_eq!(plan.action, SafeRemoveAction::PowerOff);
+        assert_eq!(plan.drive, Some(object_path(drive)));
+        assert_eq!(
+            plan.lock_targets,
+            vec![(object_path(backing_path), "/dev/sdb1".to_owned())]
+        );
+        assert_eq!(plan.unmount_targets.len(), 2);
+    }
+
+    #[test]
+    fn zeroize_string_clears_buffer() {
+        let mut secret = "super-secret-passphrase".to_owned();
+        zeroize_string(&mut secret);
+        assert!(secret.is_empty());
     }
 
     #[test]

@@ -24,6 +24,8 @@ use super::sorting::*;
 use super::stream::*;
 use crate::selection::Selection;
 
+const LARGE_DIR_TRIM_THRESHOLD: usize = 4_096;
+
 impl DirectoryListModel {
     pub(super) fn load_impl(&mut self, path: String) {
         let requested = path;
@@ -106,17 +108,26 @@ impl DirectoryListModel {
             rust.compare_unfiltered = None;
             rust.tree_load_seq = rust.tree_load_seq.wrapping_add(1);
         } else {
+            let was_large = self.rows.len() >= LARGE_DIR_TRIM_THRESHOLD;
             self.begin_reset_model();
             {
                 let rust = &mut *self;
                 rust.generation = generation;
-                rust.rows.clear();
+                if was_large {
+                    rust.rows = Vec::new();
+                    rust.base = String::new();
+                    rust.tags_cache = HashMap::new();
+                    rust.custom_values_cache = HashMap::new();
+                    rust.folder_sizes = HashMap::new();
+                } else {
+                    rust.rows.clear();
+                    rust.base.clear();
+                    rust.folder_sizes.clear();
+                }
                 rust.instant_unfiltered = None;
                 rust.compare_unfiltered = None;
                 rust.expanded_tree_dirs.clear();
                 rust.tree_load_seq = rust.tree_load_seq.wrapping_add(1);
-                rust.base.clear();
-                rust.folder_sizes.clear();
                 // A selection belongs to the rows it was made on. Staying
                 // inside the same directory (the refresh branch above)
                 // keeps it; navigating drops it before the new rows can
@@ -127,6 +138,9 @@ impl DirectoryListModel {
                 rust.closed = false;
             }
             self.end_reset_model();
+            if was_large {
+                crate::allocator::schedule_idle_trim(3_000);
+            }
             if !self.instant_filter.is_empty() {
                 self.set_instant_filter_prop(String::new());
             }
@@ -1300,6 +1314,9 @@ impl DirectoryListModel {
                 if total == 1 { "" } else { "s" }
             ));
             self.set_finished(true);
+            if self.rows.len() >= LARGE_DIR_TRIM_THRESHOLD {
+                crate::allocator::schedule_idle_trim(5_000);
+            }
             // A change arrived during this read, so the rows just shown may
             // already be stale. Re-read now that the stream is over instead of
             // cancelling it mid-flight.

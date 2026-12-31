@@ -189,6 +189,21 @@ QtObject {
         actionRouter.dialogs.openPassword("browse", actionRouter.shell.displayNameOfPath(target), message)
     }
 
+    function requestVolumeUnlock(device: string, label: string): void {
+        if (device === "")
+            return
+        actionRouter.shell.archiveMode = "unlockVolume"
+        actionRouter.shell.archiveTarget = device
+        actionRouter.shell.archiveDestination = ""
+        actionRouter.shell.archivePendingTab = null
+        const title = label !== "" ? label : device
+        if (actionRouter.dialogs.passwordDialogShown) {
+            actionRouter.dialogs.showPasswordError("")
+            return
+        }
+        actionRouter.dialogs.openPassword("unlockVolume", title, "")
+    }
+
     function acceptArchivePassword(password: string): void {
         if (actionRouter.shell.archiveMode === "compress")
             Workspace.compressEntries(actionRouter.shell.archivePaths, actionRouter.shell.archiveDestination,
@@ -200,6 +215,8 @@ QtObject {
             Workspace.setArchiveBrowsePassword(actionRouter.shell.archiveTarget, password)
             if (targetTab !== null && targetTab.listing !== null)
                 targetTab.listing.reload()
+        } else if (actionRouter.shell.archiveMode === "unlockVolume") {
+            Workspace.unlockDrive(actionRouter.shell.archiveTarget, password)
         }
     }
 
@@ -772,11 +789,16 @@ QtObject {
         return actionRouter.menuBuilder.emptyMenuItems(readOnlyPane)
     }
 
-    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool, x: real, y: real): void {
+    function showSidebarMenu(kind: string, path: string, device: var, mounted: bool, removable: bool,
+                             volumeState: string, canLock: bool, label: string, x: real, y: real): void {
         actionRouter.shell.contextBackgroundPath = ""
         if (kind === "volume") {
-            actionRouter.shell.openSharedMenuAt("context", x, y, actionRouter.menuBuilder.sidebarVolumeMenuItems(path, mounted, removable), [], false)
+            actionRouter.shell.openSharedMenuAt(
+                "context", x, y,
+                actionRouter.menuBuilder.sidebarVolumeMenuItems(path, mounted, removable, volumeState, canLock),
+                [], false)
             actionRouter.shell.contextPath = path
+            actionRouter.shell.contextName = label !== undefined ? label : ""
             actionRouter.shell.contextDevice = device !== undefined ? device : ""
             actionRouter.shell.contextIsDir = true
             actionRouter.shell.contextKind = "sidebar"
@@ -1245,6 +1267,14 @@ QtObject {
             break
         case "mountDrive":
             Workspace.mountDrive(actionRouter.shell.contextDevice !== "" ? actionRouter.shell.contextDevice : path)
+            break
+        case "unlockDrive":
+            actionRouter.requestVolumeUnlock(
+                actionRouter.shell.contextDevice !== "" ? actionRouter.shell.contextDevice : path,
+                actionRouter.shell.contextName)
+            break
+        case "lockDrive":
+            Workspace.lockDrive(path)
             break
         case "formatDrive":
             Workspace.formatDrive(path)

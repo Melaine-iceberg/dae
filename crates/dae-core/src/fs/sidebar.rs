@@ -64,9 +64,14 @@ pub struct DiskVolume {
     /// A ReFS volume: the layout Windows 11 calls a Dev Drive.
     pub is_dev_drive: bool,
     /// `"disconnected"` for a mapped drive whose server is unreachable,
-    /// `"locked"` for a volume Windows refuses to open (BitLocker). Empty for
-    /// an ordinary mount or an unmounted device.
+    /// `"locked"` for a volume Windows refuses to open (BitLocker) or an
+    /// un-unlocked Linux LUKS/BitLocker/VeraCrypt container. Empty for an
+    /// ordinary mount or an unmounted device.
     pub state: String,
+    /// True for a mounted Linux volume backed by an unlocked UDisks2
+    /// `Encrypted` container that can be unmounted and locked.
+    #[serde(default)]
+    pub can_lock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,6 +272,7 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
                     is_subst: false,
                     is_dev_drive: false,
                     state: String::new(),
+                    can_lock: false,
                 })
                 .collect()
         })
@@ -292,7 +298,32 @@ pub fn list_disks_sync() -> Vec<DiskVolume> {
     replace_devices_with_labels(&mut volumes);
 
     #[cfg(target_os = "linux")]
-    volumes.extend(unmounted_volumes());
+    {
+        let existing_mounts: std::collections::HashSet<String> = volumes
+            .iter()
+            .filter(|volume| volume.is_mounted && !volume.mount_point.is_empty())
+            .map(|volume| volume.mount_point.trim_end_matches('/').to_owned())
+            .collect();
+        let udisks_blocks = super::udisks::block_devices();
+        if let Some(blocks) = udisks_blocks.as_deref() {
+            for volume in &mut volumes {
+                if volume.is_mounted && !volume.is_network && volume.mount_point != "/" {
+                    volume.can_lock = super::udisks::is_crypto_backed(
+                        blocks,
+                        &volume.device,
+                        &volume.mount_point,
+                    );
+                }
+            }
+        }
+        volumes.extend(unmounted_volumes_from(udisks_blocks));
+        let mut seen_extra = existing_mounts;
+        for volume in mounted_network_volumes(&seen_extra) {
+            seen_extra.insert(volume.mount_point.trim_end_matches('/').to_owned());
+            volumes.push(volume);
+        }
+        volumes.extend(gvfs_volumes(&seen_extra));
+    }
 
     volumes.sort_by(|a, b| {
         is_system_volume(b)
@@ -342,8 +373,8 @@ pub fn disk_signature() -> Vec<(String, String, String, u64)> {
 /// `GetManagedObjects` across the process-wide system-bus connection replaces
 /// the `lsblk --json` fork and its JSON parse.
 #[cfg(target_os = "linux")]
-fn unmounted_volumes() -> Vec<DiskVolume> {
-    let Some(blocks) = super::udisks::block_devices() else {
+fn unmounted_volumes_from(blocks: Option<Vec<super::udisks::BlockDevice>>) -> Vec<DiskVolume> {
+    let Some(blocks) = blocks else {
         // No system bus or no udisksd: the sidebar still lists what is
         // mounted. Logged at debug because a machine without the daemon would
         // otherwise repeat this line on every refresh.
@@ -355,11 +386,77 @@ fn unmounted_volumes() -> Vec<DiskVolume> {
 }
 
 #[cfg(target_os = "linux")]
+fn is_system_partition_type(partition_type: Option<&str>) -> bool {
+    const SYSTEM_PARTITIONS: &[&str] = &[
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", // EFI System
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac", // Windows recovery
+        "21686148-6449-6e6f-744e-656564454649", // BIOS boot
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae", // Microsoft reserved
+    ];
+    partition_type.is_some_and(|partition_type| {
+        SYSTEM_PARTITIONS
+            .iter()
+            .any(|system| partition_type.eq_ignore_ascii_case(system))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn encrypted_display_type(hint: &str, id_type: &str) -> String {
+    let normalized = hint.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "luks2" => return "LUKS2".to_owned(),
+        "luks1" => return "LUKS1".to_owned(),
+        "bitlk" | "bitlocker" => return "BitLocker".to_owned(),
+        "tcrypt" | "veracrypt" | "truecrypt" => return "VeraCrypt".to_owned(),
+        "luks" => return "LUKS".to_owned(),
+        _ => {}
+    }
+    let id = id_type.trim();
+    if id.eq_ignore_ascii_case("crypto_luks") {
+        "LUKS".to_owned()
+    } else if id.eq_ignore_ascii_case("bitlocker") {
+        "BitLocker".to_owned()
+    } else if !id.is_empty() {
+        id.to_owned()
+    } else {
+        "Encrypted".to_owned()
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn unmounted_volume(block: &super::udisks::BlockDevice) -> Option<DiskVolume> {
+    if block.hint_ignore {
+        return None;
+    }
+
+    // Locked LUKS / BitLocker / VeraCrypt containers appear in the sidebar so
+    // the user can click to unlock and mount them. Loop devices are allowed
+    // here so LUKS2 disk images work alongside physical USB drives.
+    if block.is_encrypted && block.id_usage == "crypto" && block.cleartext_device.is_none() {
+        if is_system_partition_type(block.partition_type.as_deref()) {
+            return None;
+        }
+        return Some(DiskVolume {
+            mount_point: String::new(),
+            name: block.label.clone(),
+            file_system: encrypted_display_type(&block.hint_encryption_type, &block.id_type),
+            total_bytes: block.size,
+            available_bytes: 0,
+            is_removable: block.removable,
+            device: block.device.clone(),
+            is_mounted: false,
+            is_network: false,
+            is_subst: false,
+            is_dev_drive: false,
+            state: "locked".to_owned(),
+            can_lock: false,
+        });
+    }
+
     // `IdUsage` is udisks' own classification: only "filesystem" means the
-    // device carries user data. Swap, LUKS/LVM members and partition tables
-    // are "other"/"crypto"/"raid" and have nothing a file manager can open.
-    if block.id_usage != "filesystem" || !block.mount_points.is_empty() || block.hint_ignore {
+    // device carries user data. Swap, LVM members and partition tables are
+    // "other"/"raid" and have nothing a file manager can open.
+    if block.id_usage != "filesystem" || !block.mount_points.is_empty() {
         return None;
     }
     // Loop devices are squashfs images (snaps, AppImages) mounted elsewhere or
@@ -384,6 +481,7 @@ fn unmounted_volume(block: &super::udisks::BlockDevice) -> Option<DiskVolume> {
         is_subst: false,
         is_dev_drive: false,
         state: String::new(),
+        can_lock: false,
     })
 }
 
@@ -419,17 +517,7 @@ fn is_user_volume(file_system: &str, partition_type: Option<&str>) -> bool {
         return false;
     }
 
-    const SYSTEM_PARTITIONS: &[&str] = &[
-        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", // EFI System
-        "de94bba4-06d1-4d40-a16a-bfd50179d6ac", // Windows recovery
-        "21686148-6449-6e6f-744e-656564454649", // BIOS boot
-        "e3c9e316-0b5c-4db8-817d-f92df00215ae", // Microsoft reserved
-    ];
-    !partition_type.is_some_and(|partition_type| {
-        SYSTEM_PARTITIONS
-            .iter()
-            .any(|system| partition_type.eq_ignore_ascii_case(system))
-    })
+    !is_system_partition_type(partition_type)
 }
 
 /// Keeps one sidebar entry per underlying filesystem.
@@ -489,8 +577,12 @@ fn refresh_removable_from_sysfs(volumes: &mut [DiskVolume]) {
 
 #[cfg(target_os = "linux")]
 fn block_is_removable(class_block: &Path, device_name: &str) -> bool {
-    let device = class_block.join(device_name);
-    sysfs_flag(&device.join("removable")) || sysfs_flag(&device.join("../removable"))
+    super::drives::block_device_and_slaves(class_block, device_name)
+        .into_iter()
+        .any(|name| {
+            let device = class_block.join(name);
+            sysfs_flag(&device.join("removable")) || sysfs_flag(&device.join("../removable"))
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -539,13 +631,14 @@ fn label_for_device(device: &Path, labels: &HashMap<PathBuf, String>) -> Option<
         return Some(label.clone());
     }
 
-    let slaves = Path::new("/sys/class/block")
-        .join(node.file_name()?)
-        .join("slaves");
-    fs::read_dir(slaves).ok()?.flatten().find_map(|slave| {
-        let node = fs::canonicalize(Path::new("/dev").join(slave.file_name())).ok()?;
-        labels.get(&node).cloned()
-    })
+    let name = node.file_name()?.to_string_lossy();
+    super::drives::block_device_and_slaves(Path::new("/sys/class/block"), &name)
+        .into_iter()
+        .skip(1)
+        .find_map(|slave| {
+            let node = fs::canonicalize(Path::new("/dev").join(slave)).ok()?;
+            labels.get(&node).cloned()
+        })
 }
 
 /// Turns udev's file-name escaping back into text: characters it cannot put in a
@@ -897,6 +990,7 @@ fn augment_windows_volumes(volumes: &mut Vec<DiskVolume>) {
                 is_subst: false,
                 is_dev_drive: false,
                 state: "disconnected".to_owned(),
+                can_lock: false,
             });
             continue;
         }
@@ -921,6 +1015,7 @@ fn augment_windows_volumes(volumes: &mut Vec<DiskVolume>) {
                     is_network: false,
                     is_subst: subst.is_some(),
                     state: String::new(),
+                    can_lock: false,
                 });
             }
             // No readable filesystem but a real drive behind the letter: a
@@ -939,6 +1034,7 @@ fn augment_windows_volumes(volumes: &mut Vec<DiskVolume>) {
                 is_subst: false,
                 is_dev_drive: false,
                 state: "locked".to_owned(),
+                can_lock: false,
             }),
         }
     }
@@ -1013,6 +1109,7 @@ fn augment_windows_volumes(volumes: &mut Vec<DiskVolume>) {
                         is_network: false,
                         is_subst: false,
                         state: String::new(),
+                        can_lock: false,
                     });
                 }
             }
@@ -1045,14 +1142,15 @@ fn is_system_volume(volume: &DiskVolume) -> bool {
     }
 }
 
-/// Hides network shares and pseudo file systems that are not real storage volumes.
-pub(super) fn is_visible_file_system(file_system: &str) -> bool {
-    const HIDDEN: &[&str] = &[
-        // Network file systems (network storage is out of scope).
+/// Network filesystems shown in the sidebar's network section rather than as
+/// local physical storage or search/index roots.
+pub(super) fn is_network_file_system(file_system: &str) -> bool {
+    const NETWORK: &[&str] = &[
         "cifs",
         "smbfs",
         "smb",
         "smb2",
+        "smb3",
         "nfs",
         "nfs4",
         "afpfs",
@@ -1062,7 +1160,13 @@ pub(super) fn is_visible_file_system(file_system: &str) -> bool {
         "davfs",
         "davfs2",
         "9p",
-        // Pseudo file systems without meaningful capacity.
+    ];
+    let lowered = file_system.to_lowercase();
+    NETWORK.iter().any(|network| lowered == *network)
+}
+
+fn is_pseudo_file_system(file_system: &str) -> bool {
+    const PSEUDO: &[&str] = &[
         "proc",
         "procfs",
         "sysfs",
@@ -1087,12 +1191,243 @@ pub(super) fn is_visible_file_system(file_system: &str) -> bool {
         "binfmt_misc",
         "nsfs",
         "fuse.lxcfs",
+        "fuse.portal",
+        "fuse.gvfsd-fuse",
+        "fuse.revokefs-fuse",
+        "fuse.appimage",
+        "fuse.snapfuse",
         "rpc_pipefs",
         "none",
     ];
-
     let lowered = file_system.to_lowercase();
-    !HIDDEN.iter().any(|hidden| lowered == *hidden)
+    PSEUDO.iter().any(|pseudo| lowered == *pseudo)
+}
+
+/// True only for local physical filesystems that belong in the Disks section
+/// and (when writable and outside system prefixes) in `search_roots::data_roots`.
+pub(super) fn is_visible_file_system(file_system: &str) -> bool {
+    !is_network_file_system(file_system) && !is_pseudo_file_system(file_system)
+}
+
+#[cfg(target_os = "linux")]
+fn network_fs_label(file_system: &str) -> String {
+    match file_system.to_ascii_lowercase().as_str() {
+        "cifs" | "smbfs" | "smb" | "smb2" | "smb3" => "SMB".to_owned(),
+        "nfs" | "nfs4" => "NFS".to_owned(),
+        "sshfs" | "fuse.sshfs" => "SSHFS".to_owned(),
+        "webdav" | "davfs" | "davfs2" => "WebDAV".to_owned(),
+        "afpfs" => "AFP".to_owned(),
+        "9p" => "9P".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn network_display_name(source: &str, mount_point: &Path) -> String {
+    let trimmed = source.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        let mut parts = rest.splitn(2, '/');
+        if let (Some(host), Some(share)) = (parts.next(), parts.next())
+            && !host.is_empty()
+            && !share.is_empty()
+        {
+            return format!("{share} ({host})");
+        }
+    }
+    if let Some((host, export)) = trimmed.split_once(':')
+        && !host.is_empty()
+    {
+        if host.contains('@') {
+            return host.to_owned();
+        }
+        let tail = export
+            .trim_matches('/')
+            .rsplit('/')
+            .find(|segment| !segment.is_empty());
+        if let Some(tail) = tail {
+            return format!("{tail} ({host})");
+        }
+        return host.to_owned();
+    }
+    mount_point
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_to_string(mount_point))
+}
+
+#[cfg(target_os = "linux")]
+fn mounted_network_volumes(
+    existing_mounts: &std::collections::HashSet<String>,
+) -> Vec<DiskVolume> {
+    let Ok(mounts) = super::mounts::table() else {
+        return Vec::new();
+    };
+    network_volumes_from_mounts(&mounts, existing_mounts)
+}
+
+#[cfg(target_os = "linux")]
+fn network_volumes_from_mounts(
+    mounts: &[super::mounts::Mount],
+    existing_mounts: &std::collections::HashSet<String>,
+) -> Vec<DiskVolume> {
+    let mut seen = existing_mounts.clone();
+    let mut volumes = Vec::new();
+    for mount in mounts {
+        if !is_network_file_system(&mount.file_system) {
+            continue;
+        }
+        let mount_point = path_to_string(&mount.mount_point);
+        let key = mount_point.trim_end_matches('/').to_owned();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        volumes.push(DiskVolume {
+            name: network_display_name(&mount.device, &mount.mount_point),
+            mount_point,
+            file_system: network_fs_label(&mount.file_system),
+            total_bytes: 0,
+            available_bytes: 0,
+            is_removable: false,
+            device: mount.device.clone(),
+            is_mounted: true,
+            is_network: true,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
+            can_lock: false,
+        });
+    }
+    volumes
+}
+
+#[cfg(target_os = "linux")]
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(byte) = u8::from_str_radix(hex, 16)
+            {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_gvfs_name(entry_name: &str) -> (String, String, bool, bool) {
+    let Some((scheme, rest)) = entry_name.split_once(':') else {
+        return (entry_name.to_owned(), "GVfs".to_owned(), true, false);
+    };
+    let mut fields: HashMap<&str, String> = HashMap::new();
+    for pair in rest.split(',') {
+        if let Some((key, value)) = pair.split_once('=') {
+            fields.insert(key, percent_decode(value));
+        }
+    }
+
+    let (fs_label, is_network, is_removable) = match scheme {
+        "mtp" => ("MTP", false, true),
+        "gphoto2" => ("PTP", false, true),
+        "afc" => ("AFC", false, true),
+        "cdda" => ("Audio CD", false, true),
+        "smb-share" => ("SMB", true, false),
+        "sftp" => ("SFTP", true, false),
+        "ftp" => ("FTP", true, false),
+        "dav" | "dav+sd" => ("WebDAV", true, false),
+        "nfs" => ("NFS", true, false),
+        "afp" => ("AFP", true, false),
+        "google-drive" => ("Google Drive", true, false),
+        "onedrive" => ("OneDrive", true, false),
+        _ => ("GVfs", true, false),
+    };
+
+    let host = fields
+        .get("host")
+        .or_else(|| fields.get("server"))
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    let share = fields
+        .get("share")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    let user = fields
+        .get("user")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+
+    let display = match (scheme, host, share, user) {
+        ("mtp" | "gphoto2" | "afc", Some(host), _, _) => host.to_owned(),
+        (_, Some(host), Some(share), _) => format!("{share} ({host})"),
+        (_, Some(host), None, Some(user)) => format!("{user}@{host}"),
+        (_, Some(host), None, None) => host.to_owned(),
+        _ => format!("{fs_label} ({rest})"),
+    };
+
+    (display, fs_label.to_owned(), is_network, is_removable)
+}
+
+#[cfg(target_os = "linux")]
+fn gvfs_volumes(existing_mounts: &std::collections::HashSet<String>) -> Vec<DiskVolume> {
+    let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return Vec::new();
+    };
+    let gvfs_dir = PathBuf::from(runtime_dir).join("gvfs");
+    gvfs_volumes_in(&gvfs_dir, existing_mounts)
+}
+
+#[cfg(target_os = "linux")]
+fn gvfs_volumes_in(
+    gvfs_dir: &Path,
+    existing_mounts: &std::collections::HashSet<String>,
+) -> Vec<DiskVolume> {
+    let Ok(entries) = fs::read_dir(gvfs_dir) else {
+        return Vec::new();
+    };
+    let mut seen = existing_mounts.clone();
+    let mut volumes = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "fusectl" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let mount_point = path_to_string(&path);
+        let key = mount_point.trim_end_matches('/').to_owned();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        let (display_name, file_system, is_network, is_removable) = parse_gvfs_name(&name);
+        volumes.push(DiskVolume {
+            mount_point,
+            name: display_name,
+            file_system,
+            total_bytes: 0,
+            available_bytes: 0,
+            is_removable,
+            device: String::new(),
+            is_mounted: true,
+            is_network,
+            is_subst: false,
+            is_dev_drive: false,
+            state: String::new(),
+            can_lock: false,
+        });
+    }
+    volumes
 }
 
 pub(super) fn dedupe_favorites(favorites: Vec<Favorite>) -> Vec<Favorite> {
@@ -1124,6 +1459,14 @@ mod tests {
 
     #[test]
     fn hides_network_and_pseudo_file_systems() {
+        assert!(is_network_file_system("cifs"));
+        assert!(is_network_file_system("NFS"));
+        assert!(is_network_file_system("smb3"));
+        assert!(is_network_file_system("fuse.sshfs"));
+        assert!(is_network_file_system("webdav"));
+        assert!(!is_network_file_system("tmpfs"));
+        assert!(!is_network_file_system("ext4"));
+
         assert!(!is_visible_file_system("cifs"));
         assert!(!is_visible_file_system("NFS"));
         assert!(!is_visible_file_system("smbfs"));
@@ -1132,6 +1475,8 @@ mod tests {
         assert!(!is_visible_file_system("tmpfs"));
         assert!(!is_visible_file_system("overlay"));
         assert!(!is_visible_file_system("proc"));
+        assert!(!is_visible_file_system("fuse.gvfsd-fuse"));
+        assert!(!is_visible_file_system("fuse.portal"));
 
         assert!(is_visible_file_system("NTFS"));
         assert!(is_visible_file_system("ext4"));
@@ -1157,6 +1502,7 @@ mod tests {
             is_subst: false,
             is_dev_drive: false,
             state: String::new(),
+            can_lock: false,
         }
     }
 
@@ -1254,6 +1600,10 @@ mod tests {
                     .collect(),
                 partition_type: partition_type.map(str::to_owned),
                 hint_ignore: false,
+                is_encrypted: false,
+                cleartext_device: None,
+                hint_encryption_type: String::new(),
+                crypto_backing_device: None,
             }
         }
 
@@ -1390,11 +1740,132 @@ mod tests {
             mount_points: Vec::new(),
             partition_type: None,
             hint_ignore: true,
+            is_encrypted: false,
+            cleartext_device: None,
+            hint_encryption_type: String::new(),
+            crypto_backing_device: None,
         };
 
         assert!(unmounted_volume(&block).is_none());
         block.hint_ignore = false;
         assert!(unmounted_volume(&block).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lists_locked_encrypted_volumes_including_loop_and_hides_unlocked_or_ignored() {
+        use crate::fs::udisks::BlockDevice;
+
+        let make_crypto = |device: &str, id_type: &str, hint: &str, unlocked: bool, ignore: bool| {
+            BlockDevice {
+                object_path: zbus::OwnedObjectPath::try_from(
+                    "/org/freedesktop/UDisks2/block_devices/enc".to_owned(),
+                )
+                .unwrap(),
+                device: device.to_owned(),
+                preferred_device: String::new(),
+                id_type: id_type.to_owned(),
+                id_usage: "crypto".to_owned(),
+                label: String::new(),
+                size: 4096,
+                drive: None,
+                removable: true,
+                ejectable: false,
+                can_power_off: false,
+                mount_points: Vec::new(),
+                partition_type: None,
+                hint_ignore: ignore,
+                is_encrypted: true,
+                cleartext_device: unlocked.then(|| {
+                    zbus::OwnedObjectPath::try_from(
+                        "/org/freedesktop/UDisks2/block_devices/dm_2d0".to_owned(),
+                    )
+                    .unwrap()
+                }),
+                hint_encryption_type: hint.to_owned(),
+                crypto_backing_device: None,
+            }
+        };
+
+        let blocks = [
+            make_crypto("/dev/sdb1", "crypto_LUKS", "luks2", false, false),
+            make_crypto("/dev/nvme0n1p5", "BitLocker", "bitlk", false, false),
+            make_crypto("/dev/loop2", "crypto_LUKS", "luks2", false, false),
+            make_crypto("/dev/sdc1", "crypto_LUKS", "luks2", true, false),
+            make_crypto("/dev/sdd1", "crypto_LUKS", "luks2", false, true),
+        ];
+
+        let volumes: Vec<DiskVolume> = blocks.iter().filter_map(unmounted_volume).collect();
+        assert_eq!(volumes.len(), 3);
+        assert_eq!(volumes[0].device, "/dev/sdb1");
+        assert_eq!(volumes[0].file_system, "LUKS2");
+        assert_eq!(volumes[0].state, "locked");
+        assert!(!volumes[0].is_mounted);
+        assert_eq!(volumes[1].device, "/dev/nvme0n1p5");
+        assert_eq!(volumes[1].file_system, "BitLocker");
+        assert_eq!(volumes[1].state, "locked");
+        assert_eq!(volumes[2].device, "/dev/loop2");
+        assert_eq!(volumes[2].file_system, "LUKS2");
+        assert_eq!(volumes[2].state, "locked");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn collects_mounted_network_and_gvfs_volumes_without_duplicates() {
+        use crate::fs::mounts::Mount;
+
+        let mounts = vec![
+            Mount {
+                device: "//nas.local/media".to_owned(),
+                mount_point: PathBuf::from("/mnt/media"),
+                file_system: "cifs".to_owned(),
+            },
+            Mount {
+                device: "server:/export/data".to_owned(),
+                mount_point: PathBuf::from("/mnt/nfs"),
+                file_system: "nfs4".to_owned(),
+            },
+            Mount {
+                device: "alice@devbox:/home/alice".to_owned(),
+                mount_point: PathBuf::from("/mnt/ssh"),
+                file_system: "fuse.sshfs".to_owned(),
+            },
+            Mount {
+                device: "/dev/sda1".to_owned(),
+                mount_point: PathBuf::from("/mnt/local"),
+                file_system: "ext4".to_owned(),
+            },
+        ];
+        let existing = std::collections::HashSet::from(["/mnt/local".to_owned()]);
+        let net = network_volumes_from_mounts(&mounts, &existing);
+        assert_eq!(net.len(), 3);
+        assert!(net.iter().all(|v| v.is_network && v.is_mounted && v.total_bytes == 0));
+        assert_eq!(net[0].name, "media (nas.local)");
+        assert_eq!(net[0].file_system, "SMB");
+        assert_eq!(net[1].name, "data (server)");
+        assert_eq!(net[1].file_system, "NFS");
+        assert_eq!(net[2].name, "alice@devbox");
+        assert_eq!(net[2].file_system, "SSHFS");
+
+        let root = tempfile::tempdir().unwrap();
+        let gvfs = root.path().join("gvfs");
+        fs::create_dir_all(gvfs.join("mtp:host=Google_Pixel_9")).unwrap();
+        fs::create_dir_all(gvfs.join("smb-share:server=nas.local,share=docs%201")).unwrap();
+        fs::create_dir_all(gvfs.join("sftp:host=dev.local,user=alice")).unwrap();
+        fs::create_dir_all(gvfs.join("dav:host=cloud.example,ssl=true")).unwrap();
+        fs::create_dir_all(gvfs.join("fusectl")).unwrap();
+        let gvfs_vols = gvfs_volumes_in(&gvfs, &existing);
+        assert_eq!(gvfs_vols.len(), 4);
+        let mtp = gvfs_vols.iter().find(|v| v.file_system == "MTP").expect("mtp");
+        assert!(!mtp.is_network);
+        assert!(mtp.is_removable);
+        let smb = gvfs_vols.iter().find(|v| v.file_system == "SMB").expect("smb");
+        assert!(smb.is_network);
+        assert_eq!(smb.name, "docs 1 (nas.local)");
+        let sftp = gvfs_vols.iter().find(|v| v.file_system == "SFTP").expect("sftp");
+        assert_eq!(sftp.name, "alice@dev.local");
+        let dav = gvfs_vols.iter().find(|v| v.file_system == "WebDAV").expect("dav");
+        assert_eq!(dav.name, "cloud.example");
     }
 
     /// A BitLocker volume labelled `TUF C: 2026/9/26` reaches udev's directory
