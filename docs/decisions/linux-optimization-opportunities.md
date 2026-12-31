@@ -1,0 +1,323 @@
+# Linux 平台优化机会清单：Wayland 集成、存储生态、内存收敛与分发
+
+> **日期：2026-12-31 · 基线：`b02024b2` · 状态：规划稿（待按优先级分批实施与实测）**
+>
+> 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，承接前 5 轮 Linux 性能与文件系统专项文档
+> （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
+> [`linux-performance-opportunities-round2.md`](linux-performance-opportunities-round2.md)、
+> [`linux-filesystem-optimizations-round3.md`](linux-filesystem-optimizations-round3.md)、
+> [`linux-performance-opportunities-round4.md`](linux-performance-opportunities-round4.md)、
+> [`linux-performance-opportunities-round5.md`](linux-performance-opportunities-round5.md)），
+> 只聚焦前 5 轮尚未覆盖的 **Wayland/桌面集成、存储生态、安全提权、内存与资源收敛、以及打包分发** 方向。
+> 每一项先记录现状与根因，再列优化方案和测量/验收方式；落地前仍按仓库惯例补单测或真机 A/B 实测。
+
+## 0. 结论先行
+
+优先级按「用户体感 × 修复成本 × 平台一致性」排列，覆盖全部 12 项优化机会：
+
+| 优先级 | 编号 | 项目 | 主要位置 | 核心收益 / 目标 |
+| --- | --- | --- | --- | --- |
+| **P0** | 1 | `xdg-activation-v1` 聚焦传递（`FileManager1` 与单实例二次唤起） | `crates/dae-qt/src/file_manager1.rs:68`、`crates/dae-qt/cpp/activation.cpp:79`、`crates/dae-qt/cpp/window.h:1275` | 外部唤起（浏览器/编辑器「在文件夹中显示」或 `dae://`）在 Wayland 合成器下真正切到前台置顶，不再只闪烁任务栏 |
+| **P0** | 2 | `FileChooser` Portal 补齐三处缺口（`parent_window`、MIME 过滤器展开、`choices`） | `crates/dae-qt/src/file_chooser.rs:444,763` | 模态挂载调用方父窗口、支持 GTK/Flatpak/Electron 常用的 MIME 过滤器、UI 展示并回传 `choices` 选项 |
+| **P0** | 3 | `.desktop` `Exec=%U` / `StartupNotify=true` 与单实例 Socket 迁至 `$XDG_RUNTIME_DIR` | `packaging/qt/dae-installed.desktop:18`、`crates/dae-qt/src/default_manager.rs:197`、`crates/dae-qt/cpp/activation.cpp:53` | 正确接收 `dae://` URL 与多选文件夹，避免 `/tmp` 命名空间冲突及 `PrivateTmp` 隔离问题 |
+| **P0** | 4 | UDisks2 USB 安全移除（`Drive.PowerOff` + 同驱动器全分区卸载） | `crates/dae-core/src/fs/drives.rs:368` | 修复普通 U 盘/移动硬盘调 `Drive.Eject` 报不支持的问题，多分区设备可完整卸载并安全断电 |
+| **P1** | 5 | UDisks2 `Encrypted`（LUKS / BitLocker / VeraCrypt）侧栏展示、解锁与加锁 | `crates/dae-core/src/fs/udisks.rs:22`、`crates/dae-core/src/fs/sidebar.rs:353` | 插入加密 U 盘或双系统 BitLocker 分区时侧栏可见，支持弹窗输入口令解锁挂载及右键卸载加锁 |
+| **P1** | 6 | Linux 跨应用虚拟/远程文件拖拽（Archive / SFTP / SMB / WebDAV） | `crates/dae-qt/cpp/drag.cpp:259`、`crates/dae-qt/src/virtual_file.rs` | 从压缩包或远程目录拖文件到浏览器/聊天软件/编辑器时延迟物化并传递可用本地 URI 或 Portal 句柄 |
+| **P1** | 7 | LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性 | `crates/dae-core/src/fs/drives.rs:454`、`crates/dae-core/src/fs/sidebar.rs:569,1049` | 修复 LVM-on-LUKS 误判为未加密；让系统挂载的 NFS/SSHFS/CIFS/GVfs（MTP 手机等）进入侧栏独立网络/设备分区 |
+| **P1** | 8 | `mimalloc` `override` +19% RSS 常驻内存收敛 | `apps/dae/src/main.rs`、`docs/decisions/linux-performance-opportunities-round5.md` | 保持 ~6% 大目录列举加速收益的同时，调优 purge/commit 并在空闲/隐藏/切换大目录后主动归还空闲页 |
+| **P2** | 9 | Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC | `crates/dae-core/src/fs/elevated.rs:34,1120` | 授权弹窗显示应用名与本地化说明、支持 `auth_admin_keep`；提权进度与取消脱离磁盘 `.progress.json` 轮询 |
+| **P2** | 10 | Linux 平台能力与属性元信息补齐（ACL / SELinux / `chattr +i`、Snapper `previous_versions`、字体安装、Share） | `crates/dae-core/src/fs/local/properties.rs`、`linux_metadata.rs`、`drives.rs:65`、`mount_info.rs`、`elevated.rs:186`、`crates/dae-qt/src/share.rs` | 解释「有权限却删不掉」等困惑，复用现有 Snapper 入口打通历史版本，补齐用户级字体安装与分享入口 |
+| **P2** | 11 | 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存 | `crates/dae-core/src/fs/trash_view/freedesktop.rs:78`、第 5 轮 §8.2 懒元数据路径 | 大目录浏览前几十行时避免后台跑完 12 万次 `statx`；回收站文件夹零扫描开销显示大小并参与排序 |
+| **P3** | 12 | Linux `aarch64` 构建与现代分发渠道（AUR / Flatpak / AppImage + AppStream `metainfo.xml`） | `.github/workflows/release.yml`、`packaging/qt/` | 覆盖 ARM64 Linux、Arch/CachyOS 与不可变发行版（Fedora Silverblue/SteamOS），补齐商店/软件中心元数据 |
+
+## 1. 已落地基线与已否决方向（不重复建议）
+
+前 5 轮与近期的 Linux 专项工作已经落地以下能力，本文不再重复规划：
+
+- **列举与监听**：128 KiB `getdents64` + `statx(dirfd, ...)` 批次并行列举；共享 `inotify` broker 去掉 `IN_OPEN`/`IN_CLOSE_WRITE` 并启用自适应合并（单事件中位 75.4 → 16.4 ms，突发 75 ms 封顶）；索引 feeder 忽略无关 Modify 并按 burst 合并事务。
+- **搜索与索引边界**：Linux 纯名字搜索 `getdents64` + `d_type` 快走；默认索引与「所有位置」范围收敛至 `$HOME` 与可写数据卷，排除 `/` 与 `.snapshots`。
+- **渲染、终端与缩略图**：终端已迁移为 `QQuickItem` + 场景图节点 + QRhi 共享字形图集；DAE1 缩略图缓存支持 C++ `QFile::map` 零拷贝与预乘缩放；视频缩略图直出 raw BGRA；PDF 无 `.thumbnailer` 回退 `pdftoppm`；8-bit RGB/RGBA PNG 走 Rust `image` 解码；`m3_items` 复用场景图节点；模块 `dae.qml` 已启用 AOT。
+- **桌面与系统集成**：UDisks2 D-Bus 替代 `lsblk`/`udisksctl`；`poll(/proc/self/mountinfo)` 监听挂载变化；Portal `SettingChanged` 订阅主题与强调色；`org.freedesktop.FileManager1` 与 `org.freedesktop.impl.portal.FileChooser` 基础服务；Wayland `ext-background-effect-v1` 背景模糊；Snapper 快照只读浏览与写操作；KDE ServiceMenus；LLVM/Clang PGO + BOLT 与 Unix `mimalloc` `override`。
+
+**已实测否决或受限制的方向（不重开）**：
+
+- `IORING_OP_STATX` 批量元数据（裸机 35,803/120,000 条不如现有 rayon 并行 `statx`，第 5 轮 §8.1）；
+- 非特权 `fanotify` 替代 `inotify` 整卷监听（`FAN_MARK_MOUNT`/`FAN_MARK_FILESYSTEM` 需 `CAP_SYS_ADMIN`）；
+- Linux Qt RHI 从默认 OpenGL 切换为 Vulkan（首帧 +13.6%，[`linux-qt-startup.md`](linux-qt-startup.md) §3）；
+- `statmount`/`listmount` 替代 `/proc/self/mountinfo` 解析与 `fallocate(KEEP_SIZE)` 预分配（实测均更慢，第 5 轮 §10）；
+- `Glass.qml` 自定义模糊 shader（浮层已统一迁至顶层 `BackdropWindow` 原生模糊，无调用点，第 5 轮 §9.2）；
+- 外部 `ffmpeg` 默认启用 VA-API/NVDEC 缩略图（每进程初始化墙钟更慢，保留 `DAE_THUMBNAIL_HWACCEL=1` opt-in，第 5 轮 §7.2）。
+
+## 2. P0 项：Wayland 聚焦、Portal、桌面规范与 USB 安全移除
+
+### 2.1 `xdg-activation-v1` 聚焦传递（`FileManager1` 与单实例二次唤起）
+
+#### 现状与根因
+
+- [`file_manager1.rs:68-76`](../../crates/dae-qt/src/file_manager1.rs#L68) 在 `forward()` 中显式丢弃了 D-Bus 传入的 `_startup_id`（注释指出 Qt 无公开 setter 设置 compositor focus token）。
+- [`activation.cpp:79-90`](../../crates/dae-qt/cpp/activation.cpp#L79) 的 `forwardToOwner()` 仅在 Windows 上调用 `AllowSetForegroundWindow`，Linux 端未转发二次启动进程环境变量中的 `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`。
+- 在 GNOME Mutter、KDE KWin（启用防抢焦点策略）、Sway/Hyprland 等 Wayland 合成器下，从浏览器/编辑器点击「在文件夹中显示」或打开 `dae://` 深链时，主进程缺少合法激活令牌，窗口通常只会闪烁任务栏而不会置顶聚焦。
+
+#### 优化方案
+
+1. 复用 [`window.h:1275-1357`](../../crates/dae-qt/cpp/window.h#L1275) 已有的 `wl_registry` / `wl_surface` 接入机制，引入 `xdg-activation-v1` 客户端协议绑定（随 `crates/dae-qt/cpp/wayland/` 生成协议文件并按运行态能力降级）。
+2. **`FileManager1` 路径**：将 `ShowFolders` / `ShowItems` / `ShowItemProperties` 收到的非空 `startup_id` 经激活队列传给 GUI 线程，在激活目标窗口时调用 `xdg_activation_v1_activate(activation, token, wl_surface)`。
+3. **单实例二次启动路径**：二次启动进程在序列化转发载荷时附带 `XDG_ACTIVATION_TOKEN`（回退 `DESKTOP_STARTUP_ID`）；若在 X11 下则透传启动通知 ID 并配合现有激活路径处理。协议未广告或 token 为空时回退现有 `requestActivate()`。
+
+#### 测量与验收
+
+- Wayland 会话（GNOME/KDE/Sway/Hyprland 至少覆盖一种严格焦点策略环境）下，从浏览器下载页「在文件夹中显示」、Zed/VS Code Reveal 以及终端执行 `xdg-open 'dae://open?path=/tmp'`，运行中 `dae` 窗口能直接置顶并获得输入焦点，而非仅任务栏提示。
+- 无 `xdg-activation-v1` 的合成器及 X11 会话下无报错、无回归。
+
+### 2.2 `FileChooser` Portal 补齐三处缺口
+
+#### 现状与根因
+
+[`file_chooser.rs`](../../crates/dae-qt/src/file_chooser.rs) 已实现 `org.freedesktop.impl.portal.FileChooser`，但存在三处功能缺口：
+
+1. **未挂载父窗口**：`open_file` / `save_file` / `save_files`（[`file_chooser.rs:763-803`](../../crates/dae-qt/src/file_chooser.rs#L763)）忽略了 `_parent_window`，选择器无法作为调用方（Firefox、VS Code、LibreOffice 等）的 transient/模态子窗口，在多显示器或平铺/严格焦点策略下容易弹错屏幕或被主窗遮挡。
+2. **跳过 MIME 过滤器**：`picker_filters`（[`file_chooser.rs:444-450`](../../crates/dae-qt/src/file_chooser.rs#L444)）直接跳过 `kind == 1` 的 MIME 条目（`if *kind != 0 { continue; }`）。大量 GTK/Flatpak/Electron 应用仅传递 MIME 类型（如 `image/png`、`application/pdf`），目前会直接退化为 `allow_all`（不过滤）。
+3. **不展示 `choices`**：应用传递的附加选项（如编码下拉框、只读复选框、覆盖策略等）在 UI 层未呈现，后端仅原样回传初始值。
+
+#### 优化方案
+
+1. **父窗口挂载**：解析 `parent_window` 字符串前缀：
+   - `wayland:<handle>`：绑定 `zxdg_importer_v2`，通过 `import_toplevel(handle)` 获取 `zxdg_imported_v2` 并对选择器顶层 `xdg_toplevel` 调用 `set_parent_of`；请求结束或窗口销毁时正确 destroy handle。
+   - `x11:<xid>`：通过 `QWindow::fromWinId(xid)` 创建临时包装并调用 `setTransientParent`。
+   - 解析失败或未知前缀时保持无父窗口回退，不阻断对话框弹出。
+2. **MIME 过滤器展开**：读取 XDG `shared-mime-info` 的 `mime/globs2`（沿用 [`xdg.rs`](../../crates/dae-core/src/xdg.rs) 数据根顺序并做进程级缓存），将 `kind == 1` 的 MIME 类型（以及通配前缀如 `image/*`）展开为 `*.ext` 扩展名集合并去重；对无法解析的 MIME 仍按规范宽容回退不过滤。
+3. **`choices` 渲染与回传**：在 `request_payload` 中透传 `choices`（id、label、options、initial）；在 `qml/FilePicker.qml` 底部工具区按类型渲染复选框（布尔空 options）或下拉选择框（键值列表），提交时将用户选择传回 `respond()` 并构造 D-Bus `choices` 返回项。
+
+#### 测量与验收
+
+- 单测：`picker_filters` 覆盖 `kind == 0`、`kind == 1`（精确 MIME 与 `image/*`）、混合及未知 MIME；`parent_window` 解析覆盖 `wayland:`、`x11:`、空串与非法输入；`choices` 序列化与回传。
+- 实机：Firefox / LibreOffice / GTK 测试客户端触发文件打开/保存对话框时，选择器能正确跟随父窗口显示与居中、按 MIME 过滤文件，并正确返回用户修改后的 `choices`。
+
+### 2.3 `.desktop` 规范与单实例 Socket 路径修复
+
+#### 现状与根因
+
+- [`packaging/qt/dae-installed.desktop:18-23`](../../packaging/qt/dae-installed.desktop#L18) 声明了 `MimeType=inode/directory;x-scheme-handler/dae;`，但 `Exec=dae %f`（而非 `%U`）且缺少 `StartupNotify=true`；[`default_manager.rs:197-208`](../../crates/dae-qt/src/default_manager.rs#L197) 生成的 `dae-folder.desktop` 也使用 `%f`。按 FreeDesktop Desktop Entry 规范，`%f` 只接受单个本地文件路径，会干扰 `dae://` URL 传递，且多选文件夹「用 dae 打开」时会多次派生进程。
+- [`activation.cpp:53-60`](../../crates/dae-qt/cpp/activation.cpp#L53) 将单实例 `.lock` 和 `QLocalServer` Socket 放在 `QStandardPaths::TempLocation`（通常是 `/tmp`）。Linux 上更符合 XDG Base Directory 规范的位置是 `$XDG_RUNTIME_DIR`（`QStandardPaths::RuntimeLocation`，权限 `0700` 用户私有目录），可避免多用户共享 `/tmp` 命名空间冲突及 systemd/sandbox 的 `PrivateTmp` 隔离导致单实例失效。
+
+#### 优化方案
+
+1. 将 `dae-installed.desktop` 与 `default_manager.rs` 生成的 `dae-folder.desktop` 改为 `Exec=dae %U`（含合理引号规则，保留 `default_manager.rs` 对 `xdg-open` 无空格不加引号的现有注释与兼容处理），并为 `dae-installed.desktop` 补上 `StartupNotify=true`。
+2. 在 Linux 上让 `activation.cpp` 优先选用 `QStandardPaths::RuntimeLocation`（校验非空且为绝对路径）存放锁文件与 local socket，缺失时再回退 `TempLocation`。
+3. 考虑兼容平滑升级：首次使用新目录时无需迁移历史锁文件（旧版本进程退出后即失效），但在文档与发布说明中注明跨大版本原地热更新时可能短暂并存旧实例。
+
+#### 测量与验收
+
+- 桌面验证：`desktop-file-validate packaging/qt/dae-installed.desktop` 通过；多选文件夹「用 dae 打开」仅触发一次启动并打开多个标签；`xdg-open 'dae://open?path=/tmp'` 正常传递 URL。
+- 检查运行时锁文件与 socket 落在 `$XDG_RUNTIME_DIR` 下，权限对其他用户不可读写；unset `XDG_RUNTIME_DIR` 时正常回退 `/tmp`。
+
+### 2.4 UDisks2 USB 安全移除（`Drive.PowerOff`）
+
+#### 现状与根因
+
+- [`drives.rs:368-386`](../../crates/dae-core/src/fs/drives.rs#L368) 的 `eject_native` 仅卸载当前传入的 `mount_point`，随后统一调用 `UDisks2.Drive.Eject`。
+- 在 Linux/UDisks2 语义中，`Drive.Eject` 仅适用于 `Ejectable=true` 的介质（如光驱、部分读卡器）；普通 U 盘与移动硬盘/SSD 通常是 `CanPowerOff=true, Ejectable=false`，直接调用 `Eject` 会返回不支持错误。
+- 当一块移动硬盘/U 盘包含多个已挂载分区时，只卸载单个分区会导致设备仍被占用，后续 `PowerOff` 或 `Eject` 被 UDisks2 拒绝。
+
+#### 优化方案
+
+1. 在 [`udisks.rs`](../../crates/dae-core/src/fs/udisks.rs) 中扩展 `Drive` 属性解析，读取 `CanPowerOff` 与 `Ejectable`，并记录每个 `BlockDevice` 对应的 `drive` 对象路径。
+2. 在执行安全移除时：
+   - 先通过 `GetManagedObjects` 找出同一 `Drive` 下的全部 `Filesystem` 块设备；
+   - 按顺序卸载所有已挂载分区（任一分区卸载失败即中止并保留明确错误信息）；
+   - 若 `CanPowerOff == true`，调用 `org.freedesktop.UDisks2.Drive.PowerOff` 安全断电停转；
+   - 否则若 `Ejectable == true`，调用 `Drive.Eject`；
+   - 两者皆为 `false` 时，保留已完成全分区卸载的状态或给出明确提示。
+
+#### 测量与验收
+
+- 单测：mock/纯逻辑验证 `CanPowerOff` / `Ejectable` 选择顺序与同 `Drive` 多分区卸载收集。
+- 真机：单分区与多分区 U 盘/移动 SSD 执行安全移除时不再报不支持错误，设备指示灯熄灭并从侧栏消失；分区存在占用进程时返回清晰的 UDisks2 错误且不强行断电。
+
+## 3. P1 项：加密卷生态、虚拟拖放、可见性与内存收敛
+
+### 3.1 UDisks2 `Encrypted`（LUKS / BitLocker / VeraCrypt）侧栏解锁与加锁
+
+#### 现状与根因
+
+- [`udisks.rs:22-26`](../../crates/dae-core/src/fs/udisks.rs#L22) 未订阅或解析 `org.freedesktop.UDisks2.Encrypted` 接口。
+- [`sidebar.rs:353-370`](../../crates/dae-core/src/fs/sidebar.rs#L353) 只接受 `id_usage == "filesystem"`，并在 `is_user_volume` 中显式排除了 `crypto_luks` / `crypto_plain`。
+- 插入 LUKS 加密 U 盘或双系统 BitLocker 分区时，侧栏完全不可见，用户必须切到 Nautilus/Dolphin 或命令行执行 `udisksctl unlock` 才能访问。
+
+#### 优化方案
+
+1. 在 `udisks.rs` 中新增 `ENCRYPTED = "org.freedesktop.UDisks2.Encrypted"`，解析 `CleartextDevice`（为 `"/"` 表示尚未解锁）、`HintEncryptionType`（如 `luks2`、`bitlk`、`tcrypt` 等）以及对应的 `unlock(device, passphrase)` / `lock(device)` 方法。
+2. 在 `sidebar.rs` 的 `unmounted_volumes()` 中保留 `id_usage == "crypto"` 且 `CleartextDevice == "/"` 且 `!hint_ignore` 的块设备，复用现有 `DiskVolume.state = "locked"`（与 Windows BitLocker 对齐）展示锁定状态；已解锁后的明文卷由现有文件系统卷逻辑正常展示并关联所属加密容器。
+3. 在 Qt/QML 侧栏点击锁定卷时弹出口令输入对话框（密码框、不在日志或配置文件中落盘、用后清零/及时释放），调用 `Encrypted.Unlock`，成功后自动调用 `Filesystem.Mount` 并导航至挂载点。
+4. 为由加密容器打开的已挂载卷在右键菜单提供「卸载并锁定」（先卸载所有挂载点，再调用 `Encrypted.Lock`）。
+
+#### 测量与验收
+
+- 单测：`parse_objects` 正确区分未解锁/已解锁 `Encrypted` 设备与 `hint_ignore=true` 系统加密容器。
+- 真机：使用 loop 镜像创建的 LUKS2 加密卷或实体加密 U 盘验证完整闭环：插入显示锁定图标 → 点击输入错误口令提示失败 → 输入正确口令解锁并自动挂载打开 → 右键卸载并锁定后回到锁定态。
+
+### 3.2 Linux 跨应用虚拟/远程文件拖拽
+
+#### 现状与根因
+
+- [`drag.cpp:259-299`](../../crates/dae-qt/cpp/drag.cpp#L259) 中调用 [`virtual_file.rs`](../../crates/dae-qt/src/virtual_file.rs) 的虚拟文件拖拽分支仅在 `#if defined(Q_OS_WIN)` 下编译。
+- Linux 上从压缩包或 SFTP / SMB / WebDAV 远程目录直接向浏览器上传框、聊天软件或编辑器拖放文件时，会落入 `QUrl::fromLocalFile` 分支，产生目标应用无法打开的无效路径。
+
+#### 优化方案
+
+1. **延迟物化 `QMimeData` 路径（兼容所有传统 X11/Wayland 应用）**：
+   - 在 Linux 下实现自定义 `QMimeData` 子类，覆写 `retrieveData(mimeType, ...)`；仅当 drop 目标真正请求 `text/uri-list` 时（取消拖拽不解压/不下载），通过 `dae-core` VFS 流将选中条目物化到用户私有的 `$XDG_RUNTIME_DIR/dae-drag/<generation>/`（权限 `0700`；空间不足或大于阈值时回退 `$XDG_CACHE_HOME/dae-drag/`）。
+   - 仅开放 `CopyAction`（禁止 `MoveAction` 静默删除压缩包或远程源文件），单次拖拽结束后的临时文件保留至下一次拖拽启动或进程退出时清理，避免目标应用异步读取尚未完成即被删除。
+2. **可选进阶：对接 `org.freedesktop.portal.FileTransfer`**：
+   - 对 Flatpak / 沙盒目标应用，评估通过 Portal 传递 `application/vnd.portal.filetransfer` 句柄与打开的 fd，避免权限受限应用无法访问 `$XDG_RUNTIME_DIR`。
+
+#### 测量与验收
+
+- 在压缩包及 SFTP 测试目录下：
+  - 开始拖拽后直接按 `Esc` 取消，临时目录不得产生解包或下载文件；
+  - 拖入浏览器、编辑器或另一个本地文件夹，文件完整可读且源压缩包/远程文件未被删除；
+  - 多文件与包含特殊字符的文件名都能正确生成 `file://` URI 并安全落盘。
+
+### 3.3 LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性
+
+#### 现状与根因
+
+- **加密状态误报**：[`drives.rs:454-485`](../../crates/dae-core/src/fs/drives.rs#L454) 仅读取当前块设备的 `/sys/class/block/<name>/dm/uuid`。Linux 常见的 **LVM-on-LUKS** 布局中，顶层卷的 `dm/uuid` 以 `LVM-` 开头，`CRYPT-LUKS2-` 位于下层 `slaves/`，导致目前被误判为 `"Not encrypted"`。而 [`sidebar.rs:569-579`](../../crates/dae-core/src/fs/sidebar.rs#L569) 查卷标时已经实现了读取 `slaves/` 的逻辑。
+- **网络/FUSE/MTP 卷不可见**：[`sidebar.rs:1049-1095`](../../crates/dae-core/src/fs/sidebar.rs#L1049) 将 `cifs`、`nfs`、`nfs4`、`fuse.sshfs`、`davfs2` 等全部归入 `HIDDEN`；同时未扫描 `$XDG_RUNTIME_DIR/gvfs`（GVfs 挂载的 MTP 手机、相机与 SMB/SFTP 会话）。用户已在系统层挂好的远端卷和手机存储无法在侧栏直接访问。
+
+#### 优化方案
+
+1. **递归检测 `slaves/`**：抽取共享的 sysfs 块设备 `slaves/` 遍历辅助函数（带 visited 集合防环与深度上限），在 `drives.rs::encryption_native` 中沿下层设备检查 `dm/uuid`，若任一底层设备匹配 `CRYPT-LUKS2-`/`CRYPT-LUKS1-`/`CRYPT-PLAIN-` 即准确返回对应加密类型。
+2. **独立分类展示系统网络/GVfs 挂载**：
+   - 将网络文件系统（`cifs`、`smb*`、`nfs*`、`sshfs`、`fuse.sshfs`、`webdav`、`davfs*`、`9p`、`afpfs`）从「完全丢弃」改为与本地伪文件系统区分：仅从本地物理卷及 `search_roots::data_roots()` 索引范围中排除（保持不自动建立全盘搜索索引的现有边界），但在侧栏以 `is_network = true` 展示（复用 Windows 已有字段）。
+   - 扫描 `$XDG_RUNTIME_DIR/gvfs` 下的已挂载目录（跳过 `fusectl` 等无效条目，可从目录名解析协议与主机作为显示名），作为可卸载的设备/网络条目呈现，避免阻塞式 `statvfs`（遇到卡住的远端挂载可超时或跳过容量探测）。
+
+#### 测量与验收
+
+- 单测：构造临时 sysfs 模拟目录树测试单层 LUKS、LVM-on-LUKS、多层 DM 堆叠及普通未加密卷；测试文件系统分类将网络卷与伪文件系统严格分离，确保 `search_roots::data_roots()` 不误纳入网络挂载。
+- 真机：检查已挂载的 `fuse.sshfs` / `nfs` / GVfs MTP 设备能出现在侧栏相应分区，且不会拖慢侧栏刷新或触发后台全盘索引。
+
+### 3.4 `mimalloc` `override` +19% RSS 常驻内存收敛
+
+#### 现状与根因
+
+- 第 5 轮文档（[`linux-performance-opportunities-round5.md`](linux-performance-opportunities-round5.md) §9.3）记录：在 Unix 上为 [`apps/dae/src/main.rs`](../../apps/dae/src/main.rs) 开启 `mimalloc` `override` 后，120k 目录列举首屏/首列表耗时分别下降 5.7% / 6.0%、进程 CPU 下降 2.1%，但代价是 **RSS 增加约 15–19%**。
+- 对于需要长时间常驻后台的文件管理器，默认保留的 arena 空闲页与较长的 purge 延迟会持续占用物理内存。
+
+#### 优化方案
+
+1. 在 `main()` 启动极早期通过 `libmimalloc-sys` 调用 `mi_option_set` 做参数 A/B：
+   - 缩短 `mi_option_purge_delay`（如对比默认 10 ms、1 ms 与 0 ms 对 CPU 和 RSS 的影响）；
+   - 评估关闭 `mi_option_eager_commit`（减少提前 commit 的物理页）；
+   - 如使用大页/arena 预留参数，核实对常驻 RSS 的贡献。
+2. 在低频自然边界（离开大目录释放行缓冲后、所有窗口最小化/隐藏、或空闲定时器触发一次）调用 `mi_collect(true)` 主动向内核归还空闲页；不在列表滚动或列举热路径中调用。
+
+#### 测量与验收
+
+- 在相同 120k 目录语料与隔离 `XDG_*` 环境下对比调优前后：
+  - 启动空闲 RSS、打开 120k 目录峰值 RSS、切回小目录并空闲 5 s 后的稳态 RSS；
+  - 120k 目录首屏/首列表耗时与进程 CPU（目标：保留绝大部分列举加速收益，将稳态 RSS 增量压至可接受范围）。
+
+## 4. P2 项：安全提权、属性元信息、视口懒元数据与回收站缓存
+
+### 4.1 Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC
+
+#### 现状与根因
+
+- [`elevated.rs:1120-1135`](../../crates/dae-core/src/fs/elevated.rs#L1120) 直接执行 `pkexec <exe> --elevated-job <path>`，但打包产物中没有安装 `/usr/share/polkit-1/actions/*.policy`。结果是授权弹窗只显示原始可执行文件路径和参数，缺乏可读的本地化说明与 `auth_admin_keep` 会话缓存配置。
+- [`elevated.rs:34`](../../crates/dae-core/src/fs/elevated.rs#L34) 记录 Linux 和 macOS 仍使用磁盘 `.progress.json` 轮询和 `.cancel`/`.pause` 标志文件传递进度与控制（Windows 已迁移为命名管道），存在额外磁盘 I/O、轮询延迟与清理复杂度。
+
+#### 优化方案
+
+1. 在 `packaging/qt/` 新增 `org.dae.filemanager.policy`（配置 `<annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dae/dae</annotate>`、`<annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>`、默认 `auth_admin_keep` 以及中英文 `message`/`description`），并在 `.deb` / `.rpm` 构建流程中安装到 `/usr/share/polkit-1/actions/` 并校验文件存在。注意：仍保留 `elevated.rs` 现有对 job 文件属主与路径的信任校验，避免 `.policy` 扩大提权面。
+2. 在 Linux 上为提权通道新增 Unix Domain Socket 实现：父进程在 `$XDG_RUNTIME_DIR/dae-elevated/`（`0700`）创建 `0600` Socket 并通过环境变量或 `--elevated-pipe` 形态传路径，连接建立后双方通过 `SO_PEERCRED` 校验对端 UID（父验证子为 `0`、子验证父为预期 UID），复用与 Windows 命名管道相同的 JSON 进度/暂停/取消协议；失败或未启用时保留现有文件通道回退。
+
+#### 测量与验收
+
+- `pkaction --action-id ... --verbose` 确认 `.policy` 被 Polkit 正确识别；提权复制/删除弹窗显示友好描述文案，短时间内连续提权可按 `auth_admin_keep` 生效。
+- 大目录提权传输时不再产生 `.progress.json` 文件轮询，暂停/取消响应及时；伪造 UID 连接被 `SO_PEERCRED` 拒绝；`.policy` 路径安全检查通过（仅允许受控 `--elevated-job` 且 job 文件校验不变）。
+
+### 4.2 Linux 平台能力与属性元信息补齐
+
+#### 现状与根因
+
+- **属性元信息缺失**：[`linux_metadata.rs`](../../crates/dae-core/src/fs/local/linux_metadata.rs) 在复制时已经保留了 POSIX ACL 和 `user.*` xattr，但 [`properties.rs`](../../crates/dae-core/src/fs/local/properties.rs) 与属性面板仅展示基础 `rwx` / owner / group。用户遇到「明明有写权限却无法删除/修改」（如 `chattr +i`、`system.posix_acl_access` 限制或 SELinux 上下文拒绝）时缺乏诊断线索。
+- **Snapper `previous_versions` 未打通**：[`drives.rs:65-76`](../../crates/dae-core/src/fs/drives.rs#L65) 在 Linux 将 `previous_versions` 硬编码为 `false`，但 [`mount_info.rs`](../../crates/dae-core/src/fs/mount_info.rs) 已经实现了完整的 Snapper 快照枚举与写操作入口。
+- **用户级字体安装缺失**：[`elevated.rs:186-202`](../../crates/dae-core/src/fs/elevated.rs#L186) 的字体安装入口仅在 Windows 实现。
+- **系统分享入口空白**：[`share.rs`](../../crates/dae-qt/src/share.rs) 在非 Windows 平台恒返回 `false`。
+
+#### 优化方案
+
+1. **只读 Linux 扩展属性展示**：在 `properties.rs` 中补充读取并向属性面板透传（按需探测，失败静默）：
+   - `FS_IOC_GETFLAGS`（ext4/btrfs/xfs 等）：高亮标识 `immutable`（`+i`）与 `append-only`（`+a`）标记；
+   - `system.posix_acl_access` / `system.posix_acl_default`：提示存在扩展 ACL（避免误读基础 `rwx` 位），并可格式化展示条目；
+   - `security.selinux`：若存在非空上下文则只读显示。
+2. **打通 `previous_versions`**：当目标挂载点存在可读 Snapper 快照或 `snapper_config` 时，将 Linux 的 `previous_versions` 能力置为可用，动作复用现有 Snapper 快照浏览器/文件系统属性页。
+3. **Linux 字体安装**：提供用户级字体安装路径——复制 `.ttf`/`.otf`/`.ttc`/`.woff2` 至 `$XDG_DATA_HOME/fonts/`（默认 `~/.local/share/fonts/`），并异步执行 `fc-cache -f`（无需提权）。
+4. **分享入口评估**：检测系统中可用的 `kdeconnect-cli`、`xdg-email` 等工具时按需暴露轻量分享动作；未安装则保持隐藏。
+
+#### 测量与验收
+
+- 单测：构造带 xattr / 模拟 flag 转换与 Snapper 能力判定用例。
+- 真机：对 `chattr +i` 文件或带 ACL 的目录打开属性面板时能明确看到标记；存在 Snapper 配置的 btrfs 挂载能通过入口打开历史快照视图；安装字体后 `fc-list` 可识别且不阻塞 UI 线程。
+
+### 4.3 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存
+
+#### 现状与根因
+
+- **懒元数据全量回填**：第 5 轮 §8.2 已在 Linux 本地流式列举中落地懒元数据，但后台工作线程会一口气跑完所有条目的 `statx`，导致 35,803 / 120,000 条语料下完整流式时间仅快 1.7–2.0%，进程 CPU 反而增加 18–22%，因此目前默认关闭（仅设置页或 `DAE_LAZY_METADATA=1` opt-in）。
+- **回收站目录无大小**：[`freedesktop.rs:78-82`](../../crates/dae-core/src/fs/trash_view/freedesktop.rs#L78) 为避免打开回收站时递归扫描已删目录，目前对回收站内目录一律返回 `size_bytes = None`，无法显示大小也无法按大小排序。
+
+#### 优化方案
+
+1. **视口优先懒元数据调度**：
+   - 将当前「后台全量推送所有 token」改为按需调度：Qt 列表/网格把当前可见行范围 + 上下缓冲窗口（如 ±128 行）对应的未加载 token 发给 metadata worker 优先 `statx`；
+   - 滚动时动态更新请求队列并取消已滚出窗口的过期请求（可复用仓库现有的统一调度器或独立轻量队列）；
+   - 只有在用户切换到需要元数据的排序/过滤/分组键时才触发全量补齐或回退 eager。
+2. **读取 FreeDesktop `directorysize` 缓存**：
+   - 依据 FreeDesktop Trash 1.0 规范解析各回收站根目录下的 `$Trash/directorysize` 文件（每行 `<size> <mtime> <percent-encoded-dir-name>`）；
+   - 若 `<dir-name>` 与 `.trashinfo` stem 匹配且 `<mtime>` 与 `.trashinfo` 修改时间一致，则直接填入 `size_bytes = Some(size)`；缓存缺失、过期或格式异常时保持 `None`（不做递归扫描，零额外 I/O 风险）。
+
+#### 测量与验收
+
+- **视口懒元数据**：120k 目录冷进入仅查看首屏（不滚动）时，记录首屏完成时间、前 2 s `strace -c -e statx` 调用次数（应远低于 120,000）与进程 CPU；快速滚动到底部时可见行元数据迅速补齐且无过期 token 误写。
+- **`directorysize`**：单测覆盖规范格式、percent-decoding、mtime 匹配/失效、缺失与损坏行；真机与 Dolphin/Nautilus 共享同一回收站时目录大小与排序一致。
+
+## 5. P3 项：ARM64 构建与现代分发渠道
+
+### 5.1 Linux `aarch64` 构建与现代分发渠道
+
+#### 现状与根因
+
+- [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 目前仅构建 `x86_64` 的 `.deb`、`.rpm` 与 `.zip`，没有 `aarch64` 产物，也没有覆盖 Arch/CachyOS 用户常用的 AUR 或不可变发行版常用的 Flatpak/AppImage。
+- 打包元数据中也尚未提供 AppStream `metainfo.xml`（影响 GNOME Software / KDE Discover 等软件中心的展示信息与版本说明）。
+
+#### 优化方案
+
+1. **补充 `aarch64` Linux 构建腿**：利用 GitHub 托管 `ubuntu-24.04-arm`（或等价 ARM64 runner）复用现有 Qt 部署与 `.deb`/`.rpm`/`.zip` 校验逻辑，同步检查 `crates/dae-core/ghostty-vt` 静态库及 `aqt-per-arch.py` 的 ARM64 支持情况。
+2. **补齐 AppStream `metainfo.xml`**：新增 `packaging/qt/org.dae.filemanager.metainfo.xml`（含图标、截图引用、许可证、release 版本记录），安装至 `/usr/share/metainfo/` 并在构建中跑 `appstreamcli validate`。
+3. **分阶段扩展分发渠道**：
+   - **AUR `PKGBUILD`**：维护 `dae-bin`（直接解包官方 release `.tar.gz`/`.deb`）与可选源码包模板，覆盖 Arch/CachyOS/Manjaro 用户；
+   - **AppImage**：提供免安装跨发行版单文件包（需确认 Qt 插件与 GStreamer 边界说明）；
+   - **Flatpak Manifest**：评估权限模型（文件管理器需要 `filesystem=host`、UDisks2 D-Bus 与 `org.freedesktop.FileManager1` talk/own 权限，以及与主机 `pkexec` 提权和终端环境的兼容性限制，明确权衡后再发布）。
+
+#### 测量与验收
+
+- ARM64 CI 构建全绿并通过与 x86_64 相同的载荷断言（`/usr/bin/dae` 启动器、`qt.conf`、`wayland-graphics-integration-client/*.so`、Qt soname 自洽）；
+- `appstreamcli validate` 与桌面文件校验零错误；
+- 新增分发产物在对应发行版干净环境中完成安装、启动、Wayland 渲染与卸载无残留验证。
+
+## 6. 建议实施顺序与验证入口
+
+按收益与依赖关系建议分 4 批推进：
+
+1. **第 1 批（桌面规范与 Wayland 核心体验）**：项 3（`.desktop` `%U` + `$XDG_RUNTIME_DIR` Socket）→ 项 1（`xdg-activation-v1`）→ 项 2（`FileChooser` Portal 三处缺口）。改动集中、用户体感最直接、风险低。
+2. **第 2 批（存储设备与加密卷生态）**：项 4（`Drive.PowerOff` 安全移除）→ 项 7 中的 LVM-on-LUKS 加密检测 → 项 5（UDisks2 `Encrypted` 解锁/加锁）。均建立在已有 `udisks.rs` / `drives.rs` / `sidebar.rs` 之上，可共用真机 U 盘/loop 镜像测试。
+3. **第 3 批（跨应用拖放与内存/性能收敛）**：项 6（虚拟/远程拖放延迟物化）→ 项 8（`mimalloc` purge/collect RSS 收敛）→ 项 11（视口懒元数据 & Trash `directorysize`）→ 项 7 中的网络/GVfs 卷分类。
+4. **第 4 批（提权体验、属性完善与分发扩展）**：项 9（Polkit `.policy` + UDS IPC）→ 项 10（ACL/SELinux/`chattr +i`、Snapper `previous_versions`、字体安装、Share）→ 项 12（`aarch64`、AppStream、AUR/AppImage/Flatpak）。
+
+常用验证入口：
+
+- 单元测试：`cargo test -p dae-core --lib`（定向模块如 `fs::drives`、`fs::sidebar`、`fs::trash_view`、`fs::mount_info`、`fs::elevated`）与 `cargo test -p dae-qt --lib`（如 `file_chooser`、`default_manager`、`linux_desktop`）；
+- 桌面与打包校验：`desktop-file-validate`、`appstreamcli validate`、`pkaction`、`dpkg-deb --info/--contents`、`rpm -qlp`；
+- 性能与内存：`DAE_STARTUP_PERF=1`、`strace -c -e statx`、`/proc/<pid>/status`（`VmRSS`）及前 5 轮文档记录的列举基准命令。
