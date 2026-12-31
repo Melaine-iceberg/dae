@@ -1075,6 +1075,8 @@ Item {
                             Math.floor(bottom / root.rowHeight) + 1)
         if (last < first)
             last = first
+        if (!root.remote)
+            root.model.requestVisibleMetadata(first, last)
         root.model.requestTags(first, last)
         if (root.activeCustomColumnIds.length > 0 && !root.remote)
             root.model.requestCustomColumns(first, last, root.activeCustomColumnIds)
@@ -2366,6 +2368,7 @@ Item {
             loadWhenShown: root.viewMode === "grid"
             surface: Component {
                 FileGrid {
+                    onViewportChanged: tagTimer.restart()
                     anchors.fill: parent
                     active: root.viewMode === "grid"
                     tab: root.tab

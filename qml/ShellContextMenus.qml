@@ -874,7 +874,7 @@ QtObject {
             items.push({ id: "cleanupDrive", glyph: "refresh", label: qsTranslate("ShellWindow", "存储清理…") })
         if (mounted && caps.encryption)
             items.push({ id: "encryptionDrive", glyph: "info", label: qsTranslate("ShellWindow", "磁盘加密状态") })
-        if (mounted && caps.previousVersions)
+        if (mounted && caps.previousVersions && Workspace.volumeHasPreviousVersions(path))
             items.push({ id: "previousVersionsDrive", glyph: "clock",
                          label: qsTranslate("ShellWindow", "以前的版本…") })
         if (mounted && path !== "" && !builder.shell.isRemotePath(path))

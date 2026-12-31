@@ -218,6 +218,8 @@ Item {
     property int thumbFirstIndex: 0
     property int thumbLastIndex: -1
 
+    signal viewportChanged()
+
     onActiveChanged: {
         if (active) {
             updateThumbWindow()
@@ -236,10 +238,17 @@ Item {
             (grid.contentY + grid.height + thumbPrefetchRows * cellH) / cellH)
         const first = firstRow * flowColumns
         const last = (lastRow + 1) * flowColumns - 1
-        if (first !== thumbFirstIndex)
+        let changed = false
+        if (first !== thumbFirstIndex) {
             thumbFirstIndex = first
-        if (last !== thumbLastIndex)
+            changed = true
+        }
+        if (last !== thumbLastIndex) {
             thumbLastIndex = last
+            changed = true
+        }
+        if (changed)
+            root.viewportChanged()
     }
 
     /// Grid tiles draw their family glyph with the shared `fileglyph://`

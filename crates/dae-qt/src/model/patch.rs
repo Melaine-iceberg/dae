@@ -171,6 +171,51 @@ pub(super) fn metadata_index_for_rows(rows: &[StoredRow]) -> HashMap<u32, usize>
     index
 }
 
+/// Plans viewport-prioritized lazy metadata work: visible rows `[first..=last]`
+/// first, then buffer rows radiating outward up to `buffer` rows on each side.
+/// Already-loaded rows and tokens already `in_flight` are skipped.
+pub(super) fn plan_viewport_metadata(
+    rows: &[StoredRow],
+    first: usize,
+    last: usize,
+    buffer: usize,
+    in_flight: &HashSet<u32>,
+) -> (Vec<(u32, String)>, Vec<(u32, String)>) {
+    if rows.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let max_idx = rows.len() - 1;
+    let clamped_first = first.min(max_idx);
+    let clamped_last = last.max(clamped_first).min(max_idx);
+
+    let mut visible = Vec::new();
+    for row in &rows[clamped_first..=clamped_last] {
+        if !row.metadata_loaded && !in_flight.contains(&row.metadata_token) {
+            visible.push((row.metadata_token, row.name.clone()));
+        }
+    }
+
+    let buf_start = clamped_first.saturating_sub(buffer);
+    let buf_end = clamped_last.saturating_add(buffer).min(max_idx);
+    let mut buf_items = Vec::new();
+    for dist in 1..=buffer {
+        if clamped_last + dist <= buf_end {
+            let row = &rows[clamped_last + dist];
+            if !row.metadata_loaded && !in_flight.contains(&row.metadata_token) {
+                buf_items.push((row.metadata_token, row.name.clone()));
+            }
+        }
+        if clamped_first >= dist && clamped_first - dist >= buf_start {
+            let row = &rows[clamped_first - dist];
+            if !row.metadata_loaded && !in_flight.contains(&row.metadata_token) {
+                buf_items.push((row.metadata_token, row.name.clone()));
+            }
+        }
+    }
+
+    (visible, buf_items)
+}
+
 /// Applies a lazy listing's metadata fill to the rows named by its tokens.
 /// A row whose `metadata_loaded` is already true came from a newer read (the
 /// watcher patched it while the fill was in flight), so its values win.

@@ -77,7 +77,7 @@ pub fn capabilities() -> DriveCapabilities {
             cleanup: false,
             encryption: true,
             unlock_encrypted: true,
-            previous_versions: false,
+            previous_versions: super::mount_info::any_snapper_support(),
         }
     }
 }
@@ -133,9 +133,19 @@ pub fn encryption_status(mount_point: &str) -> Result<String, FileSystemError> {
     encryption_native(mount_point)
 }
 
-/// Opens the platform's previous-versions UI. v1 shows the system entry only:
-/// reading a VSS snapshot or an APFS local snapshot inside the app would need a
-/// second file-system implementation for a rarely used recovery path.
+/// Whether `mount_point` supports opening previous versions.
+pub fn has_previous_versions(mount_point: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        true
+    } else if cfg!(target_os = "linux") {
+        super::mount_info::has_snapper_support(std::path::Path::new(mount_point))
+    } else {
+        false
+    }
+}
+
+/// Opens the platform's previous-versions UI. On Linux this succeeds when the
+/// mount has Snapper support so the shell can open its filesystem/snapshots tab.
 pub fn open_previous_versions(mount_point: &str) -> Result<(), FileSystemError> {
     previous_versions_native(mount_point)
 }
@@ -699,8 +709,14 @@ fn encryption_from_dm_uuid(uuid: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn previous_versions_native(_mount_point: &str) -> Result<(), FileSystemError> {
-    Err(unsupported("Previous versions"))
+fn previous_versions_native(mount_point: &str) -> Result<(), FileSystemError> {
+    if super::mount_info::has_snapper_support(std::path::Path::new(mount_point)) {
+        Ok(())
+    } else {
+        Err(FileSystemError::Unsupported(
+            "No Snapper snapshots or configuration found for this volume".to_owned(),
+        ))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -847,7 +863,10 @@ mod tests {
         }
         if cfg!(target_os = "linux") {
             assert!(!capabilities.cleanup);
-            assert!(!capabilities.previous_versions);
+            assert_eq!(
+                capabilities.previous_versions,
+                crate::fs::mount_info::any_snapper_support()
+            );
         }
     }
 

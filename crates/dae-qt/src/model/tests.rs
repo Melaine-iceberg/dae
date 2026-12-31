@@ -107,6 +107,81 @@ fn lazy_metadata_updates_fill_pending_rows_and_ignore_loaded_ones() {
 }
 
 #[test]
+fn plan_viewport_metadata_prioritizes_visible_then_buffer_and_dedups_in_flight() {
+    let mut rows: Vec<StoredRow> = (0..10u32)
+        .map(|token| StoredRow::from_listing(pending_listing(&format!("f-{token}"), token)))
+        .collect();
+    rows[4].metadata_loaded = true;
+    let mut in_flight = HashSet::new();
+    in_flight.insert(5);
+    in_flight.insert(7);
+
+    let (visible, buffer) = plan_viewport_metadata(&rows, 3, 5, 2, &in_flight);
+    assert_eq!(visible, vec![(3, "f-3".to_owned())]);
+    // Outward from [3..=5] with buffer 2: distance 1 => 6, 2; distance 2 => 7 (in flight), 1.
+    assert_eq!(
+        buffer,
+        vec![
+            (6, "f-6".to_owned()),
+            (2, "f-2".to_owned()),
+            (1, "f-1".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn non_metadata_sort_does_not_reload_while_metadata_is_pending() {
+    let model = DirectoryListModel::default_with_attached_qobject();
+    let mut state = model.borrow_mut();
+    state.metadata_pending = true;
+    state.order = ViewOrder {
+        key: SortKey::Name,
+        order: SortOrder::Asc,
+        folders: FolderOrder::FoldersFirst,
+        grouping: Grouping::default(),
+    };
+    let rows = vec![
+        StoredRow::from_listing(pending_listing("a.txt", 1)),
+        StoredRow::from_listing(pending_listing("b.txt", 2)),
+    ];
+    let order = state.order;
+    state.test_install_rows(rows, order);
+    state.apply_order(ViewOrder {
+        key: SortKey::Name,
+        order: SortOrder::Desc,
+        folders: FolderOrder::FoldersFirst,
+        grouping: Grouping::default(),
+    });
+    assert!(state.metadata_pending, "name reverse sort keeps lazy mode");
+    assert_eq!(state.test_row_names(), vec!["b.txt", "a.txt"]);
+}
+
+#[test]
+fn request_visible_metadata_keeps_pending_until_finished() {
+    let model = DirectoryListModel::default_with_attached_qobject();
+    let mut state = model.borrow_mut();
+    state.metadata_pending = true;
+    state.finished = false;
+    state.unloaded_metadata_count = 0;
+    let eager_row = StoredRow::from_entry(&entry("/tmp/head.txt"), "/tmp/");
+    state.test_install_rows(vec![eager_row], ViewOrder::default());
+
+    state.request_visible_metadata_impl(0, 10);
+    assert!(
+        state.metadata_pending,
+        "head batch has unloaded_metadata_count == 0 while lazy remainder is still streaming"
+    );
+
+    state.finished = true;
+    state.request_visible_metadata_impl(0, 10);
+    assert_eq!(
+        state.metadata_pending,
+        !cfg!(target_os = "linux"),
+        "once finished with 0 unloaded rows on Linux, metadata_pending clears"
+    );
+}
+
+#[test]
 fn remote_rows_thumbnail_only_the_formats_qt_decodes() {
     let row = StoredRow::from_entry(&entry("smb://nas/share/logo.png"), "smb://nas/share/");
     // A remote image is worth the wire: the fetch and the decode both

@@ -278,6 +278,11 @@ impl Workspace {
     }
 
 
+    pub(super) fn volume_has_previous_versions_impl(&self, path: String) -> bool {
+        drives::has_previous_versions(&path)
+    }
+
+
     pub(super) fn custom_action_definitions_impl(&self) -> String {
         let actions = dae_core::settings::load_settings()
             .map(|settings| settings.actions)

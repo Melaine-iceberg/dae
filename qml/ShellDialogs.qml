@@ -50,6 +50,9 @@ Item {
     readonly property var quickPreviewPaths: quickPreview.paths
 
     function openProperties(path: string): void { propertiesDialog.open(path) }
+    function openPropertiesOnTab(path: string, initialTab: string): void {
+        propertiesDialog.openOnTab(path, initialTab)
+    }
     function openBulkRename(paths: list<string>): void { bulkRenameDialog.open(paths) }
     function openMoveTo(destination: string, moving: list<string>): void {
         moveToDialog.open(destination, moving)
@@ -233,6 +236,9 @@ Item {
         }
         function open(path: string): void {
             (instantiate() as PropertiesDialog).open(path)
+        }
+        function openOnTab(path: string, initialTab: string): void {
+            (instantiate() as PropertiesDialog).openOnTab(path, initialTab)
         }
         function close(): void {
             if (content !== null)

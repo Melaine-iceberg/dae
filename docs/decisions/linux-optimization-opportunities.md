@@ -1,6 +1,6 @@
 # Linux 平台优化机会清单：Wayland 集成、存储生态、内存收敛与分发
 
-> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4，§7）与 P1（项 5–8，§8）已实施并通过构建、单测、`desktop-file-validate`、`DAE_QML_LINT=1` 与 P1-8 release A/B 校验（真机 Wayland 合成器/物理 USB/LUKS2/跨应用拖拽/NFS·SSHFS·MTP 挂载待复核）；P2–P3 仍为规划稿**
+> **日期：2026-12-31 · 基线：`b02024b2` · 状态：P0（项 1–4，§7）、P1（项 5–8，§8）与 P2（项 9–11，§9）已实施并通过构建、单测、`desktop-file-validate`、`xmllint`、`DAE_QML_LINT=1`、P1-8 release A/B 与 P2-11 120k `strace` A/B 校验（真机 Wayland 合成器/物理 USB/LUKS2/跨应用拖拽/NFS·SSHFS·MTP 挂载/Polkit 弹窗/`chattr +i`/SELinux/Snapper Btrfs 宿主机/分享工具与共享回收站待复核）；P3 仍为规划稿**
 >
 > 本文基于当前 `main`（Qt Quick 壳 + `dae-core`）代码走查，承接前 5 轮 Linux 性能与文件系统专项文档
 > （[`linux-performance-opportunities.md`](linux-performance-opportunities.md)、
@@ -25,9 +25,9 @@
 | **P1** | 6 | Linux 跨应用虚拟/远程文件拖拽（Archive / SFTP / SMB / WebDAV） | `crates/dae-qt/cpp/drag.cpp`、`crates/dae-qt/src/virtual_file.rs` | **已实施（§8）**：Linux 新增 `LazyVirtualMimeData` 延迟物化至 `0700` `$XDG_RUNTIME_DIR/dae-drag`（超阈值/空间不足回退缓存），仅开放 `CopyAction`，并可选探测 `org.freedesktop.portal.FileTransfer`（跨应用/Flatpak 实机拖放待复核） |
 | **P1** | 7 | LVM-on-LUKS 加密检测修复与已挂载网络/FUSE/GVfs 卷可见性 | `crates/dae-core/src/fs/drives.rs`、`sidebar.rs`、`sidebar_model.rs`、`overview_model.rs` | **已实施（§8）**：抽出防环递归 `block_device_and_slaves` 修复 LVM-on-LUKS 误判与卷标/removable 探测；网络/FUSE/GVfs 卷进入侧栏独立分区且排除出 `search_roots`，补齐 `gio`/`fusermount` 卸载回退（真实 NFS/SSHFS/MTP 挂载待复核） |
 | **P1** | 8 | `mimalloc` `override` +19% RSS 常驻内存收敛 | `apps/dae/src/main.rs`、`crates/dae-qt/src/allocator.rs`、`cpp/platform_watch.cpp`、`model/listing_ops.rs` | **已实施（§8）**：保留 THP 与 eager commit，采用 `purge_delay=2` / `arena_purge_mult=2` / `minimal_purge_size=64` 并接入空闲/切目录/隐藏 `mi_collect(true)`（120k 峰值 `VmHWM` −12.9%，稳态 `VmRSS` ~317 MB，首列表仅 +2.2%） |
-| **P2** | 9 | Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC | `crates/dae-core/src/fs/elevated.rs:34,1120` | 授权弹窗显示应用名与本地化说明、支持 `auth_admin_keep`；提权进度与取消脱离磁盘 `.progress.json` 轮询 |
-| **P2** | 10 | Linux 平台能力与属性元信息补齐（ACL / SELinux / `chattr +i`、Snapper `previous_versions`、字体安装、Share） | `crates/dae-core/src/fs/local/properties.rs`、`linux_metadata.rs`、`drives.rs:65`、`mount_info.rs`、`elevated.rs:186`、`crates/dae-qt/src/share.rs` | 解释「有权限却删不掉」等困惑，复用现有 Snapper 入口打通历史版本，补齐用户级字体安装与分享入口 |
-| **P2** | 11 | 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存 | `crates/dae-core/src/fs/trash_view/freedesktop.rs:78`、第 5 轮 §8.2 懒元数据路径 | 大目录浏览前几十行时避免后台跑完 12 万次 `statx`；回收站文件夹零扫描开销显示大小并参与排序 |
+| **P2** | 9 | Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC | `packaging/qt/org.dae.filemanager.policy`、`.github/workflows/release.yml`、`crates/dae-core/src/fs/elevated.rs` | **已实施（§9）**：新增中英文 `.policy`（`exec.path=/usr/lib/dae/dae`、`allow_gui=false`、`auth_admin_keep`）并接入 `.deb`/`.rpm` 安装与校验；Linux 提权通信迁至 `0700`/`0600` UDS + `SO_PEERCRED` 双向 UID 校验（失败保留文件回退）（实机 Polkit 弹窗与 `auth_admin_keep` 待复核） |
+| **P2** | 10 | Linux 平台能力与属性元信息补齐（ACL / SELinux / `chattr +i`、Snapper `previous_versions`、字体安装、Share） | `crates/dae-core/src/types.rs`、`local/properties.rs`、`mount_info.rs`、`drives.rs`、`context_actions.rs`、`crates/dae-qt/src/properties.rs`、`share.rs`、`qml/PropertiesDialog.qml` | **已实施（§9）**：只读展示 `FS_IOC_GETFLAGS`（`+i`/`+a`）、POSIX ACL 摘要与 `security.selinux`；Snapper 打通 `previous_versions` 并跳转文件系统页；字体安装扩展 `otc`/`woff2` 并异步 `fc-cache -f`；按 `PATH` 探测 `kdeconnect-cli`/`xdg-email` 启用分享（真机特殊属性/Btrfs Snapper/分享工具待复核） |
+| **P2** | 11 | 懒元数据按可见视口优先回填 & FreeDesktop Trash `directorysize` 缓存 | `crates/dae-core/src/fs/local/linux_directory.rs`、`listing.rs`、`trash_view/freedesktop.rs`、`linux_watch.rs`、`crates/dae-qt/src/model/`、`qml/FileList.qml`、`qml/FileGrid.qml` | **已实施（§9）**：改为视口 ±128 按需 `statx`（跳过 `directory_cache` 脏缓存并支持滚动取消与非元数据内存排序），同时修复 `.dae-tag-probe-<pid>` 触发自重载 bug（120k `statx` 121,493 → 1,515，−98.8%，`qml-first-list` −60.1%）；解析 Trash `directorysize` 按 mtime 校验填充目录大小（Dolphin/Nautilus 共享回收站待复核） |
 | **P3** | 12 | Linux `aarch64` 构建与现代分发渠道（AUR / Flatpak / AppImage + AppStream `metainfo.xml`） | `.github/workflows/release.yml`、`packaging/qt/` | 覆盖 ARM64 Linux、Arch/CachyOS 与不可变发行版（Fedora Silverblue/SteamOS），补齐商店/软件中心元数据 |
 
 ## 1. 已落地基线与已否决方向（不重复建议）
@@ -412,3 +412,52 @@
 说明：关闭 `arena_eager_commit` 或 `allow_thp` 会导致 120k `qml-first-list` 回退 +6.9%~+15.0%（抵消 `mimalloc` `override` 约 6% 加速）；最终保留 THP 与 eager commit，结合 `purge_delay=2` / `arena_purge_mult=2` / `minimal_purge_size=64` 与空闲 `mi_collect(true)`，将峰值 `VmHWM` 压低 12.9%（−53.4 MB）、稳态 `VmRSS` 较 `stock` 峰值下降 23.4%，首列表耗时增量控制在 +2.2%。注：`mps64` 最终组测得的是 `MIMALLOC_MINIMAL_PURGE_SIZE=64` + `MIMALLOC_PURGE_DELAY=2`，未单独在该组叠加 `arena_purge_mult=2`（单项拆分已验证 `mult2` 首列表 −0.7% / 稳态 +0.7%）。
 
 **待真机复核**：物理或 loop 镜像 LUKS2/BitLocker/VeraCrypt 加密卷的解锁/错密重试/挂载/卸载并锁定/安全移除完整闭环；真实 Wayland/X11 合成器下从压缩包与 SFTP 拖文件到浏览器、聊天软件与 Flatpak 应用（及 `Esc` 取消无残留）；真实 NFS/SSHFS/CIFS 与 GVfs MTP 手机挂载在侧栏的展示与卸载；以及 live Wayland 会话下的 `mimalloc` RSS 复测。
+
+## 9. P2 实施与验证记录（2026-12-31）
+
+### 9.1 改动摘要
+
+- **P2-9 · Polkit `.policy` 文件与提权子进程 Unix Domain Socket IPC**：
+  - 新增 `packaging/qt/org.dae.filemanager.policy`（action id `org.dae.filemanager.pkexec.run`，`exec.path` 指向实际可执行文件 `/usr/lib/dae/dae` 而非 `/usr/bin/dae` 包装脚本，`allow_gui=false`，`allow_active=auth_admin_keep`，含英文与 `zh_CN` 文案），并在 `.github/workflows/release.yml` 的 `.deb` 与 `.rpm` 打包及载荷断言中安装到 `/usr/share/polkit-1/actions/org.dae.filemanager.policy`。
+  - `crates/dae-core/src/fs/elevated.rs` 保留原有 `is_own_job` / `is_trusted_pkexec_owner` 校验边界，抽出 `pipe::ParentSetup` 统一 Windows 命名管道与 Linux Unix Domain Socket：父进程在 `$XDG_RUNTIME_DIR/dae-elevated`（或回退 `/tmp/dae-elevated-<euid>`，校验 `0700`、属主与非符号链接，且 `sun_path < 100` 字节）绑定 `0600` socket，通过 `--elevated-pipe` 传入；子进程在 `connect` 前校验父目录与 socket 属主/非符号链接/非全局可写；双方在连接后经 `SO_PEERCRED` 双向校验 UID（父验 `0`、子验 `PKEXEC_UID`）；`accept_for_uid` 在 `pkexec` 存活且未出现 `.progress.json` 回退文件时持续等待（避免用户在授权弹窗输入密码超时断开），并在 `poll_child_pipe` 退出前再排空一次进度帧，退出时自动 unlink socket。
+- **P2-10 · Linux 扩展属性、Snapper `previous_versions`、字体安装与轻分享**：
+  - `crates/dae-core/src/types.rs` 扩展 `UnixProperties`（向后兼容默认字段 `immutable`、`append_only`、`has_extended_acl`、`acl_summary`、`selinux_context`）并同步 `crates/dae-core/src/fs/sftp.rs`。
+  - `crates/dae-core/src/fs/local/properties.rs` 在 Linux 下以 `O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` 读取常规文件/目录的 `FS_IOC_GETFLAGS`（识别 `FS_IMMUTABLE_FL` `+i` 与 `FS_APPEND_FL` `+a`），通过 `getxattr`/`lgetxattr` 读取 `security.selinux` 与 POSIX ACL v2（`system.posix_acl_access` / `system.posix_acl_default`）摘要并解析 UID/GID；探测失败静默降级。`crates/dae-qt/src/properties.rs` 与 `qml/PropertiesDialog.qml` 在「权限」页展示 `+i`/`+a` 警示横幅、扩展 ACL 提示与 SELinux 上下文，在「详细信息」页展示对应只读条目（使用 `Qt.rgba` 满足 `qmllint`）。
+  - `crates/dae-core/src/fs/mount_info.rs` 新增 `has_snapper_support_with` / `has_snapper_support` / `any_snapper_support`；`crates/dae-core/src/fs/drives.rs` 在 Linux 上将 `capabilities().previous_versions` 动态对接 `any_snapper_support()` 并提供 `has_previous_versions` 与 `previous_versions_native`；`crates/dae-qt/src/workspace.rs` / `workspace/actions.rs` 暴露 `volumeHasPreviousVersions`；`qml/ShellContextMenus.qml` 按卷门控菜单项，`qml/ShellActionRouter.qml`、`qml/ShellDialogs.qml` 与 `qml/PropertiesDialog.qml`（新增 `openOnTab` 与 `scrollToFilesystemOnLoad`）直达文件系统/快照区域。
+  - `crates/dae-core/src/fs/context_actions.rs` 在 Linux 上扩展字体后缀至 `.ttf`/`.otf`/`.ttc`/`.otc`/`.woff2`，抽出可测辅助函数 `install_fonts_into_dir`，并在独立后台线程异步执行 `fc-cache -f <fonts_dir>`（不阻塞调用线程与 UI）。
+  - `crates/dae-qt/src/share.rs` 在 Linux 下按 `PATH` 纯 `stat` 探测 `kdeconnect-cli` 与 `xdg-email`（均缺失时保持隐藏），异步调用 `kdeconnect-cli --list-available --id-only` + `--share` 或 `xdg-email --attach ...`（纯 argv 无 shell）。
+- **P2-11 · 视口优先懒元数据、Trash `directorysize` 与自重载修复**：
+  - `crates/dae-core/src/fs/trash_view/freedesktop.rs` 新增 `read_directorysize` 与 `parse_directorysize`（每个回收站根目录读取一次 `directorysize`，按 `<size> <mtime> <percent-encoded-dir-name>` 解析并复用 `percent_decode`），仅在 `.trashinfo` 的 `mtime` 与缓存一致时为目录填充 `size_bytes = Some(size)`，缺失/过期/损坏均保持 `None` 且不做递归扫描。
+  - `crates/dae-core/src/fs/local/linux_directory.rs` 新增 `LazyMetadataReader`（持有单个 `O_DIRECTORY` fd，支持 `AtomicBool` 取消与 rayon 批量 `statx`）及 `enable_lazy_on_demand` / `is_lazy_on_demand`；旧后台全量 `MetadataWorker` 限定为 `#[cfg(test)]` 以保留既有对照测试且消除 dead-code 警告。`local/directory.rs` 与 `local.rs` 导出 `LazyMetadataReader`；`listing.rs` 在 on-demand 模式下跳过 `CachingBatchTarget`（避免将未回填行写入 `directory_cache`）且不再发送背景 `Metadata(_, true)`。
+  - `crates/dae-qt/src/model.rs`、`model/patch.rs`、`model/listing_ops.rs` 接入 `plan_viewport_metadata`（可见行 `[first..=last]` 优先，再向外扩散 `±128` 缓冲，自动去重在途 token）、`request_visible_metadata` 与 `apply_viewport_metadata`；首屏 512 行 eager 期间若 `unloaded_metadata_count == 0 && !finished` 保持 `metadata_pending = true`；`apply_order` 在 `metadata_pending` 时仅对依赖元数据的排序键触发 eager 重载，纯名字/倒序切换保留懒模式；`qml/FileList.qml` 调用 `requestVisibleMetadata(first, last)`，`qml/FileGrid.qml` 新增 `viewportChanged` 信号联动刷新。
+  - **验证中额外发现并修复的自重载 bug**：`tags::volume_stream_support()` 首次进入目录时创建并删除 `.dae-tag-probe-<pid>`，触发 `inotify` 导致 120k 目录在排序阶段被 `reload_after_change` 二次全量重载（此前 eager 执行 241,494 次 `statx`、lazy 执行 121,370 次）。在 `crates/dae-core/src/fs/local/linux_watch.rs` 的 `BrokerState::handle_event` 中忽略本进程 `.dae-tag-probe-<pid>` 后彻底消除误重载。
+
+### 9.2 验证与 A/B 实测结果
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `xmllint --noout packaging/qt/org.dae.filemanager.policy` | 退出码 0 |
+| `cargo test -p dae-core --lib fs::elevated` | **16 passed / 0 failed**（含 Linux UDS 双向通信、drop 清理、`SO_PEERCRED` 错 UID 拒绝、跳过 `.progress.json`） |
+| `cargo test -p dae-core --lib fs::local::properties` | **6 passed / 0 failed / 1 ignored** |
+| `cargo test -p dae-core --lib fs::mount_info` | **23 passed / 0 failed / 2 ignored** |
+| `cargo test -p dae-core --lib fs::drives` | **4 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::context_actions` | **7 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::trash_view` | **11 passed / 0 failed / 1 ignored** |
+| `cargo test -p dae-core --lib fs::local::directory` | **13 passed / 0 failed / 2 ignored** |
+| `cargo test -p dae-core --lib fs::listing` | **8 passed / 0 failed** |
+| `cargo test -p dae-core --lib fs::local::linux_watch` | **10 passed / 0 failed / 1 ignored**（含 `i_ignores_own_tag_probe_events`） |
+| `cargo test -p dae-qt --lib` | **335 passed / 0 failed / 11 ignored**（含 `share`、`plan_viewport_metadata`、非元数据排序与 `unloaded_metadata_count == 0` 守卫） |
+| `env DAE_QML_LINT=1 cargo build -p dae-app` | 通过（退出码 0；修复 `Theme.withAlpha` → `Qt.rgba` 后无新增警告） |
+
+**P2-11 120k 目录冷进入 `strace -f -c -e trace=statx` A/B 实测**（debug 构建，`QT_QPA_PLATFORM=offscreen`，隔离 `XDG_*`，`DAE_STARTUP_PERF=1`，启动后 3 s 终止进程组；`/tmp` 合成 120,000 个空文件）：
+
+| 阶段 / 配置 | `qml-first-model` | `first-frame` | `qml-first-list` | `statx` 总调用 | `statx` 内核耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 修复 `.dae-tag-probe` 前 · `DAE_LAZY_METADATA=0` | 882.72 ms | 883.71 ms | 972.97 ms | 241,494（含自重载二次扫描） | 5.75 s |
+| 修复 `.dae-tag-probe` 前 · `DAE_LAZY_METADATA=1` | 305.98 ms | 310.24 ms | 388.44 ms | 121,370（含自重载一次全量扫描） | 2.68 s |
+| 修复后 · `DAE_LAZY_METADATA=0`（eager） | 860.87 ms | 861.93 ms | 954.90 ms | **121,493** | **2.89 s** |
+| 修复后 · **`DAE_LAZY_METADATA=1`（视口优先）** | **296.47 ms** | **299.87 ms** | **381.41 ms (−60.1%)** | **1,515 (−98.8%)** | **0.094 s (−96.7%)** |
+
+说明：修复 `.dae-tag-probe-<pid>` 误重载后，eager 单次冷进入为 121,493 次 `statx`；开启视口优先懒元数据后总 `statx` 降至 1,515 次（含应用/Qt 启动、512 行 head 与首屏 ±128 缓冲），首列表绘制由 954.90 ms 降至 381.41 ms（−60.1%）。
+
+**待真机复核**：安装 `.deb`/`.rpm` 后执行 `pkaction --action-id org.dae.filemanager.pkexec.run --verbose` 及真实 Polkit 弹窗文案/`auth_admin_keep` 校验与大目录提权传输 UDS 进度/暂停/取消；在支持 `chattr +i`/`+a`、SELinux 与 Snapper Btrfs 配置的宿主机验证属性警示与历史版本跳转；在安装 `kdeconnect-cli` 或可用邮件客户端的环境验证分享动作与用户字体安装后 `fc-list`；以及在 Dolphin/Nautilus 共享同一回收站时验证目录大小与排序一致性。

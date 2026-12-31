@@ -57,7 +57,7 @@ pub fn read_properties(path: &Path) -> Result<FileProperties, FileSystemError> {
         modified_at: timestamp_millis(detail.modified()),
         accessed_at: timestamp_millis(detail.accessed()),
         target,
-        platform: platform_properties(&detail),
+        platform: platform_properties(path, &detail),
     })
 }
 
@@ -812,11 +812,30 @@ pub fn update_timestamps_batch(
 }
 
 #[cfg(unix)]
-fn platform_properties(detail: &fs::Metadata) -> PlatformProperties {
+fn platform_properties(path: &Path, detail: &fs::Metadata) -> PlatformProperties {
     use std::os::unix::fs::MetadataExt;
 
     let uid = detail.uid();
     let gid = detail.gid();
+
+    #[cfg(target_os = "linux")]
+    let (immutable, append_only, has_extended_acl, acl_summary, selinux_context) = {
+        let (immutable, append_only) = read_inode_flags(path, detail);
+        let (has_extended_acl, acl_summary) = read_posix_acl_summary(path, detail.is_dir());
+        let selinux_context = read_selinux_context(path);
+        (
+            immutable,
+            append_only,
+            has_extended_acl,
+            acl_summary,
+            selinux_context,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (immutable, append_only, has_extended_acl, acl_summary, selinux_context) = {
+        let _ = path;
+        (false, false, false, Vec::new(), None)
+    };
 
     PlatformProperties::Unix(UnixProperties {
         mode: detail.mode(),
@@ -824,11 +843,211 @@ fn platform_properties(detail: &fs::Metadata) -> PlatformProperties {
         gid,
         user_name: accounts::user_name_by_uid(uid),
         group_name: accounts::group_name_by_gid(gid),
+        immutable,
+        append_only,
+        has_extended_acl,
+        acl_summary,
+        selinux_context,
     })
 }
 
+#[cfg(target_os = "linux")]
+const FS_IMMUTABLE_FL: u32 = 0x0000_0010;
+#[cfg(target_os = "linux")]
+const FS_APPEND_FL: u32 = 0x0000_0020;
+
+#[cfg(target_os = "linux")]
+fn decode_inode_flags(flags: u32) -> (bool, bool) {
+    (flags & FS_IMMUTABLE_FL != 0, flags & FS_APPEND_FL != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn read_inode_flags(path: &Path, detail: &fs::Metadata) -> (bool, bool) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !detail.is_file() && !detail.is_dir() {
+        return (false, false);
+    }
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return (false, false);
+    };
+    let mut flags: libc::c_int = 0;
+    let request = libc::_IOR::<libc::c_long>(b'f' as u32, 1);
+    // SAFETY: `file` is a live fd opened with `O_NONBLOCK | O_NOFOLLOW` on a
+    // regular file or directory; `FS_IOC_GETFLAGS` writes a single `int`.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut flags) };
+    if rc == 0 {
+        decode_inode_flags(flags as u32)
+    } else {
+        (false, false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_path_xattr(path: &Path, name: &CStr) -> Option<Vec<u8>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let read_with = |follow: bool| -> Option<Vec<u8>> {
+        let mut size = 256usize;
+        for _ in 0..4 {
+            let mut buffer = vec![0u8; size];
+            // SAFETY: `c_path` and `name` are NUL-terminated and live; `buffer`
+            // is writable for `buffer.len()` bytes.
+            let read = unsafe {
+                if follow {
+                    libc::getxattr(
+                        c_path.as_ptr(),
+                        name.as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                } else {
+                    libc::lgetxattr(
+                        c_path.as_ptr(),
+                        name.as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                }
+            };
+            if read >= 0 {
+                buffer.truncate(read as usize);
+                return Some(buffer);
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ERANGE) {
+                let needed = unsafe {
+                    if follow {
+                        libc::getxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0)
+                    } else {
+                        libc::lgetxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0)
+                    }
+                };
+                if needed > 0 && (needed as usize) <= 64 * 1024 {
+                    size = needed as usize;
+                    continue;
+                }
+            }
+            return None;
+        }
+        None
+    };
+
+    read_with(true).or_else(|| read_with(false))
+}
+
+#[cfg(target_os = "linux")]
+fn read_selinux_context(path: &Path) -> Option<String> {
+    let bytes = read_path_xattr(path, c"security.selinux")?;
+    let trimmed = bytes.split(|byte| *byte == 0).next().unwrap_or(&[]);
+    let text = String::from_utf8_lossy(trimmed).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(target_os = "linux")]
+fn format_acl_perm(perm: u16) -> String {
+    format!(
+        "{}{}{}",
+        if perm & 4 != 0 { 'r' } else { '-' },
+        if perm & 2 != 0 { 'w' } else { '-' },
+        if perm & 1 != 0 { 'x' } else { '-' }
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn parse_posix_acl_blob(blob: &[u8]) -> Option<Vec<(u16, u16, u32)>> {
+    if blob.len() < 4 || !(blob.len() - 4).is_multiple_of(8) {
+        return None;
+    }
+    let version = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
+    if version != 2 {
+        return None;
+    }
+    let mut entries = Vec::with_capacity((blob.len() - 4) / 8);
+    for chunk in blob[4..].chunks_exact(8) {
+        let tag = u16::from_le_bytes([chunk[0], chunk[1]]);
+        let perm = u16::from_le_bytes([chunk[2], chunk[3]]);
+        let id = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        entries.push((tag, perm, id));
+    }
+    Some(entries)
+}
+
+#[cfg(target_os = "linux")]
+fn summarize_posix_acl_blobs(access: Option<&[u8]>, default: Option<&[u8]>) -> (bool, Vec<String>) {
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+
+    let format_entry = |prefix: &str, tag: u16, perm: u16, id: u32| -> String {
+        let perms = format_acl_perm(perm);
+        match tag {
+            USER_OBJ => format!("{prefix}user::{perms}"),
+            USER => {
+                let name = accounts::user_name_by_uid(id).unwrap_or_else(|| id.to_string());
+                format!("{prefix}user:{name}:{perms}")
+            }
+            GROUP_OBJ => format!("{prefix}group::{perms}"),
+            GROUP => {
+                let name = accounts::group_name_by_gid(id).unwrap_or_else(|| id.to_string());
+                format!("{prefix}group:{name}:{perms}")
+            }
+            MASK => format!("{prefix}mask::{perms}"),
+            OTHER => format!("{prefix}other::{perms}"),
+            other => format!("{prefix}0x{other:x}:{id}:{perms}"),
+        }
+    };
+
+    let mut summary = Vec::new();
+    let mut has_extended = false;
+
+    if let Some(entries) = access.and_then(parse_posix_acl_blob) {
+        let extended = entries
+            .iter()
+            .any(|&(tag, _, _)| matches!(tag, USER | GROUP | MASK));
+        if extended {
+            has_extended = true;
+            for (tag, perm, id) in entries {
+                summary.push(format_entry("", tag, perm, id));
+            }
+        }
+    }
+
+    if let Some(entries) = default.and_then(parse_posix_acl_blob)
+        && !entries.is_empty()
+    {
+        has_extended = true;
+        for (tag, perm, id) in entries {
+            summary.push(format_entry("default:", tag, perm, id));
+        }
+    }
+
+    (has_extended, summary)
+}
+
+#[cfg(target_os = "linux")]
+fn read_posix_acl_summary(path: &Path, is_dir: bool) -> (bool, Vec<String>) {
+    let access = read_path_xattr(path, c"system.posix_acl_access");
+    let default = if is_dir {
+        read_path_xattr(path, c"system.posix_acl_default")
+    } else {
+        None
+    };
+    summarize_posix_acl_blobs(access.as_deref(), default.as_deref())
+}
+
 #[cfg(windows)]
-fn platform_properties(detail: &fs::Metadata) -> PlatformProperties {
+fn platform_properties(_path: &Path, detail: &fs::Metadata) -> PlatformProperties {
     use std::os::windows::fs::MetadataExt;
 
     let attributes = detail.file_attributes();
@@ -1573,5 +1792,120 @@ mod tests {
         assert_eq!(props.accessed_at, Some(target_ms));
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn decodes_linux_inode_flags() {
+        assert_eq!(decode_inode_flags(0), (false, false));
+        assert_eq!(decode_inode_flags(FS_IMMUTABLE_FL), (true, false));
+        assert_eq!(decode_inode_flags(FS_APPEND_FL), (false, true));
+        assert_eq!(
+            decode_inode_flags(FS_IMMUTABLE_FL | FS_APPEND_FL | 0x0008_0000),
+            (true, true)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn summarizes_posix_acl_blobs_and_detects_extended_entries() {
+        let make_blob = |entries: &[(u16, u16, u32)]| {
+            let mut blob = Vec::with_capacity(4 + entries.len() * 8);
+            blob.extend_from_slice(&2u32.to_le_bytes());
+            for &(tag, perm, id) in entries {
+                blob.extend_from_slice(&tag.to_le_bytes());
+                blob.extend_from_slice(&perm.to_le_bytes());
+                blob.extend_from_slice(&id.to_le_bytes());
+            }
+            blob
+        };
+
+        let basic = make_blob(&[
+            (0x01, 6, 0xFFFF_FFFF),
+            (0x04, 4, 0xFFFF_FFFF),
+            (0x20, 4, 0xFFFF_FFFF),
+        ]);
+        assert_eq!(summarize_posix_acl_blobs(Some(&basic), None), (false, vec![]));
+
+        let uid = unsafe { libc::geteuid() } as u32;
+        let extended = make_blob(&[
+            (0x01, 7, 0xFFFF_FFFF),
+            (0x02, 5, uid),
+            (0x04, 5, 0xFFFF_FFFF),
+            (0x10, 5, 0xFFFF_FFFF),
+            (0x20, 0, 0xFFFF_FFFF),
+        ]);
+        let (has_ext, summary) = summarize_posix_acl_blobs(Some(&extended), Some(&basic));
+        assert!(has_ext);
+        assert!(summary.iter().any(|line| line == "user::rwx"));
+        assert!(summary.iter().any(|line| line.starts_with("user:") && line.ends_with(":r-x")));
+        assert!(summary.iter().any(|line| line == "mask::r-x"));
+        assert!(summary.iter().any(|line| line == "default:user::rw-"));
+        assert_eq!(summarize_posix_acl_blobs(Some(b"bad"), None), (false, vec![]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_selinux_and_acl_xattrs_when_filesystem_supports_them() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("meta.txt");
+        fs::write(&file, b"x").unwrap();
+
+        let props = read_properties(&file).unwrap();
+        assert!(matches!(props.platform, PlatformProperties::Unix(_)));
+
+        let c_path = CString::new(file.as_os_str().as_bytes()).unwrap();
+        let value = b"user.dae.probe";
+        let rc = unsafe {
+            libc::setxattr(
+                c_path.as_ptr(),
+                c"user.dae.test".as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if rc == 0 {
+            assert_eq!(
+                read_path_xattr(&file, c"user.dae.test").as_deref(),
+                Some(value.as_slice())
+            );
+        }
+
+        // Write a valid POSIX ACL with a named user entry if allowed on this FS.
+        let uid = unsafe { libc::geteuid() } as u32;
+        let mut acl = Vec::with_capacity(4 + 5 * 8);
+        acl.extend_from_slice(&2u32.to_le_bytes());
+        for &(tag, perm, id) in &[
+            (0x01u16, 6u16, 0xFFFF_FFFFu32),
+            (0x02, 4, uid),
+            (0x04, 4, 0xFFFF_FFFF),
+            (0x10, 4, 0xFFFF_FFFF),
+            (0x20, 4, 0xFFFF_FFFF),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        let acl_rc = unsafe {
+            libc::setxattr(
+                c_path.as_ptr(),
+                c"system.posix_acl_access".as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        if acl_rc == 0 {
+            let props = read_properties(&file).unwrap();
+            let PlatformProperties::Unix(unix) = props.platform else {
+                panic!("expected unix properties");
+            };
+            assert!(unix.has_extended_acl);
+            assert!(unix.acl_summary.iter().any(|line| line.starts_with("mask::")));
+        }
     }
 }

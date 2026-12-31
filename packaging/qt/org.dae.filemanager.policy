@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>dae</vendor>
+  <vendor_url>https://github.com/Melaine-iceberg/dae</vendor_url>
+  <icon_name>dae</icon_name>
+
+  <action id="org.dae.filemanager.pkexec.run">
+    <description>Run an elevated file operation in dae</description>
+    <description xml:lang="zh_CN">在 dae 中执行需要管理员权限的文件操作</description>
+    <message>Authentication is required to perform this file operation with administrator privileges</message>
+    <message xml:lang="zh_CN">以管理员权限执行此文件操作需要进行身份验证</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dae/dae</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

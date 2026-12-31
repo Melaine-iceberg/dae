@@ -44,12 +44,15 @@ use crate::fs::entry_codec::{ListingRow, RowMetadata};
 use crate::fs::error::FileSystemError;
 use crate::fs::types::EntryKind;
 use rayon::prelude::*;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+#[cfg(test)]
 use std::thread::JoinHandle;
 
 /// Bytes read per `getdents64`, four times the buffer glibc's `readdir` keeps.
@@ -93,7 +96,12 @@ pub struct LinuxDirectoryEntries {
     next_metadata_token: u32,
     /// Background metadata fill for the lazy mode; `None` means rows carry
     /// their metadata eagerly, as every other platform's walk does.
+    #[cfg(test)]
     metadata: Option<MetadataWorker>,
+    /// On-demand lazy mode: rows emit from `d_type` with tokens, and the shell
+    /// requests `statx` batches for the visible viewport through
+    /// [`LazyMetadataReader`] instead of running a full background fill.
+    lazy_on_demand: bool,
 }
 
 impl LinuxDirectoryEntries {
@@ -133,8 +141,21 @@ impl LinuxDirectoryEntries {
             exhausted: false,
             names: Vec::new(),
             next_metadata_token: 0,
+            #[cfg(test)]
             metadata: None,
+            lazy_on_demand: false,
         })
+    }
+
+    /// Switches the unread remainder of this walk to on-demand lazy metadata:
+    /// rows carry only `d_type`, name, and hidden flag with dense tokens, and
+    /// no background `statx` worker is started.
+    pub(super) fn enable_lazy_on_demand(&mut self) {
+        self.lazy_on_demand = true;
+    }
+
+    pub(super) fn is_lazy_on_demand(&self) -> bool {
+        self.lazy_on_demand
     }
 
     /// Switches the unread remainder of this walk to lazy metadata: rows carry
@@ -143,6 +164,7 @@ impl LinuxDirectoryEntries {
     ///
     /// Returns false when the worker could not be started, in which case the
     /// walk stays eager and every row still carries its metadata.
+    #[cfg(test)]
     pub(super) fn enable_lazy(&mut self) -> bool {
         if self.metadata.is_some() {
             return true;
@@ -169,12 +191,21 @@ impl LinuxDirectoryEntries {
     }
 
     pub(super) fn has_lazy_metadata(&self) -> bool {
-        self.metadata.is_some()
+        #[cfg(test)]
+        {
+            self.metadata.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     /// Metadata batches the worker has already finished, without waiting.
     pub(super) fn drain_metadata(&mut self) -> Vec<Vec<RowMetadata>> {
+        #[cfg_attr(not(test), allow(unused_mut))]
         let mut updates = Vec::new();
+        #[cfg(test)]
         if let Some(worker) = &self.metadata {
             while let Ok(rows) = worker.results.try_recv() {
                 updates.push(rows);
@@ -185,6 +216,7 @@ impl LinuxDirectoryEntries {
 
     /// Closes the work queue so the worker exits after its queued batches.
     pub(super) fn close_metadata(&mut self) {
+        #[cfg(test)]
         if let Some(worker) = &mut self.metadata {
             worker.requests.take();
         }
@@ -193,16 +225,23 @@ impl LinuxDirectoryEntries {
     /// Blocks for the next metadata batch, or `None` once the closed worker
     /// has delivered everything it produced.
     pub(super) fn next_metadata_blocking(&mut self) -> Option<Vec<RowMetadata>> {
-        match self.metadata.as_mut()?.results.recv() {
-            Ok(rows) => Some(rows),
-            Err(_) => {
-                if let Some(mut worker) = self.metadata.take()
-                    && let Some(handle) = worker.handle.take()
-                {
-                    let _ = handle.join();
+        #[cfg(test)]
+        {
+            match self.metadata.as_mut()?.results.recv() {
+                Ok(rows) => Some(rows),
+                Err(_) => {
+                    if let Some(mut worker) = self.metadata.take()
+                        && let Some(handle) = worker.handle.take()
+                    {
+                        let _ = handle.join();
+                    }
+                    None
                 }
-                None
             }
+        }
+        #[cfg(not(test))]
+        {
+            None
         }
     }
 
@@ -262,7 +301,11 @@ impl LinuxDirectoryEntries {
                 continue;
             }
 
-            let lazy = self.metadata.is_some();
+            #[cfg(test)]
+            let push_worker = self.metadata.is_some();
+            #[cfg(not(test))]
+            let push_worker = false;
+            let lazy = push_worker || self.lazy_on_demand;
             if lazy {
                 let mut next = self.next_metadata_token;
                 for record in &mut names {
@@ -294,25 +337,29 @@ impl LinuxDirectoryEntries {
             } else {
                 names.iter().filter_map(build).collect()
             };
-            if lazy {
-                let mut data = Vec::new();
-                let mut entries = Vec::new();
-                for &(name_start, name_len, d_type, metadata_token) in &names {
-                    if d_type == libc::DT_UNKNOWN {
-                        continue;
-                    }
-                    let start = u32::try_from(data.len()).ok();
-                    let len = u32::try_from(name_len).ok();
-                    if let (Some(start), Some(len)) = (start, len) {
-                        data.extend_from_slice(&buffer[name_start..name_start + name_len]);
-                        data.push(0);
-                        entries.push((start, len, metadata_token));
-                    }
-                }
-                if !entries.is_empty()
-                    && let Some(sender) = self.metadata.as_ref().and_then(|worker| worker.requests.as_ref())
+            if push_worker {
+                #[cfg(test)]
                 {
-                    let _ = sender.send(LazyNameBatch { data, entries });
+                    let mut data = Vec::new();
+                    let mut entries = Vec::new();
+                    for &(name_start, name_len, d_type, metadata_token) in &names {
+                        if d_type == libc::DT_UNKNOWN {
+                            continue;
+                        }
+                        let start = u32::try_from(data.len()).ok();
+                        let len = u32::try_from(name_len).ok();
+                        if let (Some(start), Some(len)) = (start, len) {
+                            data.extend_from_slice(&buffer[name_start..name_start + name_len]);
+                            data.push(0);
+                            entries.push((start, len, metadata_token));
+                        }
+                    }
+                    if !entries.is_empty()
+                        && let Some(sender) =
+                            self.metadata.as_ref().and_then(|worker| worker.requests.as_ref())
+                    {
+                        let _ = sender.send(LazyNameBatch { data, entries });
+                    }
                 }
             }
             self.names = names;
@@ -771,11 +818,13 @@ fn created_fields(stat: &libc::statx) -> (Option<u64>, bool) {
 /// buffer with a NUL after each, so a batch costs two allocations rather than
 /// one per entry; the buffer stays alive until the worker's `statx` calls
 /// finish.
+#[cfg(test)]
 struct LazyNameBatch {
     data: Vec<u8>,
     entries: Vec<(u32, u32, u32)>,
 }
 
+#[cfg(test)]
 impl LazyNameBatch {
     fn resolve(&self, directory: RawFd) -> Vec<RowMetadata> {
         let data = &self.data;
@@ -796,6 +845,7 @@ impl LazyNameBatch {
 
 /// The background half of lazy metadata: pulls name batches off the request
 /// channel, stats each one across rayon, and hands the filled rows back.
+#[cfg(test)]
 fn metadata_worker(
     directory: File,
     requests: Receiver<LazyNameBatch>,
@@ -810,15 +860,53 @@ fn metadata_worker(
     }
 }
 
+/// On-demand `statx(dirfd, ...)` reader used by viewport-prioritized lazy
+/// metadata loading. Holds a single open directory descriptor so scrolling
+/// back and forth across a large directory avoids reopening or re-walking it.
+pub struct LazyMetadataReader {
+    directory: File,
+}
+
+impl LazyMetadataReader {
+    pub fn open(directory: &Path) -> Result<Self, FileSystemError> {
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(directory)?;
+        Ok(Self { directory })
+    }
+
+    pub fn stat_batch(&self, items: &[(u32, String)], cancelled: &AtomicBool) -> Vec<RowMetadata> {
+        let fd = self.directory.as_raw_fd();
+        let resolve = |(token, name): &(u32, String)| -> Option<RowMetadata> {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let cname = CString::new(name.as_bytes()).ok()?;
+            let stat = statx_named(fd, &cname).ok()?;
+            let broken_link = (kind_of_mode(stat.stx_mode) == EntryKind::Symlink)
+                .then(|| !link_target_resolves(fd, &cname));
+            Some(metadata_from_stat(*token, &stat, broken_link))
+        };
+        if super::directory::batch_is_worth_splitting(items.len()) {
+            items.par_iter().filter_map(resolve).collect()
+        } else {
+            items.iter().filter_map(resolve).collect()
+        }
+    }
+}
+
 /// The worker's channels and thread, owned by a lazy [`LinuxDirectoryEntries`].
 /// Dropping it closes the request queue and waits for the batch in flight so a
 /// cancelled listing does not leave a thread behind.
+#[cfg(test)]
 struct MetadataWorker {
     requests: Option<SyncSender<LazyNameBatch>>,
     results: Receiver<Vec<RowMetadata>>,
     handle: Option<JoinHandle<()>>,
 }
 
+#[cfg(test)]
 impl Drop for MetadataWorker {
     fn drop(&mut self) {
         self.requests.take();

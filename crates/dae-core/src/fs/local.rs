@@ -46,6 +46,8 @@ pub(crate) use ignores::{ALWAYS_IGNORED, is_always_ignored_name};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_directory::{LinuxDirIter, kind_of_mode, timestamp_millis};
 #[cfg(target_os = "linux")]
+pub use linux_directory::LazyMetadataReader;
+#[cfg(target_os = "linux")]
 pub(crate) use operations::reflink_capability_for_pair;
 pub(crate) use operations::{
     copy_entries_with_metadata, copy_entry_unreported, move_entries_with_metadata,

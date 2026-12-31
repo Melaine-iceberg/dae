@@ -207,6 +207,21 @@ pub struct UnixProperties {
     /// Resolved account names; `None` when the account no longer exists.
     pub user_name: Option<String>,
     pub group_name: Option<String>,
+    /// Linux `FS_IMMUTABLE_FL` (`chattr +i`) read-only flag.
+    #[serde(default)]
+    pub immutable: bool,
+    /// Linux `FS_APPEND_FL` (`chattr +a`) read-only flag.
+    #[serde(default)]
+    pub append_only: bool,
+    /// True when extended POSIX ACL entries or a directory default ACL exist.
+    #[serde(default)]
+    pub has_extended_acl: bool,
+    /// Formatted read-only summary lines for POSIX access/default ACLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acl_summary: Vec<String>,
+    /// Read-only `security.selinux` context string when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selinux_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

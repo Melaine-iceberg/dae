@@ -255,6 +255,11 @@ impl BrokerState {
                     if matches!(event.kind, EventKind::Any | EventKind::Other) {
                         woke |= directory.pending.record(None, now);
                     } else if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                        // Ignore our own xattr-support probe file so opening a
+                        // directory never triggers a spurious self-reload.
+                        if name == format!(".dae-tag-probe-{}", std::process::id()) {
+                            continue;
+                        }
                         woke |= directory.pending.record(Some(name.to_owned()), now);
                     } else {
                         woke |= directory.pending.record(None, now);
@@ -626,5 +631,33 @@ mod tests {
                 .recv_timeout(Duration::from_millis(150))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn i_ignores_own_tag_probe_events() {
+        let mut state = BrokerState::default();
+        let dir = PathBuf::from("/tmp/dae-watch-probe-test");
+        let (tx, _rx) = mpsc::channel();
+        state
+            .directories
+            .insert(dir.clone(), DirectoryState {
+                subscribers: HashMap::from([(1, Arc::new(TestHost(tx)) as Arc<dyn Host>)]),
+                pending: PendingChange::default(),
+            });
+
+        let own_probe = notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+            .add_path(dir.join(format!(".dae-tag-probe-{}", std::process::id())));
+        assert!(!state.handle_event(Ok(own_probe)));
+        assert!(state.directories[&dir].pending.names.is_empty());
+
+        let other_probe = notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+            .add_path(dir.join(format!(".dae-tag-probe-{}", std::process::id().wrapping_add(1))));
+        assert!(state.handle_event(Ok(other_probe)));
+        assert_eq!(state.directories[&dir].pending.names.len(), 1);
+
+        let normal = notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+            .add_path(dir.join("note.txt"));
+        assert!(state.handle_event(Ok(normal)));
+        assert!(state.directories[&dir].pending.names.contains("note.txt"));
     }
 }

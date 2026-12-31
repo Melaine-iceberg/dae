@@ -24,17 +24,29 @@
 //! handler after `ShowShareUIForWindow` returns, and the handler object must
 //! outlive that call. A new share replaces the previous registration.
 
-/// Whether this build has a system share sheet.
+/// Whether this build has a system share sheet or Linux sharing helper.
 pub fn supported() -> bool {
-    cfg!(windows)
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_share::supported()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
 }
 
-/// Opens the share sheet for `paths` on the window `handle`.
+/// Opens the share sheet (or dispatches to `kdeconnect-cli` / `xdg-email` on
+/// Linux) for `paths` on the window `handle`.
 ///
 /// Returns false only when the call cannot be started at all: the platform has
-/// no share sheet, the window handle is unknown, or the selection is empty. The
-/// sheet itself opens asynchronously, so a failure from it is logged rather
-/// than reported here.
+/// no share backend, the window handle is unknown (Windows), or the selection
+/// is empty. The share runs asynchronously, so failures from it are logged
+/// rather than reported here.
 pub fn share_paths(paths: &[String], handle: f64) -> bool {
     #[cfg(windows)]
     {
@@ -51,10 +63,164 @@ pub fn share_paths(paths: &[String], handle: f64) -> bool {
             })
             .is_ok();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = handle;
+        if !supported() || paths.is_empty() {
+            return false;
+        }
+        let files: Vec<String> = paths
+            .iter()
+            .filter(|path| std::path::Path::new(path).is_file())
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return false;
+        }
+        return std::thread::Builder::new()
+            .name("dae-share".into())
+            .spawn(move || {
+                if let Err(error) = linux_share::share(&files) {
+                    log::warn!("dae-share: {error}");
+                }
+            })
+            .is_ok();
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (paths, handle);
         false
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_share {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    pub(super) fn find_executable_in_path(path_var: &OsStr, name: &str) -> Option<PathBuf> {
+        std::env::split_paths(path_var).find_map(|dir| {
+            let candidate = dir.join(name);
+            std::fs::metadata(&candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .then_some(candidate)
+        })
+    }
+
+    pub(super) fn detect_backends(path_var: Option<&OsStr>) -> (Option<PathBuf>, Option<PathBuf>) {
+        let Some(path_var) = path_var else {
+            return (None, None);
+        };
+        (
+            find_executable_in_path(path_var, "kdeconnect-cli"),
+            find_executable_in_path(path_var, "xdg-email"),
+        )
+    }
+
+    pub(super) fn supported() -> bool {
+        let (kde, email) = detect_backends(std::env::var_os("PATH").as_deref());
+        kde.is_some() || email.is_some()
+    }
+
+    pub(super) fn kdeconnect_device_id(stdout: &str) -> Option<String> {
+        stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    }
+
+    pub(super) fn xdg_email_args(paths: &[String]) -> Vec<String> {
+        let mut args = Vec::with_capacity(paths.len() * 2);
+        for path in paths {
+            args.push("--attach".to_owned());
+            args.push(path.clone());
+        }
+        args
+    }
+
+    pub(super) fn share(paths: &[String]) -> Result<(), String> {
+        let (kde, email) = detect_backends(std::env::var_os("PATH").as_deref());
+
+        if let Some(kde_bin) = kde
+            && let Ok(output) = Command::new(&kde_bin)
+                .args(["--list-available", "--id-only"])
+                .output()
+            && output.status.success()
+            && let Some(device_id) = kdeconnect_device_id(&String::from_utf8_lossy(&output.stdout))
+        {
+            for path in paths {
+                let status = Command::new(&kde_bin)
+                    .args(["--device", &device_id, "--share", path])
+                    .status()
+                    .map_err(|error| format!("kdeconnect-cli failed: {error}"))?;
+                if !status.success() {
+                    return Err(format!("kdeconnect-cli exited with {status} for {path}"));
+                }
+            }
+            return Ok(());
+        }
+
+        if let Some(email_bin) = email {
+            let status = Command::new(&email_bin)
+                .args(xdg_email_args(paths))
+                .status()
+                .map_err(|error| format!("xdg-email failed: {error}"))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(format!("xdg-email exited with {status}"));
+        }
+
+        Err("No Linux share helper available (kdeconnect-cli or xdg-email)".to_owned())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parses_first_available_kdeconnect_device_id() {
+            assert_eq!(kdeconnect_device_id(""), None);
+            assert_eq!(kdeconnect_device_id("\n  \n"), None);
+            assert_eq!(
+                kdeconnect_device_id("\n  abc123def \nsecond-device\n"),
+                Some("abc123def".to_owned())
+            );
+        }
+
+        #[test]
+        fn builds_xdg_email_attach_arguments_without_shell() {
+            let args = xdg_email_args(&["/tmp/a b.txt".into(), "/tmp/c;d.png".into()]);
+            assert_eq!(
+                args,
+                vec!["--attach", "/tmp/a b.txt", "--attach", "/tmp/c;d.png"]
+            );
+        }
+
+        #[test]
+        fn detects_share_helpers_from_path() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            assert_eq!(detect_backends(Some(dir.path().as_os_str())), (None, None));
+
+            let helper = dir.path().join("xdg-email");
+            std::fs::write(&helper, "#!/bin/sh\n").expect("write helper");
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod helper");
+            let (kde, email) = detect_backends(Some(dir.path().as_os_str()));
+            assert!(kde.is_none());
+            assert_eq!(email, Some(helper));
+
+            let kde_bin = dir.path().join("kdeconnect-cli");
+            std::fs::write(&kde_bin, "#!/bin/sh\n").expect("write kde");
+            std::fs::set_permissions(&kde_bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod kde");
+            let (kde, email) = detect_backends(Some(dir.path().as_os_str()));
+            assert_eq!(kde, Some(kde_bin));
+            assert!(email.is_some());
+        }
     }
 }
 

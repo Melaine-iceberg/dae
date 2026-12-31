@@ -207,7 +207,11 @@ pub(crate) fn extension_of(path: &str) -> String {
 }
 
 fn is_font_extension(ext: &str) -> bool {
-    matches!(ext, "ttf" | "otf" | "ttc" | "fon")
+    if cfg!(target_os = "linux") {
+        matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff2")
+    } else {
+        matches!(ext, "ttf" | "otf" | "ttc" | "fon")
+    }
 }
 
 fn is_disk_image_extension(ext: &str) -> bool {
@@ -1488,8 +1492,16 @@ fn install_fonts_user_linux(paths: &[String]) -> Result<(), FileSystemError> {
         .into_iter()
         .next()
         .ok_or_else(|| FileSystemError::Internal("Could not resolve XDG data home".into()))?;
-    let fonts_dir = data_home.join("fonts");
-    std::fs::create_dir_all(&fonts_dir)?;
+    install_fonts_into_dir(paths, &data_home.join("fonts"), true)
+}
+
+#[cfg(target_os = "linux")]
+fn install_fonts_into_dir(
+    paths: &[String],
+    fonts_dir: &Path,
+    run_fc_cache: bool,
+) -> Result<(), FileSystemError> {
+    std::fs::create_dir_all(fonts_dir)?;
 
     for src in paths {
         let src_path = Path::new(src);
@@ -1505,11 +1517,25 @@ fn install_fonts_user_linux(paths: &[String]) -> Result<(), FileSystemError> {
         std::fs::copy(src_path, fonts_dir.join(name))?;
     }
 
-    if command_available("fc-cache") {
-        let _ = std::process::Command::new("fc-cache")
-            .arg("-f")
-            .arg(&fonts_dir)
-            .status();
+    if run_fc_cache && command_available("fc-cache") {
+        let cache_dir = fonts_dir.to_path_buf();
+        let _ = std::thread::Builder::new()
+            .name("dae-fc-cache".into())
+            .spawn(move || {
+                match std::process::Command::new("fc-cache")
+                    .arg("-f")
+                    .arg(&cache_dir)
+                    .status()
+                {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => {
+                        log::warn!("fc-cache exited with {status} for {}", cache_dir.display());
+                    }
+                    Err(error) => {
+                        log::warn!("failed to run fc-cache for {}: {error}", cache_dir.display());
+                    }
+                }
+            });
     }
     Ok(())
 }
@@ -2045,5 +2071,38 @@ mod tests {
             assert_eq!(resolved.kind, "openTarget");
             assert!(resolved.focus.contains("target.txt"));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installs_supported_linux_fonts_and_rejects_other_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let src_dir = temp.path().join("src");
+        let fonts_dir = temp.path().join("fonts");
+        std::fs::create_dir_all(&src_dir).expect("src dir");
+
+        let mut sources = Vec::new();
+        for name in ["a.ttf", "b.otf", "c.ttc", "d.woff2"] {
+            let p = src_dir.join(name);
+            std::fs::write(&p, b"font-bytes").expect("write font");
+            sources.push(p.to_string_lossy().into_owned());
+        }
+        install_fonts_into_dir(&sources, &fonts_dir, false).expect("install fonts");
+        for name in ["a.ttf", "b.otf", "c.ttc", "d.woff2"] {
+            assert_eq!(
+                std::fs::read(fonts_dir.join(name)).expect("copied font"),
+                b"font-bytes"
+            );
+        }
+
+        let bad = src_dir.join("notes.txt");
+        std::fs::write(&bad, b"nope").expect("write bad");
+        let err = install_fonts_into_dir(
+            &[bad.to_string_lossy().into_owned()],
+            &fonts_dir,
+            false,
+        )
+        .expect_err("non-font must be rejected");
+        assert!(matches!(err, FileSystemError::InvalidInput(_)));
     }
 }

@@ -912,6 +912,12 @@ mod workspace_impl {
 
         #[qslot]
 
+        fn volume_has_previous_versions(&self, path: String) -> bool {
+            self.volume_has_previous_versions_impl(path)
+        }
+
+        #[qslot]
+
         fn custom_action_definitions(&self) -> String {
             self.custom_action_definitions_impl()
         }

@@ -14,13 +14,13 @@
 //! the absolute `.trashinfo` paths the crate returns, so restore and purge
 //! still resolve the rows through `trash::os_limited`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, NaiveDateTime, TimeZone};
@@ -65,6 +65,7 @@ fn collect_folder(folder: &Path, top_dir: &Path, out: &mut Vec<TrashEntry>) {
         return;
     };
     let files_dir = folder.join("files");
+    let directory_sizes = read_directorysize(folder);
 
     for info in info_files.flatten() {
         if !info.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -80,7 +81,13 @@ fn collect_folder(folder: &Path, top_dir: &Path, out: &mut Vec<TrashEntry>) {
             continue;
         };
         let (is_directory, size_bytes) = match fs::symlink_metadata(files_dir.join(stem)) {
-            Ok(metadata) if metadata.is_dir() => (true, None),
+            Ok(metadata) if metadata.is_dir() => {
+                let cached = directory_sizes.get(stem).and_then(|&(size, mtime)| {
+                    let info_mtime = info.metadata().ok().map(|meta| meta.mtime())?;
+                    (info_mtime == mtime).then_some(size)
+                });
+                (true, cached)
+            }
             Ok(metadata) => (false, Some(metadata.len())),
             // A missing payload still lists, exactly as the metadata
             // failure did: one bad entry cannot hide the rest.
@@ -105,6 +112,47 @@ struct ParsedInfo {
     name: String,
     parent: String,
     time_deleted: i64,
+}
+
+/// Reads the optional FreeDesktop Trash 1.0 `directorysize` cache file once per
+/// trash root (`<size> <mtime> <percent-encoded-dir-name>`). Missing or
+/// unreadable files simply return an empty map without scanning any directory.
+fn read_directorysize(folder: &Path) -> HashMap<OsString, (u64, i64)> {
+    fs::read(folder.join("directorysize"))
+        .map(|bytes| parse_directorysize(&bytes))
+        .unwrap_or_default()
+}
+
+fn parse_directorysize(bytes: &[u8]) -> HashMap<OsString, (u64, i64)> {
+    let mut map = HashMap::new();
+    for raw_line in bytes.split(|byte| *byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        let Some(first_space) = line.iter().position(|byte| *byte == b' ') else {
+            continue;
+        };
+        let rest = &line[first_space + 1..];
+        let Some(second_space) = rest.iter().position(|byte| *byte == b' ') else {
+            continue;
+        };
+        let size_bytes = &line[..first_space];
+        let mtime_bytes = &rest[..second_space];
+        let name_bytes = &rest[second_space + 1..];
+        if name_bytes.is_empty() {
+            continue;
+        }
+        let Ok(size) = std::str::from_utf8(size_bytes).ok().and_then(|s| s.parse::<u64>().ok()).ok_or(()) else {
+            continue;
+        };
+        let Ok(mtime) = std::str::from_utf8(mtime_bytes).ok().and_then(|s| s.parse::<i64>().ok()).ok_or(()) else {
+            continue;
+        };
+        let decoded = OsString::from_vec(percent_decode(name_bytes));
+        map.insert(decoded, (size, mtime));
+    }
+    map
 }
 
 /// Reads the `Path=` and `DeletionDate=` fields of one `.trashinfo` file.
@@ -371,6 +419,86 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].is_directory);
         assert_eq!(entries[0].size_bytes, None);
+    }
+
+    #[test]
+    fn parses_directorysize_cache_and_matches_trashinfo_mtime() {
+        let parsed = parse_directorysize(
+            b"4096 1700000000 reports%20Q4\n\
+              malformed line\n\
+              notnum 123 foo\n\
+              123 notnum foo\n\
+              8192 1700000001 \n\
+              2048 1700000002 %E5%9B%BE%E7%89%87+raw\n\
+              9999 1700000003 dup\n\
+              1234 1700000004 dup\n",
+        );
+        assert_eq!(
+            parsed.get(OsStr::new("reports Q4")).copied(),
+            Some((4096, 1_700_000_000))
+        );
+        assert_eq!(
+            parsed.get(OsStr::new("图片+raw")).copied(),
+            Some((2048, 1_700_000_002))
+        );
+        assert_eq!(
+            parsed.get(OsStr::new("dup")).copied(),
+            Some((1234, 1_700_000_004))
+        );
+        assert_eq!(parsed.len(), 3);
+
+        let root = tempfile::tempdir().expect("temp dir");
+        let folder = root.path().join("Trash");
+        fs::create_dir_all(folder.join("files/fresh dir")).expect("fresh dir");
+        fs::create_dir_all(folder.join("files/stale_dir")).expect("stale dir");
+        fs::write(folder.join("files/note.txt"), b"hello").expect("file");
+        write_info(
+            &folder,
+            "fresh dir",
+            "[Trash Info]\nPath=/tmp/fresh%20dir\nDeletionDate=2024-01-02T03:04:05\n",
+        );
+        write_info(
+            &folder,
+            "stale_dir",
+            "[Trash Info]\nPath=/tmp/stale_dir\nDeletionDate=2024-01-02T03:04:05\n",
+        );
+        write_info(
+            &folder,
+            "note.txt",
+            "[Trash Info]\nPath=/tmp/note.txt\nDeletionDate=2024-01-02T03:04:05\n",
+        );
+
+        let fresh_mtime = fs::metadata(folder.join("info/fresh dir.trashinfo"))
+            .expect("fresh info meta")
+            .mtime();
+        let stale_mtime = fs::metadata(folder.join("info/stale_dir.trashinfo"))
+            .expect("stale info meta")
+            .mtime()
+            + 10;
+        let note_mtime = fs::metadata(folder.join("info/note.txt.trashinfo"))
+            .expect("note info meta")
+            .mtime();
+        fs::write(
+            folder.join("directorysize"),
+            format!(
+                "65536 {fresh_mtime} fresh%20dir\n\
+                 32768 {stale_mtime} stale_dir\n\
+                 99999 {note_mtime} note.txt\n"
+            ),
+        )
+        .expect("write directorysize");
+
+        let entries = scan_folders(std::slice::from_ref(&folder), &[]);
+        let by_name: HashMap<&str, &TrashEntry> = entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry))
+            .collect();
+        assert_eq!(by_name["fresh dir"].is_directory, true);
+        assert_eq!(by_name["fresh dir"].size_bytes, Some(65_536));
+        assert_eq!(by_name["stale_dir"].is_directory, true);
+        assert_eq!(by_name["stale_dir"].size_bytes, None);
+        assert_eq!(by_name["note.txt"].is_directory, false);
+        assert_eq!(by_name["note.txt"].size_bytes, Some(5));
     }
 
     #[test]

@@ -459,6 +459,57 @@ pub fn snapper_config_for_mount(mount: &MountEntry, configs: &[SnapperConfig]) -
         .map(|config| config.name.clone())
 }
 
+/// Whether a mount has Snapper support (either a matching config or readable snapshots).
+pub fn has_snapper_support_with(
+    mount: &MountEntry,
+    configs: &[SnapperConfig],
+    snapshots: &[SnapshotInfo],
+) -> bool {
+    snapper_config_for_mount(mount, configs).is_some() || !snapshots.is_empty()
+}
+
+/// True when `path`'s mount has a Snapper config or readable snapshots.
+pub fn has_snapper_support(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !snapper_binary_present() {
+            return false;
+        }
+        let mounts = mount_table();
+        let Some(mount) = mount_for_path(&mounts, path) else {
+            return false;
+        };
+        let configs = snapper_configs();
+        let snapshots = snapshots_for_mount(&mount.mount_point);
+        has_snapper_support_with(mount, &configs, &snapshots)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// True when Snapper is installed and at least one config or readable snapshot tree exists.
+pub fn any_snapper_support() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !snapper_binary_present() {
+            return false;
+        }
+        if !snapper_configs().is_empty() {
+            return true;
+        }
+        mount_table()
+            .iter()
+            .any(|mount| !snapshots_for_mount(&mount.mount_point).is_empty())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn snapper_configs() -> Vec<SnapperConfig> {
     snapper_configs_in_dir(Path::new("/etc/snapper/configs"))
@@ -1480,5 +1531,34 @@ mod tests {
             median(&old_samples),
             median(&new_samples)
         );
+    }
+
+    #[test]
+    fn snapper_support_detects_matching_config_or_snapshots() {
+        let mount = MountEntry {
+            root: PathBuf::from("/@home"),
+            mount_point: PathBuf::from("/home"),
+            options: "rw".into(),
+            file_system: "btrfs".into(),
+            source: "/dev/sda2".into(),
+            super_options: "subvol=/@home".into(),
+        };
+        let other_cfg = SnapperConfig {
+            name: "root".into(),
+            subvolume: PathBuf::from("/"),
+        };
+        let home_cfg = SnapperConfig {
+            name: "home".into(),
+            subvolume: PathBuf::from("/@home"),
+        };
+        let snap = SnapshotInfo {
+            number: 1,
+            path: PathBuf::from("/home/.snapshots/1/snapshot"),
+            modified_millis: None,
+        };
+
+        assert!(!has_snapper_support_with(&mount, &[other_cfg.clone()], &[]));
+        assert!(has_snapper_support_with(&mount, &[home_cfg], &[]));
+        assert!(has_snapper_support_with(&mount, &[other_cfg], &[snap]));
     }
 }

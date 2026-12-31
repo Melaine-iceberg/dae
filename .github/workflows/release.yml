@@ -882,6 +882,8 @@ jobs:
             "$pkg/usr/share/applications/dae.desktop"
           install -D -m 0644 packaging/qt/dae.portal \
             "$pkg/usr/share/xdg-desktop-portal/portals/dae.portal"
+          install -D -m 0644 packaging/qt/org.dae.filemanager.policy \
+            "$pkg/usr/share/polkit-1/actions/org.dae.filemanager.policy"
           install -m 0644 Assets/AppList.targetsize-48.png \
             "$pkg/usr/share/icons/hicolor/48x48/apps/dae.png"
           install -m 0644 packaging/icons/128x128.png \
@@ -958,6 +960,7 @@ jobs:
                           './usr/lib/dae/platforms/libqxcb.so' \
                           './usr/lib/dae/qml/QtQuick' \
                           './usr/share/applications/dae.desktop' \
+                          './usr/share/polkit-1/actions/org.dae.filemanager.policy' \
                           './usr/share/icons/hicolor/128x128/apps/dae.png'; do
             # `printf | grep -q` is the obvious spelling and it is wrong here:
             # under `set -o pipefail`, grep exits on the first match, printf
@@ -1053,6 +1056,8 @@ jobs:
             %{buildroot}/usr/share/applications/dae.desktop
           install -D -m 0644 $PWD/packaging/qt/dae.portal \
             %{buildroot}/usr/share/xdg-desktop-portal/portals/dae.portal
+          install -D -m 0644 $PWD/packaging/qt/org.dae.filemanager.policy \
+            %{buildroot}/usr/share/polkit-1/actions/org.dae.filemanager.policy
           install -D -m 0644 $PWD/Assets/AppList.targetsize-48.png \
             %{buildroot}/usr/share/icons/hicolor/48x48/apps/dae.png
           install -D -m 0644 $PWD/packaging/icons/128x128.png \
@@ -1064,6 +1069,7 @@ jobs:
           /usr/bin/dae
           /usr/lib/dae
           /usr/share/applications/dae.desktop
+          /usr/share/polkit-1/actions/org.dae.filemanager.policy
           /usr/share/icons/hicolor/48x48/apps/dae.png
           /usr/share/icons/hicolor/128x128/apps/dae.png
           /usr/share/icons/hicolor/256x256/apps/dae.png
@@ -1085,6 +1091,7 @@ jobs:
                           '/usr/lib/dae/platforms/libqxcb.so' \
                           '/usr/lib/dae/qml/QtQuick' \
                           '/usr/share/applications/dae.desktop' \
+                          '/usr/share/polkit-1/actions/org.dae.filemanager.policy' \
                           '/usr/share/icons/hicolor/128x128/apps/dae.png'; do
             # Same pipe/SIGPIPE trap as the .deb loop above.
             if ! grep -qF "$required" <<< "$rpmfiles"; then

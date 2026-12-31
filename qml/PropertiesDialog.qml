@@ -19,6 +19,7 @@ FocusScope {
 
     /// `general`, `permissions` (unix), `security` or `details`.
     property string tab: "general"
+    property bool scrollToFilesystemOnLoad: false
     /// OK closes after the write; Apply keeps the sheet open. When both the
     /// attribute and ACL pages have pending edits, the ACL write follows the
     /// attribute write so the two never race the controller's `saving` flag.
@@ -164,6 +165,7 @@ FocusScope {
     function open(path: string): void {
         root.path = path
         root.tab = "general"
+        root.scrollToFilesystemOnLoad = false
         root.recursive = false
         root.editingTimestamps = false
         root.draftSymlinkTarget = ""
@@ -190,6 +192,26 @@ FocusScope {
             if (root.visible)
                 modalFrame.activateModal()
         })
+    }
+
+    function openOnTab(path: string, initialTab: string): void {
+        root.open(path)
+        if (initialTab === "filesystem") {
+            root.tab = "details"
+            root.scrollToFilesystemOnLoad = true
+            if (controller.fsAvailable) {
+                Qt.callLater(function () {
+                    if (root.visible && root.scrollToFilesystemOnLoad) {
+                        root.scrollToFilesystemOnLoad = false
+                        detailsFlick.contentY = Math.max(0, Math.min(
+                            Math.max(0, detailsFlick.contentHeight - detailsFlick.height),
+                            fsColumn.y - 12))
+                    }
+                })
+            }
+        } else if (initialTab !== "") {
+            root.tab = initialTab
+        }
     }
 
     /// The controller's stable token as the one sentence the tab shows.
@@ -495,6 +517,19 @@ FocusScope {
 
         function onAclEntriesJsonChanged(): void {
             root.syncAclDraft()
+        }
+
+        function onFsAvailableChanged(): void {
+            if (!controller.fsAvailable || !root.scrollToFilesystemOnLoad)
+                return
+            root.scrollToFilesystemOnLoad = false
+            Qt.callLater(function () {
+                if (root.visible && root.tab === "details") {
+                    detailsFlick.contentY = Math.max(0, Math.min(
+                        Math.max(0, detailsFlick.contentHeight - detailsFlick.height),
+                        fsColumn.y - 12))
+                }
+            })
         }
 
         function onSaved(): void {
@@ -1014,6 +1049,68 @@ FocusScope {
                             }
                         }
                     }
+
+                    Item {
+                        width: 1
+                        height: 10
+                        visible: controller.unixImmutable || controller.unixAppendOnly
+                            || controller.unixHasExtendedAcl || controller.unixSelinuxContext !== ""
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: unixFlagsCol.height + 16
+                        radius: Theme.radiusSm
+                        color: (controller.unixImmutable || controller.unixAppendOnly)
+                            ? Qt.rgba(root.dangerColor.r, root.dangerColor.g, root.dangerColor.b, 0.12) : Theme.inset
+                        border.width: 1
+                        border.color: (controller.unixImmutable || controller.unixAppendOnly)
+                            ? Qt.rgba(root.dangerColor.r, root.dangerColor.g, root.dangerColor.b, 0.45) : root.hairline
+                        visible: controller.unixImmutable || controller.unixAppendOnly
+                            || controller.unixHasExtendedAcl || controller.unixSelinuxContext !== ""
+
+                        Column {
+                            id: unixFlagsCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 10
+                            spacing: 4
+
+                            Text {
+                                width: parent.width
+                                visible: controller.unixImmutable || controller.unixAppendOnly
+                                text: controller.unixImmutable && controller.unixAppendOnly
+                                    ? qsTr("内核标记：不可修改 (+i)、仅追加 (+a) — 修改或删除将被阻止")
+                                    : (controller.unixImmutable
+                                        ? qsTr("内核标记：不可修改 (+i) — 修改、重命名或删除将被阻止")
+                                        : qsTr("内核标记：仅追加 (+a) — 仅允许追加写入，禁止删除或覆盖"))
+                                color: root.dangerColor
+                                font.pixelSize: Theme.typeMicro
+                                font.weight: Theme.weightStrong
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: controller.unixHasExtendedAcl
+                                text: qsTr("已启用扩展 POSIX ACL（实际访问权限可能与基础 rwx 位不同，请查看“安全”标签页）")
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeMicro
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Text {
+                                width: parent.width
+                                visible: controller.unixSelinuxContext !== ""
+                                text: qsTr("SELinux 上下文：%1").arg(controller.unixSelinuxContext)
+                                color: root.mutedColor
+                                font.pixelSize: Theme.typeMicro
+                                font.family: Theme.monoFamily
+                                wrapMode: Text.WrapAnywhere
+                            }
+                        }
+                    }
                 }
 
                 // ---- ACL editor ----------------------------------------------
@@ -1364,6 +1461,23 @@ FocusScope {
                             label: qsTr("组")
                             value: controller.aclGroup
                             visible: controller.aclGroup !== ""
+                        }
+                        InfoRow {
+                            label: qsTr("文件属性")
+                            visible: controller.unixImmutable || controller.unixAppendOnly
+                            value: controller.unixImmutable && controller.unixAppendOnly
+                                ? qsTr("不可修改 (+i), 仅追加 (+a)")
+                                : (controller.unixImmutable ? qsTr("不可修改 (+i)") : qsTr("仅追加 (+a)"))
+                        }
+                        InfoRow {
+                            label: qsTr("SELinux")
+                            visible: controller.unixSelinuxContext !== ""
+                            value: controller.unixSelinuxContext
+                        }
+                        InfoRow {
+                            label: qsTr("扩展 ACL")
+                            visible: controller.unixAclSummary !== ""
+                            value: controller.unixAclSummary
                         }
 
                         // ---- Authenticode ------------------------------------

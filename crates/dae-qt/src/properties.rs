@@ -106,6 +106,11 @@ mod properties_impl {
         mode: i32,
         user_name: String,
         group_name: String,
+        unix_immutable: bool,
+        unix_append_only: bool,
+        unix_has_extended_acl: bool,
+        unix_acl_summary: String,
+        unix_selinux_context: String,
         read_only: bool,
         hidden: bool,
         archive: bool,
@@ -198,6 +203,11 @@ mod properties_impl {
         qproperty!("mode", Member = mode, Notify = mode_changed);
         qproperty!("userName", Member = user_name, Notify = user_name_changed);
         qproperty!("groupName", Member = group_name, Notify = group_name_changed);
+        qproperty!("unixImmutable", Member = unix_immutable, Notify = unix_immutable_changed);
+        qproperty!("unixAppendOnly", Member = unix_append_only, Notify = unix_append_only_changed);
+        qproperty!("unixHasExtendedAcl", Member = unix_has_extended_acl, Notify = unix_has_extended_acl_changed);
+        qproperty!("unixAclSummary", Member = unix_acl_summary, Notify = unix_acl_summary_changed);
+        qproperty!("unixSelinuxContext", Member = unix_selinux_context, Notify = unix_selinux_context_changed);
         qproperty!("readOnly", Member = read_only, Notify = read_only_changed);
         qproperty!("hidden", Member = hidden, Notify = hidden_changed);
         qproperty!("archive", Member = archive, Notify = archive_changed);
@@ -293,6 +303,16 @@ mod properties_impl {
         fn user_name_changed(&mut self);
         #[qsignal]
         fn group_name_changed(&mut self);
+        #[qsignal]
+        fn unix_immutable_changed(&mut self);
+        #[qsignal]
+        fn unix_append_only_changed(&mut self);
+        #[qsignal]
+        fn unix_has_extended_acl_changed(&mut self);
+        #[qsignal]
+        fn unix_acl_summary_changed(&mut self);
+        #[qsignal]
+        fn unix_selinux_context_changed(&mut self);
         #[qsignal]
         fn read_only_changed(&mut self);
         #[qsignal]
@@ -417,6 +437,11 @@ mod properties_impl {
             set_mode(i32) => mode, mode_changed;
             set_user_name(String) => user_name, user_name_changed;
             set_group_name(String) => group_name, group_name_changed;
+            set_unix_immutable(bool) => unix_immutable, unix_immutable_changed;
+            set_unix_append_only(bool) => unix_append_only, unix_append_only_changed;
+            set_unix_has_extended_acl(bool) => unix_has_extended_acl, unix_has_extended_acl_changed;
+            set_unix_acl_summary(String) => unix_acl_summary, unix_acl_summary_changed;
+            set_unix_selinux_context(String) => unix_selinux_context, unix_selinux_context_changed;
             set_read_only(bool) => read_only, read_only_changed;
             set_hidden(bool) => hidden, hidden_changed;
             set_archive(bool) => archive, archive_changed;
@@ -497,6 +522,11 @@ mod properties_impl {
             self.set_created_ms(-1.0);
             self.set_modified_ms(-1.0);
             self.set_accessed_ms(-1.0);
+            self.set_unix_immutable(false);
+            self.set_unix_append_only(false);
+            self.set_unix_has_extended_acl(false);
+            self.set_unix_acl_summary(String::new());
+            self.set_unix_selinux_context(String::new());
             self.set_saving(false);
             self.set_loading(true);
             self.set_remote(!vfs::is_local_path(&path));
@@ -625,14 +655,32 @@ mod properties_impl {
                                     .clone()
                                     .unwrap_or_else(|| unix.gid.to_string()),
                             );
+                            self.set_unix_immutable(unix.immutable);
+                            self.set_unix_append_only(unix.append_only);
+                            self.set_unix_has_extended_acl(unix.has_extended_acl);
+                            self.set_unix_acl_summary(unix.acl_summary.join("\n"));
+                            self.set_unix_selinux_context(
+                                unix.selinux_context.clone().unwrap_or_default(),
+                            );
                         }
                         PlatformProperties::Windows(windows) => {
                             self.set_read_only(windows.read_only);
                             self.set_hidden(windows.hidden);
                             self.set_archive(windows.archive);
                             self.set_system(windows.system);
+                            self.set_unix_immutable(false);
+                            self.set_unix_append_only(false);
+                            self.set_unix_has_extended_acl(false);
+                            self.set_unix_acl_summary(String::new());
+                            self.set_unix_selinux_context(String::new());
                         }
-                        PlatformProperties::Basic => {}
+                        PlatformProperties::Basic => {
+                            self.set_unix_immutable(false);
+                            self.set_unix_append_only(false);
+                            self.set_unix_has_extended_acl(false);
+                            self.set_unix_acl_summary(String::new());
+                            self.set_unix_selinux_context(String::new());
+                        }
                     }
 
                     self.loaded = Some(properties);
@@ -952,14 +1000,32 @@ mod properties_impl {
                             .clone()
                             .unwrap_or_else(|| unix.gid.to_string()),
                     );
+                    self.set_unix_immutable(unix.immutable);
+                    self.set_unix_append_only(unix.append_only);
+                    self.set_unix_has_extended_acl(unix.has_extended_acl);
+                    self.set_unix_acl_summary(unix.acl_summary.join("\n"));
+                    self.set_unix_selinux_context(
+                        unix.selinux_context.clone().unwrap_or_default(),
+                    );
                 }
                 PlatformProperties::Windows(windows) => {
                     self.set_read_only(windows.read_only);
                     self.set_hidden(windows.hidden);
                     self.set_archive(windows.archive);
                     self.set_system(windows.system);
+                    self.set_unix_immutable(false);
+                    self.set_unix_append_only(false);
+                    self.set_unix_has_extended_acl(false);
+                    self.set_unix_acl_summary(String::new());
+                    self.set_unix_selinux_context(String::new());
                 }
-                PlatformProperties::Basic => {}
+                PlatformProperties::Basic => {
+                    self.set_unix_immutable(false);
+                    self.set_unix_append_only(false);
+                    self.set_unix_has_extended_acl(false);
+                    self.set_unix_acl_summary(String::new());
+                    self.set_unix_selinux_context(String::new());
+                }
             }
             self.loaded = Some(properties);
         }

@@ -23,16 +23,23 @@
 //! # How the child reports
 //!
 //! The child cannot reach the parent's event loop, so the two processes meet
-//! on a Windows **named pipe**: the elevated child creates it with a DACL that
-//! allows only the current user SID, Administrators and SYSTEM, the parent
-//! connects to it, and progress flows up while `pause`/`cancel` flow down.
-//! Nothing polls the disk, and no `.progress.json`/`.cancel`/`.pause` files are
-//! written. The final result is still a file next to the job: it is the one
-//! thing that survives either process dying, and a missing result means the
-//! child never got that far.
+//! over a private local channel:
+//! - On Windows, a **named pipe**: the elevated child creates it with a DACL
+//!   allowing only the current user SID, Administrators and SYSTEM, and the
+//!   parent connects to it.
+//! - On Linux, a **Unix domain socket**: the parent binds a `0600` socket
+//!   inside a `0700` directory (`$XDG_RUNTIME_DIR/dae-elevated` or a private
+//!   `/tmp` fallback), passes its path via `--elevated-pipe`, and both sides
+//!   verify `SO_PEERCRED` (parent requires root, child requires `PKEXEC_UID`).
 //!
-//! Linux and macOS keep the file channel: `pkexec`/`osascript` hand over no
-//! extra handle, so there is no pipe to create through the elevation prompt.
+//! Progress flows up as `\n`-delimited JSON while `pause`/`resume`/`cancel`
+//! flow down. Nothing polls the disk, and no `.progress.json`/`.cancel`/
+//! `.pause` files are written unless the socket/pipe channel is unavailable.
+//! The final result is still a file next to the job: it is the one thing that
+//! survives either process dying, and a missing result means the child never
+//! got that far.
+//!
+//! macOS keeps the file channel: `osascript` hands over no extra handle.
 
 use super::progress::{
     FileOperationKind, FileOperationPhase, FileOperationProgressReporterTrait,
@@ -140,22 +147,26 @@ pub fn run(
     // this function returns, so a late button press cannot reach a dead job.
     let (_registration, control) = ControlRegistration::new(operation_id);
 
-    let pipe_name = pipe::unique_name();
-    let report = launch(&job_path, pipe_name.as_deref()).and_then(|mut waiter| {
-        let channel = pipe_name
-            .as_deref()
-            .and_then(|name| pipe::connect(name, Some(&mut waiter)));
-        poll_child(
-            waiter,
-            &job_path,
-            &control,
-            host,
-            operation_id,
-            kind,
-            channel,
-        )?;
-        read_result(&result_path)
-    });
+    let pipe_setup = pipe::prepare();
+    let progress_path = job_path.with_extension("progress.json");
+    let report = launch(&job_path, pipe_setup.as_ref().map(pipe::ParentSetup::arg)).and_then(
+        |mut waiter| {
+            let channel = pipe_setup
+                .as_ref()
+                .and_then(|setup| setup.accept_or_connect(Some(&mut waiter), &progress_path));
+            poll_child(
+                waiter,
+                &job_path,
+                &control,
+                host,
+                operation_id,
+                kind,
+                channel,
+            )?;
+            read_result(&result_path)
+        },
+    );
+    drop(pipe_setup);
 
     cleanup(&job_path, &result_path);
     let report = report?;
@@ -533,7 +544,7 @@ fn execute(
 
     let control = Arc::new(TransferControl::new(job.rate_limit));
     let done = Arc::new(AtomicBool::new(false));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let (watcher, progress) = {
         let watcher = match channel.as_ref() {
             Some(server) => spawn_pipe_reader(Arc::clone(server), &control, &done),
@@ -548,7 +559,7 @@ fn execute(
         );
         (watcher, progress)
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let (watcher, progress) = {
         let _ = &channel;
         (
@@ -628,10 +639,10 @@ fn execute(
     (result, journal)
 }
 
-/// Turns the parent's pipe commands into the same pause/cancel calls the
-/// in-process transfer answers. `PeekNamedPipe` keeps the wait off the disk and
-/// lets the loop see `done`, which a blocking read could not.
-#[cfg(windows)]
+/// Turns the parent's pipe/socket commands into the same pause/cancel calls the
+/// in-process transfer answers. Non-blocking peeks/reads keep the wait off the
+/// disk and let the loop see `done`, which a blocking read could not.
+#[cfg(any(windows, target_os = "linux"))]
 fn spawn_pipe_reader(
     server: Arc<pipe::Server>,
     control: &Arc<TransferControl>,
@@ -697,11 +708,11 @@ struct FileProgressReporter {
     control: Arc<TransferControl>,
 }
 
-/// Where a non-Windows child (or a Windows child whose pipe could not be
-/// created) publishes progress.
+/// Where the child publishes progress: the IPC channel when available, or a
+/// file fallback.
 enum ProgressSink {
     File(PathBuf),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Pipe(Arc<pipe::Server>),
 }
 
@@ -747,7 +758,7 @@ impl FileProgressReporter {
                     let _ = fs::write(path, bytes);
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             ProgressSink::Pipe(server) => server.write_progress(&payload),
         }
     }
@@ -915,11 +926,11 @@ fn poll_child(
     kind: FileOperationKind,
     channel: Option<pipe::Client>,
 ) -> Result<(), FileSystemError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(mut channel) = channel {
         return poll_child_pipe(waiter, &mut channel, control, host, operation_id, kind);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = channel;
 
     let progress_path = job_path.with_extension("progress.json");
@@ -967,10 +978,10 @@ fn poll_child(
     waiter.finish()
 }
 
-/// The pipe half of [`poll_child`]: progress arrives as JSON lines, control
-/// leaves as command lines. Only the pipe is polled — no file is read or
-/// written while the transfer runs.
-#[cfg(windows)]
+/// The pipe/socket half of [`poll_child`]: progress arrives as JSON lines,
+/// control leaves as command lines. Only the channel is polled — no file is
+/// read or written while the transfer runs.
+#[cfg(any(windows, target_os = "linux"))]
 fn poll_child_pipe(
     mut waiter: Waiter,
     channel: &mut pipe::Client,
@@ -983,8 +994,7 @@ fn poll_child_pipe(
     let mut paused = false;
     let mut last: Option<(u64, Option<String>)> = None;
 
-    loop {
-        let mut progressed = false;
+    let drain_progress = |channel: &mut pipe::Client, last: &mut Option<(u64, Option<String>)>| {
         for progress in channel.take_progress() {
             let tick = (progress.completed, progress.current_path.clone());
             if last.as_ref() != Some(&tick) {
@@ -997,11 +1007,13 @@ fn poll_child_pipe(
                     Some(progress.total),
                     progress.current_path,
                 );
-                last = Some(tick);
-                progressed = true;
+                *last = Some(tick);
             }
         }
-        let _ = progressed;
+    };
+
+    loop {
+        drain_progress(channel, &mut last);
 
         if control.is_cancelled() && !cancel_written {
             channel.send("cancel");
@@ -1014,6 +1026,7 @@ fn poll_child_pipe(
         }
 
         if waiter.try_wait()? {
+            drain_progress(channel, &mut last);
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -1115,22 +1128,22 @@ fn launch(job_path: &Path, pipe_name: Option<&str>) -> Result<Waiter, FileSystem
 }
 
 #[cfg(target_os = "linux")]
-fn launch(job_path: &Path, _pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
+fn launch(job_path: &Path, pipe_name: Option<&str>) -> Result<Waiter, FileSystemError> {
     let executable =
         std::env::current_exe().map_err(|error| FileSystemError::Internal(error.to_string()))?;
 
     // `pkexec` is the polkit CLI every desktop ships; without it there is no
     // supported way to raise one process's rights from inside a session.
-    let child = std::process::Command::new("pkexec")
-        .arg(&executable)
-        .arg(JOB_FLAG)
-        .arg(job_path)
-        .spawn()
-        .map_err(|error| {
-            FileSystemError::Unsupported(format!(
-                "Elevation needs polkit's pkexec, which could not be started: {error}"
-            ))
-        })?;
+    let mut command = std::process::Command::new("pkexec");
+    command.arg(&executable).arg(JOB_FLAG).arg(job_path);
+    if let Some(socket_path) = pipe_name {
+        command.arg(pipe::ARG).arg(socket_path);
+    }
+    let child = command.spawn().map_err(|error| {
+        FileSystemError::Unsupported(format!(
+            "Elevation needs polkit's pkexec, which could not be started: {error}"
+        ))
+    })?;
 
     Ok(Waiter::Unix(child))
 }
@@ -1246,6 +1259,7 @@ mod pipe {
     /// The suffix is random rather than derived from the pid and clock: a
     /// same-user process that guesses the name could create the pipe first and
     /// pose as the elevated server.
+    #[cfg(windows)]
     pub(super) fn unique_name() -> Option<String> {
         #[cfg(windows)]
         {
@@ -1541,23 +1555,406 @@ mod pipe {
     #[cfg(windows)]
     unsafe impl Sync for Server {}
 
-    /// Non-Windows builds keep the file channel; the launch path passes no
-    /// pipe name, so these placeholders are never constructed.
-    #[cfg(not(windows))]
-    use super::Waiter;
+    /// Parent-side IPC setup created before spawning the elevated child.
+    #[cfg(windows)]
+    pub(super) struct ParentSetup {
+        name: String,
+    }
 
-    #[cfg(not(windows))]
-    pub(super) struct Client;
+    #[cfg(windows)]
+    impl ParentSetup {
+        pub(super) fn arg(&self) -> &str {
+            &self.name
+        }
 
-    #[cfg(not(windows))]
-    pub(super) struct Server;
+        pub(super) fn accept_or_connect(
+            &self,
+            waiter: Option<&mut Waiter>,
+            _progress_path: &std::path::Path,
+        ) -> Option<Client> {
+            connect(&self.name, waiter)
+        }
+    }
 
-    #[cfg(not(windows))]
-    pub(super) fn connect(_name: &str, _waiter: Option<&mut Waiter>) -> Option<Client> {
+    #[cfg(windows)]
+    pub(super) fn prepare() -> Option<ParentSetup> {
+        unique_name().map(|name| ParentSetup { name })
+    }
+
+    #[cfg(target_os = "linux")]
+    use super::{ProgressFile, Waiter};
+    #[cfg(target_os = "linux")]
+    use std::io::{ErrorKind, Read, Write};
+    #[cfg(target_os = "linux")]
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    #[cfg(target_os = "linux")]
+    use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(target_os = "linux")]
+    use std::path::{Path, PathBuf};
+    #[cfg(target_os = "linux")]
+    use std::sync::Mutex;
+
+    #[cfg(target_os = "linux")]
+    const MAX_SUN_PATH_BYTES: usize = 100;
+
+    #[cfg(target_os = "linux")]
+    fn random_hex_8() -> Option<String> {
+        use std::fmt::Write as _;
+
+        let mut token = [0u8; 8];
+        // SAFETY: `token` is a valid writable buffer of `token.len()` bytes.
+        let filled = unsafe { libc::getrandom(token.as_mut_ptr().cast(), token.len(), 0) };
+        if filled != token.len() as isize {
+            let mut file = std::fs::File::open("/dev/urandom").ok()?;
+            file.read_exact(&mut token).ok()?;
+        }
+        let mut hex = String::with_capacity(token.len() * 2);
+        for byte in token {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Some(hex)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn peer_uid(stream: &UnixStream) -> Option<u32> {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `stream` is a live Unix domain socket and `cred`/`len` match
+        // `SO_PEERCRED`'s documented out-parameter contract on Linux.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        if rc == 0 && len as usize == std::mem::size_of::<libc::ucred>() {
+            Some(cred.uid)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ensure_private_socket_dir(dir: &Path, owner_uid: u32) -> bool {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != owner_uid {
+            return false;
+        }
+        if meta.mode() & 0o077 != 0
+            && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_err()
+        {
+            return false;
+        }
+        std::fs::symlink_metadata(dir)
+            .is_ok_and(|checked| !checked.file_type().is_symlink() && checked.is_dir() && checked.uid() == owner_uid && checked.mode() & 0o077 == 0)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn socket_path_candidates(euid: u32, filename: &str) -> Vec<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let runtime_path = PathBuf::from(runtime_dir);
+            if runtime_path.is_absolute() {
+                candidates.push(runtime_path.join("dae-elevated").join(filename));
+            }
+        }
+        candidates.push(
+            PathBuf::from("/tmp")
+                .join(format!("dae-elevated-{euid}"))
+                .join(filename),
+        );
+        candidates
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) struct ParentSetup {
+        listener: UnixListener,
+        path: PathBuf,
+        arg: String,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ParentSetup {
+        pub(super) fn arg(&self) -> &str {
+            &self.arg
+        }
+
+        pub(super) fn accept_or_connect(
+            &self,
+            waiter: Option<&mut Waiter>,
+            progress_path: &Path,
+        ) -> Option<Client> {
+            self.accept_for_uid(0, waiter, progress_path, None)
+        }
+
+        pub(super) fn accept_for_uid(
+            &self,
+            expected_uid: u32,
+            mut waiter: Option<&mut Waiter>,
+            progress_path: &Path,
+            max_attempts: Option<usize>,
+        ) -> Option<Client> {
+            let mut attempts = 0usize;
+            loop {
+                if max_attempts.is_some_and(|limit| attempts >= limit) {
+                    return None;
+                }
+                match self.listener.accept() {
+                    Ok((stream, _)) => {
+                        if peer_uid(&stream) != Some(expected_uid) {
+                            drop(stream);
+                            attempts = attempts.saturating_add(1);
+                            continue;
+                        }
+                        let reader = stream.try_clone().ok()?;
+                        if reader.set_nonblocking(true).is_err() {
+                            return None;
+                        }
+                        return Some(Client {
+                            reader,
+                            writer: stream,
+                            pending: Vec::new(),
+                        });
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        if progress_path.exists() {
+                            return None;
+                        }
+                        if let Some(waiter) = waiter.as_mut()
+                            && waiter.try_wait().ok()?
+                        {
+                            return None;
+                        }
+                        attempts = attempts.saturating_add(1);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ParentSetup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare() -> Option<ParentSetup> {
+        let euid = unsafe { libc::geteuid() } as u32;
+        let suffix = random_hex_8()?;
+        let filename = format!("e-{}-{suffix}.sock", std::process::id());
+        for candidate in socket_path_candidates(euid, &filename) {
+            let Some(arg) = candidate.to_str().map(str::to_owned) else {
+                continue;
+            };
+            if arg.len() >= MAX_SUN_PATH_BYTES {
+                continue;
+            }
+            let Some(dir) = candidate.parent() else {
+                continue;
+            };
+            if !ensure_private_socket_dir(dir, euid) {
+                continue;
+            }
+            let _ = std::fs::remove_file(&candidate);
+            let Ok(listener) = UnixListener::bind(&candidate) else {
+                continue;
+            };
+            if std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600)).is_err()
+                || listener.set_nonblocking(true).is_err()
+            {
+                drop(listener);
+                let _ = std::fs::remove_file(&candidate);
+                continue;
+            }
+            return Some(ParentSetup {
+                listener,
+                path: candidate,
+                arg,
+            });
+        }
         None
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(super) fn serve(name: &str) -> Option<Server> {
+        let euid = unsafe { libc::geteuid() } as u32;
+        let expected_uid = if euid == 0 {
+            super::pkexec_uid()?
+        } else {
+            euid
+        };
+        serve_for_uid(name, expected_uid)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn serve_for_uid(name: &str, expected_uid: u32) -> Option<Server> {
+        let path = Path::new(name);
+        if !path.is_absolute() || name.len() >= MAX_SUN_PATH_BYTES {
+            return None;
+        }
+        let parent = path.parent()?;
+        let parent_meta = std::fs::symlink_metadata(parent).ok()?;
+        let owner_ok = |meta: &std::fs::Metadata| meta.uid() == expected_uid || meta.uid() == 0;
+        if parent_meta.file_type().is_symlink()
+            || !parent_meta.is_dir()
+            || !owner_ok(&parent_meta)
+            || parent_meta.mode() & 0o002 != 0
+        {
+            return None;
+        }
+        let sock_meta = std::fs::symlink_metadata(path).ok()?;
+        if sock_meta.file_type().is_symlink()
+            || !sock_meta.file_type().is_socket()
+            || !owner_ok(&sock_meta)
+        {
+            return None;
+        }
+        let stream = UnixStream::connect(path).ok()?;
+        if peer_uid(&stream) != Some(expected_uid) {
+            return None;
+        }
+        let reader = stream.try_clone().ok()?;
+        if reader.set_nonblocking(true).is_err() {
+            return None;
+        }
+        Some(Server {
+            reader: Mutex::new((reader, Vec::new())),
+            writer: Mutex::new(stream),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) struct Client {
+        reader: UnixStream,
+        writer: UnixStream,
+        pending: Vec<u8>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Client {
+        pub(super) fn take_progress(&mut self) -> Vec<ProgressFile> {
+            let mut out = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                match self.reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        self.pending.extend_from_slice(&buffer[..read]);
+                        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+                            let line: Vec<u8> = self.pending.drain(..=end).collect();
+                            if let Ok(progress) =
+                                serde_json::from_slice::<ProgressFile>(&line[..line.len() - 1])
+                            {
+                                out.push(progress);
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            out
+        }
+
+        pub(super) fn send(&mut self, command: &str) {
+            let mut line = command.to_owned();
+            line.push('\n');
+            let _ = self.writer.write_all(line.as_bytes());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) struct Server {
+        reader: Mutex<(UnixStream, Vec<u8>)>,
+        writer: Mutex<UnixStream>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Server {
+        pub(super) fn write_progress(&self, payload: &ProgressFile) {
+            let Ok(mut bytes) = serde_json::to_vec(payload) else {
+                return;
+            };
+            bytes.push(b'\n');
+            if let Ok(mut writer) = self.writer.lock() {
+                let _ = writer.write_all(&bytes);
+            }
+        }
+
+        pub(super) fn take_commands(&self) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut guard = self
+                .reader
+                .lock()
+                .expect("elevated socket buffer lock poisoned");
+            let (reader, pending) = &mut *guard;
+            let mut buffer = [0u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        pending.extend_from_slice(&buffer[..read]);
+                        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                            let line: Vec<u8> = pending.drain(..=end).collect();
+                            out.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+                        }
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            out
+        }
+    }
+
+    /// Other platforms (macOS) keep the file channel; the launch path passes no
+    /// pipe name, so these placeholders are never constructed.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(super) struct ParentSetup;
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    impl ParentSetup {
+        pub(super) fn arg(&self) -> &str {
+            ""
+        }
+
+        pub(super) fn accept_or_connect(
+            &self,
+            _waiter: Option<&mut super::Waiter>,
+            _progress_path: &std::path::Path,
+        ) -> Option<Client> {
+            None
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(super) fn prepare() -> Option<ParentSetup> {
+        None
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(super) struct Client;
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(super) struct Server;
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(super) fn serve(_name: &str) -> Option<Server> {
         None
     }
@@ -1940,5 +2337,128 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         let home = passwd_home_dir(uid).expect("passwd home directory");
         assert!(home.is_absolute(), "{home:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_uds_round_trips_progress_and_control_and_cleans_up() {
+        let uid = unsafe { libc::geteuid() } as u32;
+        let setup = pipe::prepare().expect("uds setup");
+        let sock_path = PathBuf::from(setup.arg());
+        assert!(sock_path.exists());
+
+        let arg = setup.arg().to_owned();
+        let server_thread = std::thread::spawn(move || pipe::serve_for_uid(&arg, uid));
+        let mut client = setup
+            .accept_for_uid(uid, None, Path::new("/nonexistent/progress.json"), Some(100))
+            .expect("parent accepts client");
+        let server = server_thread
+            .join()
+            .expect("server thread exits")
+            .expect("child connects");
+
+        server.write_progress(&ProgressFile {
+            completed: 4,
+            total: 10,
+            current_path: Some("/tmp/example.txt".to_owned()),
+        });
+        let mut progress = Vec::new();
+        for _ in 0..50 {
+            progress.extend(client.take_progress());
+            if !progress.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0].completed, 4);
+        assert_eq!(progress[0].total, 10);
+        assert_eq!(progress[0].current_path.as_deref(), Some("/tmp/example.txt"));
+
+        client.send("pause");
+        client.send("resume");
+        client.send("cancel");
+        let mut commands = Vec::new();
+        for _ in 0..50 {
+            commands.extend(server.take_commands());
+            if commands.len() >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(commands, vec!["pause", "resume", "cancel"]);
+
+        drop(setup);
+        assert!(!sock_path.exists(), "socket file must be unlinked on drop");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_uds_rejects_mismatched_peer_uid() {
+        let uid = unsafe { libc::geteuid() } as u32;
+        let wrong_uid = uid.wrapping_add(1);
+        let setup = pipe::prepare().expect("uds setup");
+        let arg = setup.arg().to_owned();
+
+        assert!(
+            pipe::serve_for_uid(&arg, wrong_uid).is_none(),
+            "child must reject unexpected parent uid"
+        );
+
+        let connector = std::thread::spawn(move || pipe::serve_for_uid(&arg, uid));
+        let accepted = setup.accept_for_uid(
+            wrong_uid,
+            None,
+            Path::new("/nonexistent/progress.json"),
+            Some(15),
+        );
+        assert!(accepted.is_none(), "parent must reject unexpected child uid");
+        let _ = connector.join();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn execute_with_uds_channel_skips_progress_file() {
+        let uid = unsafe { libc::geteuid() } as u32;
+        let scratch = Scratch::new("uds-no-file");
+        fs::write(scratch.path("a.txt"), b"hello").expect("source a");
+        let setup = pipe::prepare().expect("uds setup");
+        let arg = setup.arg().to_owned();
+        let server_thread = std::thread::spawn(move || pipe::serve_for_uid(&arg, uid));
+        let mut client = setup
+            .accept_for_uid(uid, None, Path::new("/nonexistent/progress.json"), Some(100))
+            .expect("accept");
+        let server = Arc::new(
+            server_thread
+                .join()
+                .expect("server join")
+                .expect("server connect"),
+        );
+
+        let job_path = scratch.0.join("job.json");
+        let (outcome, journal) = execute(&copy_job(&scratch, &["a.txt"]), &job_path, Some(server));
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(journal.len(), 1);
+        assert!(
+            !job_path.with_extension("progress.json").exists(),
+            "progress.json must not be created when UDS IPC is active"
+        );
+
+        let mut progress = Vec::new();
+        for _ in 0..50 {
+            progress.extend(client.take_progress());
+            if progress.iter().any(|p| p.total > 0 && p.completed == p.total) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            progress.iter().any(|p| p.total > 0 && p.completed == p.total),
+            "expected completed progress frame over UDS, got {:?}",
+            progress
+                .iter()
+                .map(|p| (p.completed, p.total, &p.current_path))
+                .collect::<Vec<_>>()
+        );
     }
 }

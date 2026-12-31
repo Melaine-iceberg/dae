@@ -1286,7 +1286,10 @@ QtObject {
             Workspace.driveEncryptionStatus(path)
             break
         case "previousVersionsDrive":
-            Workspace.openPreviousVersions(path)
+            if (Qt.platform.os === "linux")
+                actionRouter.dialogs.openPropertiesOnTab(path, "filesystem")
+            else
+                Workspace.openPreviousVersions(path)
             break
         case "measureSize":
             Workspace.measureFolders(actionRouter.shell.currentSelection())

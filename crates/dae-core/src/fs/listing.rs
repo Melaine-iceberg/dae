@@ -822,7 +822,8 @@ pub fn open_streamed_listing_with_policy(
         return Ok(view);
     };
 
-    let target: Arc<dyn BatchTarget> = if let Some(epoch) = watch_epoch
+    let target: Arc<dyn BatchTarget> = if !cursor.is_lazy_on_demand()
+        && let Some(epoch) = watch_epoch
         && view.entries.len() <= MAX_CACHED_ENTRIES_PER_DIR
     {
         let base = entry_codec::base_of(&view.path);
@@ -948,6 +949,7 @@ fn read_remaining_batches(
 ) {
     let mut batch_size = FIRST_BATCH_SIZE;
     let lazy = cursor.has_lazy_metadata();
+    let lazy_on_demand = cursor.is_lazy_on_demand();
 
     loop {
         if cancelled.load(AtomicOrdering::Acquire) {
@@ -955,6 +957,18 @@ fn read_remaining_batches(
         }
 
         let (rows, exhausted) = cursor.take_rows(batch_size);
+
+        if lazy_on_demand {
+            if batches
+                .send(ListingMessage::Rows(rows, exhausted))
+                .is_err()
+                || exhausted
+            {
+                return;
+            }
+            batch_size = next_batch_size(batch_size);
+            continue;
+        }
 
         if !lazy {
             // A failed send means the emitter is gone (the app is shutting
@@ -1178,20 +1192,18 @@ mod tests {
             super::super::local::open_canonical_listing_with(path, 5, true).expect("read head");
         assert_eq!(listing.view.entries.len(), 5);
         let cursor = listing.cursor.expect("a 40-entry directory streams");
-        assert!(cursor.has_lazy_metadata());
+        assert!(cursor.is_lazy_on_demand());
+        assert!(!cursor.has_lazy_metadata());
 
         let (sender, receiver) = sync_channel(64);
         read_remaining_batches(cursor, sender, &AtomicBool::new(false), true);
         let messages: Vec<ListingMessage> = receiver.try_iter().collect();
         assert!(
-            matches!(messages.last(), Some(ListingMessage::Metadata(rows, true)) if rows.is_empty()),
-            "the fill ends with an explicit done marker"
+            matches!(messages.last(), Some(ListingMessage::Rows(_, true))),
+            "on-demand lazy stream ends with the final rows batch and no background metadata done marker"
         );
 
-        let mut delivered: std::collections::HashSet<u32> =
-            std::collections::HashSet::new();
         let mut row_count = 0usize;
-        let mut metadata_count = 0usize;
         let mut saw_done = false;
         for message in &messages {
             match message {
@@ -1202,25 +1214,15 @@ mod tests {
                         "streamed rows are emitted before their metadata"
                     );
                     row_count += rows.len();
-                    delivered.extend(rows.iter().map(|row| row.metadata_token));
                     saw_done |= *done;
                 }
-                ListingMessage::Metadata(rows, done) => {
-                    metadata_count += rows.len();
-                    assert!(
-                        rows.iter()
-                            .all(|row| delivered.contains(&row.metadata_token)),
-                        "metadata never arrives before its row"
-                    );
-                    if *done {
-                        assert!(rows.is_empty());
-                    }
+                ListingMessage::Metadata(_, _) => {
+                    panic!("on-demand lazy stream must not run background statx worker");
                 }
             }
         }
         assert!(saw_done, "the stream ends");
         assert_eq!(row_count, 35, "the head held 5 of 40 entries");
-        assert_eq!(metadata_count, 35, "every streamed row receives metadata");
 
         fs::remove_dir_all(&directory).expect("remove the fixture");
     }

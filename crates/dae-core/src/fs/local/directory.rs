@@ -253,6 +253,17 @@ impl DirectoryListingCursor {
         }
     }
 
+    pub fn is_lazy_on_demand(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.iterator.is_lazy_on_demand()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     #[cfg(all(not(windows), not(target_os = "linux")))]
     fn take_rows_unsorted(&mut self, count: usize) -> (Vec<ListingRow>, bool) {
         // `count` may be `usize::MAX` when a caller wants everything at once;
@@ -379,9 +390,10 @@ pub(crate) fn open_canonical_listing_with(
 
     #[cfg(target_os = "linux")]
     if !exhausted && lazy_metadata {
-        // A failure to start the worker leaves the walk eager; correctness
-        // does not depend on the optimization being available.
-        cursor.iterator.enable_lazy();
+        // On-demand lazy mode emits `d_type` rows immediately and lets the
+        // shell fetch metadata for the visible viewport via
+        // `LazyMetadataReader` instead of statx-ing all entries up front.
+        cursor.iterator.enable_lazy_on_demand();
     }
 
     Ok(DirectoryListing {
@@ -1903,5 +1915,68 @@ mod tests {
 
         fs::remove_dir_all(&verbatim).expect("remove the deep directory");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_demand_lazy_reader_matches_eager_and_respects_cancellation() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("alpha.txt"), b"hello").expect("alpha");
+        let script = dir.path().join("run.sh");
+        fs::write(&script, b"#!/bin/sh\n").expect("script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+        symlink("alpha.txt", dir.path().join("ok-link")).expect("ok link");
+        symlink("missing", dir.path().join("bad-link")).expect("bad link");
+
+        let canonical = canonical_path(dir.path()).expect("canonical");
+        let mut eager = super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+            .expect("open eager")
+            .take_rows(usize::MAX)
+            .0;
+        sort_rows(&mut eager);
+
+        let mut lazy = super::super::linux_directory::LinuxDirectoryEntries::open(&canonical)
+            .expect("open lazy");
+        lazy.enable_lazy_on_demand();
+        assert!(lazy.is_lazy_on_demand());
+        assert!(!lazy.has_lazy_metadata());
+        let (rows, exhausted) = lazy.take_rows(usize::MAX);
+        assert!(exhausted);
+        assert!(rows.iter().all(|row| !row.metadata_loaded));
+
+        let reader = super::super::linux_directory::LazyMetadataReader::open(&canonical)
+            .expect("open reader");
+        let items: Vec<(u32, String)> = rows
+            .iter()
+            .map(|row| (row.metadata_token, row.name.clone()))
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let updates = reader.stat_batch(&items, &cancel);
+        assert_eq!(updates.len(), rows.len());
+
+        let mut filled = rows;
+        for update in updates {
+            let slot = filled
+                .iter_mut()
+                .find(|row| row.metadata_token == update.metadata_token)
+                .expect("token match");
+            slot.apply_metadata(update);
+        }
+        sort_rows(&mut filled);
+        assert_eq!(filled.len(), eager.len());
+        for (a, b) in filled.iter().zip(eager.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.size, b.size);
+            assert_eq!(a.modified_at, b.modified_at);
+            assert_eq!(a.read_only, b.read_only);
+            assert_eq!(a.executable, b.executable);
+            assert_eq!(a.broken_link, b.broken_link);
+        }
+
+        cancel.store(true, Ordering::Relaxed);
+        assert!(reader.stat_batch(&items, &cancel).is_empty());
     }
 }

@@ -25,6 +25,7 @@ use super::stream::*;
 use crate::selection::Selection;
 
 const LARGE_DIR_TRIM_THRESHOLD: usize = 4_096;
+const VIEWPORT_METADATA_BUFFER: usize = 128;
 
 impl DirectoryListModel {
     pub(super) fn load_impl(&mut self, path: String) {
@@ -84,6 +85,7 @@ impl DirectoryListModel {
             rust.filtering = false;
             rust.metadata_pending = false;
             rust.metadata_index = None;
+            rust.reset_viewport_metadata_state();
             rust.filter_cache = None;
             rust.filter_cache_order = None;
             rust.filter_build = None;
@@ -343,6 +345,7 @@ impl DirectoryListModel {
             rust.filtering = false;
             rust.metadata_pending = false;
             rust.metadata_index = None;
+            rust.reset_viewport_metadata_state();
             rust.filter_cache = None;
             rust.filter_cache_order = None;
             rust.filter_build = None;
@@ -384,7 +387,7 @@ impl DirectoryListModel {
         if self.order == next {
             return;
         }
-        if self.metadata_pending {
+        if self.metadata_pending && order_uses_metadata(&next) {
             self.order = next;
             self.reload_impl();
             return;
@@ -494,6 +497,7 @@ impl DirectoryListModel {
         self.reload_pending = false;
         self.metadata_pending = false;
         self.metadata_index = None;
+        self.reset_viewport_metadata_state();
         self.load_failed = true;
         self.refresh = None;
         self.invalidate_filter_job();
@@ -662,6 +666,9 @@ impl DirectoryListModel {
         );
         self.set_loaded(total);
         self.emit_sort_applied();
+        if self.metadata_pending {
+            self.request_visible_metadata_for_current_viewport();
+        }
     }
 
     /// Whether the current listing shape can be filtered from an unfiltered
@@ -947,6 +954,7 @@ impl DirectoryListModel {
             rust.filtering = false;
             rust.metadata_pending = false;
             rust.metadata_index = None;
+            rust.reset_viewport_metadata_state();
             rust.filter_cache = None;
             rust.filter_cache_order = None;
             rust.filter_build = None;
@@ -1149,6 +1157,211 @@ impl DirectoryListModel {
         if done {
             self.metadata_pending = false;
             self.metadata_index = None;
+            self.reset_viewport_metadata_state();
+            self.publish_counts();
+        }
+    }
+
+    pub(super) fn reset_viewport_metadata_state(&mut self) {
+        if let Some(cancel) = self.viewport_metadata_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.viewport_metadata_reader = None;
+        }
+        self.viewport_metadata_in_flight.clear();
+        self.last_visible_range = (0, 64);
+        self.unloaded_metadata_count = 0;
+    }
+
+    pub(super) fn request_visible_metadata_impl(&mut self, first: i32, last: i32) {
+        let first_idx = usize::try_from(first).unwrap_or(0);
+        let last_idx = usize::try_from(last).unwrap_or(first_idx).max(first_idx);
+        self.last_visible_range = (first_idx, last_idx);
+        self.request_visible_metadata_for_current_viewport();
+    }
+
+    pub(super) fn request_visible_metadata_for_current_viewport(&mut self) {
+        #[cfg(not(target_os = "linux"))]
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            if !self.metadata_pending || self.remote || self.closed || self.rows.is_empty() {
+                return;
+            }
+            if self.unloaded_metadata_count == 0 {
+                if self.finished {
+                    self.metadata_pending = false;
+                    self.metadata_index = None;
+                    self.reset_viewport_metadata_state();
+                }
+                return;
+            }
+
+            let (first, last) = self.last_visible_range;
+            let (visible_items, buffer_items) = plan_viewport_metadata(
+                &self.rows,
+                first,
+                last,
+                VIEWPORT_METADATA_BUFFER,
+                &self.viewport_metadata_in_flight,
+            );
+            if visible_items.is_empty() && buffer_items.is_empty() {
+                return;
+            }
+
+            // Supersede any stale batch when the new viewport introduces
+            // unloaded visible rows that are not already in flight.
+            if !visible_items.is_empty()
+                && let Some(prev) = self.viewport_metadata_cancel.take()
+            {
+                prev.store(true, Ordering::Relaxed);
+                self.viewport_metadata_in_flight.clear();
+            }
+
+            let (visible_items, buffer_items) = plan_viewport_metadata(
+                &self.rows,
+                first,
+                last,
+                VIEWPORT_METADATA_BUFFER,
+                &self.viewport_metadata_in_flight,
+            );
+            if visible_items.is_empty() && buffer_items.is_empty() {
+                return;
+            }
+
+            for &(token, _) in visible_items.iter().chain(buffer_items.iter()) {
+                self.viewport_metadata_in_flight.insert(token);
+            }
+
+            let reader = match self.viewport_metadata_reader.clone() {
+                Some(reader) => reader,
+                None => {
+                    let dir_path = self.base.clone();
+                    let Ok(opened) =
+                        dae_core::fs::local::LazyMetadataReader::open(std::path::Path::new(&dir_path))
+                    else {
+                        self.viewport_metadata_in_flight.clear();
+                        return;
+                    };
+                    let arc = Arc::new(opened);
+                    self.viewport_metadata_reader = Some(Arc::clone(&arc));
+                    arc
+                }
+            };
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.viewport_metadata_cancel = Some(Arc::clone(&cancel));
+            let nav_token = self.nav_scope.child_token();
+            let generation = self.generation;
+            let thread = self.get_thread_handle();
+
+            crate::runtime::spawn_in_lane(
+                dae_core::scheduler::TaskLane::LinkCheck,
+                dae_core::scheduler::Priority::High,
+                nav_token.clone(),
+                async move {
+                    let cancel_worker = Arc::clone(&cancel);
+                    let reader_vis = Arc::clone(&reader);
+                    if !visible_items.is_empty() {
+                        let requested_tokens: Vec<u32> =
+                            visible_items.iter().map(|&(t, _)| t).collect();
+                        let updates = tokio::task::spawn_blocking(move || {
+                            reader_vis.stat_batch(&visible_items, &cancel_worker)
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if !cancel.load(Ordering::Relaxed) && !nav_token.is_cancelled() {
+                            let _ = thread.invoke_mut(move |model| {
+                                model.apply_viewport_metadata(generation, requested_tokens, updates)
+                            });
+                        }
+                    }
+
+                    if !buffer_items.is_empty()
+                        && !cancel.load(Ordering::Relaxed)
+                        && !nav_token.is_cancelled()
+                    {
+                        let cancel_worker = Arc::clone(&cancel);
+                        let reader_buf = Arc::clone(&reader);
+                        let requested_tokens: Vec<u32> =
+                            buffer_items.iter().map(|&(t, _)| t).collect();
+                        let updates = tokio::task::spawn_blocking(move || {
+                            reader_buf.stat_batch(&buffer_items, &cancel_worker)
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if !cancel.load(Ordering::Relaxed) && !nav_token.is_cancelled() {
+                            let _ = thread.invoke_mut(move |model| {
+                                model.apply_viewport_metadata(generation, requested_tokens, updates)
+                            });
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    pub(super) fn apply_viewport_metadata(
+        &mut self,
+        generation: u64,
+        requested_tokens: Vec<u32>,
+        updates: Vec<RowMetadata>,
+    ) {
+        if self.closed || self.generation != generation {
+            return;
+        }
+        for token in requested_tokens {
+            self.viewport_metadata_in_flight.remove(&token);
+        }
+        if !updates.is_empty() {
+            if self.metadata_index.is_none() {
+                self.metadata_index = Some(metadata_index_for_rows(&self.rows));
+            }
+            let changed = {
+                let index = self
+                    .metadata_index
+                    .as_mut()
+                    .expect("built metadata index above");
+                apply_metadata_to_rows(&mut self.rows, index, updates)
+            };
+            if !changed.is_empty() {
+                self.unloaded_metadata_count = self
+                    .unloaded_metadata_count
+                    .saturating_sub(changed.len());
+                let mut changed = changed;
+                changed.sort_unstable();
+                let parent = QModelIndex::default();
+                let mut start = changed[0];
+                let mut end = changed[0];
+                for &index in &changed[1..] {
+                    if index == end + 1 {
+                        end = index;
+                    } else {
+                        let top = self.index(start as i32, 0, &parent);
+                        let bottom = self.index(end as i32, 0, &parent);
+                        self.data_changed(&top, &bottom);
+                        start = index;
+                        end = index;
+                    }
+                }
+                let top = self.index(start as i32, 0, &parent);
+                let bottom = self.index(end as i32, 0, &parent);
+                self.data_changed(&top, &bottom);
+                if self.selection.count() > 0 {
+                    self.publish_selection_count();
+                }
+            }
+        }
+        if self.unloaded_metadata_count == 0 && self.finished {
+            self.metadata_pending = false;
+            self.metadata_index = None;
+            self.reset_viewport_metadata_state();
             self.publish_counts();
         }
     }
@@ -1258,17 +1471,19 @@ impl DirectoryListModel {
                 crate::window::startup_mark_once("qml-first-model");
             }
             self.end_insert_rows();
-            if self.metadata_index.is_some() {
+            {
                 let start = first as usize;
                 let count = added as usize;
                 let Self {
                     rows,
                     metadata_index,
+                    unloaded_metadata_count,
                     ..
                 } = self;
-                if let Some(index) = metadata_index.as_mut() {
-                    for (offset, row) in rows[start..start + count].iter().enumerate() {
-                        if !row.metadata_loaded {
+                for (offset, row) in rows[start..start + count].iter().enumerate() {
+                    if !row.metadata_loaded {
+                        *unloaded_metadata_count = unloaded_metadata_count.saturating_add(1);
+                        if let Some(index) = metadata_index.as_mut() {
                             index.insert(row.metadata_token, start + offset);
                         }
                     }
@@ -1276,6 +1491,9 @@ impl DirectoryListModel {
             }
             self.set_loaded(first + added);
             self.publish_selection_count();
+            if self.metadata_pending {
+                self.request_visible_metadata_for_current_viewport();
+            }
         }
 
         if done {
@@ -1431,6 +1649,9 @@ impl DirectoryListModel {
             layout_ms
         );
         self.emit_sort_applied();
+        if self.metadata_pending {
+            self.request_visible_metadata_for_current_viewport();
+        }
     }
 
     /// Applies a completed refresh. The new rows are already in hand, so the
@@ -2043,6 +2264,7 @@ impl DirectoryListModel {
         self.reload_pending = false;
         self.metadata_pending = false;
         self.metadata_index = None;
+        self.reset_viewport_metadata_state();
         self.load_failed = true;
         // A failed refresh keeps the rows already on screen; a failed
         // navigation had already cleared them.

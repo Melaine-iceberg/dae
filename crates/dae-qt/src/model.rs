@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use qtbridge::qtbridge_type_lib::{
     QByteArray, QHash_i32_QByteArray, QModelIndex, QString, QVariant,
@@ -241,6 +242,17 @@ mod rows {
         /// the first metadata batch and dropped when the fill finishes or the
         /// rows are reordered.
         pub(super) metadata_index: Option<HashMap<u32, usize>>,
+        /// Reused directory fd for viewport-prioritized Linux lazy metadata.
+        #[cfg(target_os = "linux")]
+        pub(super) viewport_metadata_reader: Option<Arc<dae_core::fs::local::LazyMetadataReader>>,
+        /// Cancellation flag for the active viewport metadata batch.
+        pub(super) viewport_metadata_cancel: Option<Arc<AtomicBool>>,
+        /// Tokens currently queued on the viewport metadata worker.
+        pub(super) viewport_metadata_in_flight: HashSet<u32>,
+        /// Most recent visible row range requested by the view.
+        pub(super) last_visible_range: (usize, usize),
+        /// Number of rows currently waiting on lazy metadata.
+        pub(super) unloaded_metadata_count: usize,
         /// When true, recursively flat-lists nested files from subdirectories.
         pub(super) flattened: bool,
         /// When true, list view rows show expand/collapse disclosure triangles.
@@ -368,6 +380,12 @@ mod rows {
                 filtering: false,
                 metadata_pending: false,
                 metadata_index: None,
+                #[cfg(target_os = "linux")]
+                viewport_metadata_reader: None,
+                viewport_metadata_cancel: None,
+                viewport_metadata_in_flight: HashSet::new(),
+                last_visible_range: (0, 64),
+                unloaded_metadata_count: 0,
                 flattened: false,
                 tree_mode: false,
                 writable_archive: false,
@@ -957,6 +975,11 @@ mod rows {
         #[qslot]
         fn request_custom_columns(&mut self, first: i32, last: i32, column_ids: Vec<String>) {
             self.request_custom_columns_impl(first, last, column_ids)
+        }
+
+        #[qslot]
+        fn request_visible_metadata(&mut self, first: i32, last: i32) {
+            self.request_visible_metadata_impl(first, last)
         }
 
         #[qslot]

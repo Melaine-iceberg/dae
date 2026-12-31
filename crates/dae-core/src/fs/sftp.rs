@@ -888,6 +888,11 @@ impl FileSystemBackend for SftpBackend {
                 gid: attrs.gid.unwrap_or(0),
                 user_name: attrs.user.clone(),
                 group_name: attrs.group.clone(),
+                immutable: false,
+                append_only: false,
+                has_extended_acl: false,
+                acl_summary: Vec::new(),
+                selinux_context: None,
             }),
             None => PlatformProperties::Basic,
         };
