@@ -1323,9 +1323,20 @@ fn main() {
         .expect("qmake -query QT_INSTALL_LIBS failed");
 
     let mut cc = cc::Build::new();
-    cc.cpp(true)
-        .std("c++23")
-        .flag_if_supported("/Zc:__cplusplus")
+    cc.cpp(true);
+    if cfg!(target_env = "msvc") {
+        // MSVC `cl.exe` and `clang-cl` do not accept `-std:c++23` (warning and
+        // falling back to C++14, which breaks Qt 6 headers). Prefer `c++23preview`
+        // (MSVC 17.13+ and LLVM 20+ clang-cl) and fall back to `c++latest`.
+        if cc.is_flag_supported("/std:c++23preview").unwrap_or(false) {
+            cc.std("c++23preview");
+        } else {
+            cc.std("c++latest");
+        }
+    } else {
+        cc.std("c++23");
+    }
+    cc.flag_if_supported("/Zc:__cplusplus")
         .flag_if_supported("/permissive-");
     if cfg!(target_env = "msvc") {
         cc.flag("-utf-8");

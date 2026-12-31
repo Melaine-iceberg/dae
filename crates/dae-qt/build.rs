@@ -470,8 +470,19 @@ fn main() {
     }
 
     let mut build = cxx_build::bridges(bridges);
+    if cfg!(target_env = "msvc") {
+        // MSVC `cl.exe` and `clang-cl` do not accept `-std:c++23` (warning and
+        // falling back to C++14, which breaks Qt 6 headers). Prefer `c++23preview`
+        // (MSVC 17.13+ and LLVM 20+ clang-cl) and fall back to `c++latest`.
+        if build.is_flag_supported("/std:c++23preview").unwrap_or(false) {
+            build.std("c++23preview");
+        } else {
+            build.std("c++latest");
+        }
+    } else {
+        build.std("c++23");
+    }
     build
-        .std("c++23")
         .flag_if_supported("/Zc:__cplusplus")
         .flag_if_supported("/permissive-")
         .include("cpp");

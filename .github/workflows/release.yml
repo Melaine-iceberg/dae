@@ -346,12 +346,14 @@ jobs:
             libsecret-1-dev patchelf zip unzip xvfb \
             rpm cpio squashfs-tools \
             appstream desktop-file-utils libxml2-utils \
-            libva2 libva-drm2 libva-x11-2
+            libva2 libva-drm2 libva-x11-2 \
+            libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libgstreamer-plugins-bad1.0-0
           # Qt's ffmpeg multimedia backend links libva-drm.so.2 (and its X11
-          # sibling). linuxdeploy resolves every dependency of the plugins it
-          # deploys with ldd and aborts when one is missing, so the VA-API
-          # runtime has to exist on the runner even though the shipped app only
-          # reaches it through the multimedia plugin.
+          # sibling), and Qt 6.12's gcc_arm64 libgstreamermediaplugin.so links
+          # libgstplay-1.0.so.0 (libgstreamer-plugins-bad1.0-0). linuxdeploy
+          # resolves every dependency of the plugins it deploys with ldd and
+          # aborts when one is missing, so both runtimes have to exist on the
+          # runner even though the shipped app only reaches them via plugins.
 
       # The PGO C++ half and the BOLT build both need the LLVM major rustc
       # uses. Ubuntu 26.04 ships at most LLVM 22, while rustc 1.100 is LLVM 23,
