@@ -1834,6 +1834,7 @@ mod tests {
         assert!(prefs.show_extensions);
         assert!(prefs.sync_layout);
         assert_eq!(prefs.icon_size, 38);
+        assert!(!prefs.restore_session, "session restore is opt-in");
         assert!(!prefs.vulkan_rhi, "Vulkan RHI is opt-in");
         assert!(!prefs.lazy_metadata, "lazy metadata is opt-in");
         assert!(!prefs.gpu_row_layer, "the GPU row layer is opt-in");

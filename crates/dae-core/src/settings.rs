@@ -227,7 +227,7 @@ impl Default for ExplorerSettings {
             name_filter: String::new(),
             size_units: "binary".to_owned(),
             grid_thumb: "portrait".to_owned(),
-            restore_session: true,
+            restore_session: false,
             hidden_home_sections: String::new(),
             folded_sidebar_sections: String::new(),
             split_enabled: false,
@@ -1145,6 +1145,7 @@ mod tests {
         assert!(!loaded.blur);
         assert_eq!(loaded.window_material, "none");
         assert!(!loaded.system_titlebar);
+        assert!(!loaded.explorer.restore_session);
         // Absent means the shell-first window is on: the setting was added on by
         // default, so an older document must not silently turn it off.
         assert!(loaded.shell_first);

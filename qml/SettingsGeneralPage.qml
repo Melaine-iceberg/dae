@@ -175,7 +175,7 @@ Flickable {
         SettingsRow {
             onResetMenuRequested: function (r, s, x, y) { generalPage.resetMenuRequested(r, s, x, y) }
             label: qsTr("启动时恢复标签页")
-            onReset: ExplorerPrefs.setBool("restoreSession", true)
+            onReset: ExplorerPrefs.setBool("restoreSession", false)
 
             Row {
                 spacing: 2

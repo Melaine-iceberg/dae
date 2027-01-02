@@ -358,8 +358,10 @@ QtObject {
     /// Rebuilds the previous run's windows. Runs in the first window only, and
     /// consumes the document so a second window cannot restore it again.
     function restoreSessionWindows(): bool {
-        if (!ExplorerPrefs.restoreSession)
+        if (!ExplorerPrefs.restoreSession) {
+            Session.clear()
             return false
+        }
         const raw = Session.take()
         if (!raw || raw === "")
             return false

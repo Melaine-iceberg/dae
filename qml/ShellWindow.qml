@@ -4520,12 +4520,16 @@ Window {
         // The record is built while the tabs still exist: `disposeTabs` below
         // kills their models, and a closed tab in the record would restore an
         // empty folder.
-        if (root.tabs.length > 0)
+        if (root.tabs.length > 0 && ExplorerPrefs.restoreSession)
             Session.saveWindow(root.token, JSON.stringify(root.sessionRecord()))
         else
             Session.removeWindow(root.token)
-        if (ShellState.count() <= 1)
-            Session.markClean()
+        if (ShellState.count() <= 1) {
+            if (ExplorerPrefs.restoreSession)
+                Session.markClean()
+            else
+                Session.clear()
+        }
         ShellState.unregister(root.token)
         root.disposeTabs()
         if (!root.firstWindow)

@@ -80,6 +80,20 @@ fn persist(document: &SessionDocument) {
     }
 }
 
+fn delete_document(fallback: &SessionDocument) {
+    let Some(path) = document_path() else {
+        return;
+    };
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            log::warn!(target: "dae::session", "could not remove the session: {error}");
+            persist(fallback);
+        }
+    }
+}
+
 /// In-memory copy, so a window closing and the next one closing do not read
 /// and rewrite the file twice with stale contents in between.
 static STATE: LazyLock<Mutex<Option<SessionDocument>>> = LazyLock::new(|| Mutex::new(None));
@@ -106,6 +120,24 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Self {
+        let restore_enabled = dae_core::settings::load_settings()
+            .map(|settings| settings.explorer.restore_session)
+            .unwrap_or(false);
+        if !restore_enabled {
+            let mut guard = STATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.is_none() {
+                *guard = Some(SessionDocument {
+                    clean: true,
+                    windows: Vec::new(),
+                });
+            }
+            return Self {
+                restore_json: String::new(),
+                crashed: false,
+            };
+        }
         let (document, crashed) = load_and_begin_run();
         {
             let mut guard = STATE
@@ -179,9 +211,16 @@ impl Session {
         if token.is_empty() {
             return;
         }
-        with_document(|document| {
+        let mut guard = STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(document) = guard.as_mut() {
+            let before = document.windows.len();
             document.windows.retain(|entry| entry.token != token);
-        });
+            if document.windows.len() != before {
+                persist(document);
+            }
+        }
     }
 
     /// Marks the run clean. Called when the last window closes, so the next
@@ -194,20 +233,21 @@ impl Session {
     /// Deletes the document, so the next launch starts from scratch.
     #[qslot]
     fn clear(&mut self) {
+        let empty = SessionDocument {
+            clean: true,
+            windows: Vec::new(),
+        };
         {
             let mut guard = STATE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some(SessionDocument {
-                clean: true,
-                windows: Vec::new(),
-            });
-            if let Some(document) = guard.as_ref() {
-                persist(document);
-            }
+            delete_document(&empty);
+            *guard = Some(empty);
         }
-        self.restore_json.clear();
-        self.restore_json_changed();
+        if !self.restore_json.is_empty() {
+            self.restore_json.clear();
+            self.restore_json_changed();
+        }
     }
 }
 
